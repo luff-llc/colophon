@@ -12,8 +12,7 @@
 //! the request envelope, no padding). The phone's "Give an App or Agent Access" and `approve` read
 //! that line; the requester's next command reads the history and is admitted by itself.
 //!
-//! Keys are software keys in mode-0600 files. Ported from `examples/rehearsal_owner.rs`, which
-//! stays as the rehearsal tool for test homes.
+//! Software keys are stored in mode-0600 files.
 use crate::args::{default_kinds, Ask};
 use crate::commands::Reply;
 use crate::dir::{hex, list_members, lock, MemberDir, Replica};
@@ -1280,10 +1279,9 @@ pub fn approval_terms(
         };
         let level = ["read", "propose", "write"][allowed as usize];
         let mut r = json!({"namespace": ns, "access": level});
-        if allowed > 0 {
-            if let Some(k) = e.get("kinds") {
-                r["kinds"] = k.clone();
-            }
+        // §9.2 requires the signed kind restriction even when narrowing to read.
+        if let Some(kinds) = e.get("kinds") {
+            r["kinds"] = kinds.clone();
         }
         records.push(r);
     }

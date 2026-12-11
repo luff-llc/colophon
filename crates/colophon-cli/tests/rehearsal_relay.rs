@@ -12,10 +12,6 @@
 //!   cargo test -p colophon-cli --test rehearsal_relay -- --ignored
 //! ```
 #![allow(clippy::unwrap_used)]
-#[path = "../examples/rehearsal_owner.rs"]
-#[allow(dead_code)]
-mod owner;
-
 use colophon_cli::args;
 use colophon_cli::commands::Reply;
 use colophon_cli::error::CliResult;
@@ -50,32 +46,25 @@ fn a_rehearsal_against_the_reference_relay() {
     let tmp = std::env::temp_dir().join(format!("colophon-rehearsal-{tag}"));
     let relay = start(&tmp.join("relay"));
     let (owner_root, agent_root) = (tmp.join("owner"), tmp.join("agent"));
-    let own = |argv: &[&str]| -> CliResult<Value> {
-        owner::run(&mut env(&owner_root, relay.port), &strs(argv)).map(|r| r.value)
-    };
-    let agent = |argv: &[&str]| -> CliResult<Reply> {
-        colophon_cli::commands::run(
-            &mut env(&agent_root, relay.port),
-            &args::parse(&strs(argv))?,
-        )
+    let cli = |root: &Path, argv: &[&str]| -> CliResult<Reply> {
+        colophon_cli::commands::run(&mut env(root, relay.port), &args::parse(&strs(argv))?)
     };
 
     // Without the token the door refuses; with it, the account is made and uploaded.
-    let e = own(&["--home", ORIGIN, "create", "--slot", "rehearsal-relay"]).unwrap_err();
+    let home = format!("{ORIGIN}/v1/libraries/rehearsal-relay");
+    let create = ["create", "--home", &home, "--namespaces", "reading.books"];
+    let e = cli(&owner_root, &create).unwrap_err();
     assert_eq!(e.reason(), "noEntitlement", "{e}");
     assert!(
         !owner_root.exists(),
         "a refused provision leaves nothing behind"
     );
     std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
-    let invite = own(&["--home", ORIGIN, "create", "--slot", "rehearsal-relay"]);
+    let invite = cli(&owner_root, &create);
     std::env::remove_var("COLOPHON_PROVISION_TOKEN");
-    let invite = invite.unwrap();
+    let invite = invite.unwrap().value;
     assert!(!invite.to_string().contains(TOKEN));
-    assert_eq!(
-        invite["home"],
-        format!("{ORIGIN}/v1/libraries/rehearsal-relay")
-    );
+    assert_eq!(invite["home"], home);
 
     let join = [
         "join",
@@ -87,19 +76,16 @@ fn a_rehearsal_against_the_reference_relay() {
         "--as",
         "helper",
     ];
-    let r = agent(&join).unwrap();
+    let r = cli(&agent_root, &join).unwrap();
     assert_eq!(r.exit, 3, "{}", r.value);
     let request = r.value["request"].as_str().unwrap().to_string();
-    own(&[
-        "approve",
-        "--request",
-        &request,
-        "--access",
-        "reading.books:write",
-        "--yes",
-    ])
+    let approved = cli(
+        &owner_root,
+        &["approve", &request, "--write", "reading.books", "--yes"],
+    )
     .unwrap();
-    let joined = agent(&join).unwrap();
+    assert_eq!(approved.value["approved"], r.value["memberId"]);
+    let joined = cli(&agent_root, &join).unwrap();
     assert_eq!(joined.exit, 0, "{}", joined.value);
 
     // The agent over MCP: one record however often the same request ID is sent.
@@ -135,9 +121,11 @@ fn a_rehearsal_against_the_reference_relay() {
     assert_eq!(ops_held(&relay.dir), 1, "the home holds one record");
 
     // The owner's device reads it as the person; the agent is listed with its kind.
-    let books = own(&["query", "reading.books__books"]).unwrap();
+    let books = cli(&owner_root, &["query", "reading.books__books"])
+        .unwrap()
+        .value;
     assert!(books.to_string().contains("Dune"), "{books}");
-    let members = own(&["members"]).unwrap();
+    let members = cli(&owner_root, &["members"]).unwrap().value;
     assert!(
         members["members"]
             .as_array()

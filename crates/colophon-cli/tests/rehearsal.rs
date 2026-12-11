@@ -1,15 +1,9 @@
-//! The rehearsal owner (`examples/rehearsal_owner.rs`) end to end, in process, against the
-//! core's simulated home: create (the slot provisioned at the door, the home appointed, the
-//! first upload) → an agent's `colophon join` with the owner's invite → the owner approves →
-//! the agent writes → the owner reads it as the person; then a proposal the owner accepts.
-//! Nothing here touches a network.
+//! The shipping CLI runs both sides of an approval against the core's simulated home.
+//! The owner creates a library and approves an agent. The agent writes, the owner reads
+//! the book, and a second agent proposes another book for the owner to accept.
 #![allow(clippy::unwrap_used, clippy::cloned_ref_to_slice_refs)]
 #[path = "../../colophon-core/tests/v05_engine_support/mod.rs"]
 mod support;
-
-#[path = "../examples/rehearsal_owner.rs"]
-#[allow(dead_code)]
-mod owner;
 
 use colophon_cli::args;
 use colophon_cli::commands::Reply;
@@ -68,7 +62,7 @@ fn read_dir(dir: &Path) -> Vec<Vec<u8>> {
 
 /// The slot as it stands once the owner's history reaches it: what the owner holds.
 fn boot(w: &World, root: &Path, base: &str, account: &str, now: i64) -> SimHome {
-    let dir = root.join(account).join(owner::OWNER);
+    let dir = root.join(account).join(colophon_cli::owner::OWNER);
     let member: Value =
         serde_json::from_slice(&std::fs::read(dir.join("member.json")).unwrap()).unwrap();
     let replica = dir.join("replica");
@@ -242,26 +236,28 @@ impl Rig {
             answer: None,
         }
     }
-    fn owner(&self, argv: &[&str]) -> CliResult<Value> {
+    fn run(&self, root: &Path, argv: &[&str]) -> CliResult<Reply> {
         self.clock.set(self.clock.get() + 5 * SEC);
-        let mut env = self.env(&self.owner_root);
-        owner::run(&mut env, &strs(argv)).map(|r| r.value)
+        colophon_cli::commands::run(&mut self.env(root), &args::parse(&strs(argv))?)
     }
-    fn owner_ok(&self, argv: &[&str]) -> Value {
-        self.owner(argv)
-            .unwrap_or_else(|e| panic!("{argv:?}: {e}; diag {:?}", self.diag.borrow()))
+    fn owner(&self, argv: &[&str]) -> CliResult<Reply> {
+        self.run(&self.owner_root, argv)
     }
     fn agent(&self, argv: &[&str]) -> CliResult<Reply> {
-        self.clock.set(self.clock.get() + 5 * SEC);
-        let mut env = self.env(&self.agent_root);
-        colophon_cli::commands::run(&mut env, &args::parse(&strs(argv))?)
+        self.run(&self.agent_root, argv)
     }
-    fn agent_ok(&self, argv: &[&str]) -> Value {
+    fn ok(&self, root: &Path, argv: &[&str]) -> Value {
         let r = self
-            .agent(argv)
+            .run(root, argv)
             .unwrap_or_else(|e| panic!("{argv:?}: {e}; diag {:?}", self.diag.borrow()));
         assert_eq!(r.exit, 0, "{argv:?}: {}", r.value);
         r.value
+    }
+    fn owner_ok(&self, argv: &[&str]) -> Value {
+        self.ok(&self.owner_root, argv)
+    }
+    fn agent_ok(&self, argv: &[&str]) -> Value {
+        self.ok(&self.agent_root, argv)
     }
     fn home_ops(&self) -> usize {
         let w = self.world.borrow();
@@ -273,39 +269,56 @@ impl Rig {
 fn copy_resumes_after_a_lost_upload_ack_and_head_ahead() {
     let origin = LOOPBACK_ORIGIN;
     let rig = Rig::at(origin);
-    let cli = |argv: &[&str]| {
-        rig.clock.set(rig.clock.get() + 5 * SEC);
-        colophon_cli::commands::run(&mut rig.env(&rig.owner_root), &args::parse(&strs(argv))?)
-    };
-    let source = cli(&["create", "--home", origin, "--namespaces", "notes"]).unwrap().value;
+    let source = rig.owner_ok(&["create", "--home", origin, "--namespaces", "notes"]);
     let member = format!("{}/device", source["account"].as_str().unwrap());
-    cli(&["--as", &member, "write", "notes", "createNotebook",
-        r#"{"id":"one","title":"One"}"#]).unwrap();
+    rig.owner_ok(&[
+        "--as",
+        &member,
+        "write",
+        "notes",
+        "createNotebook",
+        r#"{"id":"one","title":"One"}"#,
+    ]);
 
     rig.world.borrow_mut().lose_copy_ack = true;
-    let error = cli(&["copy", "--from", &member, "--expires", "1d"]).err().unwrap();
+    let error = rig
+        .owner(&["copy", "--from", &member, "--expires", "1d"])
+        .unwrap_err();
     assert_eq!(error.reason(), "unavailable");
-    assert!(error.detail().contains("Copy library: the home's head is ahead"));
+    assert!(error
+        .detail()
+        .contains("Copy library: the home's head is ahead"));
     let copy = {
         let mut world = rig.world.borrow_mut();
         assert!(world.copy_heads_ahead.take().unwrap() >= 2);
         assert_eq!(world.sims.len(), 2);
         // Let the home sign at the real response time, more than a minute after sync began.
         world.slow_head = true;
-        world.sims.values().find(|sim| source["account"] != sim.account).unwrap().account.clone()
+        world
+            .sims
+            .values()
+            .find(|sim| source["account"] != sim.account)
+            .unwrap()
+            .account
+            .clone()
     };
     assert!(error.detail().contains(&format!("copy --resume {copy}")));
-    let resumed = cli(&["copy", "--resume", &copy]).unwrap().value;
+    let resumed = rig.owner_ok(&["copy", "--resume", &copy]);
     assert_eq!(resumed["copy"], copy);
     assert_eq!(rig.world.borrow().sims.len(), 2);
     assert_eq!(rig.home_ops(), 2);
-    let view = cli(&["--as", &format!("{copy}/device"), "read", "notes", "notebooks"])
-        .unwrap().value;
+    let view = rig.owner_ok(&[
+        "--as",
+        &format!("{copy}/device"),
+        "read",
+        "notes",
+        "notebooks",
+    ]);
     assert!(view.to_string().contains("One"), "{view}");
 }
 
 fn approve_copy_reader(rig: &Rig) -> Value {
-    let invite = rig.owner_ok(&["--home", LOOPBACK_ORIGIN, "create", "--slot", SLOT]);
+    let invite = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
     let joined = rig
         .agent(&[
             "join",
@@ -321,10 +334,9 @@ fn approve_copy_reader(rig: &Rig) -> Value {
     assert_eq!(joined.exit, 3);
     rig.owner_ok(&[
         "approve",
-        "--request",
         joined.value["request"].as_str().unwrap(),
-        "--access",
-        "notes:read",
+        "--read",
+        "notes",
         "--yes",
     ]);
     invite
@@ -335,16 +347,14 @@ fn long_copy_refreshes_source_and_copy_heads_mid_pass() {
     let rig = Rig::at(LOOPBACK_ORIGIN);
     let invite = approve_copy_reader(&rig);
     let member = format!("{}/device", invite["account"].as_str().unwrap());
-    let args = args::parse(&strs(&[
+    rig.owner_ok(&[
         "--as",
         &member,
         "write",
         "notes",
         "createNotebook",
         r#"{"id":"one","title":"One"}"#,
-    ]))
-    .unwrap();
-    colophon_cli::commands::run(&mut rig.env(&rig.owner_root), &args).unwrap();
+    ]);
     rig.agent_ok(&["--as", "reader", "sync"]);
 
     for sim in rig.world.borrow_mut().sims.values_mut() {
@@ -395,23 +405,27 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
 
     // 1. Create: the invite names the slot the door provisioned and the head after the first
     //    upload.
-    let invite = rig.owner_ok(&["--home", ORIGIN, "create", "--slot", SLOT]);
     let base = format!("{ORIGIN}/v1/libraries/{SLOT}");
+    let invite = rig.owner_ok(&["create", "--home", &base, "--namespaces", "reading.books"]);
     assert_eq!(invite["home"], base);
-    let keys: Vec<&String> = invite.as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["account", "head", "home", "seq"]);
+    assert_eq!(invite["namespaces"], json!(["reading.books"]));
+    assert_eq!(
+        invite["address"],
+        format!("{} {base}", invite["account"].as_str().unwrap())
+    );
+    assert!(invite["device"].is_string());
+    assert!(invite["head"].is_string());
     {
         let w = rig.world.borrow();
         let sim = w.sims.get(&base).expect("the owner reached the home");
         assert_eq!(sim.account, invite["account"]);
         assert_eq!(sim.head_seq(), invite["seq"].as_u64().unwrap());
     }
-    // One account per directory.
-    assert!(rig.owner(&["--home", ORIGIN, "create"]).is_err());
-    // Another home than the one the account is served by is refused.
-    assert!(rig
-        .owner(&["--home", "https://other.example", "members"])
-        .is_err());
+    let refused = rig.owner(&["create", "--home", ORIGIN]).unwrap_err();
+    assert!(
+        refused.detail().contains("already holds a library"),
+        "{refused}"
+    );
 
     // 2. An agent joins with the invite: pinned, awaiting approval.
     let join = [
@@ -430,38 +444,31 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     let request = r.value["request"].as_str().unwrap().to_string();
     let asked = r.value["terms"]["records"][0]["kinds"].clone();
 
-    // 3. The owner approves: never wider than asked, and only when told to.
-    let e = rig
-        .owner(&[
-            "approve",
-            "--request",
-            &request,
-            "--access",
-            "notes:read",
-            "--yes",
-        ])
+    // An existing request cannot be resumed on a different home.
+    let mut changed = join;
+    changed[1] = "https://other.example";
+    let refused = rig.agent(&changed).unwrap_err();
+    assert!(refused.detail().contains("another request"), "{refused}");
+
+    // 3. The owner cannot grant an unrequested namespace or skip confirmation.
+    let refused = rig
+        .owner(&["approve", &request, "--read", "notes", "--yes"])
         .unwrap_err();
-    assert!(e.detail().contains("never widens"), "{e}");
-    assert!(rig
-        .owner(&[
-            "approve",
-            "--request",
-            &request,
-            "--access",
-            "reading.books:write"
-        ])
-        .is_err());
+    assert!(refused.detail().contains("never widens"), "{refused}");
+    let refused = rig
+        .owner(&["approve", &request, "--write", "reading.books"])
+        .unwrap_err();
+    assert!(refused.detail().contains("--yes"), "{refused}");
     let approved = rig.owner_ok(&[
         "approve",
-        "--request",
         &request,
-        "--access",
-        "reading.books:write",
-        "--days",
-        "3",
+        "--write",
+        "reading.books",
+        "--expires",
+        "3d",
         "--yes",
     ]);
-    assert_eq!(approved["kind"], "agent");
+    assert_eq!(approved["role"], "agent");
     assert_eq!(approved["approved"], r.value["memberId"]);
     assert_eq!(approved["granted"]["records"][0]["kinds"], asked);
 
@@ -507,25 +514,10 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     let r = rig.agent(&join2).unwrap();
     assert_eq!(r.exit, 3);
     let request = r.value["request"].as_str().unwrap().to_string();
-    // Write is wider than propose: refused.
-    assert!(rig
-        .owner(&[
-            "approve",
-            "--request",
-            &request,
-            "--access",
-            "reading.books:write",
-            "--yes"
-        ])
-        .is_err());
-    rig.owner_ok(&[
-        "approve",
-        "--request",
-        &request,
-        "--access",
-        "reading.books:propose",
-        "--yes",
-    ]);
+    // The grant is capped at the proposal access the agent asked for.
+    let capped = rig.owner_ok(&["approve", &request, "--write", "reading.books", "--yes"]);
+    assert_eq!(capped["granted"]["records"], r.value["terms"]["records"]);
+    assert_eq!(capped["granted"]["records"][0]["access"], "propose");
     rig.agent_ok(&join2);
     let proposed = rig.agent_ok(&[
         "--as",
@@ -553,61 +545,79 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
 }
 
 #[test]
-fn grants_never_widen_and_only_test_homes_go_unnamed() {
-    let write = colophon_cli::args::default_kinds("reading.books", "write").unwrap();
-    let asked = json!({"records": [
-        {"namespace": "reading.books", "access": "write", "kinds": [write[0], "deleteBook"]},
-        {"namespace": "notes", "access": "read"},
-    ]});
-    let g = |access: &[(&str, &str)], allow: bool| {
-        let access: Vec<(String, String)> = access
-            .iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
-            .collect();
-        owner::grant_terms(&asked, &access, T0, Some(10), allow)
-    };
-    // The exception is dropped unless allowed; the namespaces not named are not granted.
-    let t = g(&[("reading.books", "write")], false).unwrap();
-    assert_eq!(
-        t["records"],
-        json!([{"namespace": "reading.books", "access": "write",
-        "kinds": [write[0]]}])
-    );
-    assert_eq!(t["writes"], 10);
-    assert!(t["expires"].is_string());
-    let t = g(&[("reading.books", "write")], true).unwrap();
-    assert_eq!(t["records"][0]["kinds"], json!([write[0], "deleteBook"]));
-    // Narrowed to read: no kinds.
-    let t = g(&[("reading.books", "read"), ("notes", "read")], false).unwrap();
-    assert_eq!(
-        t["records"][0],
-        json!({"namespace": "reading.books", "access": "read"})
-    );
-    // Never wider.
-    assert!(g(&[("notes", "write")], false).is_err());
-    assert!(g(&[("listening.podcasts", "read")], false).is_err());
-    assert!(g(&[], false).is_err());
-    assert!(g(&[("notes", "read"), ("notes", "read")], false).is_err());
+fn narrowing_to_read_preserves_kind_limits_and_drops_unselected_namespaces() {
+    let rig = Rig::new();
+    let invite = rig.owner_ok(&[
+        "create",
+        "--home",
+        ORIGIN,
+        "--namespaces",
+        "reading.books,notes",
+    ]);
+    let invite = invite.to_string();
+    let repeated = rig
+        .agent(&[
+            "join",
+            &invite,
+            "--label",
+            "Reader",
+            "--ask",
+            "notes:read",
+            "--ask",
+            "notes:read",
+        ])
+        .unwrap_err();
+    assert!(repeated.detail().contains("asked for twice"), "{repeated}");
 
-    for test in [
-        "http://127.0.0.1:8787",
-        "http://localhost:8787",
-        "https://home.example",
-        "https://staging.home.example.org",
-        "https://home-dev.example.org",
-        "https://qa.example.org/v1/libraries/x",
-        "https://home.test",
-    ] {
-        assert!(owner::looks_like_test_home(test), "{test}");
-    }
-    for production in [
-        "https://home.example.org",
-        "https://devices.example.org",
-        "https://example.com",
-        "not a url",
-    ] {
-        assert!(!owner::looks_like_test_home(production), "{production}");
-    }
+    let join = [
+        "join",
+        &invite,
+        "--label",
+        "Reader",
+        "--ask",
+        "reading.books:write",
+        "--kinds",
+        "addBook,deleteBook",
+        "--ask",
+        "notes:read",
+        "--allow-extra-kinds",
+    ];
+    let refused = rig.agent(&join[..join.len() - 1]).unwrap_err();
+    assert!(
+        refused.detail().contains("--allow-extra-kinds"),
+        "{refused}"
+    );
+    let pending = rig.agent(&join).unwrap();
+    assert_eq!(pending.exit, 3, "{}", pending.value);
+    assert_eq!(
+        pending.value["terms"]["records"][0]["kinds"],
+        json!(["addBook", "deleteBook"])
+    );
+    let request = pending.value["request"].as_str().unwrap();
+    let approved = rig.owner_ok(&[
+        "approve",
+        request,
+        "--read",
+        "reading.books",
+        "--expires",
+        "1d",
+        "--yes",
+    ]);
+    assert_eq!(
+        approved["granted"]["records"],
+        json!([{"namespace": "reading.books", "access": "read", "kinds": ["addBook", "deleteBook"]}])
+    );
+    assert_eq!(
+        approved["granted"]["expires"],
+        format_date(rig.clock.get() + 86_400 * SEC)
+    );
+
+    rig.agent_ok(&join);
+    let tools = rig.agent_ok(&["tools"]);
+    let tools = tools["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "reading.books__books"));
+    assert!(!tools.iter().any(|t| t["name"] == "reading.books__addBook"));
+    assert!(!tools.iter().any(|t| t["name"] == "notes__notebooks"));
 }
 
 #[test]
