@@ -712,6 +712,22 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         accountId?.let { keepLedgerChange(it) }
         reconcile()
     }
+    private fun actJson(act: String, argsJson: String, change: Boolean): String =
+        "{${if (change) "\"operation\":\"do\"," else ""}\"act\":${Json.quote(act)},\"args\":$argsJson}"
+    /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
+    suspend fun previewAct(act: String, argsJson: String): String =
+        onLane { (engine ?: throw SessionError.NotReady()).run { it.lawPreviewJson(actJson(act, argsJson, false)) } }
+    /** Does one named act (`device.add`, `app.add`, `agent.add`, `home.main` …): the owner key signs the statement, then the entry. */
+    suspend fun performAct(act: String, argsJson: String): SessionSnapshot = gated {
+        if (engine == null) reconcile()
+        val change = actJson(act, argsJson, true)
+        withOwner { owner, custody, ownerId ->
+            val statement = owner.run { it.lawStatement(change, listOf(), listOf(ownerId)) }
+            val proof = Signature(custody.provider(ownerId).sign(statement), null, null)
+            owner.execute(custody, persistOn(owner)) { e -> e.beginLaw(change, listOf(), listOf(ownerId), listOf(proof), ByteArray(0)) }
+        }
+        reconcile()
+    }
     suspend fun revoke(member: String): SessionSnapshot = gated {
         if (engine == null) reconcile()
         withOwner { owner, custody, ownerId ->
