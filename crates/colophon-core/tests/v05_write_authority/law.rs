@@ -1312,6 +1312,7 @@ fn act_entry(st: &State, change: &colophon_law::modules::Change, k: &Key) -> Vec
         st,
         authority::Change::Amend(&change.law),
         &change.created,
+        &[],
         &statement,
         &[],
         &proofs,
@@ -1414,6 +1415,69 @@ fn an_app_key_reads_and_writes_only_what_the_law_grants_its_app() {
     let st = chain.state();
     assert!(st.owned_laws_in_force().is_empty());
     assert!(!st.member_granted(&device.id, false));
+}
+
+fn member_entry(st: &State, law: &colophon_law::Law, members: &[Value], k: &Key) -> Vec<u8> {
+    let statement = authority::statement(st, law);
+    let proofs = BTreeMap::from([(k.id.clone(), evidence::sign(&k.sk, &statement))]);
+    let body = authority::signed_body_with(
+        st,
+        authority::Change::Amend(law),
+        &BTreeMap::new(),
+        members,
+        &statement,
+        &[],
+        &proofs,
+        &k.id,
+        st.last_issued_ms(),
+    )
+    .unwrap();
+    sign_body(&body, &[k])
+}
+
+#[test]
+fn a_change_of_law_admits_a_member_with_its_request_and_terms() {
+    use colophon_law::modules::{grants, named};
+    let (owner, device) = (key(1), key(21));
+    let mut chain = account("members", &owner);
+    adopt(&mut chain, &grants::founding(&owner.id), &[], &[&owner]);
+    let st = chain.state();
+    let library = st.account().as_str().to_owned();
+    let Kind::Grant { request, terms, .. } = grant_kind(&chain.account(), 21) else {
+        unreachable!()
+    };
+    let member = json!({"request": STANDARD.encode(&request), "terms": terms, "shares": []});
+    let add = named::build(
+        st.law_in_force(),
+        &library,
+        "member.add",
+        &json!({"member": device.id, "passOn": false}),
+    )
+    .unwrap();
+    let find = |st: &State| st.members().iter().find(|m| m.request.member_id() == device.id).cloned();
+    assert!(find(&st).is_none());
+
+    // The member comes in only with its grant: the same members under the old law are refused,
+    // and so is the grant's key under another key's request.
+    let bare = member_entry(&st, &st.law_in_force().install(st.law_in_force()), std::slice::from_ref(&member), &owner);
+    chain.objects.entries.push(bare.clone());
+    assert!(chain.verdict().set_aside.contains_key(&digest(&bare)));
+    chain.objects.entries.pop();
+
+    chain.objects.entries.push(member_entry(&st, &add.law, std::slice::from_ref(&member), &owner));
+    let st = chain.state();
+    let admitted = find(&st).expect("the member is in");
+    assert_eq!(admitted.revoked_seq, None);
+    assert_eq!(admitted.provisional, None);
+    assert!(st.member_granted(&device.id, false));
+
+    // Admitting the same key again is refused, and removing the key ends its membership.
+    let again = named::build(st.law_in_force(), &library, "member.add", &json!({"member": device.id, "passOn": false}));
+    assert!(again.is_err());
+    let remove =
+        named::build(st.law_in_force(), &library, "device.remove", &json!({"key": device.id})).unwrap();
+    chain.objects.entries.push(act_entry(&st, &remove, &owner));
+    assert!(!chain.state().member_granted(&device.id, false));
 }
 
 #[test]

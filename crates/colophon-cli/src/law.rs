@@ -67,7 +67,7 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
         if cmd == "do" {
             let args = read_args(args)?;
             let ends = account.act_ends_reading(act, &args)?;
-            let evidence = account.begin_act(act, &args, vec![], &[me])?;
+            let evidence = account.begin_act(act, &args, vec![], &[me], Some(crate::host::fresh()?))?;
             let held = matches!(evidence.change(), LawChange::Propose(_));
             let signature = SignatureResult {
                 signature: s.sign_raw(&evidence.statement_bytes()),

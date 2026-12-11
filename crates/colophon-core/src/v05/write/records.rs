@@ -270,6 +270,59 @@ pub fn prepare_add_namespaces(
     Ok((batch, keys))
 }
 
+/// The member a grant or a `member.add` change of law admits, checked against the account as
+/// it stands: its request, the terms it is given, and every historical epoch of the granted
+/// namespaces sealed to its agreement key. `seed` of `None` seals nothing (a draft to sign a
+/// statement over); the member is then owed those epochs.
+pub fn admitted_member(
+    objects: &Objects,
+    now_ms: i64,
+    request: &[u8],
+    terms: Value,
+    keys: &EpochKeys,
+    seed: Option<[u8; 32]>,
+) -> Result<(String, bool, Value)> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let req = Request::parse(request, true)?;
+    require(
+        &req.account == auth.account(),
+        "the request names another account",
+    )?;
+    req.unknown.check()?;
+    require(
+        auth.member(&req.member_id()).is_none(),
+        "the member key is already in the account",
+    )?;
+    let parsed = Terms::parse(terms.clone(), TermsKind::Member)?;
+    parsed.unknown().check()?;
+    require(
+        parsed.covered_by(&req.terms),
+        "the granted terms are not covered by the request",
+    )?;
+    for entry in parsed.records().unwrap_or_default() {
+        require(
+            auth.namespaces().contains(&entry.namespace),
+            "a granted namespace the account does not declare",
+        )?;
+    }
+    let mut wanted = BTreeSet::new();
+    for entry in parsed.records().unwrap_or_default() {
+        for e in 1..=auth.latest_epoch(&entry.namespace) {
+            wanted.insert((entry.namespace.clone(), e));
+        }
+    }
+    let shares = match seed {
+        Some(seed) => shares_for(&auth, keys, &req.member_id(), &req.agreement, &wanted, seed)?,
+        None => Vec::new(),
+    };
+    Ok((
+        req.member_id(),
+        parsed.depth() > 0,
+        json!({"request": crate::v05::encoding::encode_base64(request), "terms": terms, "shares": shares}),
+    ))
+}
+
 /// `grant` (§9.2): `shares` seal every historical epoch of every granted namespace to the
 /// member's agreement key, taken from the verified request. `keys` must hold each of those
 /// epoch keys (opened with [`RecordAuthority::open_epoch`] or made by this account's builders).

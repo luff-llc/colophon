@@ -762,17 +762,34 @@ impl RecordAuthority {
                     member_links.entry(link.member).or_default().push(*seq);
                 }
             }
+            // A change of law that admits members carries each one's shares with it.
+            let admitted: Vec<Value> = if kind == Some("law") {
+                v.get("members")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m.get("shares").and_then(Value::as_array))
+                    .flatten()
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
             for (field, introduces) in [("epochs", true), ("shares", false)] {
-                if !matches!(
+                let items = if !introduces && kind == Some("law") {
+                    admitted.as_slice()
+                } else if matches!(
                     (kind, introduces),
                     (
                         Some("rekey" | "revoke" | "namespace.add" | "namespace.add.v2"),
                         true
                     ) | (Some("grant" | "renew" | "widen"), false)
                 ) {
-                    continue;
-                }
-                let Some(items) = v.get(field).and_then(Value::as_array) else {
+                    match v.get(field).and_then(Value::as_array) {
+                        Some(items) => items.as_slice(),
+                        None => continue,
+                    }
+                } else {
                     continue;
                 };
                 for item in items {

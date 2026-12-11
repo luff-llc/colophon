@@ -1010,7 +1010,17 @@ pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value)
             pairing,
         )?
     } else {
-        account.begin_approve(request, terms, &[me], fresh()?, pairing)?
+        // A member comes in by a change of law: one entry carries the grant that says the key
+        // belongs, its request, its terms and the epochs sealed to it. The scan above checked
+        // the request is for this library.
+        drop(pairing);
+        let args = json!({"request": STANDARD.encode(request), "terms": terms});
+        let evidence = account.begin_act("member.add", &args, vec![], &[me], Some(fresh()?))?;
+        let signature = colophon_core::v05::write::SignatureResult {
+            signature: owner.sign_raw(&evidence.statement_bytes()),
+            assertion: None,
+        };
+        owner.engine.account().begin_law(evidence, vec![signature])?
     };
     owner.act(action)?;
     Ok(())

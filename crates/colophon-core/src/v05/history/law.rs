@@ -104,16 +104,18 @@ pub fn signed_body(
     issued_ms: i64,
 ) -> Result<Vec<u8>> {
     let none = BTreeMap::new();
-    signed_body_with(state, change, &none, statement, keys, proofs, by, issued_ms)
+    signed_body_with(state, change, &none, &[], statement, keys, proofs, by, issued_ms)
 }
 
 /// [`signed_body`] for a change that also founds or replaces the laws of accounts this
-/// library owns (`accounts`, by id): its apps and machines.
+/// library owns (`accounts`, by id): its apps and machines. `members` are the keys the change
+/// admits: each its signed request, the terms it is given and the epoch shares sealed to it.
 #[allow(clippy::too_many_arguments)]
 pub fn signed_body_with(
     state: &State,
     change: Change<'_>,
     accounts: &BTreeMap<String, Law>,
+    members: &[Value],
     statement: &model::Statement,
     keys: &[Value],
     proofs: &impl Serialize,
@@ -135,6 +137,9 @@ pub fn signed_body_with(
             .map(|(id, law)| (id.clone(), file::law_json(law)))
             .collect();
         fields["accounts"] = Value::Object(laws);
+    }
+    if !members.is_empty() {
+        fields["members"] = json!(members);
     }
     fields["keys"] = json!(keys);
     fields["evidence"] = json!(proofs);
@@ -1074,6 +1079,7 @@ impl State {
         )?;
         let keys = model::keys_for(&signed, &statement);
         let founded = self.owned_laws(fields.opt_value("accounts")?, law.is_some())?;
+        let admitted = self.admitted_members(fields.opt_value("members")?, entry, law.is_some())?;
         fields.finish_closed()?;
         if act {
             let model::What::Act(name) = &statement.what else {
@@ -1279,7 +1285,78 @@ impl State {
             }
         }
         next.constitution.owned = owned;
+        // A key the change admits is a member from here on: the law's grant says it belongs,
+        // its request and terms say who it is and what it may read and write.
+        for member in admitted {
+            let id = member.request.member_id();
+            require(
+                next.law_in_force()
+                    .grants
+                    .iter()
+                    .any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER)),
+                "an admitted member needs its grant in the same law",
+            )?;
+            for point in [&member.request.signing, &member.request.agreement] {
+                next.points.insert(point.clone());
+                next.points.insert(crate::v05::ids::key_id(point).into_bytes());
+            }
+            next.members.push(member);
+        }
         Ok(next)
+    }
+    /// The members an entry admits (`members`): what a `grant` entry carried, inside the change
+    /// of law that grants the membership. Every rule of an admitted member holds (§9.2); the
+    /// shares may miss epochs made while the change waited, which the member is then owed.
+    fn admitted_members(
+        &self,
+        value: Option<Value>,
+        entry: &Entry,
+        changes_law: bool,
+    ) -> Result<Vec<MemberRecord>> {
+        let Some(value) = value else {
+            return Ok(Vec::new());
+        };
+        require(changes_law, "only a change of law admits members")?;
+        let Value::Array(items) = value else {
+            return Err(malformed("expected the admitted members"));
+        };
+        require(!items.is_empty(), "an empty members list is left out")?;
+        let mut out: Vec<MemberRecord> = Vec::new();
+        for item in items {
+            let ctx = crate::v05::members::GrantContext {
+                account: self.account(),
+                issued_ms: entry.issued,
+                namespaces: &self.namespaces,
+                known_keys: &self.points,
+                epochs: None,
+            };
+            let g = crate::v05::members::Grant::parse(Obj::new(item, "members[]")?, ctx)?;
+            g.unknown.check()?;
+            require(
+                !g.terms.serves_home() && !g.terms.import(),
+                "a home or an importer is not admitted by a change of law",
+            )?;
+            let id = g.request.member_id();
+            require(
+                out.iter().all(|m| m.request.member_id() != id),
+                "a member is admitted once",
+            )?;
+            let mut member = state::member_record(g.request, g.terms, entry.seq, false);
+            member.provisional = None;
+            for share in &g.shares {
+                require(
+                    self.epochs
+                        .get(&share.namespace)
+                        .is_some_and(|last| share.epoch <= *last),
+                    "a share for an epoch that does not exist",
+                )?;
+                if share.recipients.contains(&id) {
+                    member.sealed.insert((share.namespace.clone(), share.epoch));
+                }
+            }
+            out.push(member);
+        }
+        Ok(out)
     }
     /// The laws an entry founds or replaces for accounts this library owns. Each must leave
     /// its amend rule with this library, so nobody else can change it, and none may take the

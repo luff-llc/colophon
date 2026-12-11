@@ -327,6 +327,7 @@ fn every_act_is_reached_by_its_one_name() {
     let args = [
         json!({"key": "tablet", "standing": "use"}),
         json!({"key": "tablet"}),
+        json!({"member": "reader", "passOn": false}),
         json!({"key": "passkey"}),
         json!({"key": "yubikey"}),
         json!({"key": "passkey"}),

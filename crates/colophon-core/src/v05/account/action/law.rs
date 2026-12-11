@@ -13,7 +13,7 @@ use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
 use colophon_law::modules::{grants, named};
 use colophon_law::{evidence, file, model, Law};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// What a law entry does.
@@ -53,6 +53,7 @@ pub struct LawEvidence {
     issued_ms: i64,
     revision: u64,
     founded: BTreeMap<String, Law>,
+    members: Vec<Value>,
 }
 
 impl LawEvidence {
@@ -114,6 +115,7 @@ impl Account {
             issued_ms: self.now_ms.max(st.last_issued_ms()),
             revision: st.law_revision(),
             founded: BTreeMap::new(),
+            members: Vec::new(),
         })
     }
 
@@ -121,14 +123,21 @@ impl Account {
     /// change the act's module builds against the law in force, as a statement to sign. It is
     /// installed at once, or held for the law's delay when the law has one. `keys` are
     /// descriptors for keys the act brings in.
+    ///
+    /// `member.add` admits a key: its arguments are the key's signed `request` (base64) and
+    /// the `terms` it is given. The entry carries both, with every existing epoch of the
+    /// granted namespaces sealed to the key when `seed` is given.
     pub fn begin_act(
         &self,
         act: &str,
         args: &Value,
         keys: Vec<Value>,
         signers: &[String],
+        seed: Option<[u8; 32]>,
     ) -> Result<LawEvidence> {
         let st = self.d.auth.state();
+        let (args, members) = self.act_members(act, args, seed)?;
+        let args = &args;
         let built = named::build(st.law_in_force(), st.account().as_str(), act, args)
             .map_err(|refused| malformed(refused.0))?;
         let change = if st.law_in_force().amend_delay > 0 {
@@ -138,13 +147,46 @@ impl Account {
         };
         let mut evidence = self.begin_law_evidence(change, keys, signers)?;
         evidence.founded = built.created;
+        evidence.members = members;
         Ok(evidence)
+    }
+
+    /// The arguments a named act's module takes, and the members the act admits. Only
+    /// `member.add` admits one: its `request` and `terms` become the member the entry carries,
+    /// and the module is told the key and whether it may start sessions.
+    pub(crate) fn act_members(
+        &self,
+        act: &str,
+        args: &Value,
+        seed: Option<[u8; 32]>,
+    ) -> Result<(Value, Vec<Value>)> {
+        if act != "member.add" {
+            return Ok((args.clone(), Vec::new()));
+        }
+        let request = args["request"]
+            .as_str()
+            .and_then(|text| crate::v05::encoding::decode_base64(text, 1 << 20).ok())
+            .ok_or_else(|| malformed("member.add: \"request\" is the key's signed request"))?;
+        require(
+            args.as_object().is_some_and(|o| o.len() == 2) && args.get("terms").is_some(),
+            "member.add takes \"request\" and \"terms\"",
+        )?;
+        let (id, pass_on, member) = crate::v05::write::records::admitted_member(
+            &self.writable_objects(),
+            self.now_ms,
+            &request,
+            args["terms"].clone(),
+            &self.d.keys,
+            seed,
+        )?;
+        Ok((json!({"member": id, "passOn": pass_on}), vec![member]))
     }
 
     /// The law a named act would leave in force, for a preview before anyone signs.
     pub fn act_draft(&self, act: &str, args: &Value) -> Result<Law> {
         let st = self.d.auth.state();
-        named::build(st.law_in_force(), st.account().as_str(), act, args)
+        let (args, _) = self.act_members(act, args, None)?;
+        named::build(st.law_in_force(), st.account().as_str(), act, &args)
             .map(|change| change.law)
             .map_err(|refused| malformed(refused.0))
     }
@@ -154,7 +196,8 @@ impl Account {
     /// what is written next: the new epoch is sealed only to those the law still lets read.
     pub fn act_ends_reading(&self, act: &str, args: &Value) -> Result<Vec<String>> {
         let st = self.d.auth.state();
-        let built = named::build(st.law_in_force(), st.account().as_str(), act, args)
+        let (args, _) = self.act_members(act, args, None)?;
+        let built = named::build(st.law_in_force(), st.account().as_str(), act, &args)
             .map_err(|refused| malformed(refused.0))?;
         // A grant that could read is gone or narrowed, or a member's key now reads less: as
         // when a device becomes an app that is granted fewer namespaces than it had.
@@ -230,6 +273,7 @@ impl Account {
             st,
             change,
             &evidence_for.founded,
+            &evidence_for.members,
             &evidence_for.statement,
             &evidence_for.keys,
             &proofs,

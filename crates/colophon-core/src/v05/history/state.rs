@@ -267,7 +267,7 @@ pub struct State {
     meta: BTreeMap<String, CtrlMeta>,
     /// Every controller ever present, with the seqs it was present at.
     pub(crate) ever: BTreeMap<String, Vec<(u64, Option<Controller>)>>,
-    namespaces: Vec<String>,
+    pub(super) namespaces: Vec<String>,
     /// The kind documents of each namespace a `namespace.add` declared with them.
     #[serde(default, with = "kinds_by_namespace")]
     kinds: BTreeMap<String, Arc<Kinds>>,
@@ -282,7 +282,7 @@ pub struct State {
     /// Changes in the authority of each member linked to this account's controller.
     #[serde(default)]
     controller_members: BTreeMap<String, Vec<(u64, bool)>>,
-    epochs: BTreeMap<String, u64>,
+    pub(super) epochs: BTreeMap<String, u64>,
     pub(crate) members: Vec<MemberRecord>,
     pub(crate) recorded: BTreeSet<String>,
     pub(crate) activations: Vec<Activation>,
@@ -2466,7 +2466,7 @@ pub(crate) fn transition_members(
     Ok((members, unknown))
 }
 
-fn member_record(request: Request, terms: Terms, seq: u64, home: bool) -> MemberRecord {
+pub(super) fn member_record(request: Request, terms: Terms, seq: u64, home: bool) -> MemberRecord {
     MemberRecord {
         expires_ms: terms.expires_ms(),
         request,

@@ -281,11 +281,12 @@ fn law_evidence(
     change_json: &str,
     keys: Vec<Value>,
     signers: &[String],
+    seed: Option<[u8; 32]>,
 ) -> R<colophon_core::v05::account::LawEvidence> {
     let v = auth_json(change_json, "the law change")?;
     if v["operation"].as_str() == Some("do") {
         let act = v["act"].as_str().ok_or_else(|| AccountError::bad("a named act names its act"))?;
-        return Ok(account.begin_act(act, &v["args"], keys, signers)?);
+        return Ok(account.begin_act(act, &v["args"], keys, signers, seed)?);
     }
     Ok(account.begin_law_evidence(law_change(change_json)?, keys, signers)?)
 }
@@ -880,14 +881,16 @@ begin_methods! {
     /// A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
     /// signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
     /// passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-    /// for keys the new law adds. The steps then sign the body. No entropy.
+    /// for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+    /// `member.add`.
     fn begin_law(change_json: String, keys_json: Vec<String>, signers: Vec<String>, evidence: Vec<Signature>) Law |e, s| {
-        no_entropy(s)?;
+        // 32 bytes of entropy seal the epoch shares of a member the change admits (`member.add`).
+        let seed = if s.is_empty() { None } else { Some(seeds32(s, 1)?[0]) };
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
         let evidence = cv::signatures(evidence)?;
         let account = e.account();
-        let made = law_evidence(account, &change_json, keys, &signers)?;
+        let made = law_evidence(account, &change_json, keys, &signers, seed)?;
         done(account.begin_law(made, evidence))
     }
     /// Enact a held law change whose delay has passed (the home records it). No entropy.
@@ -1451,7 +1454,7 @@ impl AccountEngine {
     pub fn law_statement(&self, change_json: String, keys_json: Vec<String>, signers: Vec<String>) -> Result<Vec<u8>, AccountError> {
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
-        self.run(|e| Ok(law_evidence(e.account(), &change_json, keys, &signers)?.statement_bytes()))
+        self.run(|e| Ok(law_evidence(e.account(), &change_json, keys, &signers, None)?.statement_bytes()))
     }
     /// The law in force: `{"law", "text"}`, the rules as data and in words.
     pub fn law_show_json(&self) -> Result<String, AccountError> {

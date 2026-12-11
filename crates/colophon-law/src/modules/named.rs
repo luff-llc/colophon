@@ -4,15 +4,16 @@
 
 use super::grants::{Access, Scope};
 use super::validators::Standing;
-use super::{actors, guards, places, recovery, refuse, validators, Change, Refused};
+use super::{actors, grants, guards, places, recovery, refuse, validators, Change, Refused};
 use crate::file::{parse_level, parse_validator};
 use crate::model::{Law, Validator};
 use serde_json::{Map, Value};
 
 /// The named acts that are shapes of one amendment, in the order a surface lists them.
-pub const ACTS: [&str; 20] = [
+pub const ACTS: [&str; 21] = [
     "device.add",
     "device.remove",
+    "member.add",
     "passkey.add",
     "securityKey.add",
     "key.remove",
@@ -141,6 +142,10 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
                 _ => return refuse("device.add: \"standing\" is use or owner"),
             };
             Change::of(validators::device_add(law, &key, standing)?)
+        }
+        "member.add" => {
+            let (member, pass_on) = (a.text("member")?, a.flag("passOn")?);
+            Change::of(grants::member_add(law, &member, pass_on)?)
         }
         "device.remove" | "key.remove" => Change::of(validators::key_remove(law, &a.text("key")?)?),
         "passkey.add" => Change::of(validators::passkey_add(law, &a.text("key")?)?),

@@ -54,6 +54,7 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | Code name | What the law change is | Undo | Words |
 | --- | --- | --- | --- |
 | `device.add` | Adds the device's key to the library's validators, and to the law of each app account on that device | yes, by `device.remove`; what it read stays read | "Let this device in" |
+| `member.add` | Admits a key that asked to join: one entry carries the grant that says the key belongs, its signed request, the terms it is given and the existing epochs sealed to it. `colophon approve` does this | yes, by `device.remove`; what it read stays read | "Let this app or agent in" |
 | `device.remove` | Removes the key everywhere it speaks. Starts a new epoch for every namespace it could read | yes, by adding it again | "Remove this device" |
 | `passkey.add` | Adds a passkey as a key in the amend validator | yes | "Add a passkey" |
 | `securityKey.add` | Adds a security key as a key in the amend validator | yes | "Add a security key" |

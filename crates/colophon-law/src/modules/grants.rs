@@ -124,6 +124,31 @@ pub fn founding(key: &str) -> Law {
     law
 }
 
+/// The act a member's grant names: its key is in the library's key directory.
+pub const MEMBER: &str = "member";
+
+/// `member.add`: let the key `id` in as a member. The grant says the key belongs here; what
+/// it reads and writes is in the terms it was admitted with, which travel in the same entry.
+/// `pass_on` lets it hand its membership to sessions it starts.
+pub fn member_add(law: &Law, id: &str, pass_on: bool) -> Result<Law, Refused> {
+    if law.grants.iter().any(|g| g.id == id) {
+        return refuse("that key is already a member");
+    }
+    let mut next = law.clone();
+    next.grants.push(Grant {
+        id: id.to_owned(),
+        holder: Validator::Key(id.to_owned()),
+        acts: vec![MEMBER.into()],
+        pass_on,
+        expires: None,
+        reach: Level::Sensitive,
+        since: 0,
+        cap: None,
+        budget: None,
+    });
+    Ok(next)
+}
+
 /// Give `holder` this scope under the grant `id`, until `expires` (seconds since the Unix epoch;
 /// `None` is until removed). An existing grant of that id is replaced whole, so the scope
 /// written is the scope held. An empty scope is refused: ending access is [`end_access`].

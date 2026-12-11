@@ -184,7 +184,7 @@ pub struct Creation {
 enum CStage {
     ExpiryEvidence {
         account: Box<Account>,
-        evidence: LawEvidence,
+        evidence: Box<LawEvidence>,
         steps: Vec<SigningStep>,
     },
     ExpiryLaw {
@@ -435,7 +435,7 @@ impl Creation {
         } = self;
         match stage {
             CStage::ExpiryEvidence { account, evidence, .. } => {
-                let action = account.begin_law(evidence, signatures)?;
+                let action = account.begin_law(*evidence, signatures)?;
                 Ok(CreateProgress::Continue(Box::new(Self {
                     modules, params, me, now_ms, seed, expires,
                     stage: CStage::ExpiryLaw { account, action: Box::new(action) },
@@ -523,7 +523,7 @@ impl Creation {
         }).collect::<Result<_>>()?;
         Ok(CreateProgress::Continue(Box::new(Self {
             modules, params, me, now_ms, seed: None, expires,
-            stage: CStage::ExpiryEvidence { account, evidence, steps },
+            stage: CStage::ExpiryEvidence { account, evidence: Box::new(evidence), steps },
         })))
     }
 }
