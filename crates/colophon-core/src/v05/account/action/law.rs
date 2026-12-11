@@ -54,9 +54,15 @@ pub struct LawEvidence {
 }
 
 impl LawEvidence {
-    /// The exact bytes every signer signs with its raw key (`r ‖ s`), in [`Self::signers`] order.
+    /// The exact bytes every signer signs, in [`Self::signers`] order: a raw key directly
+    /// (`r ‖ s`), a passkey or security key as an assertion whose challenge is
+    /// [`Self::challenge`], with user verification.
     pub fn statement_bytes(&self) -> Vec<u8> {
         evidence::statement_bytes(&self.statement)
+    }
+    /// The WebAuthn challenge a passkey or security key signs the statement under.
+    pub fn challenge(&self) -> String {
+        crate::v05::signature::challenge(&self.statement_bytes())
     }
     /// The statement as JSON, for a host to show what is being agreed to.
     pub fn statement_json(&self) -> Value {
@@ -108,7 +114,7 @@ impl Account {
         })
     }
 
-    /// Build the law entry from the evidence signatures (one per signer, in order, raw `r ‖ s`)
+    /// Build the law entry from the evidence signatures (one per signer, in order)
     /// and return the action whose steps sign the body. Each evidence signature is checked
     /// against its signer's key before anything is built.
     pub fn begin_law(
@@ -131,22 +137,34 @@ impl Account {
             let c = crate::v05::descriptor::Controller::parse(value.clone(), "keys[]")?;
             added.insert(c.id(), c);
         }
+        let statement_bytes = evidence_for.statement_bytes();
         let mut proofs = BTreeMap::new();
         for (id, sig) in evidence_for.signers.iter().zip(signatures) {
-            require(
-                sig.assertion.is_none(),
-                "law evidence requires a raw P-256 signer",
-            )?;
             let c = st
                 .signer_directory()
                 .get(id)
                 .or_else(|| added.get(id))
                 .ok_or_else(|| malformed("a law signer is not in the law's directory"))?;
-            let public = crate::v05::encoding::encode_base64(c.key().signing());
-            let proof = crate::v05::encoding::encode_base64(&sig.signature);
-            if !evidence::verify(&public, &evidence_for.statement, &proof) {
+            let assertion = sig.assertion.as_ref().map(|(a, c)| {
+                crate::v05::signature::AssertionBytes {
+                    authenticator_data: a,
+                    client_data: c,
+                }
+            });
+            let checked = crate::v05::signature::verify_authority_signature(
+                c,
+                &statement_bytes,
+                &sig.signature,
+                assertion,
+                crate::v05::signature::AuthorityRule::Control,
+            );
+            if !matches!(checked, Ok(crate::v05::signature::Checked::Verified)) {
                 return Err(crate::v05::bad_signature("invalid law statement signature"));
             }
+            let proof = authority::proof_json(
+                &sig.signature,
+                sig.assertion.as_ref().map(|(a, c)| (a.as_slice(), c.as_slice())),
+            );
             proofs.insert(id.clone(), proof);
         }
         let change = match &evidence_for.change {

@@ -97,7 +97,24 @@ pub fn signed_body(
     change: Change<'_>,
     statement: &model::Statement,
     keys: &[Value],
-    proofs: &BTreeMap<String, String>,
+    proofs: &impl Serialize,
+    by: &str,
+    issued_ms: i64,
+) -> Result<Vec<u8>> {
+    let none = BTreeMap::new();
+    signed_body_with(state, change, &none, statement, keys, proofs, by, issued_ms)
+}
+
+/// [`signed_body`] for a change that also founds or replaces the laws of accounts this
+/// library owns (`accounts`, by id): its apps and machines.
+#[allow(clippy::too_many_arguments)]
+pub fn signed_body_with(
+    state: &State,
+    change: Change<'_>,
+    accounts: &BTreeMap<String, Law>,
+    statement: &model::Statement,
+    keys: &[Value],
+    proofs: &impl Serialize,
     by: &str,
     issued_ms: i64,
 ) -> Result<Vec<u8>> {
@@ -110,6 +127,13 @@ pub fn signed_body(
         Change::Cancel => json!({"operation":"cancel"}),
         Change::Act => json!({"operation":"act"}),
     };
+    if !accounts.is_empty() {
+        let laws: serde_json::Map<String, Value> = accounts
+            .iter()
+            .map(|(id, law)| (id.clone(), file::law_json(law)))
+            .collect();
+        fields["accounts"] = Value::Object(laws);
+    }
     fields["keys"] = json!(keys);
     fields["evidence"] = json!(proofs);
     fields["statement"] = file::statement_json(statement);
@@ -142,6 +166,60 @@ fn law_body(state: &State, mut fields: Value, by: &str, issued_ms: i64) -> Resul
         "law exceeds authority body bound",
     )?;
     Ok(body)
+}
+
+/// One signer's evidence over the statement, as the body carries it. A raw key's is the padded
+/// base64 of its 64-byte signature, as before. A passkey's or security key's is an object with
+/// the DER signature and the assertion it was made in, whose challenge is the statement's.
+pub fn proof_json(signature: &[u8], assertion: Option<(&[u8], &[u8])>) -> Value {
+    match assertion {
+        None => json!(STANDARD.encode(signature)),
+        Some((authenticator_data, client_data)) => json!({
+            "signature": STANDARD.encode(signature),
+            "authenticatorData": STANDARD.encode(authenticator_data),
+            "clientData": STANDARD.encode(client_data),
+        }),
+    }
+}
+
+/// The accounts a law names anywhere: in a level, a rule or a grant's holder.
+fn named_accounts(law: &Law) -> BTreeSet<String> {
+    [&law.use_, &law.sensitive, &law.amend, &law.veto, &law.recovery]
+        .into_iter()
+        .chain(law.grants.iter().map(|g| &g.holder))
+        .flat_map(Validator::accounts)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+type Proof = (Vec<u8>, Option<(Vec<u8>, Vec<u8>)>);
+
+fn parse_proof(value: &Value) -> Result<Proof> {
+    let bytes = |v: &Value| {
+        v.as_str()
+            .and_then(|text| STANDARD.decode(text).ok())
+            .ok_or_else(|| bad_signature("invalid law statement signature"))
+    };
+    match value {
+        Value::String(_) => Ok((bytes(value)?, None)),
+        Value::Object(fields) => {
+            require(
+                fields.len() == 3,
+                "law evidence from a passkey has a signature and its assertion",
+            )?;
+            let part = |name: &str| {
+                fields
+                    .get(name)
+                    .ok_or_else(|| malformed("law evidence from a passkey lacks a field"))
+                    .and_then(bytes)
+            };
+            Ok((
+                part("signature")?,
+                Some((part("authenticatorData")?, part("clientData")?)),
+            ))
+        }
+        _ => Err(malformed("expected law evidence by signer ID")),
+    }
 }
 
 /// A /5 membership grant carries the scoped terms of the member's verified request.
@@ -236,6 +314,10 @@ pub(super) struct Constitution {
     proposal_homes: BTreeMap<String, RecordingHome>,
     // None until adoption. These are descriptors for checking signatures, not votes.
     directory: Option<BTreeMap<String, Controller>>,
+    // The laws of the accounts this library owns (its apps and machines), by account id.
+    // Each is amended only by this library, so it lives and changes here.
+    #[serde(default)]
+    owned: BTreeMap<String, LawFile>,
 }
 
 #[derive(Clone, Debug)]
@@ -252,6 +334,7 @@ impl Constitution {
             proposals: BTreeMap::new(),
             proposal_homes: BTreeMap::new(),
             directory: None,
+            owned: BTreeMap::new(),
         }
     }
 }
@@ -367,6 +450,7 @@ impl State {
             .libraries
             .accounts
             .iter()
+            .chain(&self.constitution.owned)
             .map(|(id, law)| (id.clone(), law.0.clone()))
             .collect();
         accounts.insert(
@@ -374,6 +458,15 @@ impl State {
             self.law_in_force().clone(),
         );
         World { accounts }
+    }
+
+    /// The laws of the accounts this library owns (its apps and machines), by account id.
+    pub fn owned_laws_in_force(&self) -> BTreeMap<String, Law> {
+        self.constitution
+            .owned
+            .iter()
+            .map(|(id, law)| (id.clone(), law.0.clone()))
+            .collect()
     }
 
     /// Direct permission at the folded head's issue time.
@@ -900,7 +993,7 @@ impl State {
                 "law key descriptor already present",
             )?;
         }
-        let proofs: BTreeMap<String, String> = serde_json::from_value(fields.value("evidence")?)
+        let proofs: BTreeMap<String, Value> = serde_json::from_value(fields.value("evidence")?)
             .map_err(|_| malformed("expected law evidence by signer ID"))?;
         // Keys supplied by a candidate must never populate the retained prefix's cache.
         // Carry the fork forward only in the candidate state, which the home keeps on success.
@@ -918,6 +1011,7 @@ impl State {
             &prepared,
         )?;
         let keys = model::keys_for(&signed, &statement);
+        let founded = self.owned_laws(fields.opt_value("accounts")?, law.is_some())?;
         fields.finish_closed()?;
         if act {
             let model::What::Act(name) = &statement.what else {
@@ -1092,16 +1186,62 @@ impl State {
             proposals: BTreeMap::new(),
             proposal_homes: BTreeMap::new(),
             directory: Some(directory),
+            owned: BTreeMap::new(),
         };
+        // An owned account lasts while the law names it: removing the app removes its law.
+        let named = named_accounts(next.law_in_force());
+        let mut owned = self.constitution.owned.clone();
+        for (id, law) in founded {
+            let law = owned.get(&id).map_or(law.clone(), |old| old.0.install(&law));
+            owned.insert(id, LawFile(law));
+        }
+        owned.retain(|id, _| named.contains(id));
+        next.constitution.owned = owned;
         Ok(next)
     }
+    /// The laws an entry founds or replaces for accounts this library owns. Each must leave
+    /// its amend rule with this library, so nobody else can change it, and none may take the
+    /// id of this library or of another library already known here.
+    fn owned_laws(&self, value: Option<Value>, changes_law: bool) -> Result<BTreeMap<String, Law>> {
+        let Some(value) = value else {
+            return Ok(BTreeMap::new());
+        };
+        require(changes_law, "only a change of law founds accounts")?;
+        let Value::Object(laws) = value else {
+            return Err(malformed("expected owned laws by account ID"));
+        };
+        require(!laws.is_empty(), "an empty accounts member is left out")?;
+        let target = self.account().as_str();
+        let mut out = BTreeMap::new();
+        for (id, value) in laws {
+            let file::Reading::Law(law) = file::open_law_value(&value) else {
+                return Err(malformed("unreadable owned law"));
+            };
+            require(
+                file::law_json_normal(&law) == value,
+                "expected the canonical law file",
+            )?;
+            require(
+                id != target && !self.libraries.accounts.contains_key(&id),
+                "an owned account takes the ID of another library",
+            )?;
+            require(
+                law.amend == Validator::Account(target.to_owned(), Level::Amend)
+                    && law.recovery == Validator::Nobody,
+                "an owned account is amended only by its library",
+            )?;
+            out.insert(id, *law);
+        }
+        Ok(out)
+    }
+
     fn verify_votes(
         &self,
         proposal: &Entry,
         at_ms: Option<i64>,
         statement: &model::Statement,
         directory: &BTreeMap<String, Controller>,
-        proofs: &BTreeMap<String, String>,
+        proofs: &BTreeMap<String, Value>,
         prepared: &PreparedKeys,
     ) -> Result<Vec<model::Signed>> {
         let keys = proposal.env.signer_ids();
@@ -1128,20 +1268,36 @@ impl State {
             {
                 return Err(bad_signature("law signer is provisional or suspended"));
             }
+            // Each signer signs twice with the same key in the same form: the body, and the
+            // statement as evidence. A passkey or security key signs both as assertions, with
+            // user verification, as it does for any entry under the control rule.
+            let (proof, proof_assertion) = parse_proof(&proofs[id])?;
             require(
-                item.assertion.is_none() && matches!(c.key().form(), KeyForm::Raw { .. }),
-                "law evidence requires a raw P-256 signer",
+                !matches!(c.key().form(), KeyForm::Unknown(_)),
+                "law evidence from a key form this reader does not know",
             )?;
-            prepared
-                .verify_raw(c.key().signing(), &proposal.env.body, &item.signature)
-                .map_err(|e| bad_signature(e.to_string()))?;
-            // Same padded base64 and raw 64-byte signature as law evidence.
-            let valid = STANDARD.decode(&proofs[id]).is_ok_and(|signature| {
-                prepared
-                    .verify_raw(c.key().signing(), &statement_bytes, &signature)
-                    .is_ok()
+            let check = |body: &[u8], signature: &[u8], assertion| {
+                crate::v05::signature::verify_authority_signature_with(
+                    c,
+                    body,
+                    signature,
+                    assertion,
+                    AuthorityRule::Control,
+                    Some(prepared),
+                )
+            };
+            let verified = crate::v05::signature::Checked::Verified;
+            require(
+                check(&proposal.env.body, &item.signature, item.assertion_bytes())? == verified,
+                "law signature from a key form this reader does not know",
+            )?;
+            let statement_assertion = proof_assertion.as_ref().map(|(a, c)| {
+                crate::v05::signature::AssertionBytes {
+                    authenticator_data: a,
+                    client_data: c,
+                }
             });
-            if !valid {
+            if check(&statement_bytes, &proof, statement_assertion).ok() != Some(verified) {
                 return Err(bad_signature("invalid law statement signature"));
             }
             signed.push(model::Signed {

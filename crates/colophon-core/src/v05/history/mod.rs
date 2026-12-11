@@ -1517,7 +1517,7 @@ mod tests {
             law::Change::Amend(law),
             &law::statement(&initial, law),
             &[],
-            &BTreeMap::new(),
+            &BTreeMap::<String, String>::new(),
             initial.keyring().controllers.keys().next().unwrap(),
             initial.last_issued_ms(),
         )

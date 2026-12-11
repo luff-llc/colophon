@@ -2,7 +2,7 @@
 //! `docs/constitution/`, colophon `docs/colophon-0.7-acts.md`). Show it, draw its graph, check a
 //! draft for warnings and preview what a draft would newly allow and refuse, for every key this
 //! library knows. `law adopt|propose <file>`, `law cancel` and `law enact <proposal>` are the
-//! law acts, signed by this device's key (a passkey can't sign law evidence yet).
+//! law acts, signed by this device's key.
 use crate::commands::Reply;
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};

@@ -39,7 +39,7 @@ fn sign_body(body: &[u8], keys: &[&Key]) -> Vec<u8> {
 
 fn entry(st: &State, law: &Law, descriptors: &[Value], keys: &[&Key]) -> Vec<u8> {
     let statement = authority::statement(st, law);
-    let proofs = keys
+    let proofs: BTreeMap<String, String> = keys
         .iter()
         .map(|k| (k.id.clone(), evidence::sign(&k.sk, &statement)))
         .collect();
@@ -363,7 +363,7 @@ fn legacy_checkpoint_revisits_a_set_aside_law_at_a_decided_sequence() {
         authority::Change::Amend(law),
         &authority::statement(&before, law),
         &[],
-        &BTreeMap::new(),
+        &BTreeMap::<String, String>::new(),
         &owner.id,
         before.last_issued_ms(),
     )
@@ -1224,4 +1224,142 @@ fn an_account_validator_needs_its_verified_revision_in_seen() {
     let v = verify_history(&target.objects, &local(&foreign), target.now);
     assert!(v.set_aside[&digest(&valid)].detail().contains("stale"));
     assert_eq!(v.state.unwrap().law_in_force(), before.law_in_force());
+}
+
+/// A synthetic authenticator's assertion over `bytes`, with user presence and verification.
+fn assertion_over(k: &Key, bytes: &[u8], uv: bool) -> (Vec<u8>, (Vec<u8>, Vec<u8>)) {
+    let mut auth = Sha256::digest(RP.as_bytes()).to_vec();
+    auth.push(if uv { 0x05 } else { 0x01 });
+    auth.extend([0, 0, 0, 1]);
+    let client = canonical(&json!({
+        "type": "webauthn.get",
+        "challenge": colophon_core::v05::signature::challenge(bytes),
+        "origin": format!("https://{RP}"),
+    }))
+    .unwrap();
+    (k.sign_webauthn(&auth, &client), (auth, client))
+}
+
+fn passkey_entry(st: &State, law: &Law, k: &Key, uv: bool, swap: Option<&Law>) -> Vec<u8> {
+    let statement = authority::statement(st, law);
+    // `swap` signs the evidence over another law's statement: the entry must be set aside.
+    let signed = swap.map_or_else(|| statement.clone(), |other| authority::statement(st, other));
+    let (signature, (auth, client)) =
+        assertion_over(k, &evidence::statement_bytes(&signed), uv);
+    let proofs = BTreeMap::from([(
+        k.id.clone(),
+        authority::proof_json(&signature, Some((&auth, &client))),
+    )]);
+    let body = authority::signed_body(
+        st,
+        authority::Change::Amend(law),
+        &statement,
+        &[],
+        &proofs,
+        &k.id,
+        st.last_issued_ms(),
+    )
+    .unwrap();
+    let (signature, assertion) = assertion_over(k, &body, uv);
+    let primary = Signature {
+        signer: k.id.clone(),
+        signature,
+        assertion: Some(assertion),
+    };
+    envelope(&body, Some(&primary), &[], &[]).unwrap()
+}
+
+#[test]
+fn a_passkey_changes_the_law_and_only_with_its_user_verified() {
+    let (a, p, b) = (key(1), key(9), key(3));
+    let mut chain = account("alpha", &a);
+    let with_passkey = Law::single(Validator::either(
+        Validator::Key(a.id.clone()),
+        Validator::Key(p.id.clone()),
+    ));
+    adopt(
+        &mut chain,
+        &with_passkey,
+        &[passkey_controller(&p, "Passkey", &["control"])],
+        &[&a],
+    );
+    let next = Law::single(Validator::Key(p.id.clone()));
+    let before = chain.state();
+    for bad in [
+        passkey_entry(&before, &next, &p, false, None),
+        passkey_entry(&before, &next, &p, true, Some(&with_passkey)),
+        passkey_entry(&before, &next, &b, true, None),
+    ] {
+        chain.objects.entries.push(bad.clone());
+        let v = chain.verdict();
+        assert!(v.set_aside.contains_key(&digest(&bad)));
+        assert_eq!(v.state.unwrap().law_revision(), before.law_revision());
+        chain.objects.entries.pop();
+    }
+    chain
+        .objects
+        .entries
+        .push(passkey_entry(&before, &next, &p, true, None));
+    let after = chain.state();
+    assert_eq!(after.law_revision(), before.law_revision() + 1);
+    assert_eq!(after.law_in_force(), &before.law_in_force().install(&next));
+}
+
+fn act_entry(st: &State, change: &colophon_law::modules::Change, k: &Key) -> Vec<u8> {
+    let statement = authority::statement(st, &change.law);
+    let proofs = BTreeMap::from([(k.id.clone(), evidence::sign(&k.sk, &statement))]);
+    let body = authority::signed_body_with(
+        st,
+        authority::Change::Amend(&change.law),
+        &change.created,
+        &statement,
+        &[],
+        &proofs,
+        &k.id,
+        st.last_issued_ms(),
+    )
+    .unwrap();
+    sign_body(&body, &[k])
+}
+
+#[test]
+fn an_app_is_an_account_the_library_owns_and_grants() {
+    use colophon_law::modules::{grants, named};
+    let (a, app_key, stranger) = (key(1), key(5), key(7));
+    let mut chain = account("alpha", &a);
+    adopt(&mut chain, &grants::founding(&a.id), &[], &[&a]);
+    let st = chain.state();
+    let library = st.account().as_str().to_owned();
+    let add = named::build(
+        st.law_in_force(),
+        &library,
+        "app.add",
+        &json!({"keys": [app_key.id], "nonce": "notes-app", "scope": {"notes": "write"}}),
+    )
+    .unwrap();
+    let app = add.created.keys().next().unwrap().clone();
+    chain.objects.entries.push(act_entry(&st, &add, &a));
+    let st = chain.state();
+    assert_eq!(st.owned_laws_in_force().keys().collect::<Vec<_>>(), [&app]);
+    // The app's key speaks through the app's account, and only within what it was granted.
+    assert!(st.permits(std::slice::from_ref(&app_key.id), "notes.write"));
+    assert!(!st.permits(std::slice::from_ref(&app_key.id), "books.write"));
+    assert!(!st.permits(std::slice::from_ref(&app_key.id), "export"));
+    assert!(!st.permits(&[stranger.id], "notes.write"));
+
+    // Nobody founds an account here that its library does not amend.
+    let mut taken = add.clone();
+    taken.created.get_mut(&app).unwrap().amend = Validator::Key(app_key.id.clone());
+    let bad = act_entry(&st, &taken, &a);
+    chain.objects.entries.push(bad.clone());
+    assert!(chain.verdict().set_aside.contains_key(&digest(&bad)));
+    chain.objects.entries.pop();
+
+    // Removing the app ends its grant and its account together.
+    let remove =
+        named::build(st.law_in_force(), &library, "app.remove", &json!({"account": app})).unwrap();
+    chain.objects.entries.push(act_entry(&st, &remove, &a));
+    let st = chain.state();
+    assert!(st.owned_laws_in_force().is_empty());
+    assert!(!st.permits(&[app_key.id], "notes.write"));
 }
