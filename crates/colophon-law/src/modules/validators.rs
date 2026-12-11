@@ -12,6 +12,8 @@ use crate::model::{Law, Level, Validator};
 pub enum Standing {
     /// Everyday acts only: it reads and writes records, and cannot change the rules.
     Use,
+    /// Everyday and sensitive acts: it can also let others in, and cannot change the rules.
+    Approve,
     /// Every level: it can also let others in and change the rules.
     Owner,
 }
@@ -44,6 +46,7 @@ fn add(law: &Law, id: &str, levels: &[Level]) -> Result<Law, Refused> {
 pub fn device_add(law: &Law, id: &str, standing: Standing) -> Result<Law, Refused> {
     match standing {
         Standing::Use => add(law, id, &[Level::Use]),
+        Standing::Approve => add(law, id, &[Level::Use, Level::Sensitive]),
         Standing::Owner => add(law, id, &Level::ALL),
     }
 }

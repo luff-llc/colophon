@@ -73,8 +73,13 @@ import Testing
 
         let other = LibraryApp(id: "org.example.podcasts", name: "Podcasts", publisher: "Example",
                                link: "examplepodcasts://record/{namespace}/{kind}/{id}?anchor={anchor}")
-        try await device.session.perform(try .libraryApp(other), observed: device.session.observedRevision)
+        // The choice can arrive before the corresponding app description.
         try await device.session.perform(try .libraryDefault(for: "listening.podcasts", app: other.id), observed: device.session.observedRevision)
+        await #expect(throws: SessionError.notReady) {
+            try await device.session.defaultApp(for: "listening.podcasts")
+        }
+        #expect(try await device.session.isDefault(appID: "org.luff.taupe", for: "listening.podcasts") == false)
+        try await device.session.perform(try .libraryApp(other), observed: device.session.observedRevision)
         #expect(try await device.session.defaultApp(for: "listening.podcasts") == other)
         #expect(try await device.session.isDefault(appID: "org.luff.taupe", for: "listening.podcasts") == false)
         #expect(try await device.session.isDefault(appID: other.id, for: "listening.podcasts"))

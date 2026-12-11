@@ -580,8 +580,15 @@ impl State {
             && self.controller_ids().iter().all(|id| keys.contains(id))
     }
 
+    /// Whether a key of the library opens what the library holds: the law lets it read, or it
+    /// can change the rules alone (it could let itself read), as a passkey that restores the
+    /// library on a device with nothing yet.
     pub(crate) fn controller_may_read(&self, id: &str, at_ms: i64) -> bool {
-        self.signer_directory().contains_key(id) && self.permits_at(&[id.to_owned()], "read", at_ms)
+        let keys = [id.to_owned()];
+        self.signer_directory().contains_key(id)
+            && (self.permits_at(&keys, "read", at_ms)
+                || (self.adopted()
+                    && model::speaks(&self.world(), &keys, &self.law_in_force().amend)))
     }
 
     /// The controller's call permission after standing, expiry and suspension are checked.
@@ -1128,7 +1135,9 @@ impl State {
         }
         let mut directory = self.signer_directory().clone();
         let mut next = None;
+        let mut carried_keys = Vec::new();
         for value in fields.array("keys")? {
+            carried_keys.push(value.clone());
             let c = Controller::parse(value, "keys[]")?;
             require(c.unknown().is_empty(), "unreadable law key descriptor")?;
             let next = next.get_or_insert_with(|| self.clone());
@@ -1337,6 +1346,35 @@ impl State {
             if ended.contains(m.request.member_id().as_str()) {
                 m.end_sessions.push(entry.seq);
             }
+        }
+        // A key the change brings that the law itself names is a controller of the keyring
+        // too, so it can be given its own way into the library (a slot). What it may do is
+        // the law's to say; the directory keeps its descriptor as given. A key of another
+        // account the law relies on is not.
+        let own: BTreeSet<String> = [&law.use_, &law.sensitive, &law.amend]
+            .into_iter()
+            .flat_map(|v| v.keys())
+            .collect();
+        carried_keys.retain(|value| {
+            Controller::parse(value.clone(), "keys[]").is_ok_and(|c| own.contains(&c.id()))
+        });
+        if !carried_keys.is_empty() {
+            let mut controllers = next.keyring.raw_controllers();
+            for value in carried_keys {
+                let c = Controller::parse(value.clone(), "keys[]")?;
+                next.meta.insert(
+                    c.id(),
+                    super::state::CtrlMeta { added_seq: entry.seq, planter: None, provisional: None },
+                );
+                // Under a law the keyring's roles decide nothing, and its thresholds count
+                // them: the keyring holds the key with the one role that touches no threshold.
+                let mut value = value;
+                value["roles"] = json!(["approve"]);
+                controllers.insert(c.id(), value);
+            }
+            let raw = next.keyring.rebuild(&controllers, &serde_json::Map::new());
+            next.keyring = super::keyring::Keyring::parse(raw, 0)
+                .map_err(|e| malformed(format!("the keys break the keyring: {}", e.detail())))?;
         }
         next.constitution = Constitution {
             law: LawFile(law),

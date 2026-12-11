@@ -199,12 +199,12 @@ impl Suspension {
     }
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct CtrlMeta {
-    added_seq: u64,
+pub(super) struct CtrlMeta {
+    pub(super) added_seq: u64,
     /// The charged signer of the immediate `keyring` entry that added it.
-    planter: Option<String>,
+    pub(super) planter: Option<String>,
     /// The activation that added it, while not final.
-    provisional: Option<u64>,
+    pub(super) provisional: Option<u64>,
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct RateItem {
@@ -287,7 +287,7 @@ pub struct State {
     keyring_at: Vec<Arc<BTreeSet<String>>>,
     delay_at: Vec<u64>,
     pub(crate) policies: Vec<(u64, Policy)>,
-    meta: BTreeMap<String, CtrlMeta>,
+    pub(super) meta: BTreeMap<String, CtrlMeta>,
     /// Every controller ever present, with the seqs it was present at.
     pub(crate) ever: BTreeMap<String, Vec<(u64, Option<Controller>)>>,
     pub(super) namespaces: Vec<String>,

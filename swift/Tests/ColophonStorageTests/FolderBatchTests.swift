@@ -145,6 +145,16 @@ import Testing
         do { try medium.write(batch.map { MediumWrite(path: $0.0, bytes: Data($0.1.utf8)) }); Issue.record("not reported") }
         catch StorageError.unavailable(let reason) { #expect(reason.contains("completed on the next open"), "\(reason)") }
         let other = FolderMedium(folder: root, coordinated: false)
+        // The first two links are already visible on disk. A temporary read failure on the
+        // next staged file must block readers without discarding the rest of the commit.
+        let leftovers = try journalLeftovers(root)
+        let id = try #require(leftovers.first { $0.hasSuffix(".record") }).dropLast(".record".count)
+        let staged = root.appendingPathComponent(".colophon.nosync/\(id)/2")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: staged.path)
+        do { _ = try other.listing(); Issue.record("a partial batch was exposed") }
+        catch StorageError.unavailable { }
+        #expect(try journalLeftovers(root) == leftovers)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
         for (path, text) in batch { #expect(try other.read(path) == Data(text.utf8), "\(path)") }
         #expect(try journalLeftovers(root).isEmpty)
     }

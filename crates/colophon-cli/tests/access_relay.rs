@@ -265,12 +265,12 @@ fn another_device_asks_to_become_a_key() {
     )
     .unwrap();
     assert_eq!(added.exit, 0, "{}", added.value);
-    // One key alone: the change waits the recovery delay.
-    assert_eq!(added.value["waiting"], true, "{}", added.value);
-    assert!(added.value["dueAt"].is_string(), "{}", added.value);
-    // Run again: it says it is waiting, and signs nothing more.
+    assert_eq!(added.value["waiting"], false, "{}", added.value);
+    // Run again: the key gets its own way into the library.
     let again = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
-    assert_eq!(again["waiting"], true, "{again}");
+    assert_eq!(again["done"], true, "{again}");
+    let third = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
+    assert_eq!(third["done"], true, "{third}");
 
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);

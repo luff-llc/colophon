@@ -309,15 +309,12 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 linked.append((parent, leaf))
             } else {
                 guard errno == EEXIST else { throw FolderFiles.failure(errno, entry.path) }
-                let present: Data?
-                do {
-                    present = try readRecord(parent, leaf, entry.path, maximumBytes: RecordPaths.maximumBytes)
-                } catch let pending as DownloadPending {
-                    throw pending
-                } catch {
-                    present = nil
+                // Only a verified mismatch is a conflict. A failed read (or a file that
+                // disappeared since linkat) must leave this batch recorded for retry.
+                guard let bytes = try readRecord(parent, leaf, entry.path, maximumBytes: RecordPaths.maximumBytes) else {
+                    throw StorageError.unavailable("Cannot confirm the existing record at \(entry.path)")
                 }
-                guard let bytes = present, bytes.count == entry.size, Self.digest(bytes) == entry.digest else {
+                guard bytes.count == entry.size, Self.digest(bytes) == entry.digest else {
                     for (directory, name) in linked.reversed() { try directory.remove(name); try directory.sync() }
                     try journal.remove(id + ".record")
                     try journal.sync()
@@ -360,15 +357,15 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     }
 
     private func journalHasRecord(_ journal: DirectoryHandle, _ id: String) throws -> Bool {
-        var info = stat()
-        return fstatat(journal.fd, id + ".record", &info, AT_SYMLINK_NOFOLLOW) == 0
+        try journal.info(id + ".record") != nil
     }
 
+    // Missing or corrupt bytes invalidate the batch. An I/O error leaves its validity unknown.
     private func stagedFilesAreValid(_ record: BatchRecord, id: String, journal: DirectoryHandle) throws -> Bool {
         guard let staging = try journal.directory(id, create: false) else { return false }
         for entry in record.entries {
             guard (try? RecordPaths.validate(entry.path)) != nil, !entry.staged.contains("/"), !entry.staged.hasPrefix("."),
-                  let bytes = try? staging.read(entry.staged, maximumBytes: RecordPaths.maximumBytes),
+                  let bytes = try staging.read(entry.staged, maximumBytes: RecordPaths.maximumBytes),
                   bytes.count == entry.size, Self.digest(bytes) == entry.digest else { return false }
         }
         return true

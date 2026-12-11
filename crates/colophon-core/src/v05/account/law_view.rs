@@ -59,6 +59,8 @@ impl Account {
         let mut view = show(&law, &n);
         // What this key writes without anyone being asked: a host may leave those open.
         view.value["everyday"] = json!(self.everyday_writes());
+        // Under a law the library installed, a key comes in by a change of law.
+        view.value["installed"] = json!(self.law_installed());
         if let Some(successor) = self.combined_into() {
             view.value["combinedInto"] = json!(successor);
             view.value["combinedFrozen"] = json!(self.is_combined_frozen());
@@ -98,7 +100,7 @@ impl Account {
     /// (an app, a machine) included, so the preview shows what their keys gain.
     pub fn act_preview(&self, act: &str, args: &serde_json::Value) -> crate::v05::Result<LawView> {
         let (me, world, law, n) = self.law_parts()?;
-        let (module_args, _) = self.act_members(act, args, None)?;
+        let (module_args, _) = self.act_members(act, args, None, &mut Vec::new())?;
         let built = colophon_law::modules::named::build(&law, &me, act, &module_args)
             .map_err(|refused| crate::v05::malformed(refused.0))?;
         let mut after = world.clone();

@@ -1464,6 +1464,15 @@ actor SessionWorker {
     }
     /// Does a named act: the library's own key on this device signs the statement and then the entry. Only for an owner
     /// key that signs without asking (a device key), as `ensureCatalog` is.
+    /// The standing `device.add` gives a key that asked for these roles.
+    private nonisolated static func standing(_ roles: [ControllerRole]) -> String {
+        roles.contains(.control) ? "owner" : roles.contains(.approve) ? "approve" : "use"
+    }
+    /// Whether the library runs under a law it installed (`lawShowJson`'s `installed`).
+    private func lawInstalled(_ owner: ColophonEngine) async throws -> Bool {
+        struct Shown: Decodable { let installed: Bool? }
+        return try JSONDecoder().decode(Shown.self, from: Data(try await owner.run { try $0.lawShowJson() }.utf8)).installed == true
+    }
     /// One named act on an unlocked owner engine: statement, entry, then the read binding both ways.
     private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
         let change = try Self.actJSON(act, arguments: arguments, change: true)
@@ -1533,11 +1542,9 @@ actor SessionWorker {
                     try await persist(written, on: owner)
                 }
                 if !unreachable.isEmpty {
-                    let signers = try await signers(owner, ownerID: ownerID, need: .member)
-                    let written = try await owner.execute(custody: custody) { engine in
-                        try withEntropy(32) { try engine.beginWiden(member: member, recordsJson: records, signers: signers, entropy: $0) }
-                    }
-                    try await persist(written, on: owner)
+                    // More access for a member already in is a change of law that carries its new terms.
+                    let arguments = Data(#"{"member":"\#(member)","records":\#(records)}"#.utf8)
+                    try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
                 }
             }
             return try await reconcile()
@@ -1650,6 +1657,14 @@ actor SessionWorker {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             try await withOwner { owner, ownerCustody, ownerID in
+                if try await lawInstalled(owner) {
+                    // Under a law the library installed, the key comes in by a change of law that carries it.
+                    var arguments: [String: Any] = ["key": try JSONSerialization.jsonObject(with: Data(try accountControllerJson(controller: spec).utf8))]
+                    if spec.key.form != .webauthn { arguments["standing"] = Self.standing(spec.roles) }
+                    let act = spec.key.form == .webauthn ? "passkey.add" : "device.add"
+                    try await runAct(act, arguments: try JSONSerialization.data(withJSONObject: arguments), owner: owner, custody: ownerCustody, ownerID: ownerID)
+                    return
+                }
                 // Cosigners (the library's passkey, say) can make the change a full set (spec §8.7): due at once.
                 let (signingCustody, signers) = try await cosigned(owner, custody: ownerCustody, ownerID: ownerID, cosigners: cosigners)
                 // The new key signs its own possession proof; it is held for this call only.
@@ -1768,6 +1783,12 @@ actor SessionWorker {
                     } else if let p = pendingControllers.first(where: { Self.keyID(ofController: $0.controller) == addedID }) {
                         guard Self.canonicalJSON(p.controller) == Self.canonicalJSON(requested) else { throw SessionError.invalidCommand }
                         inFlight.append(p.digest)
+                    } else if try await lawInstalled(owner) {
+                        // Under a law the library installed, the key comes in by a change of law that carries it.
+                        var arguments: [String: Any] = ["key": requested]
+                        if adding.spec.key.form != .webauthn { arguments["standing"] = Self.standing(adding.spec.roles) }
+                        let act = adding.spec.key.form == .webauthn ? "passkey.add" : "device.add"
+                        try await runAct(act, arguments: try JSONSerialization.data(withJSONObject: arguments), owner: owner, custody: ownerCustody, ownerID: ownerID)
                     } else {
                         add.append(requested)
                     }

@@ -2504,6 +2504,31 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         "Make it a key of this library? [y/N] ",
         "nothing changed",
     )?;
+    // Under a law the library installed, a key is added by a change of law that carries its
+    // descriptor. The law's own delay, if it has one, holds the change.
+    if s.engine.account().law_installed() {
+        let standing = match () {
+            _ if roles.iter().any(|r| r == "control") => "owner",
+            _ if roles.iter().any(|r| r == "approve") => "approve",
+            _ => "use",
+        };
+        let done = crate::law::do_act(
+            env,
+            &mut s,
+            "device.add",
+            &json!({"key": controller, "standing": standing}),
+        )?;
+        if done.held {
+            return Ok(key_waiting(&label, &id, None));
+        }
+        return Ok(ok(
+            json!({"ok": true, "key": id, "label": label, "waiting": false}),
+            format!(
+                "\"{label}\" is a key of this library. Run this command again to let it open the \
+                 library on its own."
+            ),
+        ));
+    }
     let change = Change::add_controllers(vec![controller]);
     let action = s.engine.account().begin_transition(
         &change,

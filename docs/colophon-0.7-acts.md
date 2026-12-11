@@ -57,7 +57,7 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | `member.add` | Admits a key that asked to join: one entry carries the grant that says the key belongs, its signed request, the terms it is given and the existing epochs sealed to it. `colophon approve` does this | yes, by `device.remove`; what it read stays read | "Let this app or agent in" |
 | `member.access` | Gives a member already in more to read, suggest or write: the entry carries its new record terms and the existing epochs of what it newly reads. `colophon access` does this | no: access is never lowered in place; remove the member and let it in again | "Let this app read your notes too" |
 | `device.remove` | Removes the key everywhere it speaks. Starts a new epoch for every namespace it could read | yes, by adding it again | "Remove this device" |
-| `passkey.add` | Adds a passkey as a key in the amend validator | yes | "Add a passkey" |
+| `passkey.add` | Adds a passkey as a key in the amend validator. Where it alone can change the rules it also opens the library on a new device | yes | "Add a passkey" |
 | `securityKey.add` | Adds a security key as a key in the amend validator | yes | "Add a security key" |
 | `key.remove` | Removes a passkey or security key. Warns (`lawFrozen`) if no key could then change the rules | yes | "Remove this key" |
 | `app.add` | Creates an app account owned by the library (its amend validator is the library), whose law names this device's key, and grants it record acts | yes, by `app.remove` | "Let Sepia use your books" |

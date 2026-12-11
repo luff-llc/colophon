@@ -1243,6 +1243,12 @@ impl Account {
             .collect()
     }
 
+    /// Whether the library runs under a law it installed, not the one read from its first
+    /// keys: from then on a key is added by a change of law.
+    pub fn law_installed(&self) -> bool {
+        self.d.auth.state().adopted()
+    }
+
     /// The namespaces this session's key writes as an everyday act of an app or machine the
     /// library granted them to (see `State::everyday_writes`). A host may leave those open
     /// while it locks everything else: nothing there asks for a person.

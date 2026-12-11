@@ -14,13 +14,16 @@ public struct LibraryApp: Sendable, Equatable {
 }
 
 extension ColophonSession {
-    /// The app the person made the default for `namespace` (`library.default`, record ID = the namespace), with its
-    /// `library.app` record. Nil when no default is recorded, when the default names an app the library has no record
-    /// of, or when this session does not read `library` (list it in the session's namespaces to read it).
+    /// Nil means the library has no selection. If the catalog or the chosen app is
+    /// unavailable, callers must not substitute a different app.
     public func defaultApp(for namespace: String) async throws -> LibraryApp? {
-        guard namespaceRevisions["library"] != nil else { return nil }
-        guard let chosen = try await libraryRecord(kind: "default", id: namespace)?["app"] as? String else { return nil }
-        return try await libraryApp(id: chosen)
+        let lease = context
+        let revision = namespaceRevisions["library"]
+        guard let chosen = try await selectedAppID(for: namespace) else { return nil }
+        let app = try await libraryApp(id: chosen)
+        guard context == lease, namespaceRevisions["library"] == revision else { throw SessionError.staleRevision }
+        guard let app, !app.name.isEmpty, !app.link.isEmpty else { throw SessionError.notReady }
+        return app
     }
 
     /// The `library.app` record `id`, or nil.
@@ -31,19 +34,28 @@ extension ColophonSession {
         return LibraryApp(id: id, name: name, publisher: publisher, link: link)
     }
 
-    /// Whether `appID` may write `namespace` on this device: no default is recorded for it, or the default is `appID`.
-    /// An app that is not the default reads the namespace and opens its records in the default app instead.
+    /// A routing preference, independent of the app's permission to write.
     public func isDefault(appID: String, for namespace: String) async throws -> Bool {
-        guard namespaceRevisions["library"] != nil else { return true }
-        guard let chosen = try await libraryRecord(kind: "default", id: namespace)?["app"] as? String else { return true }
+        guard let chosen = try await selectedAppID(for: namespace) else { return true }
         return chosen == appID
+    }
+
+    private func selectedAppID(for namespace: String) async throws -> String? {
+        guard namespaceRevisions["library"] != nil else { throw SessionError.notReady }
+        guard let record = try await libraryRecord(kind: "default", id: namespace) else { return nil }
+        guard let id = record["app"] as? String, !id.isEmpty else { throw SessionError.notReady }
+        return id
     }
 
     private func libraryRecord(kind: String, id: String) async throws -> [String: Any]? {
         let arguments = try JSONSerialization.data(withJSONObject: ["kind": kind, "id": id])
         let data = try await query(namespace: "library", name: "get", arguments: arguments)
-        let record = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) as? [String: Any]
-        return record?["value"] as? [String: Any]
+        let result = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        if result is NSNull { return nil }
+        guard let record = result as? [String: Any], let value = record["value"] as? [String: Any] else {
+            throw SessionError.notReady
+        }
+        return value
     }
 }
 

@@ -139,12 +139,12 @@ impl Account {
         &self,
         act: &str,
         args: &Value,
-        keys: Vec<Value>,
+        mut keys: Vec<Value>,
         signers: &[String],
         seed: Option<[u8; 32]>,
     ) -> Result<LawEvidence> {
         let st = self.d.auth.state();
-        let (args, mut carried) = self.act_members(act, args, seed)?;
+        let (args, mut carried) = self.act_members(act, args, seed, &mut keys)?;
         let args = &args;
         let built = named::build(st.law_in_force(), st.account().as_str(), act, args)
             .map_err(|refused| malformed(refused.0))?;
@@ -177,6 +177,7 @@ impl Account {
         act: &str,
         args: &Value,
         seed: Option<[u8; 32]>,
+        carried_keys: &mut Vec<Value>,
     ) -> Result<(Value, authority::Carried)> {
         let mut carried = authority::Carried::default();
         let fields = |names: [&str; 2], what: &str| {
@@ -220,6 +221,15 @@ impl Account {
                 )?);
                 Ok((json!({"member": member}), carried))
             }
+            // A key the law does not know yet comes as its descriptor: the entry carries it,
+            // and the module is told its id.
+            "device.add" | "passkey.add" | "securityKey.add" if args["key"].is_object() => {
+                let c = crate::v05::descriptor::Controller::parse(args["key"].clone(), "key")?;
+                let mut module = args.clone();
+                module["key"] = json!(c.id());
+                carried_keys.push(args["key"].clone());
+                Ok((module, carried))
+            }
             _ => Ok((args.clone(), carried)),
         }
     }
@@ -227,7 +237,7 @@ impl Account {
     /// The law a named act would leave in force, for a preview before anyone signs.
     pub fn act_draft(&self, act: &str, args: &Value) -> Result<Law> {
         let st = self.d.auth.state();
-        let (args, _) = self.act_members(act, args, None)?;
+        let (args, _) = self.act_members(act, args, None, &mut Vec::new())?;
         named::build(st.law_in_force(), st.account().as_str(), act, &args)
             .map(|change| change.law)
             .map_err(|refused| malformed(refused.0))
@@ -238,7 +248,7 @@ impl Account {
     /// what is written next: the new epoch is sealed only to those the law still lets read.
     pub fn act_ends_reading(&self, act: &str, args: &Value) -> Result<Vec<String>> {
         let st = self.d.auth.state();
-        let (args, _) = self.act_members(act, args, None)?;
+        let (args, _) = self.act_members(act, args, None, &mut Vec::new())?;
         let built = named::build(st.law_in_force(), st.account().as_str(), act, &args)
             .map_err(|refused| malformed(refused.0))?;
         // A grant that could read is gone or narrowed, or a member's key now reads less: as

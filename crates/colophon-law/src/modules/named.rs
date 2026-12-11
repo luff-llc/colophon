@@ -139,8 +139,9 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
             let key = a.text("key")?;
             let standing = match a.text("standing")?.as_str() {
                 "use" => Standing::Use,
+                "approve" => Standing::Approve,
                 "owner" => Standing::Owner,
-                _ => return refuse("device.add: \"standing\" is use or owner"),
+                _ => return refuse("device.add: \"standing\" is use, approve or owner"),
             };
             Change::of(validators::device_add(law, &key, standing)?)
         }
