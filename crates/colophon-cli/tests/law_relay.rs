@@ -122,5 +122,43 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     assert_eq!(removed["rekeyed"], json!(true), "{removed}");
     let shown = run(&owner, p, &["law", "show"]);
     assert!(!shown["law"]["grants"].to_string().contains("agent:reader"), "{shown}");
+
+    // An app is an account the library owns. This machine's device key runs it, and from then
+    // on writes only what the library grants the app.
+    let device = run(&owner, p, &["members"])["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["member"]["kind"] == json!("device"))
+        .unwrap()["member"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let write = |expect: i32| {
+        let argv = strs(&["write", "notes", "note", r#"{"text": "from the app"}"#]);
+        let r = colophon_cli::commands::run(&mut env(&owner, p), &args::parse(&argv).unwrap());
+        let exit = r.as_ref().map_or_else(|e| e.exit_code(), |r| r.exit);
+        assert_eq!(exit, expect, "write notes");
+    };
+    write(0);
+    let add = json!({"keys": [device], "nonce": "notes-app", "scope": {"notes": "write"}});
+    let tried = run(&owner, p, &["law", "try", "app.add", &add.to_string()]);
+    assert!(tried["changes"].to_string().contains("notes.write"), "{tried}");
+    run(&owner, p, &["law", "do", "app.add", &add.to_string()]);
+    write(0);
+    let shown = run(&owner, p, &["law", "show"]);
+    let app = shown["law"]["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|g| g["id"].as_str().and_then(|id| id.strip_prefix("app:")))
+        .unwrap()
+        .to_owned();
+    let narrow = json!({"account": app, "scope": {"notes": "read"}});
+    run(&owner, p, &["law", "do", "app.access", &narrow.to_string()]);
+    write(2);
+    let widen = json!({"account": app, "scope": {"notes": "write"}});
+    run(&owner, p, &["law", "do", "app.access", &widen.to_string()]);
+    write(0);
     let _ = std::fs::remove_dir_all(&tmp);
 }

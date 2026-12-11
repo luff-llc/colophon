@@ -1468,7 +1468,13 @@ impl AccountEngine {
     /// What a draft law would newly allow and refuse for every key, what adopting it needs and
     /// its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
     pub fn law_preview_json(&self, draft_json: String) -> Result<String, AccountError> {
-        self.run(|e| law_view(e.account().law_preview(&law_draft_for(e.account(), &draft_json)?)))
+        self.run(|e| {
+            let v = auth_json(&draft_json, "the draft law")?;
+            match v["act"].as_str() {
+                Some(act) => law_view(e.account().act_preview(act, &v["args"])),
+                None => law_view(e.account().law_preview(&law_draft(&draft_json)?)),
+            }
+        })
     }
     /// The stored proof for one member, pending verification against the person's home.
     pub fn member_link_proof_json(&self, member: String) -> Result<Option<String>, AccountError> {

@@ -121,6 +121,10 @@ commands:
                       a draft law file (\"-\" reads standard input): its warnings, or what
                       it would newly allow and refuse for every key this library knows.
                       Nothing is signed or changed
+  law acts | law try <act> <json> | law do <act> <json>
+                      the named acts (device.add, app.add, agent.add, home.main …): list
+                      them, see what one would change, or do it. <json> is the act's
+                      arguments as one object. Removing a reader starts a new key
   law adopt <file> | law propose <file> | law cancel | law enact <proposal>
                       change the rules, at once or after the delay; cancel changes that
                       are waiting; enact one whose delay has passed. Signed by this

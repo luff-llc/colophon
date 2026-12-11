@@ -91,6 +91,18 @@ impl Account {
         after.accounts.insert(me.clone(), draft.clone());
         Ok(preview(&world, &after, &law, draft, &me, &n))
     }
+
+    /// [`Self::law_preview`] for one named act with its arguments, the accounts it founds
+    /// (an app, a machine) included, so the preview shows what their keys gain.
+    pub fn act_preview(&self, act: &str, args: &serde_json::Value) -> crate::v05::Result<LawView> {
+        let (me, world, law, n) = self.law_parts()?;
+        let built = colophon_law::modules::named::build(&law, &me, act, args)
+            .map_err(|refused| crate::v05::malformed(refused.0))?;
+        let mut after = world.clone();
+        after.accounts.extend(built.created);
+        after.accounts.insert(me.clone(), built.law.clone());
+        Ok(preview(&world, &after, &law, &built.law, &me, &n))
+    }
 }
 
 fn show(law: &Law, n: &Labels) -> LawView {

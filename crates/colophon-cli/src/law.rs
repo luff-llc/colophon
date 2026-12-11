@@ -36,7 +36,7 @@ pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply>
         [cmd, file] if cmd == "check" => account.law_check(&read_draft(file)?)?,
         [cmd, file] if cmd == "preview" => account.law_preview(&read_draft(file)?)?,
         [cmd, act, args] if cmd == "try" => {
-            let mut view = account.law_preview(&account.act_draft(act, &read_args(args)?)?)?;
+            let mut view = account.act_preview(act, &read_args(args)?)?;
             let ends = account.act_ends_reading(act, &read_args(args)?)?;
             if !ends.is_empty() {
                 view.text.push_str(&format!(
