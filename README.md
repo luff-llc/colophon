@@ -13,18 +13,12 @@ every client folds the admitted operations into the same state. A **home** keeps
 vouches for its head, but storage and transport never grant access: a home, a folder or iCloud
 Drive only moves bytes it cannot read. There is no vendor account.
 
-## Status: 0.5.2
+## Project status
 
-**0.5 ("one portable identity: an account") was released as 0.5.0, spec revision 18; the current
-release is 0.5.2, which adds fixes and no format change.** Its formats
-and reader rules are frozen, provisionally: some freeze conditions are still open (missing
-vectors, the Swift differential corpus, a dry run on a real library, Galley alignment, physical
-devices), and they are closed in 0.5.x without changing any format.
-
-Read [spec §21.1, what 0.5.0 does not do](spec/colophon-0.5.md#211-what-050-does-not-do) before
-building on it. The short version: one home per account (several are experimental), no notices,
-no guaranteed background sync, one verifier implementation, nothing proven on physical phones,
-sync is one request per record, and nothing is published to a package registry.
+The [changelog](CHANGELOG.md) lists SDK releases. This development branch targets the next
+release. The [0.5 specification](spec/colophon-0.5.md) describes the account and record
+format. Its version is separate from the software version. Check the [known issues](docs/known-issues.md)
+and [specification limits](spec/colophon-0.5.md#211-what-050-does-not-do) before building on it.
 
 | Read | For |
 | --- | --- |
@@ -36,15 +30,17 @@ sync is one request per record, and nothing is published to a package registry.
 
 ## Use it
 
-Nothing is published to npm, Maven or a Swift registry. Each GitHub release carries four
-packages built from the tagged commit, with checksums and a `manifest.json` that records how they
-were built ([release packaging](docs/release-packaging.md)); they are unsigned.
+Choose a [release](https://github.com/luff-llc/colophon/releases) and check which files are
+attached. Use packages and source from the same commit. If a package is missing, build it
+from the tag using the [packaging guide](docs/release-packaging.md). Local builds are
+unsigned. The packaging command records checksums and build inputs in the output directory.
 
 | Package | File | Start with |
 | --- | --- | --- |
 | Apple XCFramework (macOS, iOS, visionOS) | `ColophonFFI-<version>.xcframework.zip` | [A new Apple app](docs/new-app.md), [the Apple session](docs/session.md), [native bindings](docs/native-bindings.md) |
 | Android AAR (Kotlin) | `colophon-android-<version>.aar` | [Android and Kotlin](docs/android.md) |
 | JavaScript package | `colophon-core-<version>.tgz` | [The JavaScript session](docs/js-session.md) |
+| CLI launcher and platform binary | `colophon-cli-<version>.tgz` and `colophon-cli-<platform>-<arch>-<version>.tgz` | [Release packaging](docs/release-packaging.md) |
 | Home bundle (Bun or Node) | `colophon-home-<version>.tar.gz` | [Reference relay and home](relay/README.md) |
 
 The root Swift package is **ColophonSDK**. It expects the framework at
@@ -67,15 +63,16 @@ Rust 1.99.1, Bun, Node 24 with npm, wasm-bindgen CLI 0.2.130; Xcode for the Appl
 the Android SDK and NDK `30.0.16248370` for Android.
 
 ```sh
-cargo test --workspace --locked          # the Rust core, FFI, WASM and relay-backed tests
+cargo test --workspace --locked          # Rust workspace (excludes ignored cases)
+bash scripts/test-cli.sh                 # all CLI tests, relay cases and Concordance journeys
 bash scripts/test-home.sh                # the home, with its kill loop
 bash scripts/test-swift.sh               # the Apple SDK (builds the home module; needs the framework)
 bash scripts/test-kotlin.sh              # the Kotlin SDK, with journeys against the real relay
 bash scripts/test-js.sh                  # the JS session under Bun and in headless Chrome
-bash scripts/package-release.sh --verify # the four packages, each built twice and compared
+bash scripts/package-release.sh --verify # build each package twice and compare
 ```
 
-The scripts say what each needs and fail rather than skip. [Architecture](docs/architecture.md)
+For the CLI and release checks, [select a Concordance build with interaction chains](spec/colophon/README.md). [Architecture](docs/architecture.md)
 covers the crates and dependency pins, and
 [performance](docs/performance.md) the measurements behind §21.1 item 11.
 
@@ -83,7 +80,9 @@ covers the crates and dependency pins, and
 
 | Path | What it is |
 | --- | --- |
-| `crates/colophon-core` | The sans-IO Rust core: records, the 0.5 verifier and engine, the domain folds |
+| `crates/colophon-core` | The sans-IO Rust core: records, the 0.5 verifier and engine |
+| `crates/colophon-cli`, `spec/colophon` | Command line, MCP server and executable interaction catalog |
+| `crates/colophon-{books,listening,notes,saved}` | Domain operations and folds |
 | `crates/colophon-ffi`, `crates/colophon-wasm` | UniFFI (Swift, Kotlin) and WASM exports of the core |
 | `crates/colophon-home-wasm`, `relay/` | The home as a WASM module and the Bun/Node relay that serves it |
 | `swift/`, `Package.swift` | The Apple SDK (ColophonSDK) |

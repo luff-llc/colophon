@@ -30,15 +30,17 @@ digest over every exported source file), `SOURCE_DATE_EPOCH`, the number of pass
 artefact its name, size, sha256, whether it reproduced, how many payload files still contain a
 path of the build machine, and the tools used with the sha256 of their binaries.
 
-Each GitHub release carries the artefacts of a `--verify` run at its tag, with `SHA256SUMS`,
-the `.contents.sha256` files and `manifest.json`. Nothing is signed and nothing is published to a
-registry.
+For a release, run `--verify` at the tag. Attach the matching packages, `SHA256SUMS`,
+the `.contents.sha256` files and `manifest.json` together. The script leaves this to
+the publisher. A source tag alone does not establish that any packages are available.
+Before installation, check the manifest commit against `git rev-parse HEAD`, confirm
+the tree was clean and check each downloaded file against the matching checksum.
 
 ## Build from a tag
 
 ```sh
 git clone https://github.com/luff-llc/colophon && cd colophon
-git checkout v0.5.2
+git checkout v0.7.0
 bash scripts/package-release.sh --verify          # everything, each built twice and compared
 bash scripts/package-release.sh --only home       # one artefact (apple, android, js, home, cli or cli-native)
 ```

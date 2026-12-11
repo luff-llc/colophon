@@ -16,14 +16,14 @@ struct SampleView: View {
     }
 
     var body: some View {
-        Group {
+        VStack {
+            if let notice = flow.notice {
+                Text(words.notice(notice.kind))
+                Button("Dismiss") { flow.dismissNotice() }
+            }
             switch LibraryFlowScreen.decide(flow.state, words: words, canAskAnotherDevice: flow.canAskAnotherDevice) {
             case .welcome:
-                VStack {
-                    Text("Colophon Sample").font(.largeTitle.bold())
-                    Button("Sign in") { Task { await flow.signInWithPasskey() } }
-                        .disabled(flow.isWorking)
-                }
+                ProgressView("Opening your library…")
             case .content:
                 if let session = flow.session {
                     SampleLinksView(session: session, flow: flow).id(ObjectIdentifier(session))
@@ -31,10 +31,14 @@ struct SampleView: View {
             case .waiting(let request):
                 VStack {
                     Text(words.waiting(request).title).font(.headline)
-                    Text(request.code).textSelection(.enabled)
+                    Text("Send this device’s request to the library owner. Check again after they approve it.")
+                    ShareLink("Share Request", item: request.code)
+                    ScrollView { Text(request.code).font(.caption.monospaced()).textSelection(.enabled) }
                     Button("Check Again") { Task { await flow.checkAgain() } }
                     Button("Stop Waiting") { Task { await flow.stopWaiting() } }
                 }
+                .padding()
+                .disabled(flow.isWorking)
             case .message(let message):
                 VStack {
                     Text(message.title).font(.headline)
@@ -90,8 +94,10 @@ private struct SampleLinksView: View {
     let session: ColophonSession
     let flow: DeviceLibraryFlow
     @State private var links: NamespaceStore<SavedLinksQuery, [SavedLink]>
-    @State private var address = "https://example.com"
-    @State private var title = "Example"
+    @State private var libraryAddress = ""
+    @State private var address = ""
+    @State private var title = ""
+    @State private var saving = false
     @State private var error: String?
     private let query = SavedLinksQuery()
     init(session: ColophonSession, flow: DeviceLibraryFlow) {
@@ -103,7 +109,9 @@ private struct SampleLinksView: View {
         NavigationStack {
             libraryView
                 .navigationTitle("Colophon")
-                .task(id: session.namespaceRevisions["reading.saved"]) { await warmLinks() }
+                .task(id: session.hasUsableContent ? session.namespaceRevisions["reading.saved", default: 0] : nil) {
+                    await warmLinks()
+                }
                 .alert("Couldn’t finish", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                     Button("OK") { error = nil }
                 } message: { Text(error ?? "") }
@@ -111,36 +119,66 @@ private struct SampleLinksView: View {
     }
     private var libraryView: some View {
         List {
+            Section("Library") {
+                if let current = flow.libraryAddress {
+                    Text(current).font(.caption.monospaced()).textSelection(.enabled)
+                    ShareLink("Share Library Address", item: current)
+                    Button("Sync Now") { Task { await sync() } }
+                } else if flow.canUseAnotherLibrary, links.cached(query)?.isEmpty == true {
+                    Text("Paste the library address from the owner. Joining sets aside this empty local library.")
+                    TextField("Library ID and HTTPS home", text: $libraryAddress, axis: .vertical)
+                    Button("Request Access") {
+                        let address = libraryAddress
+                        Task { await flow.useLibrary(address: address) }
+                    }
+                    .disabled(libraryAddress.isEmpty || saving)
+                } else {
+                    Text("This device’s library is local. Joining another library requires an empty library.")
+                }
+            }
+            .disabled(flow.isWorking)
             Section("Save a link") {
                 TextField("URL", text: $address)
                     .accessibilityIdentifier("linkURL")
                 TextField("Title", text: $title)
                 Button("Save link", systemImage: "plus") {
                     let observed = session.observedRevision
+                    saving = true
                     Task {
+                        defer { saving = false }
                         do {
                             guard let url = URL(string: address) else { throw SessionError.invalidCommand }
                             let receipt = try await session.perform(.saveLink(url: url, title: title), observed: observed)
-                            if receipt == .queued { error = "Queued for retry. The link is not saved yet." }
+                            guard receipt != .queued else {
+                                error = "Queued for retry. The link is not saved yet."
+                                return
+                            }
+                            address = ""
+                            title = ""
+                            await sync()
                         } catch { self.error = error.localizedDescription }
                     }
                 }
+                .disabled(address.isEmpty || title.isEmpty)
             }
+            .disabled(saving || flow.isWorking || flow.libraryAddress == nil)
             Section("Saved links") {
                 if links.state == .warming { ProgressView() }
                 ForEach(links.cached(query) ?? []) { link in SavedLinkRow(link: link) }
             }
-            Section("Settings") {
-                if flow.protection == .thisDeviceOnly {
-                    Button("Add Passkey") { Task { await flow.addPasskey() } }
-                        .disabled(flow.isWorking)
-                }
-            }
         }
     }
+
+    private func sync() async {
+        if !(await session.syncNow()) { error = "Sync did not finish. Check your home connection and try Sync Now again." }
+        await warmLinks()
+    }
+
     private func warmLinks() async {
-        guard session.phase == .ready else { return }
-        do { try await links.load(query) } catch { self.error = error.localizedDescription }
+        guard session.hasUsableContent else { return }
+        do { try await links.load(query) }
+        catch SessionError.staleRevision { return } // The new revision starts its own load.
+        catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }
 
