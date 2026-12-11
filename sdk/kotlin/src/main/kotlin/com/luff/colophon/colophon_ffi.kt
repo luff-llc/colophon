@@ -2467,7 +2467,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() and 0xFFFF) != 44477) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 60236) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 20657) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() and 0xFFFF) != 18120) {
@@ -2638,7 +2638,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_show_json() and 0xFFFF) != 57146) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_statement() and 0xFFFF) != 39951) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_statement() and 0xFFFF) != 36467) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() and 0xFFFF) != 46252) {
@@ -4906,8 +4906,9 @@ public interface AccountEngineInterface {
     fun `beginKeyring`(`addControllers`: List<ControllerSpec>, `addSlotsJson`: List<kotlin.String>, `policyJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
-     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
+     * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
+     * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds. The steps then sign the body. No entropy.
      */
     fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction
@@ -5212,7 +5213,8 @@ public interface AccountEngineInterface {
     fun `lawShowJson`(): kotlin.String
     
     /**
-     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     fun `lawStatement`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>): kotlin.ByteArray
     
@@ -5946,8 +5948,9 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
-     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
+     * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
+     * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds. The steps then sign the body. No entropy.
      */
     @Throws(AccountException::class)override fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction {
@@ -7060,7 +7063,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     @Throws(AccountException::class)override fun `lawStatement`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>): kotlin.ByteArray {
             return FfiConverterByteArray.lift(

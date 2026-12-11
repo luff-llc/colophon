@@ -98,6 +98,22 @@ import ColophonSession
         #expect(try await SavedStore(session: first.session).load(ItemsQuery(limit: 10)).get().total == 2)
     }
 
+    @Test func aNamedActIsPreviewedThenDoneByTheLibrarysOwnKey() async throws {
+        let first = Device()
+        await first.session.create()
+        let add = Data(#"{"name":"reader","holder":{"key":"k-agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}"#.utf8)
+        let preview = String(decoding: try await first.session.previewAct("agent.add", arguments: add), as: UTF8.self)
+        #expect(preview.contains("notes.read"))
+        try await first.session.performAct("agent.add", arguments: add)
+        #expect(first.session.phase == .ready)
+        // The grant is now in force: adding it again is refused, and removing it takes the reading away.
+        await #expect(throws: (any Error).self) { try await first.session.previewAct("agent.add", arguments: add) }
+        let remove = Data(#"{"name":"reader"}"#.utf8)
+        #expect(String(decoding: try await first.session.previewAct("agent.remove", arguments: remove), as: UTF8.self).contains("notes.read"))
+        try await first.session.performAct("agent.remove", arguments: remove)
+        await #expect(throws: (any Error).self) { try await first.session.performAct("app.default", arguments: Data("{}".utf8)) }
+    }
+
     @Test func aRevokedDeviceReadsNothingNew() async throws {
         let first = Device()
         await first.session.create()

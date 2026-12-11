@@ -1436,6 +1436,38 @@ actor SessionWorker {
             return try await reconcile()
         }
     }
+    /// One named act of the library's law (`device.add`, `app.add`, `agent.add`, `home.main` …) with its arguments, as
+    /// the JSON the core takes for a preview (`{"act", "args"}`) or a change (`{"operation": "do", "act", "args"}`).
+    private static func actJSON(_ act: String, arguments: Data, change: Bool) throws -> String {
+        let args = try JSONSerialization.jsonObject(with: arguments)
+        var object: [String: Any] = ["act": act, "args": args]
+        if change { object["operation"] = "do" }
+        return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
+    /// What a named act would newly allow and refuse for every key, what doing it needs, and its warnings, in the words
+    /// the core gives (`{"changes", "adoptionNeeds", "warnings", "text"}`). Nothing is signed or changed.
+    func previewAct(_ act: String, arguments: Data) async throws -> Data {
+        guard let engine else { throw SessionError.notReady }
+        let draft = try Self.actJSON(act, arguments: arguments, change: false)
+        return Data(try await engine.run { try $0.lawPreviewJson(draftJson: draft) }.utf8)
+    }
+    /// Does a named act: the library's own key on this device signs the statement and then the entry. Only for an owner
+    /// key that signs without asking (a device key), as `ensureCatalog` is.
+    func performAct(_ act: String, arguments: Data) async throws -> SessionSnapshot {
+        try await gated {
+            if engine == nil { _ = try await reconcile() }
+            let change = try Self.actJSON(act, arguments: arguments, change: true)
+            try await withOwner { owner, custody, ownerID in
+                let statement = try await owner.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [ownerID]) }
+                let proof = Signature(signature: try await custody.provider(for: ownerID).sign(body: statement), authenticatorData: nil, clientData: nil)
+                let written = try await owner.execute(custody: custody) {
+                    try $0.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [proof], entropy: Data())
+                }
+                try await persist(written, on: owner)
+            }
+            return try await reconcile()
+        }
+    }
     func revoke(_ member: String) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }

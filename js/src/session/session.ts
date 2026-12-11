@@ -278,6 +278,10 @@ export class ColophonSession {
   async abandonApproval(pairing: glue.AccountPairing): Promise<void> { this.worker.requireOwnerController(); return this.worker.abandonApproval(pairing); }
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
+  /** What one named act of the library's law would change, before anyone signs. `args` is the act's one object. */
+  async previewAct(act: string, args: unknown): Promise<string> { await this.restore(); return this.worker.previewAct(act, args); }
+  /** Does one named act of the library's law, signed by the owner key on this device. */
+  performAct(act: string, args: unknown): Promise<void> { return this.owner(signal => this.worker.performAct(act, args, signal)); }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.worker.revoke(memberId, signal)); }
   /** Declares namespaces with kind documents. Open one to an existing member afterwards with widen. */
   addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {

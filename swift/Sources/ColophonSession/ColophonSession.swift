@@ -430,6 +430,20 @@ import Observation
             throw error
         }
     }
+    /// What one named act of the library's law would change, before anyone signs: the keys that gain or lose something,
+    /// what doing it needs, and its warnings, as the core words them. `arguments` is the act's one JSON object, for
+    /// example `app.add` with `{"keys": [...], "nonce": "...", "scope": {"reading.books": "write"}}`.
+    public func previewAct(_ act: String, arguments: Data) async throws -> Data {
+        await restore()
+        return try await worker.previewAct(act, arguments: arguments)
+    }
+    /// Does one named act of the library's law, signed by the library's own key on this device.
+    public func performAct(_ act: String, arguments: Data) async throws {
+        await restore()
+        let lease = context
+        do { let snapshot = try await worker.performAct(act, arguments: arguments); if lease == context { apply(snapshot) } }
+        catch { if lease == context { handleCommandError(error) }; throw error }
+    }
     public func revoke(memberID: String) async throws {
         await restore()
         let lease = context

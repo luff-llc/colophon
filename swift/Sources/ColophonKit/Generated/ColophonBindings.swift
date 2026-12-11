@@ -1335,8 +1335,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String], policyJson: String, signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
-     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
-     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
+     * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
+     * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds. The steps then sign the body. No entropy.
      */
     func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data) throws  -> AccountAction
@@ -1641,7 +1642,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func lawShowJson() throws  -> String
     
     /**
-     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     func lawStatement(changeJson: String, keysJson: [String], signers: [String]) throws  -> Data
     
@@ -2274,8 +2276,9 @@ open func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String],
 }
     
     /**
-     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
-     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
+     * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
+     * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds. The steps then sign the body. No entropy.
      */
 open func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data)throws  -> AccountAction  {
@@ -3103,7 +3106,8 @@ open func lawShowJson()throws  -> String  {
 }
     
     /**
-     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
 open func lawStatement(changeJson: String, keysJson: [String], signers: [String])throws  -> Data  {
     return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -22570,7 +22574,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() != 44477) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 60236) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 20657) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() != 18120) {
@@ -22741,7 +22745,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_show_json() != 57146) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_law_statement() != 39951) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_statement() != 36467) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() != 46252) {

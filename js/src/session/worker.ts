@@ -819,6 +819,19 @@ export class SessionWorker {
       if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
     });
   }
+  /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
+  previewAct(act: string, args: unknown): string {
+    return this.requireEngine().run(e => e.law_preview_json(JSON.stringify({ act, args })));
+  }
+  /** Does one named act (`device.add`, `app.add`, `agent.add`, `home.main` …): the owner key signs the statement, then the entry. */
+  performAct(act: string, args: unknown, signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const change = JSON.stringify({ operation: 'do', act, args });
+      const statement = owner.run(e => e.law_statement(change, [], [ownerId]));
+      const proof = await raceAbort(custody.provider(ownerId).sign(statement, waiting), waiting);
+      await owner.execute(custody, e => e.begin_law(change, [], [ownerId], [new glue.Signature(proof, undefined, undefined)], NOTHING), this.persistOn(owner), waiting);
+    });
+  }
   revoke(member: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
