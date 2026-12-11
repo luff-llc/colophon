@@ -154,10 +154,16 @@ impl Account {
     /// what is written next: the new epoch is sealed only to those the law still lets read.
     pub fn act_ends_reading(&self, act: &str, args: &Value) -> Result<Vec<String>> {
         let st = self.d.auth.state();
-        let after = self.act_draft(act, args)?;
-        let mut namespaces = grants::readers_changed(st.law_in_force(), &after);
-        namespaces.retain(|ns| st.namespaces().contains(ns));
-        Ok(namespaces)
+        let built = named::build(st.law_in_force(), st.account().as_str(), act, args)
+            .map_err(|refused| malformed(refused.0))?;
+        // A grant that could read is gone or narrowed, or a member's key now reads less: as
+        // when a device becomes an app that is granted fewer namespaces than it had.
+        let mut namespaces = st.readers_lost(&built.law, &built.created, self.now_ms);
+        namespaces.extend(grants::readers_changed(st.law_in_force(), &built.law));
+        Ok(namespaces
+            .into_iter()
+            .filter(|ns| st.namespaces().contains(ns))
+            .collect())
     }
 
     /// Build the law entry from the evidence signatures (one per signer, in order)

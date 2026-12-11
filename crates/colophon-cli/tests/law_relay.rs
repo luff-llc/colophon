@@ -144,7 +144,11 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     let add = json!({"keys": [device], "nonce": "notes-app", "scope": {"notes": "write"}});
     let tried = run(&owner, p, &["law", "try", "app.add", &add.to_string()]);
     assert!(tried["changes"].to_string().contains("notes.write"), "{tried}");
-    run(&owner, p, &["law", "do", "app.add", &add.to_string()]);
+    let added = run(&owner, p, &["law", "do", "app.add", &add.to_string()]);
+    // The device read every namespace before; as this app it reads notes only, so the
+    // others get a new key.
+    assert_eq!(added["rekeyed"], json!(true), "{added}");
+    assert!(!added["endsReading"].to_string().contains("\"notes\""), "{added}");
     write(0);
     let shown = run(&owner, p, &["law", "show"]);
     let app = shown["law"]["grants"]

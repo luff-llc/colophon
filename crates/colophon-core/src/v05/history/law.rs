@@ -701,6 +701,39 @@ impl State {
         self.permits_at(&[id.to_owned()], &record_act(namespace, act), at_ms)
     }
 
+    /// The namespaces in which some member stops reading if `law` (with the accounts it
+    /// founds) is installed: the read binding owes each a new key epoch.
+    pub fn readers_lost(
+        &self,
+        law: &Law,
+        founded: &BTreeMap<String, Law>,
+        at_ms: i64,
+    ) -> BTreeSet<String> {
+        let mut next = self.clone();
+        let named = named_accounts(law);
+        next.constitution.law = LawFile(self.law_in_force().install(law));
+        for (id, founded) in founded {
+            next.constitution
+                .owned
+                .insert(id.clone(), LawFile(founded.clone()));
+        }
+        next.constitution.owned.retain(|id, _| named.contains(id));
+        let reads = |state: &State, id: &str, namespace: &str| {
+            state.member_has_law_grant_at(id, false, at_ms)
+                && state.law_allows_records_at(id, namespace, Access::Read, at_ms)
+        };
+        let mut lost = BTreeSet::new();
+        for m in self.members.iter().filter(|m| m.revoked_seq.is_none()) {
+            let id = m.request.member_id();
+            for entry in m.terms.records().unwrap_or_default() {
+                if reads(self, &id, &entry.namespace) && !reads(&next, &id, &entry.namespace) {
+                    lost.insert(entry.namespace.clone());
+                }
+            }
+        }
+        lost
+    }
+
     fn member_has_law_grant_at(&self, id: &str, delegate: bool, at_ms: i64) -> bool {
         let law = self.law_in_force();
         law.level_of(MEMBER) != Level::Amend
