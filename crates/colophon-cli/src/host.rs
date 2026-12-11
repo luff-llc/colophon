@@ -11,7 +11,7 @@ use crate::transport::{home_result, retry_after, HttpRequest, Transport};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
-    CallResult, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
+    CallResult, Changes, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
 use colophon_core::v05::engine::exchange::{Fault, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
@@ -231,20 +231,8 @@ impl Session {
         let mut engine = Engine::open(replica.clone(), listing, me, options, saved.as_ref(), now)?;
         if member.controller {
             unlock_own_slot(&mut engine, &identity)?;
-        } else {
-            let steps = engine.begin_unlock_epochs();
-            if steps.is_empty() {
-                engine.load()?;
-            } else {
-                let mut answers = Vec::with_capacity(steps.len());
-                for s in steps {
-                    let shared = identity.agree(&s.peer).map_err(|_| {
-                        CliError::local("a share could not be opened with this key")
-                    })?;
-                    answers.push(EpochSecret { step: s, shared });
-                }
-                engine.finish_unlock_epochs(answers)?;
-            }
+        } else if unlock_member_epochs(&mut engine, &identity)?.is_none() {
+            engine.load()?;
         }
         engine.advance(now)?;
         // The ledger is restored after the records are loaded, so a reservation whose record
@@ -806,7 +794,7 @@ impl Session {
                         self.abort(home);
                         return Err(error);
                     }
-                    let report = match self.engine.exchange_answer(home, r.ticket, answer) {
+                    let mut report = match self.engine.exchange_answer(home, r.ticket, answer) {
                         Ok(rep) => rep,
                         Err(e) => {
                             self.abort(home);
@@ -817,6 +805,18 @@ impl Session {
                         self.replica.store(&report.store)?;
                         out.stored += report.store.len();
                         moved = true;
+                    }
+                    // A change of authority can rotate a namespace key. Open this member's
+                    // new shares before the exchange moves on to records and blobs.
+                    let authority = &report.changes.authority;
+                    if (authority.seq.0 != authority.seq.1 || authority.reorganized)
+                        && self.engine.stopped().is_none()
+                    {
+                        if let Some(opened) = unlock_member_epochs(&mut self.engine, &self.identity)
+                            .inspect_err(|_| self.abort(home))?
+                        {
+                            report.changes.namespaces.extend(opened.namespaces);
+                        }
                     }
                     if !report.changes.is_empty() {
                         moved = true;
@@ -885,6 +885,26 @@ impl Session {
         self.engine.exchange_provide_call(home, ticket, &call)?;
         Ok(())
     }
+}
+
+/// Answer only the verified shares the engine offers this member. A successful unlock
+/// also loads the records. With no shares, the initial open still needs to load them.
+fn unlock_member_epochs(
+    engine: &mut Engine<Replica>,
+    identity: &SoftwareIdentity,
+) -> CliResult<Option<Changes>> {
+    let steps = engine.begin_unlock_epochs();
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    let mut answers = Vec::with_capacity(steps.len());
+    for step in steps {
+        let shared = identity
+            .agree(&step.peer)
+            .map_err(|_| CliError::local("a share could not be opened with this key"))?;
+        answers.push(EpochSecret { step, shared });
+    }
+    Ok(Some(engine.finish_unlock_epochs(answers)?))
 }
 
 /// Open the account through the slot that names this controller alone (§7.2), with its own

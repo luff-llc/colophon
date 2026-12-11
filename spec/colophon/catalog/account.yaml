@@ -1,0 +1,279 @@
+- id: account.create
+  title: Create a library
+  summary: Provision an owner and a device at the reference home.
+  surfaces: [library]
+  interactions: [{trigger: Create a library, result: Return the account ID and an address derived from it}]
+  control:
+    argv: [--json, --dir, owner, create, --home, https://home.test]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [library]}
+  copy: []
+  accessibility: {label: Create a library, identifier: account.create, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#create]}
+  acceptance:
+    - {given: No existing library, when: Create a library, then: Return the account ID and an address derived from it}
+
+- id: account.homes
+  title: List the homes
+  summary: Find the primary endpoint appointed by the owner.
+  surfaces: [library]
+  interactions: [{trigger: List the homes, result: The main home uses the library address}]
+  control:
+    argv: [--json, --dir, owner, homes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: List the homes, identifier: account.homes, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#homes_list]}
+  acceptance:
+    - {given: A new library, when: List the homes, then: The main home uses the library address}
+
+- id: account.request
+  title: Request device access
+  summary: Ask to save progress in a podcast library from a second device.
+  surfaces: [library]
+  interactions: [{trigger: Request device access, result: Return a pending request tied to this device}]
+  control:
+    inputs:
+      - {name: account, label: Library ID, type: string}
+      - {name: home, label: Home URL, type: string}
+    argv: [--json, --dir, player, request, --account, {input: account}, --home, {input: home}, --role, device, --label, Player, --write, listening.podcasts]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [request]}
+  copy: []
+  accessibility: {label: Request device access, identifier: account.request, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#request]}
+  acceptance:
+    - {given: An address copied from the owner, when: Request device access, then: Return a pending request tied to this device}
+
+- id: account.suggest
+  title: Request permission to suggest books
+  summary: Ask to suggest changes to the book collection as an agent.
+  surfaces: [library]
+  interactions: [{trigger: Request permission to suggest books, result: Ask for proposal access only}]
+  control:
+    inputs:
+      - {name: account, label: Library ID, type: string}
+      - {name: home, label: Home URL, type: string}
+    argv: [--json, --dir, helper, request, --account, {input: account}, --home, {input: home}, --role, agent, --label, Helper, --propose, reading.books]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [request]}
+  copy: []
+  accessibility: {label: Request permission to suggest books, identifier: account.suggest, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#request]}
+  acceptance:
+    - {given: An address copied from the owner, when: Request permission to suggest books, then: Ask for proposal access only}
+
+- id: account.preview
+  title: Preview read access
+  summary: Narrow the request to reading podcasts and show the proposed grant.
+  surfaces: [library]
+  interactions: [{trigger: Preview read access, result: Leave membership unchanged}]
+  control:
+    inputs:
+      - {name: request, label: Request line, type: string}
+    argv: [--json, --dir, owner, approve, {input: request}, --read, listening.podcasts, --dry-run]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: Preview read access, identifier: account.preview, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: A device asking to write, when: Preview read access, then: Leave membership unchanged}
+
+- id: account.approve
+  title: Allow reading podcasts
+  summary: Let this device read the podcast collection.
+  surfaces: [library]
+  interactions: [{trigger: Allow reading podcasts, result: Grant read access to the requesting key}]
+  control:
+    inputs:
+      - {name: request, label: Request line, type: string}
+    argv: [--json, --dir, owner, approve, {input: request}, --read, listening.podcasts, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Allow reading podcasts, identifier: account.approve, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: A request for more access, when: Allow reading podcasts, then: Grant read access to the requesting key}
+
+- id: account.allow-suggestions
+  title: Allow book suggestions
+  summary: Allow an agent to suggest books for the owner to review.
+  surfaces: [library]
+  interactions: [{trigger: Allow book suggestions, result: Grant proposal access to the requesting key}]
+  control:
+    inputs:
+      - {name: request, label: Request line, type: string}
+    argv: [--json, --dir, owner, approve, {input: request}, --propose, reading.books, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Allow book suggestions, identifier: account.allow-suggestions, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: An agent asking to suggest books, when: Allow book suggestions, then: Grant proposal access to the requesting key}
+
+- id: account.members
+  title: List members
+  summary: See which keys have access and what each may do.
+  surfaces: [library]
+  interactions: [{trigger: List members, result: Exclude unapproved devices}]
+  control:
+    argv: [--json, --dir, owner, members]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: List members, identifier: account.members, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#members]}
+  acceptance:
+    - {given: A pending request, when: List members, then: Exclude unapproved devices}
+
+- id: account.access
+  title: Allow saving progress
+  summary: Give an approved reader permission to write podcasts with the same key.
+  surfaces: [library]
+  interactions: [{trigger: Allow saving progress, result: Return the same key with write permission}]
+  control:
+    inputs:
+      - {name: member, label: Member ID, type: string}
+    argv: [--json, --dir, owner, access, {input: member}, --write, listening.podcasts, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Allow saving progress, identifier: account.access, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#access]}
+  acceptance:
+    - {given: An approved reader, when: Allow saving progress, then: Return the same key with write permission}
+
+- id: account.revoke
+  title: Remove a member
+  summary: End access and rotate keys for the namespaces the member could read.
+  surfaces: [library]
+  interactions: [{trigger: Remove a member, result: Refuse further changes and keep the accepted position readable}]
+  control:
+    inputs:
+      - {name: member, label: Member ID, type: string}
+    argv: [--json, --dir, owner, revoke, {input: member}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Remove a member, identifier: account.revoke, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#revoke]}
+  acceptance:
+    - {given: A member that has saved progress, when: Remove a member, then: Refuse further changes and keep the accepted position readable}
+
+- id: account.sync
+  title: Sync a member
+  summary: Fetch authority and records from the home.
+  surfaces: [library]
+  interactions: [{trigger: Sync a member, result: Report the agent’s identity without sync faults}]
+  control:
+    inputs:
+      - {name: actor, label: Member directory, type: string, choices: [owner, player, helper]}
+    argv: [--json, --dir, {input: actor}, sync]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [replica]}
+  copy: []
+  accessibility: {label: Sync a member, identifier: account.sync, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#run]}
+  acceptance:
+    - {given: An approved agent, when: Sync a member, then: Report the agent’s identity without sync faults}
+
+- id: account.leave
+  title: Leave this library
+  summary: Remove the local agent replica and explain how to end its access.
+  surfaces: [library]
+  interactions: [{trigger: Leave this library, result: Forget the local key and identify the member to revoke}]
+  control:
+    argv: [--json, --dir, helper, leave, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [replica]}
+  copy: []
+  accessibility: {label: Leave this library, identifier: account.leave, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#leave]}
+  acceptance:
+    - {given: A joined agent, when: Leave this library, then: Forget the local key and identify the member to revoke}
+
+- id: account.status
+  title: List local memberships
+  summary: See which libraries this directory can use.
+  surfaces: [library]
+  interactions: [{trigger: List local memberships, result: List no local memberships}]
+  control:
+    inputs:
+      - {name: actor, label: Member directory, type: string, choices: [owner, player, helper]}
+    argv: [--json, --dir, {input: actor}, status]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: List local memberships, identifier: account.status, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#status]}
+  acceptance:
+    - {given: A member that left, when: List local memberships, then: List no local memberships}

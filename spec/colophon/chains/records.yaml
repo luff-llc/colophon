@@ -1,0 +1,79 @@
+- id: records.decide-suggestions
+  proves: [account.suggest, account.allow-suggestions, account.sync, records.call,
+           records.books, records.proposals, records.resolve, account.leave, account.status]
+  steps:
+    - do: account.create
+      keep: {account: "$.account", home: "$.home"}
+    - do: account.suggest
+      with: {account: "{account}", home: "{home}"}
+      keep: {request: "$.request", member: "$.memberId"}
+      expect: {json: {$.joined: false, "$.terms.records[0].access": propose}}
+    - do: account.allow-suggestions
+      with: {request: "{request}"}
+      expect: {json: {$.approved: "{member}", "$.granted.records[0].access": propose, $.role: agent}}
+    - do: account.sync
+      with: {actor: helper}
+      expect: {json: {$.standing.member.id: "{member}", $.faults: []}}
+    - do: records.call
+      with: {actor: helper, tool: reading.books__addBook, requestId: first, payload: '{"id":"a","title":"Dune","creator":"Frank Herbert"}'}
+      keep: {first: "$.result.proposal"}
+      expect: {json: {$.result.effect: proposed, $.published: true}}
+    - do: records.call
+      with: {actor: helper, tool: reading.books__addBook, requestId: first, payload: '{"id":"a","title":"Dune","creator":"Frank Herbert"}'}
+      expect: {json: {$.result.proposal: "{first}", $.published: true}}
+    - do: records.call
+      with: {actor: helper, tool: reading.books__addBook, requestId: first, payload: '{"id":"b","title":"Ulysses","creator":"James Joyce"}'}
+      expect: {exit: 2, refused: true, json: {$.reason: conflict}}
+    - do: records.proposals
+      expect:
+        json:
+          "$.proposals[0].id": "{first}"
+          "$.proposals[0].proposer": "{member}"
+          "$.proposals[0].state": pending
+          "$.proposals[0].payload.title": Dune
+    - do: records.books
+      expect: {json: {$.result.value.value.rows: []}}
+    - do: records.resolve
+      with: {decision: accept, proposal: "{first}"}
+      expect: {json: {$.resolution: accepted, $.proposals: ["{first}"]}}
+    - do: records.call
+      with: {actor: helper, tool: reading.books__addBook, requestId: second, payload: '{"id":"b","title":"Ulysses","creator":"James Joyce"}'}
+      keep: {second: "$.result.proposal"}
+      expect: {json: {$.result.effect: proposed, $.published: true}}
+    - do: records.resolve
+      with: {decision: decline, proposal: "{second}"}
+      expect: {json: {$.resolution: declined, $.proposals: ["{second}"]}}
+    - do: records.books
+      expect: {json: {$.result.value.value.total: 1, "$.result.value.value.rows[0].title": Dune}}
+    - do: account.leave
+      expect: {json: {$.memberId: "{member}", $.account: "{account}"}, stderr: {contains: "must still revoke"}}
+    - do: account.status
+      with: {actor: helper}
+      expect: {json: {$.members: []}}
+    - do: account.revoke
+      with: {member: "{member}"}
+      expect: {json: {$.revoked: "{member}"}}
+    - do: records.books
+      expect: {json: {$.result.value.value.total: 1, "$.result.value.value.rows[0].id": a}}
+
+- id: records.saved-article
+  proves: [records.write, records.read]
+  steps:
+    - do: account.create
+    - do: records.write
+      with: {actor: owner, namespace: reading.saved, kind: capture, payload: '{"id":"a","url":"https://example.com/article","title":"A story"}'}
+      expect: {json: {$.published: true}}
+    - do: records.read
+      with: {actor: owner, namespace: reading.saved, query: item, payload: '{"id":"a"}'}
+      expect: {json: {$.value.value.item.title: A story, $.value.value.item.url: "https://example.com/article", $.value.value.item.retention: saved}}
+
+# Run twice against the same isolated member, once with query and once with tools/call.
+- id: records.shared-queries
+  proves: [records.lookup-book, records.lookup-item]
+  steps:
+    - do: records.lookup-book
+      with: {id: book}
+      expect: {json: {$.result.effect: read, $.result.value.value.book.id: book, $.result.value.value.book.title: Dune}}
+    - do: records.lookup-item
+      with: {id: a}
+      expect: {json: {$.result.effect: read, $.result.value.value.item.title: A story, $.result.value.value.item.url: "https://example.com/article"}}

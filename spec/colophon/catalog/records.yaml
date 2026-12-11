@@ -1,0 +1,187 @@
+- id: records.write
+  title: Write a record
+  summary: Submit a record with the acting member’s grant.
+  surfaces: [library]
+  interactions: [{trigger: Write a record, result: Publish a permitted record and refuse writes outside the grant}]
+  control:
+    inputs:
+      - {name: actor, label: Member directory, type: string, choices: [owner, player, helper]}
+      - {name: namespace, label: Namespace, type: string}
+      - {name: kind, label: Record kind, type: string}
+      - {name: payload, label: JSON input, type: string}
+    argv: [--json, --dir, {input: actor}, write, {input: namespace}, {input: kind}, {input: payload}]
+    refusal: {exit: [2, 3]}
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: [records]}
+  copy: []
+  accessibility: {label: Write a record, identifier: records.write, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#write_record]}
+  acceptance:
+    - {given: A member of the library, when: Write a record, then: Publish a permitted record and refuse writes outside the grant}
+
+- id: records.read
+  title: Read a collection
+  summary: Run a named query as this member.
+  surfaces: [library]
+  interactions: [{trigger: Read a collection, result: Read the current value after sync}]
+  control:
+    inputs:
+      - {name: actor, label: Member directory, type: string, choices: [owner, player, helper]}
+      - {name: namespace, label: Namespace, type: string}
+      - {name: query, label: Query, type: string}
+      - {name: payload, label: JSON input, type: string}
+    argv: [--json, --dir, {input: actor}, read, {input: namespace}, {input: query}, {input: payload}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: []
+  accessibility: {label: Read a collection, identifier: records.read, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#read_namespace]}
+  acceptance:
+    - {given: A published record, when: Read a collection, then: Read the current value after sync}
+
+- id: records.call
+  title: Call a tool once
+  summary: Associate a stable request ID with a tool and its input.
+  surfaces: [library]
+  interactions: [{trigger: Call a tool once, result: Return the same operation on replay and refuse a changed input}]
+  control:
+    inputs:
+      - {name: actor, label: Member directory, type: string, choices: [owner, player, helper]}
+      - {name: tool, label: Tool, type: string}
+      - {name: payload, label: JSON input, type: string}
+      - {name: requestId, label: Request ID, type: string}
+    argv: [--json, --dir, {input: actor}, call, {input: tool}, --input, {input: payload}, --request-id, {input: requestId}]
+    refusal: {exit: [2, 3]}
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: [records]}
+  copy: []
+  accessibility: {label: Call a tool once, identifier: records.call, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#call_tool]}
+  acceptance:
+    - {given: A member with proposal or write access, when: Call a tool once, then: Return the same operation on replay and refuse a changed input}
+
+- id: records.books
+  title: Read the book collection
+  summary: List accepted books through the shared query tool.
+  surfaces: [library]
+  interactions: [{trigger: Read the book collection, result: Exclude pending or declined books}]
+  control:
+    argv: [--json, --dir, owner, query, reading.books__books]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: []
+  accessibility: {label: Read the book collection, identifier: records.books, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#call_tool]}
+  acceptance:
+    - {given: An outstanding suggestion, when: Read the book collection, then: Exclude pending or declined books}
+
+- id: records.proposals
+  title: Review book suggestions
+  summary: Inspect pending and resolved suggestions before making a decision.
+  surfaces: [library]
+  interactions: [{trigger: Review book suggestions, result: Identify the proposal and its author}]
+  control:
+    argv: [--json, --dir, owner, proposals, --namespace, reading.books]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: []
+  accessibility: {label: Review book suggestions, identifier: records.proposals, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#proposals]}
+  acceptance:
+    - {given: A suggestion from an agent, when: Review book suggestions, then: Identify the proposal and its author}
+
+- id: records.resolve
+  title: Decide a suggestion
+  summary: Accept or decline a book proposal by ID.
+  surfaces: [library]
+  interactions: [{trigger: Decide a suggestion, result: Only an accepted proposal adds the book}]
+  control:
+    inputs:
+      - {name: decision, label: Decision, type: string, choices: [accept, decline]}
+      - {name: proposal, label: Proposal ID, type: string}
+    argv: [--json, --dir, owner, {input: decision}, --namespace, reading.books, {input: proposal}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: [records]}
+  copy: []
+  accessibility: {label: Decide a suggestion, identifier: records.resolve, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#resolve]}
+  acceptance:
+    - {given: A pending proposal, when: Decide a suggestion, then: Only an accepted proposal adds the book}
+
+- id: records.lookup-book
+  title: Read a book by ID
+  summary: Read the same book from the selected member over the CLI or MCP.
+  surfaces: [library]
+  interactions: [{trigger: Read a book by ID, result: Return its identity and title through either transport}]
+  control:
+    inputs:
+      - {name: id, label: Record ID, type: string}
+    argv: [--json, query, {use: tool}, --input, "-"]
+    tool: reading.books__book
+    stdin: arguments
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: []
+  accessibility: {label: Read a book by ID, identifier: records.lookup-book, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#call_tool]}
+  acceptance:
+    - {given: A library with one book, when: Read a book by ID, then: Return its identity and title through either transport}
+
+- id: records.lookup-item
+  title: Read a saved item
+  summary: Read the same saved article from the selected member over the CLI or MCP.
+  surfaces: [library]
+  interactions: [{trigger: Read a saved item, result: Return its title and source URL through either transport}]
+  control:
+    inputs:
+      - {name: id, label: Record ID, type: string}
+    argv: [--json, query, {use: tool}, --input, "-"]
+    tool: reading.saved__item
+    stdin: arguments
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: []
+  accessibility: {label: Read a saved item, identifier: records.lookup-item, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#call_tool]}
+  acceptance:
+    - {given: A retained article, when: Read a saved item, then: Return its title and source URL through either transport}

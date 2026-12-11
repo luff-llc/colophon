@@ -10,8 +10,12 @@ step() { printf '\n== %s\n' "$*"; }
 
 step "home module (wasm)"
 cargo build --locked --target wasm32-unknown-unknown --release -p colophon-home-wasm
-step "Rust workspace"
-cargo test --locked --workspace
+export COLOPHON_HOME_WASM="${CARGO_TARGET_DIR:-$PWD/target}/wasm32-unknown-unknown/release/colophon_home_wasm.wasm"
+export COLOPHON_REQUIRE_RELAY=1
+step "CLI, relay journeys and Concordance"
+scripts/test-cli.sh
+step "Rust workspace (CLI already tested with ignored relay cases)"
+cargo test --locked --workspace --exclude colophon-cli
 step "core without default features"
 cargo test --locked -p colophon-core --no-default-features
 step "law"

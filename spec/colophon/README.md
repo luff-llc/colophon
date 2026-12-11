@@ -1,0 +1,34 @@
+# Checking Colophon from the command line
+
+Run `scripts/test-cli.sh` at the repository root. Edition also runs it as part of
+`scripts/release-check.sh`. It needs Bun, Rust with the wasm32-unknown-unknown
+target, and Concordance with interaction chains and declared refusal codes.
+Concordance 0.3 lacks the runner. The first run here used Concordance
+`dbd64736c05c4cdcbbc0abd8bd1a45b3114bad22`. Select a local build with
+`CONCORDANCE_BIN=/absolute/path/to/concordance`.
+
+The command runs every Rust CLI test, including the real relay cases, and then
+executes all files under `chains/` through the compiled program. Each chain uses
+new member directories. The reference home runs on a free loopback port, accepts
+a freshly generated provisioning token and holds only the temporary libraries.
+The `test-hooks` binary sends requests for `https://home.test/` to that port.
+The normal build has no such mapping. The controls that approve, decide or revoke
+make real changes. Run these journeys only with the disposable setup in the script.
+
+- **Replace a player.** Preview a restricted grant, prove a denied write has no
+  effect, allow progress, remove the writer and read the original 12:34 mark and
+  the accepted 13:05 position immediately. This checks library behavior. App
+  launch, the review screen and playback still require device checks.
+- **Remove a reader.** Check the law before and after a preview, sign the change,
+  rotate the notes key and read and write as a remaining member.
+- **Decide suggestions.** Verify request replay, conflicting input, acceptance,
+  rejection and the distinction between local departure and owner revocation.
+- **Save an article.** Read its title, location and retention through the library.
+- **Read across transports.** The same read-only controls query one temporary
+  library through the CLI and a real stdio MCP server.
+
+Set `CONCORDANCE_RECORD_DIR` to an absolute directory outside the checkout to keep
+the two unsigned Concordance project checks (`cli.json` and `mcp.json`).
+They identify the revision, runner and steps. The raw invocation reports and
+temporary member keys are removed on exit. An exit code for a usage error, a crash
+or a transport failure never satisfies a grant refusal.

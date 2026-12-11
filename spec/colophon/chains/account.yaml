@@ -1,0 +1,74 @@
+# The mark stays at 12:34 even as a different device changes the resume position.
+- id: account.replace-player
+  proves: [account.create, account.homes, account.request, account.preview, account.members,
+           account.approve, account.access, account.revoke, records.write, records.read,
+           sharing.widen-access, sharing.marks-query, sharing.record-ref, ways-in.address]
+  steps:
+    - do: account.create
+      keep: {account: "$.account", home: "$.home"}
+      expect:
+        json:
+          $.address: "{account} https://home.test"
+          $.home: "https://home.test/v1/libraries/{account}"
+    - do: account.homes
+      expect: {json: {"$.homes[0].main": true, "$.homes[0].endpoints[0]": "{home}/"}}
+    - do: records.write
+      with: {actor: owner, namespace: listening.podcasts, kind: episode, payload: '{"id":"ep","show":"s","title":"Two clocks"}'}
+      expect: {json: {$.published: true}}
+    - do: records.write
+      with: {actor: owner, namespace: listening.podcasts, kind: addNote, payload: '{"id":"moment","episode":"ep","show":"s","seconds":754,"text":"Keep this moment"}'}
+      expect: {json: {$.published: true}}
+    - do: records.read
+      with: {actor: owner, namespace: listening.podcasts, query: marks, payload: '{"limit":200,"offset":0}'}
+      keep: {mark: "$.value.items[0]"}
+      expect:
+        json:
+          "$.value.items[0].ref": {namespace: listening.podcasts, kind: episode, id: ep, anchor: {seconds: 754.0}}
+          "$.value.items[0].place": "12:34"
+    - do: account.request
+      with: {account: "{account}", home: "{home}"}
+      keep: {request: "$.request", member: "$.memberId"}
+      expect: {json: {$.joined: false, "$.terms.records[0].access": write}}
+    - do: account.preview
+      with: {request: "{request}"}
+      expect: {json: {$.dryRun: true}}
+    - do: account.members
+      expect: {stdout: {not_contains: "{member}"}}
+    - do: account.approve
+      with: {request: "{request}"}
+      expect:
+        json:
+          $.approved: "{member}"
+          $.granted.records: [{access: read, namespace: listening.podcasts}]
+    - do: records.read
+      with: {actor: player, namespace: listening.podcasts, query: episode, payload: '{"id":"ep"}'}
+      expect: {json: {$.value.value.metadata.title: Two clocks, $.value.value.heads.position: null}}
+    - do: records.write
+      with: {actor: player, namespace: listening.podcasts, kind: position, payload: '{"id":"ep","show":"s","seconds":785}'}
+      expect: {exit: 2, refused: true, json: {$.reason: notGranted}}
+    - do: records.read
+      with: {actor: owner, namespace: listening.podcasts, query: episode, payload: '{"id":"ep"}'}
+      expect: {json: {$.value.value.heads.position: null}}
+    - do: account.access
+      with: {member: "{member}"}
+      expect: {json: {$.member: "{member}", $.records: [{access: write, namespace: listening.podcasts}]}}
+    - do: records.write
+      with: {actor: player, namespace: listening.podcasts, kind: position, payload: '{"id":"ep","show":"s","seconds":785}'}
+      expect: {json: {$.published: true}}
+    - do: records.read
+      with: {actor: owner, namespace: listening.podcasts, query: episode, payload: '{"id":"ep"}'}
+      keep: {position: "$.value.value.heads.position"}
+      expect: {json: {$.value.value.row.seconds: 785.0}}
+    - do: account.revoke
+      with: {member: "{member}"}
+      expect: {json: {$.revoked: "{member}"}}
+    - do: records.write
+      with: {actor: player, namespace: listening.podcasts, kind: position, payload: '{"id":"ep","show":"s","seconds":800}'}
+      expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
+    # No retry or extra sync. The first read after rotation must work.
+    - do: records.read
+      with: {actor: owner, namespace: listening.podcasts, query: episode, payload: '{"id":"ep"}'}
+      expect: {json: {$.value.value.row.seconds: 785.0, $.value.value.heads.position: "{position}"}}
+    - do: records.read
+      with: {actor: owner, namespace: listening.podcasts, query: marks, payload: '{"limit":200,"offset":0}'}
+      expect: {json: {$.value.items: ["{mark}"]}}

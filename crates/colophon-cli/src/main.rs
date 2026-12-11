@@ -9,7 +9,19 @@ fn process_env(a: &args::Args, interactive: bool) -> Result<Env, CliError> {
         Some(d) => std::path::PathBuf::from(d),
         None => dir::default_root()?,
     };
-    Ok(Env::process(root, interactive))
+    let env = Env::process(root, interactive);
+    #[cfg(feature = "test-hooks")]
+    if let Some(value) = std::env::var_os("COLOPHON_TEST_HOME_PORT") {
+        let port = value
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| CliError::local("COLOPHON_TEST_HOME_PORT must be in 1..=65535"))?;
+        return Ok(Env {
+            transport: colophon_cli::transport::local_home("https://home.test", port),
+            ..env
+        });
+    }
+    Ok(env)
 }
 
 /// `colophon mcp`: standard output carries only protocol messages, so a failure is said on
