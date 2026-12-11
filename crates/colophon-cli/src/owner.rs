@@ -26,7 +26,7 @@ use base64::Engine as _;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     finish_request, prepare_request, request_info, Account, Change, CreateParams, CreateProgress,
-    Creation, Identity, LibraryExpiry, RevokeKeep,
+    Creation, Identity, LibraryExpiry,
 };
 use colophon_core::v05::encoding::{decode_base64, digest, strict_parse};
 use colophon_core::v05::engine::exchange::Method;
@@ -2240,13 +2240,9 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     if m.member.id == s.id() {
         return Err(usage("this is the library's own key"));
     }
-    let me = s.id().to_string();
-    let action =
-        s.engine
-            .account()
-            .begin_revoke(&m.member.id, &RevokeKeep::Everything, &[me], fresh()?)?;
-    s.act(action)?;
-    s.sync(env)?;
+    // Removing a member is a change of law: its key leaves every rule and grant, and the
+    // namespaces it read get a new key. What it wrote before stays.
+    crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
     Ok(ok(
         json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),
         format!("Removed \"{}\": its access has ended.", m.member.label),

@@ -827,16 +827,27 @@ export class SessionWorker {
   performAct(act: string, args: unknown, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       const change = JSON.stringify({ operation: 'do', act, args });
+      const plan = JSON.parse(owner.run(e => e.law_preview_json(JSON.stringify({ act, args })))) as { held?: boolean; endsReading?: string[] };
       const statement = owner.run(e => e.law_statement(change, [], [ownerId]));
       const proof = await raceAbort(custody.provider(ownerId).sign(statement, waiting), waiting);
-      await owner.execute(custody, e => e.begin_law(change, [], [ownerId], [new glue.Signature(proof, undefined, undefined)], NOTHING), this.persistOn(owner), waiting);
+      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_law(change, [], [ownerId], [new glue.Signature(proof, undefined, undefined)], entropy)), this.persistOn(owner), waiting);
+      // A law with a delay holds the act: nothing follows until it is enacted.
+      if (plan.held) return;
+      // The read binding, both ways: a key the act lets read is sealed the keys it is owed, and the namespaces a
+      // reader left get a new key, so it cannot open what is written next.
+      const owed = [...new Set(plain<{ member: string; provisional: boolean }[]>(owner.run(e => e.owed_shares())).filter(o => !o.provisional).map(o => o.member))].sort();
+      for (const member of owed) {
+        await owner.execute(custody, e => withEntropy(32, entropy => e.begin_renew_shares(member, [ownerId], entropy)), this.persistOn(owner), waiting);
+      }
+      const ends = plan.endsReading ?? [];
+      if (ends.length > 0) {
+        await owner.execute(custody, e => withEntropy(32, entropy => e.begin_rekey(ends, [ownerId], entropy)), this.persistOn(owner), waiting);
+      }
     });
   }
+  /** Removes a member: a change of law (`device.remove`). The namespaces it read get a new key; what it wrote stays. */
   revoke(member: string, signal?: AbortSignal): Promise<SessionSnapshot> {
-    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
-      const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_revoke(member, keepEverything(), signers, entropy)), this.persistOn(owner), waiting);
-    });
+    return this.performAct('device.remove', { key: member }, signal);
   }
   /** The removal follow-up's one action (§17.5): revokes the members and removes the controllers a removed key admitted. */
   removeFollowUp(seq: bigint, signal?: AbortSignal): Promise<SessionSnapshot> {

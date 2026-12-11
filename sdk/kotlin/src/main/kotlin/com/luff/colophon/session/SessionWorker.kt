@@ -722,20 +722,28 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (engine == null) reconcile()
         val change = actJson(act, argsJson, true)
         withOwner { owner, custody, ownerId ->
+            val plan = Json.parse(owner.run { it.lawPreviewJson(actJson(act, argsJson, false)) }) as? Map<*, *>
+            val held = plan?.get("held") == true
+            val ends = (plan?.get("endsReading") as? List<*>)?.filterIsInstance<String>() ?: listOf()
             val statement = owner.run { it.lawStatement(change, listOf(), listOf(ownerId)) }
             val proof = Signature(custody.provider(ownerId).sign(statement), null, null)
-            owner.execute(custody, persistOn(owner)) { e -> e.beginLaw(change, listOf(), listOf(ownerId), listOf(proof), ByteArray(0)) }
+            owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginLaw(change, listOf(), listOf(ownerId), listOf(proof), it) } }
+            // A law with a delay holds the act: nothing follows until it is enacted.
+            if (held) return@withOwner
+            // The read binding, both ways: a key the act lets read is sealed the keys it is owed, and the
+            // namespaces a reader left get a new key, so it cannot open what is written next.
+            val owed = owner.run { it.owedShares() }.filter { !it.provisional }.map { it.member }.toSortedSet()
+            for (member in owed) {
+                owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginRenewShares(member, listOf(ownerId), it) } }
+            }
+            if (ends.isNotEmpty()) {
+                owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginRekey(ends, listOf(ownerId), it) } }
+            }
         }
         reconcile()
     }
-    suspend fun revoke(member: String): SessionSnapshot = gated {
-        if (engine == null) reconcile()
-        withOwner { owner, custody, ownerId ->
-            val signers = signers(owner, ownerId, SignerNeed.CONTROL)
-            owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginRevoke(member, RevokeKeep(KeepMode.EVERYTHING, listOf(), listOf()), signers, it) } }
-        }
-        reconcile()
-    }
+    /** Removes a member: a change of law (`device.remove`). The namespaces it read get a new key; what it wrote stays. */
+    suspend fun revoke(member: String): SessionSnapshot = performAct("device.remove", "{\"key\":${Json.quote(member)}}")
     /** The removal follow-up's one action (§17.5): revokes the members and removes the controllers a removed key admitted. */
     suspend fun removeFollowUp(seq: ULong): SessionSnapshot = gated {
         if (engine == null) reconcile()

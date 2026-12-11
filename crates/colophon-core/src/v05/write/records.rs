@@ -595,6 +595,52 @@ fn check_kept_fits(n: usize) -> Result<()> {
     )
 }
 
+/// What a change of law that ends `member`'s membership keeps of what it wrote: everything
+/// this device holds from it, as a keep-everything `revoke` names it (§9.5). The entry
+/// carries it as `{"member", "kept", "heads"}`.
+pub fn removed_member(
+    objects: &Objects,
+    held: &[HeldRecord],
+    now_ms: i64,
+    member: &str,
+) -> Result<Value> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let headers: Vec<_> = verified_headers(&auth, held)
+        .into_iter()
+        .filter(|h| h.author == member)
+        .collect();
+    let mut namespaces: BTreeSet<&str> = BTreeSet::new();
+    for h in &headers {
+        namespaces.insert(&h.namespace);
+    }
+    let mut heads = Vec::new();
+    for ns in namespaces {
+        let tips = chain_heads(&headers, member, ns);
+        require(
+            tips.len() <= 16,
+            "more than 16 maximal heads in a namespace: revoke the member, choosing what to keep",
+        )?;
+        heads.extend(tips.into_iter().map(|digest| (ns.to_string(), digest)));
+    }
+    let (reached, _) = revocation_reach(&headers, member, &[], &heads);
+    let mut kept: Vec<String> = headers
+        .iter()
+        .filter(|h| h.live && !reached.contains(&h.digest))
+        .map(|h| h.digest.clone())
+        .collect();
+    kept.sort();
+    kept.dedup();
+    check_kept_fits(kept.len())?;
+    heads.sort();
+    heads.dedup();
+    let heads: Vec<Value> = heads
+        .into_iter()
+        .map(|(namespace, digest)| json!({"namespace": namespace, "digest": digest}))
+        .collect();
+    Ok(json!({"member": member, "kept": kept, "heads": heads}))
+}
+
 /// `revoke` (§9.5): the member's readable namespaces get a new epoch sealed without it, and
 /// `kept` and `heads` are computed from `held` under `keep`.
 #[allow(clippy::too_many_arguments)]

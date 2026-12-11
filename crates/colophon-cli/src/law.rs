@@ -56,6 +56,77 @@ const USE: &str = "law show | law graph | law check <file> | law preview <file> 
                    law adopt <file> | law propose <file> | law cancel | law enact <proposal> | \
                    law acts | law try <act> <json> | law do <act> <json>";
 
+/// What one named act did.
+pub struct Done {
+    /// The law has a delay: the act waits it out and nothing else was done yet.
+    pub held: bool,
+    /// The law's revision afterwards.
+    pub revision: u64,
+    /// The namespaces a reader left.
+    pub ends: Vec<String>,
+    /// Those namespaces got a new key.
+    pub rekeyed: bool,
+    /// The members that were sealed keys they were owed.
+    pub shared: std::collections::BTreeSet<String>,
+}
+
+/// Do one named act as this device's key: sign the statement and the entry, store it and
+/// sync; then keep the read binding both ways. A key the act lets read is sealed the keys it
+/// is owed, and the namespaces a reader left get a new key, so it cannot open what is
+/// written next.
+pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliResult<Done> {
+    use colophon_core::v05::account::LawChange;
+    use colophon_core::v05::write::SignatureResult;
+    let me = s.id().to_string();
+    let account = s.engine.account();
+    let ends = account.act_ends_reading(act, args)?;
+    let evidence =
+        account.begin_act(act, args, vec![], std::slice::from_ref(&me), Some(crate::host::fresh()?))?;
+    let held = matches!(evidence.change(), LawChange::Propose(_));
+    let signature = SignatureResult {
+        signature: s.sign_raw(&evidence.statement_bytes()),
+        assertion: None,
+    };
+    let action = s.engine.account().begin_law(evidence, vec![signature])?;
+    s.act(action)?;
+    s.sync(env)?;
+    let revision = s.engine.account().law_revision();
+    let mut done = Done { held, revision, ends, rekeyed: false, shared: Default::default() };
+    if held {
+        return Ok(done);
+    }
+    done.shared = s
+        .engine
+        .account()
+        .owed_shares()
+        .into_iter()
+        .filter(|o| !o.provisional)
+        .map(|o| o.member)
+        .collect();
+    for member in &done.shared {
+        let action = s.engine.account().begin_renew_shares(
+            member,
+            std::slice::from_ref(&me),
+            crate::host::fresh()?,
+        )?;
+        s.act(action)?;
+    }
+    if !done.shared.is_empty() {
+        s.sync(env)?;
+    }
+    if !done.ends.is_empty() {
+        let action = s.engine.account().begin_rekey(
+            &done.ends,
+            std::slice::from_ref(&me),
+            crate::host::fresh()?,
+        )?;
+        s.act(action)?;
+        s.sync(env)?;
+        done.rekeyed = true;
+    }
+    Ok(done)
+}
+
 /// The law acts: sign the statement and the entry with this device's key, store it and sync.
 pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply> {
     use colophon_core::v05::account::LawChange;
@@ -65,52 +136,14 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
     let before = account.law_revision();
     if let [cmd, act, args] = rest {
         if cmd == "do" {
-            let args = read_args(args)?;
-            let ends = account.act_ends_reading(act, &args)?;
-            let evidence = account.begin_act(act, &args, vec![], &[me], Some(crate::host::fresh()?))?;
-            let held = matches!(evidence.change(), LawChange::Propose(_));
-            let signature = SignatureResult {
-                signature: s.sign_raw(&evidence.statement_bytes()),
-                assertion: None,
-            };
-            let action = s.engine.account().begin_law(evidence, vec![signature])?;
-            s.act(action)?;
-            s.sync(env)?;
-            let rev = s.engine.account().law_revision();
+            let done = do_act(env, &mut s, act, &read_args(args)?)?;
+            let Done { held, revision: rev, ends, rekeyed, shared: owed } = done;
             let mut text = if held {
                 format!("{act} is waiting out the law's delay. Run `colophon law enact <proposal>` after it.")
             } else {
                 format!("Done: {act}. The law is at revision {rev} (was {before}).")
             };
-            // The read binding, the other way: a key the act lets read is sealed the keys.
-            let owed: std::collections::BTreeSet<String> = s
-                .engine
-                .account()
-                .owed_shares()
-                .into_iter()
-                .filter(|o| !o.provisional)
-                .map(|o| o.member)
-                .collect();
-            for member in &owed {
-                if !held {
-                    let me = s.id().to_string();
-                    let action =
-                        s.engine.account().begin_renew_shares(member, &[me], crate::host::fresh()?)?;
-                    s.act(action)?;
-                }
-            }
-            if !owed.is_empty() && !held {
-                s.sync(env)?;
-            }
-            // The read binding: a reader that left cannot open what is written next.
-            let mut rekeyed = false;
-            if !ends.is_empty() && !held {
-                let seed = crate::host::fresh()?;
-                let me = s.id().to_string();
-                let action = s.engine.account().begin_rekey(&ends, &[me], seed)?;
-                s.act(action)?;
-                s.sync(env)?;
-                rekeyed = true;
+            if rekeyed {
                 text.push_str(&format!(
                     "\nA reader left {}: what is written there next has a new key.",
                     ends.join(", ")

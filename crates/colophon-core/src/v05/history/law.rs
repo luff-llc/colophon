@@ -104,18 +104,20 @@ pub fn signed_body(
     issued_ms: i64,
 ) -> Result<Vec<u8>> {
     let none = BTreeMap::new();
-    signed_body_with(state, change, &none, &[], statement, keys, proofs, by, issued_ms)
+    signed_body_with(state, change, &none, &[], &[], statement, keys, proofs, by, issued_ms)
 }
 
 /// [`signed_body`] for a change that also founds or replaces the laws of accounts this
 /// library owns (`accounts`, by id): its apps and machines. `members` are the keys the change
 /// admits: each its signed request, the terms it is given and the epoch shares sealed to it.
+/// `removed` says, for each member the change ends, what is kept of what it wrote.
 #[allow(clippy::too_many_arguments)]
 pub fn signed_body_with(
     state: &State,
     change: Change<'_>,
     accounts: &BTreeMap<String, Law>,
     members: &[Value],
+    removed: &[Value],
     statement: &model::Statement,
     keys: &[Value],
     proofs: &impl Serialize,
@@ -140,6 +142,9 @@ pub fn signed_body_with(
     }
     if !members.is_empty() {
         fields["members"] = json!(members);
+    }
+    if !removed.is_empty() {
+        fields["removed"] = json!(removed);
     }
     fields["keys"] = json!(keys);
     fields["evidence"] = json!(proofs);
@@ -741,6 +746,36 @@ impl State {
         self.permits_at(&[id.to_owned()], &record_act(namespace, act), at_ms)
     }
 
+    /// The members whose membership ends if `law` is installed: each had its grant and the
+    /// law no longer carries it, as when its key is removed or the app it ran is.
+    pub fn members_ended(&self, law: &Law) -> Vec<String> {
+        let named = named_accounts(law);
+        let gone: BTreeSet<String> = self
+            .constitution
+            .owned
+            .iter()
+            .filter(|(id, _)| !named.contains(*id))
+            .flat_map(|(_, law)| law.0.use_.keys())
+            .collect();
+        let still: BTreeSet<String> = self
+            .constitution
+            .owned
+            .iter()
+            .filter(|(id, _)| named.contains(*id))
+            .flat_map(|(_, law)| law.0.use_.keys())
+            .collect();
+        self.members
+            .iter()
+            .filter(|m| m.revoked_seq.is_none() && m.home == super::state::HomeStatus::NotHome)
+            .map(|m| m.request.member_id())
+            .filter(|id| {
+                self.law_in_force().grants.iter().any(|g| &g.id == id && g.acts.iter().any(|a| a == MEMBER))
+                    && (!law.grants.iter().any(|g| &g.id == id)
+                        || (gone.contains(id) && !still.contains(id)))
+            })
+            .collect()
+    }
+
     /// The namespaces in which some member stops reading if `law` (with the accounts it
     /// founds) is installed: the read binding owes each a new key epoch.
     pub fn readers_lost(
@@ -1115,6 +1150,7 @@ impl State {
         let keys = model::keys_for(&signed, &statement);
         let founded = self.owned_laws(fields.opt_value("accounts")?, law.is_some())?;
         let admitted = self.admitted_members(fields.opt_value("members")?, entry, law.is_some())?;
+        let removed = removed_members(fields.opt_value("removed")?, law.is_some())?;
         fields.finish_closed()?;
         if act {
             let model::What::Act(name) = &statement.what else {
@@ -1320,6 +1356,22 @@ impl State {
             }
         }
         next.constitution.owned = owned;
+        // A member whose grant the change ends is revoked here: it is refused from this entry
+        // on, and what it wrote before is kept as the entry says (`removed`).
+        let mut ended_members = BTreeSet::new();
+        for m in &mut next.members {
+            let id = m.request.member_id();
+            let was = self.law_in_force().grants.iter().any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER));
+            let is = next.constitution.law.0.grants.iter().any(|g| g.id == id);
+            if was && !is && m.revoked_seq.is_none() && m.home == super::state::HomeStatus::NotHome {
+                m.revoked_seq = Some(entry.seq);
+                ended_members.insert(id);
+            }
+        }
+        require(
+            removed.iter().all(|id| ended_members.contains(id)),
+            "removed names a member the change does not end",
+        )?;
         // A key the change admits is a member from here on: the law's grant says it belongs,
         // its request and terms say who it is and what it may read and write.
         for member in admitted {
@@ -1339,6 +1391,34 @@ impl State {
         }
         Ok(next)
     }
+}
+
+/// The members an entry says it ends (`removed`), each with what is kept of what it wrote:
+/// the `kept` and `heads` of a `revoke` (§9.5). The record layer reads them from the entry.
+fn removed_members(value: Option<Value>, changes_law: bool) -> Result<Vec<String>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    require(changes_law, "only a change of law ends members")?;
+    let Value::Array(items) = value else {
+        return Err(malformed("expected the removed members"));
+    };
+    require(!items.is_empty(), "an empty removed list is left out")?;
+    let mut out = Vec::new();
+    for mut item in items {
+        if let Some(object) = item.as_object_mut() {
+            require(!object.contains_key("epochs"), "a removed member carries no epochs")?;
+            object.insert("epochs".into(), json!([]));
+        }
+        let parsed = crate::v05::members::Revoke::parse(Obj::new(item, "removed[]")?)?;
+        parsed.unknown.check()?;
+        require(!out.contains(&parsed.member), "a member is removed once")?;
+        out.push(parsed.member);
+    }
+    Ok(out)
+}
+
+impl State {
     /// The members an entry admits (`members`): what a `grant` entry carried, inside the change
     /// of law that grants the membership. Every rule of an admitted member holds (§9.2); the
     /// shares may miss epochs made while the change waited, which the member is then owed.

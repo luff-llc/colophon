@@ -818,7 +818,19 @@ impl RecordAuthority {
                     }
                 }
             }
-            if v.get("kind").and_then(Value::as_str) == Some("revoke") {
+            // A revoke names what is kept of the member's writing; so does each member a
+            // change of law ends (`removed`).
+            let ended: Vec<&Value> = match kind {
+                Some("revoke") => vec![v],
+                Some("law") => v
+                    .get("removed")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for v in ended {
                 let member = v
                     .get("member")
                     .and_then(Value::as_str);

@@ -1450,6 +1450,11 @@ actor SessionWorker {
         if change { object["operation"] = "do" }
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
     }
+    /// What follows a named act, from its preview: whether the law holds it, and the namespaces a reader leaves.
+    private struct ActPlan: Decodable, Sendable {
+        let held: Bool?
+        let endsReading: [String]?
+    }
     /// What a named act would newly allow and refuse for every key, what doing it needs, and its warnings, in the words
     /// the core gives (`{"changes", "adoptionNeeds", "warnings", "text"}`). Nothing is signed or changed.
     func previewAct(_ act: String, arguments: Data) async throws -> Data {
@@ -1463,29 +1468,40 @@ actor SessionWorker {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             let change = try Self.actJSON(act, arguments: arguments, change: true)
+            let draft = try Self.actJSON(act, arguments: arguments, change: false)
             try await withOwner { owner, custody, ownerID in
+                let plan = try JSONDecoder().decode(ActPlan.self, from: Data(try await owner.run { try $0.lawPreviewJson(draftJson: draft) }.utf8))
                 let statement = try await owner.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [ownerID]) }
                 let proof = Signature(signature: try await custody.provider(for: ownerID).sign(body: statement), authenticatorData: nil, clientData: nil)
-                let written = try await owner.execute(custody: custody) {
-                    try $0.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [proof], entropy: Data())
+                let written = try await owner.execute(custody: custody) { engine in
+                    try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [proof], entropy: $0) }
                 }
                 try await persist(written, on: owner)
+                // A law with a delay holds the act: nothing follows until it is enacted.
+                guard plan.held != true else { return }
+                // The read binding, both ways: a key the act lets read is sealed the keys it is owed, and the
+                // namespaces a reader left get a new key, so it cannot open what is written next.
+                let owed = Set(try await owner.run { try $0.owedShares() }.filter { !$0.provisional }.map(\.member))
+                for member in owed.sorted() {
+                    let shared = try await owner.execute(custody: custody) { engine in
+                        try withEntropy(32) { try engine.beginRenewShares(member: member, signers: [ownerID], entropy: $0) }
+                    }
+                    try await persist(shared, on: owner)
+                }
+                if let ends = plan.endsReading, !ends.isEmpty {
+                    let rekeyed = try await owner.execute(custody: custody) { engine in
+                        try withEntropy(32) { try engine.beginRekey(namespaces: ends, signers: [ownerID], entropy: $0) }
+                    }
+                    try await persist(rekeyed, on: owner)
+                }
             }
             return try await reconcile()
         }
     }
+    /// Removes a member: a change of law (`device.remove`). Its key leaves every rule and grant, and the namespaces
+    /// it read get a new key. What it wrote before stays.
     func revoke(_ member: String) async throws -> SessionSnapshot {
-        try await gated {
-            if engine == nil { _ = try await reconcile() }
-            try await withOwner { owner, custody, ownerID in
-                let signers = try await signers(owner, ownerID: ownerID, need: .control)
-                let written = try await owner.execute(custody: custody) {
-                    engine in try withEntropy(32) { try engine.beginRevoke(member: member, keep: RevokeKeep(mode: .everything, kept: [], heads: []), signers: signers, entropy: $0) }
-                }
-                try await persist(written, on: owner)
-            }
-            return try await reconcile()
-        }
+        try await performAct("device.remove", arguments: Data(#"{"key":"\#(member)"}"#.utf8))
     }
     /// Declares the catalog namespaces this library lacks (`namespace.add`) and widens this device's member to write the
     /// catalog namespaces its grant does not cover (`widen`), signed by the owner key this device holds. Only for an owner

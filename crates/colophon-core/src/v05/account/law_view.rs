@@ -98,15 +98,21 @@ impl Account {
     /// (an app, a machine) included, so the preview shows what their keys gain.
     pub fn act_preview(&self, act: &str, args: &serde_json::Value) -> crate::v05::Result<LawView> {
         let (me, world, law, n) = self.law_parts()?;
-        let (args, _) = self.act_members(act, args, None)?;
-        let built = colophon_law::modules::named::build(&law, &me, act, &args)
+        let (module_args, _) = self.act_members(act, args, None)?;
+        let built = colophon_law::modules::named::build(&law, &me, act, &module_args)
             .map_err(|refused| crate::v05::malformed(refused.0))?;
         let mut after = world.clone();
         after.accounts.extend(built.created);
         after.accounts.insert(me.clone(), built.law.clone());
-        Ok(preview(&world, &after, &law, &built.law, &me, &n))
+        let mut view = preview(&world, &after, &law, &built.law, &me, &n);
+        // The namespaces a reader leaves: the host starts a new key there once the act is in.
+        // Whether the law holds the act for its delay: nothing follows it until it is enacted.
+        view.value["held"] = json!(law.amend_delay > 0);
+        view.value["endsReading"] = json!(self.act_ends_reading(act, args)?);
+        Ok(view)
     }
 }
+
 
 fn show(law: &Law, n: &Labels) -> LawView {
     let mut text = format!("Law at revision {}\n", law.revision);

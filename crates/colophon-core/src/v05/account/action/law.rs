@@ -54,6 +54,7 @@ pub struct LawEvidence {
     revision: u64,
     founded: BTreeMap<String, Law>,
     members: Vec<Value>,
+    removed: Vec<Value>,
 }
 
 impl LawEvidence {
@@ -78,6 +79,16 @@ impl LawEvidence {
     /// What the entry does.
     pub fn change(&self) -> &LawChange {
         &self.change
+    }
+}
+
+/// The law a change installs, now or after its delay.
+fn evidence_law(change: &LawChange) -> Law {
+    match change {
+        LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) => {
+            law.clone()
+        }
+        LawChange::Cancel | LawChange::Act(_) => unreachable!("a named act changes the law"),
     }
 }
 
@@ -116,6 +127,7 @@ impl Account {
             revision: st.law_revision(),
             founded: BTreeMap::new(),
             members: Vec::new(),
+            removed: Vec::new(),
         })
     }
 
@@ -148,6 +160,15 @@ impl Account {
         let mut evidence = self.begin_law_evidence(change, keys, signers)?;
         evidence.founded = built.created;
         evidence.members = members;
+        // A member the act ends keeps what this device holds of its writing.
+        for member in st.members_ended(&evidence_law(&evidence.change)) {
+            evidence.removed.push(crate::v05::write::records::removed_member(
+                &self.writable_objects(),
+                &self.records,
+                self.now_ms,
+                &member,
+            )?);
+        }
         Ok(evidence)
     }
 
@@ -274,6 +295,7 @@ impl Account {
             change,
             &evidence_for.founded,
             &evidence_for.members,
+            &evidence_for.removed,
             &evidence_for.statement,
             &evidence_for.keys,
             &proofs,
