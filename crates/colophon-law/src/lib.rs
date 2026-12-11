@@ -8,6 +8,7 @@ pub mod evidence;
 pub mod exact;
 pub mod file;
 pub mod model;
+pub mod modules;
 pub mod show;
 pub mod store;
 #[cfg(target_arch = "wasm32")]
