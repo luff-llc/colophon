@@ -389,6 +389,12 @@ pub fn prepare_renew_shares(
         .ok_or_else(|| malformed("the member does not exist"))?;
     let mut wanted = BTreeSet::new();
     for entry in m.terms.records().unwrap_or_default() {
+        if !auth
+            .state()
+            .law_allows_records_at(member, &entry.namespace, Access::Read, now_ms)
+        {
+            continue;
+        }
         for e in 1..=auth.latest_epoch(&entry.namespace) {
             if !auth.sealed_to(&entry.namespace, e).contains(member) {
                 wanted.insert((entry.namespace.clone(), e));

@@ -82,6 +82,26 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
             } else {
                 format!("Done: {act}. The law is at revision {rev} (was {before}).")
             };
+            // The read binding, the other way: a key the act lets read is sealed the keys.
+            let owed: std::collections::BTreeSet<String> = s
+                .engine
+                .account()
+                .owed_shares()
+                .into_iter()
+                .filter(|o| !o.provisional)
+                .map(|o| o.member)
+                .collect();
+            for member in &owed {
+                if !held {
+                    let me = s.id().to_string();
+                    let action =
+                        s.engine.account().begin_renew_shares(member, &[me], crate::host::fresh()?)?;
+                    s.act(action)?;
+                }
+            }
+            if !owed.is_empty() && !held {
+                s.sync(env)?;
+            }
             // The read binding: a reader that left cannot open what is written next.
             let mut rekeyed = false;
             if !ends.is_empty() && !held {
@@ -102,7 +122,7 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
                 ));
             }
             return Ok(ok(
-                json!({"ok": true, "act": act, "held": held, "revision": rev, "was": before, "endsReading": ends, "rekeyed": rekeyed}),
+                json!({"ok": true, "act": act, "held": held, "revision": rev, "was": before, "endsReading": ends, "rekeyed": rekeyed, "shared": owed}),
                 text,
             ));
         }

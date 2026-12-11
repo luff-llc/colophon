@@ -977,7 +977,15 @@ impl RecordAuthority {
                 continue;
             }
             let id = m.request.member_id();
+            let now = self.state.last_issued_ms();
             for entry in m.terms.records().unwrap_or_default() {
+                // A key the law keeps out of a namespace is owed nothing there.
+                if !self
+                    .state
+                    .law_allows_records_at(&id, &entry.namespace, Access::Read, now)
+                {
+                    continue;
+                }
                 for e in 1..=self.latest_epoch(&entry.namespace) {
                     if !self.sealed_to(&entry.namespace, e).contains(&id) {
                         out.push(OwedShare {
