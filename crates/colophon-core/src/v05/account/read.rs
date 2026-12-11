@@ -955,7 +955,12 @@ impl Account {
                 let ok = m.terms.records().is_some_and(|r| {
                     r.iter()
                         .any(|e| e.namespace == namespace && e.access >= need)
-                });
+                }) && self.d.auth.state().law_allows_records_at(
+                    id,
+                    namespace,
+                    need,
+                    self.now_ms,
+                );
                 if ok {
                     None
                 } else {

@@ -97,5 +97,29 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
         json!("use"),
         "{shown}"
     );
+
+    // A named act: listed, tried (nothing changes), done, and undone, each recorded at the home.
+    let acts = run(&owner, p, &["law", "acts"]);
+    assert!(acts["acts"].as_array().unwrap().contains(&json!("agent.add")), "{acts}");
+    let agent = r#"{"name": "reader", "holder": {"key": "k-agent"}, "scope": {"notes": "read"},
+                    "expires": 4102444800, "sessions": false}"#;
+    let tried = run(&owner, p, &["law", "try", "agent.add", agent]);
+    assert!(tried["changes"].to_string().contains("notes.read"), "{tried}");
+    assert_eq!(tried["endsReading"], json!([]));
+    let before = run(&owner, p, &["law", "show"])["law"]["revision"].clone();
+    let done = run(&owner, p, &["law", "do", "agent.add", agent]);
+    assert_eq!(done["was"], before, "{done}");
+    assert_eq!(done["held"], json!(false), "{done}");
+    let shown = run(&owner, p, &["law", "show"]);
+    assert!(shown["law"]["grants"].to_string().contains("agent:reader"), "{shown}");
+    let gone = r#"{"name": "reader"}"#;
+    // Taking the reader away is named, so the host starts a new key for those notes.
+    assert_eq!(
+        run(&owner, p, &["law", "try", "agent.remove", gone])["endsReading"],
+        json!(["notes"])
+    );
+    run(&owner, p, &["law", "do", "agent.remove", gone]);
+    let shown = run(&owner, p, &["law", "show"]);
+    assert!(!shown["law"]["grants"].to_string().contains("agent:reader"), "{shown}");
     let _ = std::fs::remove_dir_all(&tmp);
 }

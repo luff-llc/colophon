@@ -157,7 +157,16 @@ fn judge_one(
     let Some(_) = entry.filter(|e| e.access >= Access::Write) else {
         return Err(LiveVerdict::Refused("notGranted"));
     };
-    if member.revoked_seq.is_none() && !auth.state().member_granted(&hd.author, false) {
+    let state = auth.state();
+    if member.revoked_seq.is_none()
+        && !(state.member_granted(&hd.author, false)
+            && state.law_allows_records_at(
+                &hd.author,
+                &hd.namespace,
+                Access::Write,
+                state.last_issued_ms(),
+            ))
+    {
         return Err(LiveVerdict::Refused("notGranted"));
     }
     if member.revoked_seq.is_some() {

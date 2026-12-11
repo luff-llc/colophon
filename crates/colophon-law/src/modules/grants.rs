@@ -145,6 +145,14 @@ pub fn set_access(
         return refuse("a namespace needs a name");
     }
     let mut next = law.clone();
+    // Reading and writing records are everyday acts. A law that keeps its unnamed acts for
+    // amendments gets each granted record act named as everyday, so the grant can reach it.
+    // A level someone set on purpose is left alone, and the grant then does not reach it.
+    if next.default_level != Level::Use {
+        for act in scope_acts(scope) {
+            next.levels.entry(act).or_insert(Level::Use);
+        }
+    }
     put_grant(
         &mut next,
         Grant {

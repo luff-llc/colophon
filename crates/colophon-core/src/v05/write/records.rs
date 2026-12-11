@@ -756,7 +756,16 @@ pub fn prepare_operation(
     let member = auth
         .member(spec.author)
         .ok_or(Failure::Refused(Reason::NotGranted))?;
-    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+    let needed = match spec.level {
+        Level::Write => Access::Write,
+        Level::Propose => Access::Propose,
+    };
+    if member.revoked_seq.is_none()
+        && !(auth.state().member_granted_at(spec.author, false, now_ms)
+            && auth
+                .state()
+                .law_allows_records_at(spec.author, spec.namespace, needed, now_ms))
+    {
         return Err(Failure::Refused(Reason::NotGranted));
     }
     let signing = member.request.signing.clone();
@@ -962,7 +971,16 @@ pub(crate) fn prepare_operation_fast_claimed(
             ms
         }
     };
-    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+    let needed = match spec.level {
+        Level::Write => Access::Write,
+        Level::Propose => Access::Propose,
+    };
+    if member.revoked_seq.is_none()
+        && !(auth.state().member_granted_at(spec.author, false, now_ms)
+            && auth
+                .state()
+                .law_allows_records_at(spec.author, spec.namespace, needed, now_ms))
+    {
         return Err(Failure::Refused(Reason::NotGranted));
     }
     let signing = member.request.signing.clone();

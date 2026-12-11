@@ -11,6 +11,7 @@ use crate::v05::history::law as authority;
 use crate::v05::write::authority::prepare_law;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
+use colophon_law::modules::{grants, named};
 use colophon_law::{evidence, file, model, Law};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -51,6 +52,7 @@ pub struct LawEvidence {
     signers: Vec<String>,
     issued_ms: i64,
     revision: u64,
+    founded: BTreeMap<String, Law>,
 }
 
 impl LawEvidence {
@@ -111,7 +113,51 @@ impl Account {
             signers: signers.to_vec(),
             issued_ms: self.now_ms.max(st.last_issued_ms()),
             revision: st.law_revision(),
+            founded: BTreeMap::new(),
         })
+    }
+
+    /// Start one named act (`device.add`, `app.add`, `home.main` …) with its arguments: the
+    /// change the act's module builds against the law in force, as a statement to sign. It is
+    /// installed at once, or held for the law's delay when the law has one. `keys` are
+    /// descriptors for keys the act brings in.
+    pub fn begin_act(
+        &self,
+        act: &str,
+        args: &Value,
+        keys: Vec<Value>,
+        signers: &[String],
+    ) -> Result<LawEvidence> {
+        let st = self.d.auth.state();
+        let built = named::build(st.law_in_force(), st.account().as_str(), act, args)
+            .map_err(|refused| malformed(refused.0))?;
+        let change = if st.law_in_force().amend_delay > 0 {
+            LawChange::Propose(built.law)
+        } else {
+            LawChange::Amend(built.law)
+        };
+        let mut evidence = self.begin_law_evidence(change, keys, signers)?;
+        evidence.founded = built.created;
+        Ok(evidence)
+    }
+
+    /// The law a named act would leave in force, for a preview before anyone signs.
+    pub fn act_draft(&self, act: &str, args: &Value) -> Result<Law> {
+        let st = self.d.auth.state();
+        named::build(st.law_in_force(), st.account().as_str(), act, args)
+            .map(|change| change.law)
+            .map_err(|refused| malformed(refused.0))
+    }
+
+    /// The namespaces a named act takes a reader away from. Each needs a new key epoch once
+    /// the act is in force ([`Account::begin_rekey`]), so the reader that left cannot open
+    /// what is written next: the new epoch is sealed only to those the law still lets read.
+    pub fn act_ends_reading(&self, act: &str, args: &Value) -> Result<Vec<String>> {
+        let st = self.d.auth.state();
+        let after = self.act_draft(act, args)?;
+        let mut namespaces = grants::readers_changed(st.law_in_force(), &after);
+        namespaces.retain(|ns| st.namespaces().contains(ns));
+        Ok(namespaces)
     }
 
     /// Build the law entry from the evidence signatures (one per signer, in order)
@@ -174,9 +220,10 @@ impl Account {
             LawChange::Cancel => authority::Change::Cancel,
             LawChange::Act(_) => authority::Change::Act,
         };
-        let body = authority::signed_body(
+        let body = authority::signed_body_with(
             st,
             change,
+            &evidence_for.founded,
             &evidence_for.statement,
             &evidence_for.keys,
             &proofs,

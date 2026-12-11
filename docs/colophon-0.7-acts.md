@@ -60,7 +60,6 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | `key.remove` | Removes a passkey or security key. Warns (`lawFrozen`) if no key could then change the rules | yes | "Remove this key" |
 | `app.add` | Creates an app account owned by the library (its amend validator is the library), whose law names this device's key, and grants it record acts | yes, by `app.remove` | "Let Sepia use your books" |
 | `app.access` | Changes the record acts an app's grant lists | yes | "Change what Sepia can use" |
-| `app.default` | Moves the `<ns>.write` grant for a kind of data from one app account to another. The old app keeps `read` | yes | "Make Taupe your podcast app" |
 | `app.remove` | Drops the app account's grant. New epoch for what it could read | yes | "Remove Sepia's access" |
 | `agent.add` | An agent account, or a bare key, gets a grant with an expiry. Propose by default, write only when chosen | yes, by `agent.remove`; what it read stays read | "Let Claude suggest changes to your books until Friday" |
 | `agent.remove` | Drops the grant. New epoch | yes | "Remove Claude's access" |
@@ -68,8 +67,8 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | `exit.end` | Drops that grant | yes | "Stop ChatGPT's access" |
 | `machine.add` | Creates an account owned by the library whose law names only the machine's key, granted `machines.read` and `machines.write`. Not `device.add`, which would let it read every namespace | yes, by `machine.remove` | "Let your Mac mini report to your library" |
 | `machine.remove` | Drops that account's grant | yes, by adding it again | "Remove your Mac mini" |
-| `home.add` | Adds a place to the law's places (see "Not in the model yet") | yes | "Add a home" |
-| `home.main` | Makes a home the one that orders changes and stamps receipts | yes | "Use this home first" |
+| `home.add` | Grants the home's key `home.carry`: it may hold and pass on the library's sealed data. A grant, so it needs nothing new in the model | yes | "Add a home" |
+| `home.main` | Moves `home.order` to this home: the one that orders changes and stamps receipts. One home holds it | yes | "Use this home first" |
 | `home.remove` | Drops a home | yes, by adding it again | "Remove this home" |
 | `recovery.set` | Sets the recovery validator and its delay | yes | "Set up recovery" |
 | `delay.set` | Sets the amend delay and the veto validator | yes | "Make changes wait …" |
@@ -116,18 +115,35 @@ law evidence yet (raw P-256 only): asked on galley issue 178.
 | `machine.offer` | On the machine's own account: grants `machines.jobs.propose` to an account in another library, with an expiry. Jobs live in their own namespace, so the grant needs no input condition | yes, by `machine.withdraw` | "Let Dana run builds on your Mac mini until …" |
 | `machine.withdraw` | Drops that grant | yes | "Stop Dana's builds" |
 
-## What this asks of the model
+## How this is built
 
-1. **Places.** `home.add`, `home.main` and `home.remove` need places in the law, or a stated
-   binding like the read-key one ("places and encryption" is listed as not modelled). Until
-   then, the core keeps the home list where 0.6 keeps it and treats these three as amend-level
-   acts with no grant.
-2. **App accounts owned by the library.** Is an app account whose amend validator is
-   `{"account": <library>, "level": "amend"}` and whose `use` validator names device keys the
-   intended shape of "an app is an account whose own law names the device keys it runs on"?
-3. **Default level of the law acts.** All amend. Should `exit.allow` and `export` be marked
-   irreversible so the drafting tool's friction applies, and is "irreversible" a field the model
-   wants on acts?
+Each act is a pure function from the law in force to the next law, in the `colophon-law` crate
+(`src/modules/`, one file per module of a law: validators, grants, guards, recovery, actors,
+places). `modules::named::build` reaches every act by its one name with one JSON object of
+arguments, and refuses an argument the act does not define. The CLI, the bindings and agent
+tools all call it, so the same act builds the same law everywhere:
+
+    colophon law acts
+    colophon law try app.add '{"keys": ["<key id>"], "nonce": "sepia", "scope": {"books": "write"}}'
+    colophon law do  app.add '{"keys": ["<key id>"], "nonce": "sepia", "scope": {"books": "write"}}'
+
+Decisions the build settled:
+
+1. **Places are grants.** A home holds `home.carry`; one home also holds `home.order`. The
+   model needed no change.
+2. **An app or a machine is an account the library owns.** Its amend rule is the library and
+   its use rule names the device keys it runs on. Its law lives in the library's own history
+   and ends when the library's law stops naming it. A key such an account runs on reads and
+   writes only what the library granted the account. Separation between two apps that share
+   one device key is not cryptographic.
+3. **The default app is not law.** Which app opens a kind of data is a `default` record in the
+   `library` namespace. Changing it changes nobody's access.
+4. **Passkeys and security keys change the law.** They sign the statement and the entry as
+   assertions, with user verification.
+5. **Irreversible acts are a table** (`exit.allow`, `export`, `rekey`, `recover`,
+   `change.enact`), not a field of the model.
+6. **Removing a reader starts a new key.** `colophon law try` names the namespaces; the new
+   epoch is sealed only to those the law still lets read.
 
 ## What it asks of each SDK
 

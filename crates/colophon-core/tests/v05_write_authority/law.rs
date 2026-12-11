@@ -1363,3 +1363,89 @@ fn an_app_is_an_account_the_library_owns_and_grants() {
     assert!(st.owned_laws_in_force().is_empty());
     assert!(!st.permits(&[app_key.id], "notes.write"));
 }
+
+#[test]
+fn an_app_key_reads_and_writes_only_what_the_law_grants_its_app() {
+    use colophon_core::v05::terms::Access;
+    use colophon_law::modules::named;
+    let (owner, device) = (key(1), key(21));
+    let mut chain = account("apps", &owner);
+    let mut host = Host::default();
+    host.add(&owner);
+    chain.signed(&host, grant_kind(&chain.account(), 21), chain.now, &[&owner]);
+    let st = chain.state();
+    let now = chain.now;
+    // A plain member is judged by its terms: the law adds nothing to refuse.
+    assert!(st.law_allows_records_at(&device.id, "books", Access::Write, now));
+
+    let library = st.account().as_str().to_owned();
+    let add = named::build(
+        st.law_in_force(),
+        &library,
+        "app.add",
+        &json!({"keys": [device.id], "nonce": "reader", "scope": {"notes": "propose"}}),
+    )
+    .unwrap();
+    let app = add.created.keys().next().unwrap().clone();
+    chain.objects.entries.push(act_entry(&st, &add, &owner));
+    let st = chain.state();
+    assert!(st.member_granted(&device.id, false));
+    assert!(st.law_allows_records_at(&device.id, "notes", Access::Read, now));
+    assert!(st.law_allows_records_at(&device.id, "notes", Access::Propose, now));
+    assert!(!st.law_allows_records_at(&device.id, "notes", Access::Write, now));
+    assert!(!st.law_allows_records_at(&device.id, "books", Access::Read, now));
+
+    let widen = named::build(
+        st.law_in_force(),
+        &library,
+        "app.access",
+        &json!({"account": app, "scope": {"notes": "write", "books": "read"}}),
+    )
+    .unwrap();
+    chain.objects.entries.push(act_entry(&st, &widen, &owner));
+    let st = chain.state();
+    assert!(st.law_allows_records_at(&device.id, "notes", Access::Write, now));
+    assert!(st.law_allows_records_at(&device.id, "books", Access::Read, now));
+    assert!(!st.law_allows_records_at(&device.id, "books", Access::Propose, now));
+
+    let remove =
+        named::build(st.law_in_force(), &library, "app.remove", &json!({"account": app})).unwrap();
+    chain.objects.entries.push(act_entry(&st, &remove, &owner));
+    let st = chain.state();
+    assert!(st.owned_laws_in_force().is_empty());
+    assert!(!st.member_granted(&device.id, false));
+}
+
+#[test]
+fn the_laws_places_bind_which_homes_carry_and_which_orders() {
+    use colophon_law::modules::named;
+    use std::collections::BTreeSet;
+    let f = fixture();
+    let (mut chain, lo, hi, _host) = account_with_two_homes(&f);
+    let ids = |st: &State| -> BTreeSet<String> {
+        st.current_homes()
+            .iter()
+            .map(|m| m.request.member_id())
+            .collect()
+    };
+    let both = BTreeSet::from([lo.id.clone(), hi.id.clone()]);
+    assert_eq!(ids(&chain.state()), both);
+    let act = |chain: &mut Chain, name: &str, home: &Key| {
+        let st = chain.state();
+        let library = st.account().as_str().to_owned();
+        let change =
+            named::build(st.law_in_force(), &library, name, &json!({"home": home.id})).unwrap();
+        adopt(chain, &change.law, &[], &[&f.a]);
+    };
+    // Once the law names a place, only named places carry.
+    act(&mut chain, "home.add", &hi);
+    assert_eq!(ids(&chain.state()), BTreeSet::from([hi.id.clone()]));
+    assert_eq!(chain.state().main_home(), Some(hi.id.clone()));
+    act(&mut chain, "home.add", &lo);
+    assert_eq!(ids(&chain.state()), both);
+    assert_eq!(chain.state().main_home(), Some(hi.id.clone()));
+    act(&mut chain, "home.main", &lo);
+    assert_eq!(chain.state().main_home(), Some(lo.id.clone()));
+    act(&mut chain, "home.remove", &hi);
+    assert_eq!(ids(&chain.state()), BTreeSet::from([lo.id.clone()]));
+}

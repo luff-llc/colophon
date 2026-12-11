@@ -1297,6 +1297,9 @@ pub(super) fn readable(
         Identity::Member(id) => auth.member(id).is_some_and(|m| {
             m.revoked_seq.is_none()
                 && auth.state().member_granted_at(id, false, now_ms)
+                && auth
+                    .state()
+                    .law_allows_records_at(id, namespace, Access::Read, now_ms)
                 && m.terms
                     .records()
                     .is_some_and(|r| r.iter().any(|e| e.namespace == namespace))

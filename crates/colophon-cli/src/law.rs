@@ -29,15 +29,32 @@ pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply>
     let view = match rest {
         [cmd] if cmd == "show" => account.law_show()?,
         [cmd] if cmd == "graph" => account.law_graph()?,
+        [cmd] if cmd == "acts" => {
+            let acts = colophon_law::modules::named::ACTS;
+            return Ok(ok(json!({"acts": acts}), acts.join("\n") + "\n"));
+        }
         [cmd, file] if cmd == "check" => account.law_check(&read_draft(file)?)?,
         [cmd, file] if cmd == "preview" => account.law_preview(&read_draft(file)?)?,
+        [cmd, act, args] if cmd == "try" => {
+            let mut view = account.law_preview(&account.act_draft(act, &read_args(args)?)?)?;
+            let ends = account.act_ends_reading(act, &read_args(args)?)?;
+            if !ends.is_empty() {
+                view.text.push_str(&format!(
+                    "Takes a reader away from: {}. Each gets a new key afterwards.\n",
+                    ends.join(", ")
+                ));
+            }
+            view.value["endsReading"] = json!(ends);
+            view
+        }
         _ => return Err(usage(USE)),
     };
     Ok(ok(view.value, view.text))
 }
 
 const USE: &str = "law show | law graph | law check <file> | law preview <file> | \
-                   law adopt <file> | law propose <file> | law cancel | law enact <proposal>";
+                   law adopt <file> | law propose <file> | law cancel | law enact <proposal> | \
+                   law acts | law try <act> <json> | law do <act> <json>";
 
 /// The law acts: sign the statement and the entry with this device's key, store it and sync.
 pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply> {
@@ -46,6 +63,37 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
     let me = s.id().to_string();
     let account = s.engine.account();
     let before = account.law_revision();
+    if let [cmd, act, args] = rest {
+        if cmd == "do" {
+            let args = read_args(args)?;
+            let ends = account.act_ends_reading(act, &args)?;
+            let evidence = account.begin_act(act, &args, vec![], &[me])?;
+            let held = matches!(evidence.change(), LawChange::Propose(_));
+            let signature = SignatureResult {
+                signature: s.sign_raw(&evidence.statement_bytes()),
+                assertion: None,
+            };
+            let action = s.engine.account().begin_law(evidence, vec![signature])?;
+            s.act(action)?;
+            s.sync(env)?;
+            let rev = s.engine.account().law_revision();
+            let mut text = if held {
+                format!("{act} is waiting out the law's delay. Run `colophon law enact <proposal>` after it.")
+            } else {
+                format!("Done: {act}. The law is at revision {rev} (was {before}).")
+            };
+            if !ends.is_empty() {
+                text.push_str(&format!(
+                    "\nA reader left {}: start a new key there so they cannot read what comes next.",
+                    ends.join(", ")
+                ));
+            }
+            return Ok(ok(
+                json!({"ok": true, "act": act, "held": held, "revision": rev, "was": before, "endsReading": ends}),
+                text,
+            ));
+        }
+    }
     let (action, done) = match rest {
         [cmd, file] if cmd == "adopt" || cmd == "propose" => {
             let draft = read_draft(file)?;
@@ -89,6 +137,12 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
         json!({"ok": true, "revision": rev, "was": before}),
         text,
     ))
+}
+
+/// The arguments of a named act: one JSON object.
+fn read_args(text: &str) -> CliResult<serde_json::Value> {
+    serde_json::from_str(text)
+        .map_err(|e| CliError::local(format!("the act's arguments are one JSON object: {e}")))
 }
 
 fn read_draft(file: &str) -> CliResult<Law> {

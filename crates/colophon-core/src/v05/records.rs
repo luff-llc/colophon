@@ -1027,6 +1027,9 @@ impl RecordAuthority {
                 .is_some_and(|r| r.iter().any(|e| e.namespace == namespace));
             if reads
                 && self.state.member_granted_at(&id, false, at_ms)
+                && self
+                    .state
+                    .law_allows_records_at(&id, namespace, Access::Read, at_ms)
                 && m.revoked_seq.is_none()
                 && m.provisional.is_none()
                 && m.expires_ms.is_none_or(|e| at_ms <= e)
@@ -1665,6 +1668,18 @@ fn judge_candidate(
         && !auth
             .state()
             .member_granted_at(&hd.author, false, hd.created.1)
+    {
+        j.outcome = Outcome::Refused("notGranted");
+        return j;
+    }
+    let needed = match hd.level {
+        Level::Write => Access::Write,
+        Level::Propose => Access::Propose,
+    };
+    if member.revoked_seq.is_none()
+        && !auth
+            .state()
+            .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
     {
         j.outcome = Outcome::Refused("notGranted");
         return j;

@@ -760,11 +760,16 @@ impl State {
     }
     /// Homes current in this state: final home members not finally revoked, not excused.
     /// A home whose revocation is pending stays current (§8.7).
+    ///
+    /// Once the law names its places (`home.add`), they bind: an appointed home the law does
+    /// not name carries nothing for this library.
     pub fn current_homes(&self) -> Vec<&MemberRecord> {
+        let places = colophon_law::modules::places::homes(self.law_in_force());
         self.members
             .iter()
             .filter(|m| {
-                m.home != HomeStatus::NotHome
+                (places.is_empty() || places.contains(&m.request.member_id()))
+                    && m.home != HomeStatus::NotHome
                     && m.provisional.is_none()
                     && m.revoked_seq.is_none()
                     && !self.excused.contains(&m.request.member_id())
@@ -778,7 +783,17 @@ impl State {
             .find(|m| m.request.member_id() == id)
             .map(|m| m.request.signing.clone())
     }
+    /// The home that orders this library's changes and stamps their receipts.
+    pub fn main_home(&self) -> Option<String> {
+        self.primary_home()
+    }
     pub(super) fn primary_home(&self) -> Option<String> {
+        // The home the law gives the ordering of changes (`home.main`), while it is current.
+        if let Some(main) = colophon_law::modules::places::main_home(self.law_in_force()) {
+            if self.current_homes().iter().any(|m| m.request.member_id() == main) {
+                return Some(main);
+            }
+        }
         if let Some(p) = self.keyring.policy.primary_home() {
             return Some(p.to_string());
         }

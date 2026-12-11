@@ -71,7 +71,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         | "write" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
         "members" => first == Some("link"),
         "home" => first != Some("list"),
-        "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact")),
+        "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
         "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
         _ => false,
     }
@@ -165,7 +165,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "law"
             if matches!(
                 rest.first().map(String::as_str),
-                Some("adopt" | "propose" | "cancel" | "enact")
+                Some("adopt" | "propose" | "cancel" | "enact" | "do")
             ) =>
         {
             let (owner, _) = dirs(env, wanted)?;

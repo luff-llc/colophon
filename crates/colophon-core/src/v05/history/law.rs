@@ -9,8 +9,10 @@ use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::AuthorityHeader;
 use crate::v05::signature::{AuthorityRule, PreparedKeys};
+use crate::v05::terms::Access;
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use colophon_law::modules::grants::{record_act, RecordAct};
 use colophon_law::{evidence, file, model, Grant, Law, Level, Link, Validator, World};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -672,6 +674,33 @@ impl State {
             && self.member_has_law_grant_at(id, delegate, at_ms)
     }
 
+    /// Whether the law lets member `id` use `namespace` with `need` at `at_ms`, over and above
+    /// its terms. A key an owned account (an app or a machine) runs on acts only as that
+    /// account: within what the library granted the account, for as long as it does. Any
+    /// other member's terms already say what it may do.
+    pub fn law_allows_records_at(
+        &self,
+        id: &str,
+        namespace: &str,
+        need: Access,
+        at_ms: i64,
+    ) -> bool {
+        let runs_owned = self.constitution.owned.values().any(|law| {
+            [&law.0.use_, &law.0.sensitive]
+                .into_iter()
+                .any(|v| v.keys().iter().any(|k| k == id))
+        });
+        if !runs_owned {
+            return true;
+        }
+        let act = match need {
+            Access::Read => RecordAct::Read,
+            Access::Propose => RecordAct::Propose,
+            Access::Write => RecordAct::Write,
+        };
+        self.permits_at(&[id.to_owned()], &record_act(namespace, act), at_ms)
+    }
+
     fn member_has_law_grant_at(&self, id: &str, delegate: bool, at_ms: i64) -> bool {
         let law = self.law_in_force();
         law.level_of(MEMBER) != Level::Amend
@@ -1195,7 +1224,27 @@ impl State {
             let law = owned.get(&id).map_or(law.clone(), |old| old.0.install(&law));
             owned.insert(id, LawFile(law));
         }
+        // The keys of an account that is gone lose their membership with it, so removing an
+        // app ends what its keys could do, not only what the app was granted.
+        let gone: BTreeSet<String> = owned
+            .iter()
+            .filter(|(id, _)| !named.contains(*id))
+            .flat_map(|(_, law)| law.0.use_.keys())
+            .collect();
         owned.retain(|id, _| named.contains(id));
+        let still_run: BTreeSet<String> =
+            owned.values().flat_map(|law| law.0.use_.keys()).collect();
+        let ended: Vec<&String> = gone.difference(&still_run).collect();
+        next.constitution
+            .law
+            .0
+            .grants
+            .retain(|g| !ended.contains(&&g.id));
+        for m in &mut next.members {
+            if ended.contains(&&m.request.member_id()) && m.end_sessions.last() != Some(&entry.seq) {
+                m.end_sessions.push(entry.seq);
+            }
+        }
         next.constitution.owned = owned;
         Ok(next)
     }
