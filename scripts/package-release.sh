@@ -286,11 +286,22 @@ build_cli_native() {
   local out="$1" version target os cpu stage file
   version="$(cli_version)"
   read -r target os cpu <<<"$(cli_host)"
-  cargo build --locked --release --target "$target" -p colophon-cli
+  # Apple's linker otherwise embeds the absolute object paths of this pass in the debug map.
+  if [[ "$os" == darwin ]]; then
+    cargo rustc --locked --release --target "$target" -p colophon-cli --bin colophon -- -C link-arg=-Wl,-S
+  else
+    cargo build --locked --release --target "$target" -p colophon-cli
+  fi
   stage="$TMPDIR/cli-native-stage/package"
   rm -rf "$TMPDIR/cli-native-stage"; mkdir -p "$stage/bin"
   cp "$CARGO_TARGET_DIR/$target/release/colophon" "$stage/bin/colophon"
   chmod 0755 "$stage/bin/colophon"
+  # The export has no Git metadata. The binary must identify the same source as the manifest.
+  "$stage/bin/colophon" --json version | node -e '
+    const id = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    if (!id.ok || id.commit !== process.env.COLOPHON_COMMIT || id.version !== process.argv[1])
+      throw Error("Packaged CLI does not match the source commit and version");
+  ' "$version"
   cp LICENSE "$stage/"
   cat >"$stage/package.json" <<JSON
 {
@@ -316,6 +327,11 @@ if [[ "${1:-}" == --pass ]]; then
         CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER GRADLE_OPTS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
   pass_arts="$2" pass_dir="$3"
   cd "$pass_dir/src"
+  # The Darwin toolchain keeps libLLVM in the sysroot, outside rust-objcopy's rpath.
+  if [[ "$OSTYPE" == darwin* ]]; then
+    DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib"
+    export DYLD_FALLBACK_LIBRARY_PATH
+  fi
   set_rustflags
   # Pass a fetches every crate Cargo.lock names (all targets); pass b is offline on a copy.
   if [[ "$RELEASE_PASS" == a ]]; then cargo fetch --locked; fi
@@ -494,6 +510,9 @@ run_pass() {
     npm_config_cache="$dir/npm-cache" npm_config_userconfig="$dir/npmrc-user" npm_config_globalconfig="$dir/npmrc-global"
     npm_config_update_notifier=false RELEASE_VERSION="$version" RELEASE_PASS="$p" RELEASE_DIRTY="$dirty"
   )
+  local source_commit="$commit"
+  if [[ "$dirty" == true ]]; then source_commit+="+"; fi
+  envs+=(COLOPHON_COMMIT="$source_commit")
   if [[ "$p" == b ]]; then envs+=(CARGO_NET_OFFLINE=true); fi
   for v in ANDROID_HOME ANDROID_NDK_HOME JAVA_HOME DEVELOPER_DIR CARGO_BUILD_JOBS PRESSROOM_THREADS \
            PRESSROOM_MEMORY_GB PRESSROOM_JOB PRESSROOM_HOLDER; do

@@ -17,7 +17,9 @@ The two CLI packages are the npm form of the `colophon` binary: `@colophon/cli` 
 that names every platform package as an optional dependency of the same version, and
 `@colophon/cli-<platform>-<arch>` carries the binary for the machine that ran the build (macOS
 builds `darwin-arm64`, Linux `linux-x64` or `linux-arm64`). A release collects one platform
-package from each machine. Both carry the workspace crate version.
+package from each machine. Both carry the workspace crate version. Before packing a native
+binary, the script checks that its `--json version` reports the exported commit and crate version.
+The commit ends in `+` for a working-tree build.
 
 The home bundle is `relay/*.js`, `relay/package.json` and `colophon_home_wasm.wasm` under one
 top directory. A host with Bun or Node runs it without a Rust toolchain: point
