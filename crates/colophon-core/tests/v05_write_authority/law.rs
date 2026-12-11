@@ -1311,9 +1311,7 @@ fn act_entry(st: &State, change: &colophon_law::modules::Change, k: &Key) -> Vec
     let body = authority::signed_body_with(
         st,
         authority::Change::Amend(&change.law),
-        &change.created,
-        &[],
-        &[],
+        &authority::Carried { accounts: change.created.clone(), ..Default::default() },
         &statement,
         &[],
         &proofs,
@@ -1429,9 +1427,7 @@ fn member_entry(st: &State, law: &colophon_law::Law, members: &[Value], k: &Key)
     let body = authority::signed_body_with(
         st,
         authority::Change::Amend(law),
-        &BTreeMap::new(),
-        members,
-        &[],
+        &authority::Carried { members: members.to_vec(), ..Default::default() },
         &statement,
         &[],
         &proofs,

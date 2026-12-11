@@ -1609,15 +1609,13 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
                     .is_some_and(|g| g.namespaces.iter().any(|n| n == name))
             });
         if !held {
-            let me = owner.id().to_string();
             let records = [json!({"namespace": name, "access": "write"})];
-            let action =
-                owner
-                    .engine
-                    .account()
-                    .begin_widen(&old.member, &records, &[me], fresh()?)?;
-            owner.act(action)?;
-            owner.sync(env)?;
+            crate::law::do_act(
+                env,
+                &mut owner,
+                "member.access",
+                &json!({"member": old.member, "records": records}),
+            )?;
         }
         drop(owner);
         {
@@ -2323,13 +2321,13 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     agree(env, &o, "Give it this? [y/N] ", "nothing changed")?;
     let me = s.id().to_string();
     if !records.is_empty() {
-        let action = s.engine.account().begin_widen(
-            &m.member.id,
-            &records,
-            std::slice::from_ref(&me),
-            fresh()?,
+        // More access for a member already in is a change of law that carries its new terms.
+        crate::law::do_act(
+            env,
+            &mut s,
+            "member.access",
+            &json!({"member": m.member.id, "records": records}),
         )?;
-        s.act(action)?;
     }
     // No end asked of a member that already has none: nothing to renew.
     let renew = end_ms.filter(|at| !(*at == LAST_MS && m.expires_ms.is_none()));

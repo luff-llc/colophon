@@ -149,6 +149,19 @@ pub fn member_add(law: &Law, id: &str, pass_on: bool) -> Result<Law, Refused> {
     Ok(next)
 }
 
+/// `member.access`: a member already in is given more to read or write. Its terms say what;
+/// they travel in the same entry, and the law itself only has to carry the member's grant.
+pub fn member_access(law: &Law, id: &str) -> Result<Law, Refused> {
+    if !law
+        .grants
+        .iter()
+        .any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER))
+    {
+        return refuse("that key is not a member");
+    }
+    Ok(law.clone())
+}
+
 /// Give `holder` this scope under the grant `id`, until `expires` (seconds since the Unix epoch;
 /// `None` is until removed). An existing grant of that id is replaced whole, so the scope
 /// written is the scope held. An empty scope is refused: ending access is [`end_access`].

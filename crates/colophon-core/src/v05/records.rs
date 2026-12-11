@@ -764,9 +764,9 @@ impl RecordAuthority {
             }
             // A change of law that admits members carries each one's shares with it.
             let admitted: Vec<Value> = if kind == Some("law") {
-                v.get("members")
-                    .and_then(Value::as_array)
+                ["members", "access"]
                     .into_iter()
+                    .filter_map(|field| v.get(field).and_then(Value::as_array))
                     .flatten()
                     .filter_map(|m| m.get("shares").and_then(Value::as_array))
                     .flatten()

@@ -1464,36 +1464,40 @@ actor SessionWorker {
     }
     /// Does a named act: the library's own key on this device signs the statement and then the entry. Only for an owner
     /// key that signs without asking (a device key), as `ensureCatalog` is.
+    /// One named act on an unlocked owner engine: statement, entry, then the read binding both ways.
+    private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
+        let change = try Self.actJSON(act, arguments: arguments, change: true)
+        let draft = try Self.actJSON(act, arguments: arguments, change: false)
+        let plan = try JSONDecoder().decode(ActPlan.self, from: Data(try await owner.run { try $0.lawPreviewJson(draftJson: draft) }.utf8))
+        let statement = try await owner.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [ownerID]) }
+        let proof = Signature(signature: try await custody.provider(for: ownerID).sign(body: statement), authenticatorData: nil, clientData: nil)
+        let written = try await owner.execute(custody: custody) { engine in
+            try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [proof], entropy: $0) }
+        }
+        try await persist(written, on: owner)
+        // A law with a delay holds the act: nothing follows until it is enacted.
+        guard plan.held != true else { return }
+        // The read binding, both ways: a key the act lets read is sealed the keys it is owed, and the
+        // namespaces a reader left get a new key, so it cannot open what is written next.
+        let owed = Set(try await owner.run { try $0.owedShares() }.filter { !$0.provisional }.map(\.member))
+        for member in owed.sorted() {
+            let shared = try await owner.execute(custody: custody) { engine in
+                try withEntropy(32) { try engine.beginRenewShares(member: member, signers: [ownerID], entropy: $0) }
+            }
+            try await persist(shared, on: owner)
+        }
+        if let ends = plan.endsReading, !ends.isEmpty {
+            let rekeyed = try await owner.execute(custody: custody) { engine in
+                try withEntropy(32) { try engine.beginRekey(namespaces: ends, signers: [ownerID], entropy: $0) }
+            }
+            try await persist(rekeyed, on: owner)
+        }
+    }
     func performAct(_ act: String, arguments: Data) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
-            let change = try Self.actJSON(act, arguments: arguments, change: true)
-            let draft = try Self.actJSON(act, arguments: arguments, change: false)
             try await withOwner { owner, custody, ownerID in
-                let plan = try JSONDecoder().decode(ActPlan.self, from: Data(try await owner.run { try $0.lawPreviewJson(draftJson: draft) }.utf8))
-                let statement = try await owner.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [ownerID]) }
-                let proof = Signature(signature: try await custody.provider(for: ownerID).sign(body: statement), authenticatorData: nil, clientData: nil)
-                let written = try await owner.execute(custody: custody) { engine in
-                    try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [proof], entropy: $0) }
-                }
-                try await persist(written, on: owner)
-                // A law with a delay holds the act: nothing follows until it is enacted.
-                guard plan.held != true else { return }
-                // The read binding, both ways: a key the act lets read is sealed the keys it is owed, and the
-                // namespaces a reader left get a new key, so it cannot open what is written next.
-                let owed = Set(try await owner.run { try $0.owedShares() }.filter { !$0.provisional }.map(\.member))
-                for member in owed.sorted() {
-                    let shared = try await owner.execute(custody: custody) { engine in
-                        try withEntropy(32) { try engine.beginRenewShares(member: member, signers: [ownerID], entropy: $0) }
-                    }
-                    try await persist(shared, on: owner)
-                }
-                if let ends = plan.endsReading, !ends.isEmpty {
-                    let rekeyed = try await owner.execute(custody: custody) { engine in
-                        try withEntropy(32) { try engine.beginRekey(namespaces: ends, signers: [ownerID], entropy: $0) }
-                    }
-                    try await persist(rekeyed, on: owner)
-                }
+                try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
             }
             return try await reconcile()
         }

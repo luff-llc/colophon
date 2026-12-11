@@ -65,6 +65,29 @@ pub struct MemberRecord {
     pub home: HomeStatus,
 }
 impl MemberRecord {
+    /// Give the member more record access from entry `seq` on: each entry replaces the one for
+    /// its namespace or adds it, and `sealed` are the epochs the entry sealed to the member.
+    pub(super) fn widen(
+        &mut self,
+        seq: u64,
+        entries: Vec<crate::v05::terms::RecordsEntry>,
+        sealed: BTreeSet<(String, u64)>,
+    ) {
+        self.sealed.extend(sealed);
+        let mut records = self.terms.records().unwrap_or_default().to_vec();
+        for entry in entries {
+            let namespace = entry.namespace.clone();
+            let previous = if let Some(prior) = records.iter_mut().find(|r| r.namespace == namespace)
+            {
+                Some(std::mem::replace(prior, entry))
+            } else {
+                records.push(entry);
+                None
+            };
+            self.record_widens.push((seq, namespace, previous));
+        }
+        self.terms.replace_records(records);
+    }
     /// The record grant in force at the authority sequence cited by a record.
     pub(crate) fn record_entry_at(
         &self,
@@ -442,6 +465,41 @@ impl State {
         self.test_copy_expiry().is_some()
             && self.law_in_force().amend_delay == 0
             && self.check_combined_signers(&[id.to_owned()], now_ms).is_ok()
+    }
+
+    /// Check a member's wider record access (a `widen`, or the `access` of a change of law):
+    /// the member's index and the epochs the shares seal to it. With `complete`, every
+    /// existing epoch of each newly readable namespace must be sealed; without, the member
+    /// is owed what is missing (a change that waited out a delay may miss later epochs).
+    pub(super) fn widened(
+        &self,
+        issued: i64,
+        w: &Widen,
+        complete: bool,
+    ) -> Result<(usize, BTreeSet<(String, u64)>)> {
+        let (index, m) = self
+            .members
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.request.member_id() == w.member)
+            .ok_or_else(|| malformed("widen of an unknown member"))?;
+        let added = m.check_widen(issued, &self.namespaces, &w.records)?;
+        let mut seen = BTreeSet::new();
+        for share in &w.shares {
+            crate::v05::require(
+                added.contains(&share.namespace.as_str())
+                    && self.epochs.get(&share.namespace).is_some_and(|last| share.epoch <= *last)
+                    && share.recipients.len() == 1 && share.recipients.contains(&w.member)
+                    && seen.insert((share.namespace.clone(), share.epoch)),
+                "widen: shares must seal existing epochs of newly readable namespaces once, only to the member",
+            )?;
+        }
+        let expected: u64 = added.iter().map(|ns| self.epochs.get(*ns).copied().unwrap_or(0)).sum();
+        crate::v05::require(
+            !complete || seen.len() as u64 == expected,
+            "widen: missing historical shares",
+        )?;
+        Ok((index, seen))
     }
 
     pub(super) fn check_checkpoint_shape(&self) -> Result<()> {
@@ -3494,24 +3552,7 @@ impl ImmediateChange<'_> {
                     }
                 }
             }
-            Self::Widen(index, widen, sealed) => {
-                let m = &mut n.members[index];
-                m.sealed.extend(sealed);
-                let mut records = m.terms.records().unwrap_or_default().to_vec();
-                for entry in widen.records {
-                    let namespace = entry.namespace.clone();
-                    let previous = if let Some(prior) =
-                        records.iter_mut().find(|r| r.namespace == namespace)
-                    {
-                        Some(std::mem::replace(prior, entry))
-                    } else {
-                        records.push(entry);
-                        None
-                    };
-                    m.record_widens.push((seq, namespace, previous));
-                }
-                m.terms.replace_records(records);
-            }
+            Self::Widen(index, widen, sealed) => n.members[index].widen(seq, widen.records, sealed),
             Self::Revoke(index, revoke) => {
                 n.members[index].revoked_seq = Some(seq);
                 for ep in &revoke.epochs {
@@ -3712,25 +3753,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             super::prescan("widen", v).check()?;
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let w = Widen::parse(fields)?;
-            let (index, m) = s
-                .members
-                .iter()
-                .enumerate()
-                .find(|(_, m)| m.request.member_id() == w.member)
-                .ok_or_else(|| malformed("widen of an unknown member"))?;
-            let added = m.check_widen(e.issued, &s.namespaces, &w.records)?;
-            let mut seen = BTreeSet::new();
-            for share in &w.shares {
-                crate::v05::require(
-                    added.contains(&share.namespace.as_str())
-                        && s.epochs.get(&share.namespace).is_some_and(|last| share.epoch <= *last)
-                        && share.recipients.len() == 1 && share.recipients.contains(&w.member)
-                        && seen.insert((share.namespace.clone(), share.epoch)),
-                    "widen: shares must seal existing epochs of newly readable namespaces once, only to the member",
-                )?;
-            }
-            let expected: u64 = added.iter().map(|ns| s.epochs.get(*ns).copied().unwrap_or(0)).sum();
-            crate::v05::require(seen.len() as u64 == expected, "widen: missing historical shares")?;
+            let (index, seen) = s.widened(e.issued, &w, true)?;
             (ImmediateChange::Widen(index, w, seen), check_rate(s, e, false)?)
         }
         "revoke" => {

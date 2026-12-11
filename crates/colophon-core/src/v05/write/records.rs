@@ -470,6 +470,45 @@ pub fn prepare_renew_shares(
     )
 }
 
+/// The wider record access a `member.access` change of law gives a member already in:
+/// `{"member", "records", "shares"}`, with every existing epoch of the newly readable
+/// namespaces sealed to it when `seed` is given. Entries the member already holds as asked
+/// are left out; nothing left is no change.
+pub fn widened_member(
+    objects: &Objects,
+    now_ms: i64,
+    member: &str,
+    records: &[Value],
+    keys: &EpochKeys,
+    seed: Option<[u8; 32]>,
+) -> Result<Value> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+    let all = crate::v05::members::Widen::parse_records(json!(records))?;
+    let (parsed, records): (Vec<_>, Vec<Value>) = all
+        .into_iter()
+        .zip(records.iter().cloned())
+        .filter(|(entry, _)| {
+            m.record_entry_at(&entry.namespace, u64::MAX).is_none_or(|prior| {
+                entry.access != prior.access || entry.kinds != prior.kinds
+            })
+        })
+        .unzip();
+    if parsed.is_empty() {
+        return Err(malformed("member.access: no change"));
+    }
+    let added = m.check_widen(now_ms, auth.namespaces(), &parsed)?;
+    let wanted = added.into_iter().flat_map(|ns| {
+        (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch))
+    }).collect();
+    let shares = match seed {
+        Some(seed) => shares_for(&auth, keys, member, &m.request.agreement, &wanted, seed)?,
+        None => Vec::new(),
+    };
+    Ok(json!({"member": member, "records": records, "shares": shares}))
+}
+
 /// Prepare a controller-signed widen and seal every epoch of newly readable namespaces.
 pub fn prepare_widen(
     objects: &Objects,

@@ -10,10 +10,11 @@ use crate::model::{Law, Validator};
 use serde_json::{Map, Value};
 
 /// The named acts that are shapes of one amendment, in the order a surface lists them.
-pub const ACTS: [&str; 21] = [
+pub const ACTS: [&str; 22] = [
     "device.add",
     "device.remove",
     "member.add",
+    "member.access",
     "passkey.add",
     "securityKey.add",
     "key.remove",
@@ -147,6 +148,7 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
             let (member, pass_on) = (a.text("member")?, a.flag("passOn")?);
             Change::of(grants::member_add(law, &member, pass_on)?)
         }
+        "member.access" => Change::of(grants::member_access(law, &a.text("member")?)?),
         "device.remove" | "key.remove" => Change::of(validators::key_remove(law, &a.text("key")?)?),
         "passkey.add" => Change::of(validators::passkey_add(law, &a.text("key")?)?),
         "securityKey.add" => Change::of(validators::security_key_add(law, &a.text("key")?)?),

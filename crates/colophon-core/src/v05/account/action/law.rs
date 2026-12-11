@@ -52,9 +52,7 @@ pub struct LawEvidence {
     signers: Vec<String>,
     issued_ms: i64,
     revision: u64,
-    founded: BTreeMap<String, Law>,
-    members: Vec<Value>,
-    removed: Vec<Value>,
+    carried: authority::Carried,
 }
 
 impl LawEvidence {
@@ -125,9 +123,7 @@ impl Account {
             signers: signers.to_vec(),
             issued_ms: self.now_ms.max(st.last_issued_ms()),
             revision: st.law_revision(),
-            founded: BTreeMap::new(),
-            members: Vec::new(),
-            removed: Vec::new(),
+            carried: authority::Carried::default(),
         })
     }
 
@@ -148,7 +144,7 @@ impl Account {
         seed: Option<[u8; 32]>,
     ) -> Result<LawEvidence> {
         let st = self.d.auth.state();
-        let (args, members) = self.act_members(act, args, seed)?;
+        let (args, mut carried) = self.act_members(act, args, seed)?;
         let args = &args;
         let built = named::build(st.law_in_force(), st.account().as_str(), act, args)
             .map_err(|refused| malformed(refused.0))?;
@@ -158,11 +154,11 @@ impl Account {
             LawChange::Amend(built.law)
         };
         let mut evidence = self.begin_law_evidence(change, keys, signers)?;
-        evidence.founded = built.created;
-        evidence.members = members;
+        carried.accounts = built.created;
+        evidence.carried = carried;
         // A member the act ends keeps what this device holds of its writing.
         for member in st.members_ended(&evidence_law(&evidence.change)) {
-            evidence.removed.push(crate::v05::write::records::removed_member(
+            evidence.carried.removed.push(crate::v05::write::records::removed_member(
                 &self.writable_objects(),
                 &self.records,
                 self.now_ms,
@@ -172,35 +168,60 @@ impl Account {
         Ok(evidence)
     }
 
-    /// The arguments a named act's module takes, and the members the act admits. Only
-    /// `member.add` admits one: its `request` and `terms` become the member the entry carries,
-    /// and the module is told the key and whether it may start sessions.
+    /// The arguments a named act's module takes, and what the entry carries for it.
+    /// `member.add` admits a key: its `request` and `terms` become the member the entry
+    /// carries, and the module is told the key and whether it may start sessions.
+    /// `member.access` gives a member more: its `records` entries travel with the shares.
     pub(crate) fn act_members(
         &self,
         act: &str,
         args: &Value,
         seed: Option<[u8; 32]>,
-    ) -> Result<(Value, Vec<Value>)> {
-        if act != "member.add" {
-            return Ok((args.clone(), Vec::new()));
+    ) -> Result<(Value, authority::Carried)> {
+        let mut carried = authority::Carried::default();
+        let fields = |names: [&str; 2], what: &str| {
+            require(
+                args.as_object().is_some_and(|o| o.len() == 2)
+                    && names.iter().all(|n| args.get(*n).is_some()),
+                what,
+            )
+        };
+        match act {
+            "member.add" => {
+                fields(["request", "terms"], "member.add takes \"request\" and \"terms\"")?;
+                let request = args["request"]
+                    .as_str()
+                    .and_then(|text| crate::v05::encoding::decode_base64(text, 1 << 20).ok())
+                    .ok_or_else(|| malformed("member.add: \"request\" is the key's signed request"))?;
+                let (id, pass_on, member) = crate::v05::write::records::admitted_member(
+                    &self.writable_objects(),
+                    self.now_ms,
+                    &request,
+                    args["terms"].clone(),
+                    &self.d.keys,
+                    seed,
+                )?;
+                carried.members.push(member);
+                Ok((json!({"member": id, "passOn": pass_on}), carried))
+            }
+            "member.access" => {
+                fields(["member", "records"], "member.access takes \"member\" and \"records\"")?;
+                let (Some(member), Some(records)) = (args["member"].as_str(), args["records"].as_array())
+                else {
+                    return Err(malformed("member.access: \"member\" is a key, \"records\" a list"));
+                };
+                carried.access.push(crate::v05::write::records::widened_member(
+                    &self.writable_objects(),
+                    self.now_ms,
+                    member,
+                    records,
+                    &self.d.keys,
+                    seed,
+                )?);
+                Ok((json!({"member": member}), carried))
+            }
+            _ => Ok((args.clone(), carried)),
         }
-        let request = args["request"]
-            .as_str()
-            .and_then(|text| crate::v05::encoding::decode_base64(text, 1 << 20).ok())
-            .ok_or_else(|| malformed("member.add: \"request\" is the key's signed request"))?;
-        require(
-            args.as_object().is_some_and(|o| o.len() == 2) && args.get("terms").is_some(),
-            "member.add takes \"request\" and \"terms\"",
-        )?;
-        let (id, pass_on, member) = crate::v05::write::records::admitted_member(
-            &self.writable_objects(),
-            self.now_ms,
-            &request,
-            args["terms"].clone(),
-            &self.d.keys,
-            seed,
-        )?;
-        Ok((json!({"member": id, "passOn": pass_on}), vec![member]))
     }
 
     /// The law a named act would leave in force, for a preview before anyone signs.
@@ -293,9 +314,7 @@ impl Account {
         let body = authority::signed_body_with(
             st,
             change,
-            &evidence_for.founded,
-            &evidence_for.members,
-            &evidence_for.removed,
+            &evidence_for.carried,
             &evidence_for.statement,
             &evidence_for.keys,
             &proofs,

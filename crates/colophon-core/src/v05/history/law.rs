@@ -103,8 +103,22 @@ pub fn signed_body(
     by: &str,
     issued_ms: i64,
 ) -> Result<Vec<u8>> {
-    let none = BTreeMap::new();
-    signed_body_with(state, change, &none, &[], &[], statement, keys, proofs, by, issued_ms)
+    signed_body_with(state, change, &Carried::default(), statement, keys, proofs, by, issued_ms)
+}
+
+/// What a change of law carries besides the law: the directory of who the law speaks about.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Carried {
+    /// The laws of accounts this library owns that the change founds or replaces, by id: its
+    /// apps and machines.
+    pub accounts: BTreeMap<String, Law>,
+    /// The members the change admits: each its signed request, the terms it is given and the
+    /// epoch shares sealed to it.
+    pub members: Vec<Value>,
+    /// Wider record access for members already in: each `{"member", "records", "shares"}`.
+    pub access: Vec<Value>,
+    /// For each member the change ends, what is kept of what it wrote.
+    pub removed: Vec<Value>,
 }
 
 /// [`signed_body`] for a change that also founds or replaces the laws of accounts this
@@ -115,9 +129,7 @@ pub fn signed_body(
 pub fn signed_body_with(
     state: &State,
     change: Change<'_>,
-    accounts: &BTreeMap<String, Law>,
-    members: &[Value],
-    removed: &[Value],
+    carried: &Carried,
     statement: &model::Statement,
     keys: &[Value],
     proofs: &impl Serialize,
@@ -133,18 +145,22 @@ pub fn signed_body_with(
         Change::Cancel => json!({"operation":"cancel"}),
         Change::Act => json!({"operation":"act"}),
     };
-    if !accounts.is_empty() {
-        let laws: serde_json::Map<String, Value> = accounts
+    if !carried.accounts.is_empty() {
+        let laws: serde_json::Map<String, Value> = carried
+            .accounts
             .iter()
             .map(|(id, law)| (id.clone(), file::law_json(law)))
             .collect();
         fields["accounts"] = Value::Object(laws);
     }
-    if !members.is_empty() {
-        fields["members"] = json!(members);
-    }
-    if !removed.is_empty() {
-        fields["removed"] = json!(removed);
+    for (name, items) in [
+        ("members", &carried.members),
+        ("access", &carried.access),
+        ("removed", &carried.removed),
+    ] {
+        if !items.is_empty() {
+            fields[name] = json!(items);
+        }
     }
     fields["keys"] = json!(keys);
     fields["evidence"] = json!(proofs);
@@ -1151,6 +1167,8 @@ impl State {
         let founded = self.owned_laws(fields.opt_value("accounts")?, law.is_some())?;
         let admitted = self.admitted_members(fields.opt_value("members")?, entry, law.is_some())?;
         let removed = removed_members(fields.opt_value("removed")?, law.is_some())?;
+        let access = fields.opt_value("access")?;
+        require(access.is_none() || law.is_some(), "only a change of law widens access")?;
         fields.finish_closed()?;
         if act {
             let model::What::Act(name) = &statement.what else {
@@ -1388,6 +1406,22 @@ impl State {
                 next.points.insert(crate::v05::ids::key_id(point).into_bytes());
             }
             next.members.push(member);
+        }
+        // Wider access for a member already in, as a `widen` gave it.
+        if let Some(access) = access {
+            let Value::Array(items) = access else {
+                return Err(malformed("expected the access changes").into());
+            };
+            require(!items.is_empty(), "an empty access list is left out")?;
+            for item in items {
+                let w = crate::v05::members::Widen::parse(Obj::new(item, "access[]")?)?;
+                require(
+                    next.member_granted_at(&w.member, false, entry.issued),
+                    "access is widened only for a member the law grants",
+                )?;
+                let (index, sealed) = next.widened(entry.issued, &w, false)?;
+                next.members[index].widen(entry.seq, w.records, sealed);
+            }
         }
         Ok(next)
     }
