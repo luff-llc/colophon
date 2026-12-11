@@ -82,14 +82,27 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
             } else {
                 format!("Done: {act}. The law is at revision {rev} (was {before}).")
             };
-            if !ends.is_empty() {
+            // The read binding: a reader that left cannot open what is written next.
+            let mut rekeyed = false;
+            if !ends.is_empty() && !held {
+                let seed = crate::host::fresh()?;
+                let me = s.id().to_string();
+                let action = s.engine.account().begin_rekey(&ends, &[me], seed)?;
+                s.act(action)?;
+                s.sync(env)?;
+                rekeyed = true;
                 text.push_str(&format!(
-                    "\nA reader left {}: start a new key there so they cannot read what comes next.",
+                    "\nA reader left {}: what is written there next has a new key.",
+                    ends.join(", ")
+                ));
+            } else if !ends.is_empty() {
+                text.push_str(&format!(
+                    "\nA reader leaves {} when this takes effect; a new key starts there then.",
                     ends.join(", ")
                 ));
             }
             return Ok(ok(
-                json!({"ok": true, "act": act, "held": held, "revision": rev, "was": before, "endsReading": ends}),
+                json!({"ok": true, "act": act, "held": held, "revision": rev, "was": before, "endsReading": ends, "rekeyed": rekeyed}),
                 text,
             ));
         }

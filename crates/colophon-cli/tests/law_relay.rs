@@ -118,7 +118,8 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
         run(&owner, p, &["law", "try", "agent.remove", gone])["endsReading"],
         json!(["notes"])
     );
-    run(&owner, p, &["law", "do", "agent.remove", gone]);
+    let removed = run(&owner, p, &["law", "do", "agent.remove", gone]);
+    assert_eq!(removed["rekeyed"], json!(true), "{removed}");
     let shown = run(&owner, p, &["law", "show"]);
     assert!(!shown["law"]["grants"].to_string().contains("agent:reader"), "{shown}");
     let _ = std::fs::remove_dir_all(&tmp);
