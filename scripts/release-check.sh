@@ -22,7 +22,8 @@ cargo test --locked -p colophon-core --no-default-features
 step "law"
 cargo test --locked -p colophon-law
 step "JS and browser"
-scripts/test-js.sh
+# Match CI's limit for crypto-heavy relay setup. Journey deadlines still apply.
+scripts/test-js.sh --timeout 30000
 step "relay"
 (cd relay && bun test)
 step "clippy"

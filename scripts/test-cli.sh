@@ -9,6 +9,8 @@ if ! "$runner" chain run --help >/dev/null 2>&1; then
   echo 'test-cli: set CONCORDANCE_BIN to a Concordance build with chain run (see spec/colophon/README.md)' >&2
   exit 1
 fi
+# Resolve all platform evidence in this checkout, including on shared builders.
+for name in "${!CONCORDANCE_ROOT_@}"; do unset "$name"; done
 catalog=spec/colophon
 "$runner" validate "$catalog" --strict --require-roots
 command -v bun >/dev/null || { echo 'test-cli: bun is required' >&2; exit 1; }
