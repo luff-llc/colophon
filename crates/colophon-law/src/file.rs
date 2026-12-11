@@ -114,19 +114,27 @@ fn scan(text: &str) -> Result<(), FileError> {
                     j += 1;
                 }
                 if escaped && j < b.len() && b[j] == b':' {
-                    return err(format!("a key is written with an escape: {}", &text[start..i.min(text.len())]));
+                    return err(format!(
+                        "a key is written with an escape: {}",
+                        &text[start..i.min(text.len())]
+                    ));
                 }
             }
             c if c == b'-' || c.is_ascii_digit() => {
                 let start = i;
-                while i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b'-' | b'+' | b'.' | b'e' | b'E')) {
+                while i < b.len()
+                    && (b[i].is_ascii_digit() || matches!(b[i], b'-' | b'+' | b'.' | b'e' | b'E'))
+                {
                     i += 1;
                 }
                 let tok = &text[start..i];
                 if !tok.bytes().all(|c| c.is_ascii_digit()) {
                     return err(format!("{tok} is not a plain whole number"));
                 }
-                if tok.parse::<u64>().map_or(true, |n| n > 9_007_199_254_740_991) {
+                if tok
+                    .parse::<u64>()
+                    .map_or(true, |n| n > 9_007_199_254_740_991)
+                {
                     return err(format!("{tok} is larger than 2^53 - 1"));
                 }
             }
@@ -145,30 +153,41 @@ pub fn parse_json(text: &str) -> Result<Value, FileError> {
 }
 
 fn obj<'a>(j: &'a Value, what: &str) -> Result<&'a Map<String, Value>, FileError> {
-    j.as_object().ok_or_else(|| FileError(format!("{what} must be an object, got {j}")))
+    j.as_object()
+        .ok_or_else(|| FileError(format!("{what} must be an object, got {j}")))
 }
 
 fn only_fields(m: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), FileError> {
     for k in m.keys() {
         if !allowed.contains(&k.as_str()) {
-            return err(format!("unknown field \"{k}\" in {what}: expected {}", allowed.join(", ")));
+            return err(format!(
+                "unknown field \"{k}\" in {what}: expected {}",
+                allowed.join(", ")
+            ));
         }
     }
     Ok(())
 }
 
 fn name(j: &Value, what: &str) -> Result<String, FileError> {
-    j.as_str().map(str::to_owned).ok_or_else(|| FileError(format!("{what} must be a name (a string), got {j}")))
+    j.as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| FileError(format!("{what} must be a name (a string), got {j}")))
 }
 
 fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
-    j.as_u64().ok_or_else(|| FileError(format!("{what} must be a whole number, got {j}")))
+    j.as_u64()
+        .ok_or_else(|| FileError(format!("{what} must be a whole number, got {j}")))
 }
 
 pub fn parse_level(j: &Value) -> Result<Level, FileError> {
-    let s = j.as_str().ok_or_else(|| FileError(format!("a level must be a string, got {j}")))?;
+    let s = j
+        .as_str()
+        .ok_or_else(|| FileError(format!("a level must be a string, got {j}")))?;
     Level::from_name(s).ok_or_else(|| {
-        FileError(format!("unknown level \"{s}\": expected use, sensitive or amend"))
+        FileError(format!(
+            "unknown level \"{s}\": expected use, sensitive or amend"
+        ))
     })
 }
 
@@ -185,7 +204,10 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                 let lvl = m
                     .get("level")
                     .ok_or_else(|| FileError("an account validator needs a \"level\"".into()))?;
-                Ok(Validator::Account(name(a, "\"account\"")?, parse_level(lvl)?))
+                Ok(Validator::Account(
+                    name(a, "\"account\"")?,
+                    parse_level(lvl)?,
+                ))
             } else if let Some(b) = m.get("both") {
                 only_fields(m, &["both"], "\"both\"")?;
                 let (v, w) = pair(b, "both")?;
@@ -196,11 +218,14 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                 Ok(Validator::either(v, w))
             } else if let Some(k) = m.get("atLeast") {
                 only_fields(m, &["atLeast", "of"], "\"atLeast\"")?;
-                let k = usize::try_from(nat(k, "\"atLeast\"")?).map_err(|_| FileError("\"atLeast\" is too large".into()))?;
+                let k = usize::try_from(nat(k, "\"atLeast\"")?)
+                    .map_err(|_| FileError("\"atLeast\" is too large".into()))?;
                 let of = m
                     .get("of")
                     .and_then(Value::as_array)
-                    .ok_or_else(|| FileError("\"atLeast\" needs \"of\", a list of validators".into()))?
+                    .ok_or_else(|| {
+                        FileError("\"atLeast\" needs \"of\", a list of validators".into())
+                    })?
                     .iter()
                     .map(parse_validator)
                     .collect::<Result<_, _>>()?;
@@ -221,7 +246,9 @@ fn pair(j: &Value, name: &str) -> Result<(Validator, Validator), FileError> {
 }
 
 fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
-    let arr = j.as_array().ok_or_else(|| FileError(format!("{what} must be a list")))?;
+    let arr = j
+        .as_array()
+        .ok_or_else(|| FileError(format!("{what} must be a list")))?;
     arr.iter()
         .map(|a| {
             a.as_str()
@@ -233,7 +260,13 @@ fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
 
 pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     let m = obj(j, "a grant")?;
-    only_fields(m, &["id", "holder", "acts", "passOn", "expires", "reach", "since", "cap", "budget"], "a grant")?;
+    only_fields(
+        m,
+        &[
+            "id", "holder", "acts", "passOn", "expires", "reach", "since", "cap", "budget",
+        ],
+        "a grant",
+    )?;
     let reach = match m.get("reach") {
         None => Level::Use,
         Some(r) => parse_level(r)?,
@@ -242,14 +275,24 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
         None => 0,
         Some(n) => nat(n, "\"since\"")?,
     };
-    let id = name(m.get("id").ok_or_else(|| FileError("a grant needs an \"id\"".into()))?, "a grant's \"id\"")?;
+    let id = name(
+        m.get("id")
+            .ok_or_else(|| FileError("a grant needs an \"id\"".into()))?,
+        "a grant's \"id\"",
+    )?;
     let expires = match m.get("expires") {
         None => None,
         Some(e) => Some(nat(e, "\"expires\"")?),
     };
-    let holder =
-        parse_validator(m.get("holder").ok_or_else(|| FileError("a grant needs a \"holder\"".into()))?)?;
-    let acts = str_list(m.get("acts").ok_or_else(|| FileError("a grant needs \"acts\"".into()))?, "\"acts\"")?;
+    let holder = parse_validator(
+        m.get("holder")
+            .ok_or_else(|| FileError("a grant needs a \"holder\"".into()))?,
+    )?;
+    let acts = str_list(
+        m.get("acts")
+            .ok_or_else(|| FileError("a grant needs \"acts\"".into()))?,
+        "\"acts\"",
+    )?;
     let pass_on = match m.get("passOn") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -257,25 +300,65 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     };
     let cap = m.get("cap").map(|e| nat(e, "\"cap\"")).transpose()?;
     let budget = m.get("budget").map(|e| nat(e, "\"budget\"")).transpose()?;
-    Ok(Grant { id, holder, acts, pass_on, expires, reach, since, cap, budget })
+    Ok(Grant {
+        id,
+        holder,
+        acts,
+        pass_on,
+        expires,
+        reach,
+        since,
+        cap,
+        budget,
+    })
 }
 
 pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     let m = obj(j, "a law")?;
-    only_fields(m, &["use", "sensitive", "amend", "defaultLevel", "levels", "grants", "revision", "amendDelay", "veto", "recovery", "recoveryDelay", "version"], "a law")?;
+    only_fields(
+        m,
+        &[
+            "use",
+            "sensitive",
+            "amend",
+            "defaultLevel",
+            "levels",
+            "grants",
+            "revision",
+            "amendDelay",
+            "veto",
+            "recovery",
+            "recoveryDelay",
+            "version",
+        ],
+        "a law",
+    )?;
     let opt_nat = |k: &str| -> Result<u64, FileError> { m.get(k).map_or(Ok(0), |n| nat(n, k)) };
-    match m.get("version").map(|v| nat(v, "\"version\"")).transpose()? {
+    match m
+        .get("version")
+        .map(|v| nat(v, "\"version\""))
+        .transpose()?
+    {
         None | Some(LANGUAGE_VERSION) => {}
         Some(0) => return err("version 0 does not exist"),
-        Some(n) => return err(format!("written in version {n} of the language; this reader knows {LANGUAGE_VERSION}")),
+        Some(n) => {
+            return err(format!(
+                "written in version {n} of the language; this reader knows {LANGUAGE_VERSION}"
+            ))
+        }
     }
     let revision = opt_nat("revision")?;
     let amend_delay = opt_nat("amendDelay")?;
     let recovery_delay = opt_nat("recoveryDelay")?;
-    let opt_validator = |k: &str| -> Result<Validator, FileError> { m.get(k).map_or(Ok(Validator::Nobody), parse_validator) };
+    let opt_validator = |k: &str| -> Result<Validator, FileError> {
+        m.get(k).map_or(Ok(Validator::Nobody), parse_validator)
+    };
     let veto = opt_validator("veto")?;
     let recovery = opt_validator("recovery")?;
-    let need = |k: &str| m.get(k).ok_or_else(|| FileError(format!("a law needs \"{k}\"")));
+    let need = |k: &str| {
+        m.get(k)
+            .ok_or_else(|| FileError(format!("a law needs \"{k}\"")))
+    };
     let use_ = parse_validator(need("use")?)?;
     let sensitive = parse_validator(need("sensitive")?)?;
     let amend = parse_validator(need("amend")?)?;
@@ -307,7 +390,19 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     if grants.iter().any(|g| g.since > revision) {
         return err("a grant is stamped later than the law's revision");
     }
-    Ok(Law { use_, sensitive, amend, default_level, levels, grants, revision, amend_delay, veto, recovery, recovery_delay })
+    Ok(Law {
+        use_,
+        sensitive,
+        amend,
+        default_level,
+        levels,
+        grants,
+        revision,
+        amend_delay,
+        veto,
+        recovery,
+        recovery_delay,
+    })
 }
 
 /// Lean `LawFile.lean`: `languageVersion`.
@@ -376,17 +471,33 @@ fn read_law_value(j: &Value) -> Reading {
 pub fn read_law(text: &str) -> Result<Law, FileError> {
     match open_law(text) {
         Reading::Law(l) => Ok(*l),
-        Reading::UpdateRequired(n) => err(format!("written in version {n} of the language; this reader knows {LANGUAGE_VERSION}: update")),
+        Reading::UpdateRequired(n) => err(format!(
+            "written in version {n} of the language; this reader knows {LANGUAGE_VERSION}: update"
+        )),
         Reading::Malformed(e) => err(e),
     }
 }
 
 pub fn parse_link(j: &Value) -> Result<Link, FileError> {
     let m = obj(j, "a link")?;
-    only_fields(m, &["target", "grant", "since", "issuer", "to", "acts", "passOn", "expires"], "a link")?;
+    only_fields(
+        m,
+        &[
+            "target", "grant", "since", "issuer", "to", "acts", "passOn", "expires",
+        ],
+        "a link",
+    )?;
     let since = m.get("since").map_or(Ok(0), |n| nat(n, "\"since\""))?;
-    let target = name(m.get("target").ok_or_else(|| FileError("a link needs \"target\"".into()))?, "\"target\"")?;
-    let grant = name(m.get("grant").ok_or_else(|| FileError("a link needs \"grant\"".into()))?, "\"grant\"")?;
+    let target = name(
+        m.get("target")
+            .ok_or_else(|| FileError("a link needs \"target\"".into()))?,
+        "\"target\"",
+    )?;
+    let grant = name(
+        m.get("grant")
+            .ok_or_else(|| FileError("a link needs \"grant\"".into()))?,
+        "\"grant\"",
+    )?;
     let pass_on = match m.get("passOn") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -403,16 +514,36 @@ pub fn parse_link(j: &Value) -> Result<Link, FileError> {
         .iter()
         .map(|k| name(k, "an issuer key"))
         .collect::<Result<_, _>>()?;
-    let to = name(m.get("to").ok_or_else(|| FileError("a link needs \"to\"".into()))?, "\"to\"")?;
-    let acts = str_list(m.get("acts").ok_or_else(|| FileError("a link needs \"acts\"".into()))?, "\"acts\"")?;
-    Ok(Link { target, grant, since, issuer, to, acts, pass_on, expires })
+    let to = name(
+        m.get("to")
+            .ok_or_else(|| FileError("a link needs \"to\"".into()))?,
+        "\"to\"",
+    )?;
+    let acts = str_list(
+        m.get("acts")
+            .ok_or_else(|| FileError("a link needs \"acts\"".into()))?,
+        "\"acts\"",
+    )?;
+    Ok(Link {
+        target,
+        grant,
+        since,
+        issuer,
+        to,
+        acts,
+        pass_on,
+        expires,
+    })
 }
 
 /// A world file: `{"accounts": {"<id>": <law>, ...}}`.
 pub fn parse_world(j: &Value) -> Result<World, FileError> {
     let m = obj(j, "a world")?;
     only_fields(m, &["accounts"], "a world")?;
-    parse_accounts(m.get("accounts").ok_or_else(|| FileError("a world needs \"accounts\"".into()))?)
+    parse_accounts(
+        m.get("accounts")
+            .ok_or_else(|| FileError("a world needs \"accounts\"".into()))?,
+    )
 }
 
 /// `{"<id>": <law>, ...}`, as in the model's `conformance/worlds.json`.
@@ -438,7 +569,9 @@ pub fn validator_json(v: &Validator) -> Value {
         Validator::Either(x, y) => json!({ "either": [validator_json(x), validator_json(y)] }),
         Validator::Anyone => json!("anyone"),
         Validator::Nobody => json!("nobody"),
-        Validator::AtLeast(k, vs) => json!({ "atLeast": k, "of": vs.iter().map(validator_json).collect::<Vec<_>>() }),
+        Validator::AtLeast(k, vs) => {
+            json!({ "atLeast": k, "of": vs.iter().map(validator_json).collect::<Vec<_>>() })
+        }
     }
 }
 
@@ -456,8 +589,11 @@ pub fn grant_json(g: &Grant) -> Value {
 }
 
 pub fn law_json(l: &Law) -> Value {
-    let levels: Map<String, Value> =
-        l.levels.iter().map(|(k, v)| (k.clone(), level_json(*v))).collect();
+    let levels: Map<String, Value> = l
+        .levels
+        .iter()
+        .map(|(k, v)| (k.clone(), level_json(*v)))
+        .collect();
     json!({
         "use": validator_json(&l.use_),
         "sensitive": validator_json(&l.sensitive),
@@ -475,8 +611,11 @@ pub fn law_json(l: &Law) -> Value {
 }
 
 pub fn world_json(w: &World) -> Value {
-    let accounts: Map<String, Value> =
-        w.accounts.iter().map(|(id, l)| (id.clone(), law_json(l))).collect();
+    let accounts: Map<String, Value> = w
+        .accounts
+        .iter()
+        .map(|(id, l)| (id.clone(), law_json(l)))
+        .collect();
     json!({ "accounts": accounts })
 }
 
@@ -495,7 +634,11 @@ pub fn write_law(l: &Law) -> String {
 /// `{"domain", "target", "act": A | "amend": digest, "seen": [{"account", "revision"}]}`.
 pub fn parse_statement(j: &Value) -> Result<crate::model::Statement, FileError> {
     let m = obj(j, "a statement")?;
-    only_fields(m, &["domain", "target", "act", "amend", "seen"], "a statement")?;
+    only_fields(
+        m,
+        &["domain", "target", "act", "amend", "seen"],
+        "a statement",
+    )?;
     let what = match (m.get("act"), m.get("amend")) {
         (Some(a), None) => crate::model::What::Act(name(a, "\"act\"")?),
         (None, Some(d)) => crate::model::What::Amend(name(d, "\"amend\"")?),
@@ -527,7 +670,10 @@ pub fn parse_statement(j: &Value) -> Result<crate::model::Statement, FileError> 
 pub fn statement_json(s: &crate::model::Statement) -> Value {
     let mut sorted = s.seen.clone();
     sorted.sort();
-    let seen: Vec<Value> = sorted.iter().map(|(a, r)| json!({"account": a, "revision": r})).collect();
+    let seen: Vec<Value> = sorted
+        .iter()
+        .map(|(a, r)| json!({"account": a, "revision": r}))
+        .collect();
     let mut j = json!({"domain": s.domain, "target": s.target, "seen": seen});
     if let Some(m) = j.as_object_mut() {
         match &s.what {
@@ -542,7 +688,24 @@ pub fn statement_json(s: &crate::model::Statement) -> Value {
 /// `drop` (grant ids to remove from farther layers).
 pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
     let m = obj(j, "a layer")?;
-    only_fields(m, &["use", "sensitive", "amend", "defaultLevel", "levels", "grants", "amendDelay", "veto", "recovery", "recoveryDelay", "version", "drop"], "a layer")?;
+    only_fields(
+        m,
+        &[
+            "use",
+            "sensitive",
+            "amend",
+            "defaultLevel",
+            "levels",
+            "grants",
+            "amendDelay",
+            "veto",
+            "recovery",
+            "recoveryDelay",
+            "version",
+            "drop",
+        ],
+        "a layer",
+    )?;
     let v = |k: &str| m.get(k).map(parse_validator).transpose();
     let n = |k: &str| m.get(k).map(|x| nat(x, k)).transpose();
     let mut levels = BTreeMap::new();
@@ -557,7 +720,12 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
     }
     let grants = match m.get("grants") {
         None => vec![],
-        Some(g) => g.as_array().ok_or_else(|| FileError("\"grants\" must be a list".into()))?.iter().map(parse_grant).collect::<Result<Vec<_>, _>>()?,
+        Some(g) => g
+            .as_array()
+            .ok_or_else(|| FileError("\"grants\" must be a list".into()))?
+            .iter()
+            .map(parse_grant)
+            .collect::<Result<Vec<_>, _>>()?,
     };
     let mut ids: Vec<&str> = grants.iter().map(|g| g.id.as_str()).collect();
     ids.sort_unstable();
@@ -598,7 +766,11 @@ pub fn read_layer(text: &str) -> Result<crate::model::Layer, FileError> {
 /// Lean `LawFile.lean`: `resolveTexts`: read layers, nearest first, and fold them into one law;
 /// `None` when a layer cannot be read or the layers together leave a gap.
 pub fn resolve_texts(texts: &[&str]) -> Option<Law> {
-    let layers = texts.iter().map(|t| read_layer(t)).collect::<Result<Vec<_>, _>>().ok()?;
+    let layers = texts
+        .iter()
+        .map(|t| read_layer(t))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
     crate::model::resolve(&layers)
 }
 
