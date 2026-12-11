@@ -318,3 +318,64 @@ fn a_threshold_keeps_its_count_when_a_key_leaves() {
     assert_eq!(or(&or(&k("a"), k("b")), k("b")), or(&k("a"), k("b")));
     assert_eq!(or(&Validator::Nobody, k("a")), k("a"));
 }
+
+#[test]
+fn every_act_is_reached_by_its_one_name() {
+    use colophon_law::modules::named::{build, ACTS};
+    use serde_json::json;
+    let start = founding("phone");
+    let args = [
+        json!({"key": "tablet", "standing": "use"}),
+        json!({"key": "tablet"}),
+        json!({"key": "passkey"}),
+        json!({"key": "yubikey"}),
+        json!({"key": "passkey"}),
+        json!({"keys": ["phone"], "nonce": "sepia", "scope": {"reading.books": "write"}}),
+        json!({"account": "", "scope": {"reading.books": "read"}}),
+        json!({"account": ""}),
+        json!({"name": "claude", "holder": {"key": "agent"}, "scope": {"notes": "propose"}, "expires": 500}),
+        json!({"name": "claude"}),
+        json!({"key": "mini", "nonce": "mini", "scope": {"machines": "write"}}),
+        json!({"account": ""}),
+        json!({"name": "chat", "holder": {"key": "relay"}, "scope": {"notes": "read"}, "expires": 500}),
+        json!({"name": "chat"}),
+        json!({"home": "home-a"}),
+        json!({"home": "home-b"}),
+        json!({"home": "home-a"}),
+        json!({"who": {"key": "paper"}, "seconds": 259200}),
+        json!({"seconds": 3600, "veto": "nobody"}),
+        json!({"act": "notes.write", "level": "sensitive"}),
+    ];
+    // Run the list in order as one history; an act that names an account takes the last one made.
+    let mut w = world(start);
+    let mut last = String::new();
+    for (act, mut arg) in ACTS.into_iter().zip(args) {
+        if arg.get("account").is_some() {
+            arg["account"] = json!(last);
+        }
+        if act == "home.main" {
+            w = adopt(
+                &w,
+                &["phone"],
+                places::home_add(law(&w), "home-b").expect("the act builds"),
+            );
+        }
+        let change = build(law(&w), LIB, act, &arg).unwrap_or_else(|e| panic!("{act}: {e}"));
+        if let Some(id) = change.created.keys().next() {
+            last = id.clone();
+        }
+        w = adopt_change(&w, &["phone"], change);
+    }
+    assert_eq!(law(&w).revision, ACTS.len() as u64 + 1);
+
+    // An argument the act does not define, a missing one, and an unknown act are refused.
+    assert!(build(
+        law(&w),
+        LIB,
+        "home.add",
+        &json!({"home": "x", "main": true})
+    )
+    .is_err());
+    assert!(build(law(&w), LIB, "home.add", &json!({})).is_err());
+    assert!(build(law(&w), LIB, "app.default", &json!({})).is_err());
+}

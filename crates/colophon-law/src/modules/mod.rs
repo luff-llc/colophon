@@ -22,6 +22,7 @@
 pub mod actors;
 pub mod grants;
 pub mod guards;
+pub mod named;
 pub mod places;
 pub mod recovery;
 pub mod validators;
