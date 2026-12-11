@@ -151,7 +151,9 @@ pub struct Persisted {
 /// 12: the state holds the account's constitution (its law, derived from the keyring until a
 /// law is adopted). A 0.6 checkpoint has none, so it is folded again from its objects.
 /// 13: module projections use namespace-tagged local engine checkpoints.
-const CHECKPOINT_VERSION: u32 = 13;
+/// 14: the constitution holds the laws of the accounts the library owns (its apps and
+/// machines). An earlier build would drop them, so its checkpoints are folded again.
+const CHECKPOINT_VERSION: u32 = 14;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
