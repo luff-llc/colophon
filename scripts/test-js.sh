@@ -42,6 +42,7 @@ echo "test-js: TypeScript built (strict), tests typechecked"
 run="$(mktemp -d /tmp/colophon-js-XXXXXXXX)"
 trap 'rm -r -- "$run"' EXIT
 export TMPDIR="$run"
+bun -e 'if (require("node:os").tmpdir() !== process.env.TMPDIR) throw Error("Bun did not select the test directory")'
 status=0
 (cd js && bun test test05 "$@") || status=$?
 (cd js && bun test test06 "$@") || status=$?
@@ -53,6 +54,7 @@ for attempt in {0..50}; do
   if left="$(pgrep -f "$pattern")"; then
     if (( attempt == 50 )); then
       echo "test-js: processes still running after five seconds: $left" >&2
+      ps -p "${left//$'\n'/,}" -o pid=,comm= >&2 || true
       pkill -KILL -f "$pattern" || true
       exit 1
     fi

@@ -130,12 +130,13 @@ production_site = ""
 # The operator's ssh-agent socket: the kit reaches the host over ssh, and commands run
 # with a cleared environment.
 ssh_auth_sock = ""
-# Where cargo puts build output for checks, so a shared build cache can be used.
-cargo_target_dir = ""
+# One operator identity for Pressroom admission and the home kit's devdisk claims.
+holder = ""
 
 [checks.rust]
-run = ["cargo", "test", "--workspace", "--locked"]
-env = { CARGO_TARGET_DIR = "{var.cargo_target_dir}" }
+run = ["pressroom", "run", "--lane", "colophon", "--toolchain", "rust-1.99.1",
+       "--holder", "{var.holder}", "--class", "gate", "--threads", "4", "--disk-gb", "4",
+       "--", "cargo", "test", "--workspace", "--locked"]
 
 [checks.relay]
 run = ["bun", "test"]
@@ -162,7 +163,7 @@ platform = "home"
 target = "https://colophon.toolsperson.com"
 checks = ["rust"]
 run = ["{var.home_kit_script}", "release", "{commit}"]
-env = { COLOPHON_HOME_SITE = "{var.staging_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
+env = { HOLDER = "{var.holder}", COLOPHON_HOME_SITE = "{var.staging_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
 probe = ["curl", "-fsS", "https://colophon.toolsperson.com/healthz"]
 
 # prod: a final vX.Y.Z tag on release/X.Y, on the remote. The home kit additionally
@@ -176,5 +177,5 @@ target = "https://colophon.luff.works"
 approval = "owner"
 checks = ["rust"]
 run = ["{var.home_kit_script}", "release", "{commit}"]
-env = { COLOPHON_HOME_SITE = "{var.production_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
+env = { HOLDER = "{var.holder}", COLOPHON_HOME_SITE = "{var.production_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
 probe = ["curl", "-fsS", "https://colophon.luff.works/healthz"]

@@ -30,14 +30,15 @@ CI runs on pushes and pull requests to `main` and to every `release/**` branch.
 | staging | the tip of `main`, nothing else | no | yes |
 | prod | a final `vX.Y.Z` tag, named explicitly, on `release/X.Y` and present on the remote | yes | yes |
 
-The staging home (`colophon.toolsperson.com`) follows `main`: every merge to `main` can be
-deployed there without further approval. The production home (`colophon.luff.works`) only
-ever runs a final tag. Apps that embed the SDK pin the commit of a final tag, so anyone
-can rebuild what shipped from the public repository.
+Edition deploys the staging home (`colophon.toolsperson.com`) from `main`. The production
+home (`colophon.luff.works`) only runs a final tag. Apps that embed the SDK pin a final
+tag's commit so anyone can rebuild it from the public repository.
 
-Edition records deployments in `ledger.toml` on the separate `edition/ledger` branch with
-the commit, tag, operator and checks. `edition status` reads it to answer "what is
-deployed where".
+`edition status` reads the last recorded operation from `ledger.toml` on the separate
+`edition/ledger` branch. Check the host's current and previous release manifests before
+deploying. A direct kit deployment can change the host without writing an Edition entry.
+If they disagree, record the observed bundle and rollback target before planning a change.
+`edition ledger reconcile` is for pending Edition entries only.
 
 ## Common tasks
 
@@ -48,7 +49,13 @@ edition verify --online             # invariants: versions, forward merges, tags
 
 **Ship main to staging**
 
+Take the Galley host hold and set `HOLDER` to your devdisk owner. Set the kit, site and
+SSH agent variables named in `edition.toml`. Edition clears its child environment, so
+pass the same holder through Edition for the Rust check and the kit on either home.
+
 ```sh
+devdisk status --need 4G
+export EDITION_VAR_HOLDER="${HOLDER:?set your devdisk owner}"
 edition deploy staging-home main                       # prints the plan and a receipt
 edition deploy staging-home main --apply --confirm <receipt>
 ```
@@ -68,7 +75,9 @@ in the build environment with the required Rust and WebAssembly toolchains.
 
 ```sh
 edition verify --online
-edition check
+devdisk status --need 4G
+pressroom run --lane colophon --toolchain rust-1.99.1 --holder "${HOLDER:?}" \
+  --class gate --threads 4 --disk-gb 4 -- edition check
 edition rc 1.0.0
 ```
 
