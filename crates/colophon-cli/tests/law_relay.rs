@@ -126,6 +126,29 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     let shown = run(&owner, p, &["law", "show"]);
     assert!(!shown["law"]["grants"].to_string().contains("agent:reader"), "{shown}");
 
+    // Removing the same reader by adopting the earlier draft also rotates the notes key.
+    let notes_epoch = || {
+        let controller = dir::select_member(&owner, Some("owner")).unwrap();
+        let session = colophon_cli::host::Session::open(&env(&owner, p), controller).unwrap();
+        session.engine.account().latest_epoch("notes")
+    };
+    run(&owner, p, &["law", "do", "agent.add", agent]);
+    let epoch = notes_epoch();
+    run(&owner, p, &["law", "adopt", file.to_str().unwrap()]);
+    assert_eq!(notes_epoch(), epoch + 1);
+
+    // The very same draft, held this time, changes keys only at enactment.
+    run(&owner, p, &["law", "do", "agent.add", agent]);
+    let epoch = notes_epoch();
+    let held = run(&owner, p, &["law", "propose", file.to_str().unwrap()]);
+    assert_eq!(notes_epoch(), epoch);
+    run(
+        &owner,
+        p,
+        &["law", "enact", held["proposal"].as_str().unwrap()],
+    );
+    assert_eq!(notes_epoch(), epoch + 1);
+
     // An app is an account the library owns. This machine's device key runs it, and from then
     // on writes only what the library grants the app.
     let device = run(&owner, p, &["members"])["members"]

@@ -122,10 +122,17 @@ permissions change during sync, review the change again.
 
 The owner signs the set of records received by that point. The last approved
 playback position is saved with the change so losing its replaceable copy
-doesn’t lose the position. A delayed proposal fixes the set when signed. If
-the owner sees new writing in that set before enactment, cancel the proposal,
-sync the affected devices and propose again. Edits still offline elsewhere
-stay excluded even if the app gets permission again.
+doesn’t lose the position. A delayed proposal fixes the set when signed. The
+receipt gives the proposal ID for `law enact <proposal>` after the delay. If
+the proposal ends writing, `law enact` asks to sync this device again
+(`--yes` for scripts). Pause playback first. A new playback position or other
+new work in the affected permissions requires cancelling, syncing and proposing
+again. Edits still offline elsewhere stay excluded even if access returns.
+
+A single change can name up to 15,405 record digests. The whole authority body
+must also fit in 1 MiB. Narrow fewer permissions at once if the change is too
+large. If one permission alone exceeds the limit, leave the change pending
+for review. The command never truncates the record list.
 
 If the change was saved locally but publication is unconfirmed, run
 `colophon --as <account>/owner sync`. Resolve any warnings and inspect

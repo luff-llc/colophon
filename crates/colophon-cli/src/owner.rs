@@ -2215,10 +2215,13 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     // Removing a member is a change of law: its key leaves every rule and grant, and the
     // namespaces it read get a new key. What it wrote before stays.
     let done = crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
-    if done.held {
+    if let Some(id) = done.proposal {
         return Ok(ok(
-            json!({"ok": true, "held": true, "label": m.member.label}),
-            format!("Removal of {} is waiting out the law's delay. Access has not ended.", m.member.label),
+            json!({"ok": true, "held": true, "label": m.member.label, "proposal": id}),
+            format!(
+                "Access for {} has not ended. After the delay, run `colophon law enact {id}`.",
+                m.member.label
+            ),
         ));
     }
     let members = s.engine.members();
@@ -2503,8 +2506,11 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             "device.add",
             &json!({"key": controller, "standing": standing}),
         )?;
-        if done.held {
-            return Ok(key_waiting(&label, &id, None));
+        if let Some(proposal) = done.proposal {
+            let mut reply = key_waiting(&label, &id, None);
+            reply.value["proposal"] = json!(proposal);
+            reply.text = Some(format!("{label} is waiting to become a key. After the delay, run `colophon law enact {proposal}`."));
+            return Ok(reply);
         }
         return Ok(ok(
             json!({"ok": true, "key": id, "label": label, "waiting": false}),

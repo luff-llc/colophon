@@ -1497,6 +1497,9 @@ actor SessionWorker {
                         finalSync: (scopes: [[String: String]], inputs: Set<MediumEntry>)? = nil) async throws {
         let approved = finalSync?.scopes ?? []
         let plan = try await actPlan(act, arguments: arguments, on: owner, requireImmediate: requireImmediate)
+        if finalSync == nil && !plan.endsWriting.isEmpty {
+            throw SessionError.invalidCommand("Ask the owner to approve a final sync before reducing access.")
+        }
         guard plan.endsWriting == approved else { throw SessionError.staleRevision }
         let change = try Self.actJSON(act, arguments: arguments, change: true, approved: approved)
         func checkInputs() throws {

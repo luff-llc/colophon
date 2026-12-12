@@ -131,6 +131,25 @@ fn a_higher_generation_replaces_a_lower_one_replays_do_not() {
         .stores
         .iter()
         .any(|(p, b)| p.starts_with("ops/") && b == bytes));
+    // A relay still serving either generation has a verifiable slot, never
+    // a second current position. A higher generation can replace it later.
+    let mut reader = s.engine(&id);
+    assert!(reader.account().live_heads().is_empty());
+    assert!(reader
+        .live_verdicts()
+        .iter()
+        .any(|(p, v)| p == slot && *v == LiveVerdict::Retained));
+    reader
+        .apply_live(vec![HeldRecord {
+            path: slot.clone(),
+            bytes: first.stores.last().unwrap().1.clone(),
+        }])
+        .unwrap();
+    assert!(reader.account().live_heads().is_empty());
+    assert!(reader
+        .live_verdicts()
+        .iter()
+        .any(|(p, v)| p == slot && *v == LiveVerdict::Superseded));
     s.src.remove(slot);
     let reopened = s.engine(&id);
     assert!(reopened.account().live_heads().is_empty());

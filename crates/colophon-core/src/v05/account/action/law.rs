@@ -256,7 +256,7 @@ impl Account {
         require(
             rows.values().map(BTreeSet::len).sum::<usize>()
                 <= crate::v05::write::records::MAX_KEPT_DIGESTS,
-            "too many records for one change of access",
+            "too many records for one change of access: narrow fewer permissions at once",
         )?;
         let snapshot = rows
             .into_iter()
@@ -395,14 +395,31 @@ impl Account {
         let (args, _) = self.act_members(act, args, None, &mut Vec::new())?;
         let built = named::build(st.law_in_force(), st.account().as_str(), act, &args)
             .map_err(|refused| malformed(refused.0))?;
-        // A grant that could read is gone or narrowed, or a member's key now reads less: as
-        // when a device becomes an app that is granted fewer namespaces than it had.
-        let mut namespaces = st.readers_lost(&built.law, &built.created, self.now_ms);
-        namespaces.extend(grants::readers_changed(st.law_in_force(), &built.law));
-        Ok(namespaces
+        Ok(self.ended_readers(&built.law, &built.created))
+    }
+
+    /// Namespaces requiring a new epoch after installing a draft directly.
+    pub fn law_ends_reading(&self, draft: &Law) -> Vec<String> {
+        self.ended_readers(draft, &BTreeMap::new())
+    }
+
+    /// Namespaces to rekey on enactment and whether to check for new writing first.
+    pub fn proposal_effects(&self, id: &str) -> Result<(Vec<String>, bool)> {
+        let (law, owned) = self.d.auth.state().proposed_law(id)?;
+        Ok((
+            self.ended_readers(&law, &owned),
+            !self.writing_scopes(&law, &owned).is_empty(),
+        ))
+    }
+
+    fn ended_readers(&self, law: &Law, owned: &BTreeMap<String, Law>) -> Vec<String> {
+        let st = self.d.auth.state();
+        let mut namespaces = st.readers_lost(law, owned, self.now_ms);
+        namespaces.extend(grants::readers_changed(st.law_in_force(), law));
+        namespaces
             .into_iter()
             .filter(|ns| st.namespaces().contains(ns))
-            .collect())
+            .collect()
     }
 
     /// Build the law entry from the evidence signatures (one per signer, in order)

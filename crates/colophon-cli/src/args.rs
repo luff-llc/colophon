@@ -129,9 +129,9 @@ commands:
                       adopt a change now or propose it for later. If a change removes
                       permission to write or propose, law do, adopt and propose ask
                       before a final sync (--yes for scripts). Sync other devices first
-  law cancel | law enact <proposal>
-                      cancel waiting changes or enact an already signed proposal
-                      after its delay
+  law cancel | law enact <proposal> [--yes]
+                      cancel waiting changes or enact a signed proposal after its
+                      delay. If it ends writing, confirm a check for later edits
   mcp                 serve this member's tools over MCP on standard input and output
                       (tools/list, tools/call); standard output carries only the protocol
   mcp --relay <origin> [--namespaces a,b]
