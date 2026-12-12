@@ -27,6 +27,12 @@ import Testing
             return try #require(result["structuredContent"] as? Object)
         }
 
+        device.medium.setFault(.failWrite(after: 0))
+        let refused = try await call(device.session, 0, book)
+        #expect(refused["reason"] as? String == "unavailable")
+        device.medium.setFault(.none)
+        await device.session.refresh()
+
         let first = try await call(device.session, 1, book)
         let proposed = try #require(first["result"] as? Object)
         #expect(proposed["effect"] as? String == "proposed")

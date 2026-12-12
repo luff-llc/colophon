@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// The record source the engine reads through: the medium, nothing else. It never calls the engine.
 final class MediumSource: HostSource, @unchecked Sendable {
@@ -2103,6 +2104,8 @@ actor SessionWorker {
         }
     }
 
+    private static let toolsLog = Logger(subsystem: "works.luff.colophon", category: "chat")
+
     /// The reservation and receipt are private to this member, never shared library records.
     /// A restart between the record commit and the receipt restores the reservation and lets
     /// the core settle it from that exact record. An uncertain commit stays reserved.
@@ -2115,17 +2118,27 @@ actor SessionWorker {
         let activity = repeatable ? LockActivity.hold("Colophon tool ledger lock") : nil
         let fd = repeatable ? open(file.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600) : -1
         defer { if fd >= 0 { close(fd) }; activity?.release() }
+        var saved: Data?
         if repeatable {
             guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw SessionError.notReady }
             do {
-                let saved = try AtomicFile.read(file, maximumBytes: 16 * 1024 * 1024)
-                try await engine.run { try $0.restoreToolLedger(ledger: saved) }
+                let bytes = try AtomicFile.read(file, maximumBytes: 16 * 1024 * 1024)
+                try await engine.run { try $0.restoreToolLedger(ledger: bytes) }
+                saved = bytes
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {}
         }
 
         let previous = repeatable ? try await engine.run { try $0.toolLedger() } : nil
-        func rollback() throws {
-            if let previous { try AtomicFile.write(previous, to: file) }
+        func rollback() {
+            guard let previous else { return }
+            do { try AtomicFile.write(previous, to: file) }
+            catch { Self.toolsLog.error("Could not release an unsaved suggestion's reservation") }
+        }
+        func keepReceipt() async {
+            // The proposal is already durable. If this fails, the reservation
+            // still links the retry to its record and restore settles it.
+            do { try AtomicFile.write(try await engine.run { try $0.toolLedger() }, to: file) }
+            catch { Self.toolsLog.warning("A saved suggestion's receipt needs recovery") }
         }
         let proposal = try await engine.run { account in
             try withEntropy(32) { entropy in
@@ -2136,7 +2149,10 @@ actor SessionWorker {
         }
         let operation = proposal.operation()
         let steps = try proposal.steps()
-        if steps.isEmpty { return .saved(operationID: operation) }
+        if steps.isEmpty {
+            if previous != saved { await keepReceipt() }
+            return .saved(operationID: operation)
+        }
         let written: Written
         do {
             if repeatable { try AtomicFile.write(try await engine.run { try $0.toolLedger() }, to: file) }
@@ -2146,12 +2162,12 @@ actor SessionWorker {
             // No proposed record reached storage. Roll back the reservation,
             // including when the key provider declined to sign.
             await discard(engine)
-            try rollback()
+            rollback()
             throw error
         }
         observeAuthorityChanges(written.changes, from: engine)
         try await persistWrite(written.stores, onAbsent: rollback)
-        if repeatable { try AtomicFile.write(try await engine.run { try $0.toolLedger() }, to: file) }
+        if repeatable { await keepReceipt() }
         return .saved(operationID: operation)
     }
 
@@ -2219,7 +2235,7 @@ actor SessionWorker {
     /// the next operation reconciles with what the store holds. When a path is absent or holds other bytes nothing was
     /// written, and the error is thrown. When a lookup itself fails (a file not downloaded yet, a locked device, an I/O
     /// error) the outcome is unknown, and the error is `StorageError.unavailable` saying the write may have been recorded.
-    private func persistWrite(_ stores: [Store], onAbsent: () throws -> Void = {}) async throws {
+    private func persistWrite(_ stores: [Store], onAbsent: () -> Void = {}) async throws {
         guard !stores.isEmpty else { return }
         do { try storage().write(stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) }); noteOwnWrites(stores) }
         catch {
@@ -2227,7 +2243,7 @@ actor SessionWorker {
             // Durable: the folder holds exactly these bytes, which the engine wrote.
             if outcome == .durable { noteOwnWrites(stores); return }
             await engine?.discard(); engine = nil
-            if outcome == .absent { try onAbsent(); throw error }
+            if outcome == .absent { onAbsent(); throw error }
             throw StorageError.unavailable("The write may have been recorded; the next refresh settles it (\(error.localizedDescription))")
         }
     }
