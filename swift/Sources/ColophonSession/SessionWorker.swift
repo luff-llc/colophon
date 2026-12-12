@@ -9,17 +9,17 @@ final class MediumSource: HostSource, @unchecked Sendable {
     private let lock = NSLock()
     private var unconfirmed: UInt64 = 0
     init(_ medium: any RecordMedium) { self.medium = medium }
-    /// Record reads the engine may have dropped without holding the path: a read that threw (the engine skips the path
-    /// and goes on), or one larger than the smallest bound the engine reads records under (it refuses those bytes).
+    /// Reads the engine may have skipped because the host threw or the bytes exceeded the path's limit.
     var unconfirmedReads: UInt64 { lock.withLock { unconfirmed } }
-    /// The engine's object bound (`MAX_OBJECT_BYTES`), the smaller of the two it reads records under.
-    static let smallestReadBound = 2_097_152 + 4_096
     // Each callback in its own autorelease pool: Foundation's file reads autorelease, and the engine's queue runs a
     // whole engine call (many callbacks) as one job.
     func read(path: String) throws -> Data {
         do {
             let bytes = try autoreleasepool { try medium.read(path) }
-            if bytes.count > Self.smallestReadBound { lock.withLock { unconfirmed &+= 1 } }
+            // Match the engine's MAX_RECORD for operations and live slots, MAX_OBJECT for authority.
+            let record = path.hasPrefix("ops/") || path.hasPrefix("state/")
+            let limit = (record ? 16_777_216 : 2_097_152) + 4_096
+            if bytes.count > limit { lock.withLock { unconfirmed &+= 1 } }
             return bytes
         } catch {
             lock.withLock { unconfirmed &+= 1 }
@@ -387,7 +387,12 @@ actor SessionWorker {
 
     func lock() async throws -> SessionSnapshot {
         try await gated {
-            await engine?.lock(); engine = nil; locked = true; memberOpened = false
+            locked = true
+            if case .signing(let owner)? = finalExchange {
+                finalExchange = .invalidated
+                await owner.lock()
+            }
+            await engine?.lock(); engine = nil; memberOpened = false
             return snapshot(phase: .locked, members: [], requests: [], notices: .empty)
         }
     }
@@ -1372,19 +1377,28 @@ actor SessionWorker {
         await engine?.lock()
         engine = nil
     }
-    private func withOwner<T: Sendable>(source: MediumSource? = nil,
+    private func withOwner<T: Sendable>(finalSync: (device: ColophonEngine, source: MediumSource)? = nil,
                                        _ body: (ColophonEngine, KeyCustody, String) async throws -> T) async throws -> T {
         guard let account = accountID else { throw SessionError.notReady }
         let custody = try await ownerCustody()
         let ownerID = try await KeyCustody.keyID(of: ownerController)
         let entries = try storage().listing()
         let key = try configuration.deviceSecrets.key(for: account)
-        let owner = try await ColophonEngine.open(label: "org.luff.colophon.owner", source: source ?? MediumSource(storage()), listing: listed(entries),
+        let owner = try await ColophonEngine.open(label: "org.luff.colophon.owner", source: finalSync?.source ?? MediumSource(storage()), listing: listed(entries),
             identity: AccountIdentity(kind: .controller, id: ownerID), account: account, namespaces: [],
             saved: nil, deviceKey: key, nowMs: nowMs)
         do {
             guard try await owner.run({ try $0.controllers() }).contains(where: { $0.id == ownerID }) else { throw SessionError.ownerRequired }
-            try await unlockOwner(owner, custody: custody, ownerID: ownerID)
+            if let finalSync {
+                // Other owner operations already hold the gate. A final sync releases it for network I/O.
+                try await gated {
+                    guard !locked, engine === finalSync.device else { throw SessionError.staleRevision }
+                    finalExchange = .signing(owner)
+                    try await unlockOwner(owner, custody: custody, ownerID: ownerID)
+                }
+            } else {
+                try await unlockOwner(owner, custody: custody, ownerID: ownerID)
+            }
             let result = try await body(owner, custody, ownerID)
             await owner.lock()
             return result
@@ -1611,9 +1625,8 @@ actor SessionWorker {
         try Task.checkCancellation()
         guard engine === review.device, try await verifiedHead(review.device) == review.head else { throw SessionError.staleRevision }
         let source = MediumSource(try storage())
-        return try await withOwner(source: source) { owner, custody, ownerID in
+        return try await withOwner(finalSync: (review.device, source)) { owner, custody, ownerID in
             guard try await verifiedHead(owner) == review.head, engine === review.device else { throw SessionError.staleRevision }
-            finalExchange = .signing(owner)
             let signer = CombineSigningSession(engine: owner, custody: custody, keyID: ownerID)
             let pulled = try await exchange(signingAs: signer)
             guard pulled.clean, pulled.settledHome == review.home, let inputs = pulled.signingInputs else {
@@ -2614,6 +2627,7 @@ actor SessionWorker {
         case draining(CheckedContinuation<Void, Never>)
         case opening
         case signing(ColophonEngine)
+        case invalidated
     }
     private var finalExchange: FinalExchange?
     /// Tests: refreshes that ran a full reconcile, and those answered from the mark.
@@ -2853,6 +2867,8 @@ actor SessionWorker {
                 let step: ExchangeStep
                 if let ready = prefetched { prefetched = nil; step = try ready.get() }
                 else { step = try await gated { try await nextStep() } }
+                // Locking invalidates even a prefetched request. Unlock opens a different session.
+                if trackInputs, case .invalidated? = finalExchange { throw SessionError.staleRevision }
                 switch step.kind {
                 case .done:
                     if !progress { result.settledHome = home.id }
@@ -2930,6 +2946,7 @@ actor SessionWorker {
                         }
                     }
                     let (report, next) = try await gated { () -> (Report, Result<ExchangeStep, any Error>?) in
+                        if trackInputs, case .invalidated? = finalExchange { throw SessionError.staleRevision }
                         guard owner != nil || self.engine === engine else { throw SessionError.destinationChanged }
                         let report = try await trackInterruptedAuthorityChange(in: engine) {
                             try await engine.run { try $0.exchangeAnswer(home: home.id, ticket: request.ticket, answer: answer) }

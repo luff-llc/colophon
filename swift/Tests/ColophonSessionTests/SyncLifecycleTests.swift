@@ -155,30 +155,28 @@ import Testing
         #expect(refreshed)
         await session.lock()
     }
+}
 
-    private actor PausingTransport: HomeTransport {
-        let home: SimHome
-        nonisolated let started: AsyncStream<Void>
-        nonisolated let release: AsyncStream<Void>.Continuation
-        private let signal: AsyncStream<Void>.Continuation
-        private let resume: AsyncStream<Void>
-        private var armed = false
-
-        init(home: SimHome) {
-            self.home = home
-            (started, signal) = AsyncStream<Void>.makeStream()
-            (resume, release) = AsyncStream<Void>.makeStream()
+/// Holds the first request it is armed for until released.
+actor PausingTransport: HomeTransport {
+    let home: any HomeTransport
+    nonisolated let started: AsyncStream<Void>
+    nonisolated let release: AsyncStream<Void>.Continuation
+    private let signal: AsyncStream<Void>.Continuation
+    private let resume: AsyncStream<Void>
+    private var armed = false
+    init(home: any HomeTransport) {
+        self.home = home
+        (started, signal) = AsyncStream<Void>.makeStream()
+        (resume, release) = AsyncStream<Void>.makeStream()
+    }
+    func arm() { armed = true }
+    func send(_ request: HttpRequest) async throws -> HttpAnswer {
+        if armed {
+            armed = false
+            signal.yield(())
+            for await _ in resume {}
         }
-
-        func arm() { armed = true }
-
-        func send(_ request: HttpRequest) async throws -> HttpAnswer {
-            if armed {
-                armed = false
-                signal.yield(())
-                for await _ in resume {}
-            }
-            return try await home.send(request)
-        }
+        return try await home.send(request)
     }
 }

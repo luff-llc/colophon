@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import ColophonSavedKit
-import ColophonSession
+@testable import ColophonSession
 
 @MainActor struct HostileMediumTests {
     @Test func aListingThatFailsIsRetryNeverEmptyAndRecovers() async throws {
@@ -19,6 +19,14 @@ import ColophonSession
     @Test func aSourceThatReturnsGarbageOrThrowsNeverOpensALibrary() async throws {
         let device = Device()
         await device.session.create()
+        // A large record must not count as a skipped authority read and prevent a final sync.
+        let source = MediumSource(device.medium)
+        device.medium.setFault(.garbage(Data(count: 2_097_152 + 4_097)))
+        _ = try source.read(path: "ops/a/b/000000000001-x.json")
+        _ = try source.read(path: "state/a/b/x.json")
+        #expect(source.unconfirmedReads == 0)
+        _ = try source.read(path: "authority/00000001.json")
+        #expect(source.unconfirmedReads == 1)
         for fault in [MemoryMedium.Fault.garbage(Data(repeating: 0xff, count: 17)), .throwOnRead("boom")] {
             device.medium.setFault(fault)
             let reader = Device(medium: device.medium, member: device.member, owner: device.owner)

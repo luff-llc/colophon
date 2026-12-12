@@ -20,15 +20,16 @@ import ColophonSession
     private static func base(_ n: Int) -> String { "https://home-\(n).test/v1/accounts/swift" }
 
     /// The homes, their session configurations, and the relays they start when the owner creates the account.
-    private func homes(_ count: Int) -> ([RelayHome], [HomeConfiguration]) {
+    private func homes(_ count: Int) -> ([RelayHome], [HomeConfiguration], PausingTransport) {
         let relays = (0..<count).map { RelayHome(base: Self.base($0), port: RelayHome.freePort()) }
-        let configs = relays.map { relay in
+        let transports = relays.map { PausingTransport(home: $0.transport()) }
+        let configs = zip(relays, transports).map { relay, transport in
             HomeConfiguration(endpoint: URL(string: relay.base + "/")!, label: "Relay \(relay.base.prefix(14))", request: { account in
                 try relay.start(account: account, peers: relays.filter { $0 !== relay })
                 return try relay.memberRequest(account: account)
-            }, transport: relay.transport())
+            }, transport: transport)
         }
-        return (relays, configs)
+        return (relays, configs, transports[0])
     }
     /// The same homes for a device that does not appoint them.
     private func joining(_ relays: [RelayHome], refusals: RelayHome.Refusals? = nil) -> [HomeConfiguration] {
@@ -52,8 +53,8 @@ import ColophonSession
     }
 
     private func journey(history: HistoryAccess, homeCount: Int) async throws {
-        let (relays, configs) = homes(homeCount)
-        defer { relays.forEach { $0.stop() } }
+        let (relays, configs, transport) = homes(homeCount)
+        defer { transport.release.finish(); relays.forEach { $0.stop() } }
         let phoneOwner = SoftwareKeys()
         let first = Device(homes: configs, createWithoutHome: false, additional: [AdditionalController(provider: phoneOwner, label: "Phone owner key")],
                            history: history, headQuorum: homeCount)
@@ -158,6 +159,20 @@ import ColophonSession
             // only after the owner agrees to the final exchange.
             let member = try #require(first.session.memberID)
             let args = Data(#"{"keys":["\#(member)"],"nonce":"reader","scope":{"reading.saved":"read"}}"#.utf8)
+            // Lock while the owner's first request is in flight. Its answer belongs to
+            // the discarded owner even if the person has already unlocked again.
+            await transport.arm()
+            let interrupted = Task {
+                try await first.session.performAct("app.add", arguments: args) { _ in true }
+            }
+            var held = transport.started.makeAsyncIterator()
+            try #require(await held.next() != nil)
+            await first.session.lock()
+            #expect(first.session.phase == .locked)
+            await first.session.unlock()
+            transport.release.finish()
+            await #expect(throws: SessionError.staleRevision) { try await interrupted.value }
+
             try await first.session.perform(try .saveLink(id: "last", url: URL(string: "https://example.org/last")!, title: "Last"), observed: first.session.observedRevision)
             let priorError = first.session.lastError
             await #expect(throws: SessionError.finalSyncDeclined) {
@@ -178,7 +193,7 @@ import ColophonSession
         for device in [first, second, third] { device.session.stopSync() }
     }
 
-    @Test func twoDevicesAndARealHomeWithTheHistoryForMembers() async throws {
+    @Test(.timeLimit(.minutes(2))) func twoDevicesAndARealHomeWithTheHistoryForMembers() async throws {
         try await journey(history: .members, homeCount: 1)
     }
     @Test func twoDevicesAndARealHomeWithAPublicHistory() async throws {

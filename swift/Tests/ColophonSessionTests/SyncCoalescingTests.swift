@@ -22,30 +22,6 @@ import ColophonSavedKit
         func changes() -> AsyncStream<Void> { hints ? inner.changes() : AsyncStream { $0.finish() } }
     }
 
-    /// Holds the first request it is armed for until released.
-    actor PausingTransport: HomeTransport {
-        let home: SimHome
-        nonisolated let started: AsyncStream<Void>
-        nonisolated let release: AsyncStream<Void>.Continuation
-        private let signal: AsyncStream<Void>.Continuation
-        private let resume: AsyncStream<Void>
-        private var armed = false
-        init(home: SimHome) {
-            self.home = home
-            (started, signal) = AsyncStream<Void>.makeStream()
-            (resume, release) = AsyncStream<Void>.makeStream()
-        }
-        func arm() { armed = true }
-        func send(_ request: HttpRequest) async throws -> HttpAnswer {
-            if armed {
-                armed = false
-                signal.yield(())
-                for await _ in resume {}
-            }
-            return try await home.send(request)
-        }
-    }
-
     private func appointing(_ home: SimHome, transport: (any HomeTransport)? = nil) throws -> HomeConfiguration {
         HomeConfiguration(endpoint: try #require(URL(string: home.base + "/")), request: { account in
             home.setAccount(account)
