@@ -88,7 +88,7 @@ fn a_rehearsal_against_the_reference_relay() {
     let joined = cli(&agent_root, &join).unwrap();
     assert_eq!(joined.exit, 0, "{}", joined.value);
 
-    // The agent over MCP: one record however often the same request ID is sent.
+    // The agent writes over MCP, then replays the request from the CLI.
     let mut e = env(&agent_root, relay.port);
     let dir = colophon_cli::dir::select_member(&agent_root, Some("helper")).unwrap();
     let session = Session::open(&e, dir).unwrap();
@@ -100,24 +100,38 @@ fn a_rehearsal_against_the_reference_relay() {
     let mut ask = |v: Value| server.handle(v.to_string().as_bytes()).unwrap();
     ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                "params": {"protocolVersion": "2025-06-18"}}));
-    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+    let book = json!({"id": "b1", "title": "Dune", "creator": "Frank Herbert"});
+    let first = ask(
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
         "name": "reading.books__addBook",
-        "arguments": {"id": "b1", "title": "Dune", "creator": "Frank Herbert"},
-        "_meta": {"colophon/requestId": "relay-1"}}});
-    let first = ask(call.clone());
-    assert_eq!(first["result"]["isError"], false, "{first}");
-    assert_eq!(first["result"]["structuredContent"]["published"], true);
-    let again = ask(call);
-    assert_eq!(
-        again["result"]["structuredContent"]["result"],
-        first["result"]["structuredContent"]["result"]
+        "arguments": book,
+        "_meta": {"colophon/requestId": "relay-1"}}}),
     );
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let receipt = &first["result"]["structuredContent"];
+    assert_eq!(receipt["published"], true);
     let refused = ask(
         json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
         "name": "reading.books__addBook", "arguments": {"id": 7}}}),
     );
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     drop(server);
+    let again = cli(
+        &agent_root,
+        &[
+            "--as",
+            "helper",
+            "call",
+            "reading.books__addBook",
+            "--input",
+            &book.to_string(),
+            "--request-id",
+            "relay-1",
+        ],
+    )
+    .unwrap();
+    assert_eq!(again.exit, 0, "{}", again.value);
+    assert_eq!(&again.value, receipt);
     assert_eq!(ops_held(&relay.dir), 1, "the home holds one record");
 
     // The owner's device reads it as the person; the agent is listed with its kind.
