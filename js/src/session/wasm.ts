@@ -4,39 +4,31 @@
  * comes back is a wasm object to free (so it is copied into plain values and freed at once).
  */
 import wasmInit, * as glue from '../../dist/wasm/colophon_wasm.js';
+import type { AccountFault } from './errors.js';
+import { initializeOnce } from './wasm-init.js';
 
+export { isAccountFault, type AccountFault } from './errors.js';
 export { glue };
 export type AccountEngine = glue.AccountEngine;
 export type AccountAction = glue.AccountAction;
 
-let initialization: Promise<void> | undefined;
 /**
  * Loads the wasm module once. With no argument the module is read from beside the package (a file URL under Node and
  * Bun, `fetch` in a browser); a bundled app passes the module's URL, a `Response`, or its bytes.
  */
-export function init(source?: URL | string | Response | BufferSource | WebAssembly.Module): Promise<void> {
-  initialization ??= (async () => {
-    if (source !== undefined) { await wasmInit({ module_or_path: source }); return; }
-    const url = new URL('../../dist/wasm/colophon_wasm_bg.wasm', import.meta.url);
-    if (url.protocol === 'file:') {
-      // A variable import keeps the browser build free of Node modules.
-      const nodeFS = 'node:fs/promises';
-      const fs: { readFile(path: URL): Promise<Uint8Array<ArrayBuffer>> } = await import(nodeFS);
-      await wasmInit({ module_or_path: await fs.readFile(url) });
-    } else {
-      await wasmInit({ module_or_path: url });
-    }
-  })();
-  initialization.catch(() => { initialization = undefined; });
-  return initialization;
-}
+export const init = initializeOnce(async source => {
+  if (source !== undefined) { await wasmInit({ module_or_path: source }); return; }
+  const url = new URL('../../dist/wasm/colophon_wasm_bg.wasm', import.meta.url);
+  if (url.protocol === 'file:') {
+    // A variable import keeps the browser build free of Node modules.
+    const nodeFS = 'node:fs/promises';
+    const fs: { readFile(path: URL): Promise<Uint8Array<ArrayBuffer>> } = await import(nodeFS);
+    await wasmInit({ module_or_path: await fs.readFile(url) });
+  } else {
+    await wasmInit({ module_or_path: url });
+  }
+});
 
-/** The typed error of every engine call (`AccountFault` in the glue): a real `Error` with `kind`, `code`, `detail`, `reason`. */
-export interface AccountFault extends Error { kind: string; code: string; detail: string; reason: string | undefined }
-export function isAccountFault(error: unknown): error is AccountFault {
-  return error instanceof Error && error.name === 'AccountFault' && typeof (error as Partial<AccountFault>).kind === 'string'
-    && typeof (error as Partial<AccountFault>).code === 'string';
-}
 /** A fault this layer raises in the engine's own shape (a locked or discarded engine). */
 export function makeFault(kind: string, code: string, detail: string, reason?: string): AccountFault {
   const error = new Error(detail) as AccountFault;

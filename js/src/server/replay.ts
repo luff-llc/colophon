@@ -1,5 +1,5 @@
 // The reservation state machine in colophon_core::v05::replay (§12.4).
-const RETENTION_MS = 7_260_000;
+export const RETENTION_MS = 7_260_000;
 
 export interface ReplayKey {
   readonly account: string;

@@ -25,6 +25,14 @@
       "types": "./dist/server/index.d.ts",
       "import": "./dist/server/index.js"
     },
+    "./verify": {
+      "types": "./dist/verify/index.d.ts",
+      "import": "./dist/verify/index.js"
+    },
+    "./verify.wasm": {
+      "types": "./dist/verify-wasm/module.d.ts",
+      "default": "./dist/verify-wasm/colophon_verify_wasm_bg.wasm"
+    },
     "./listening": {
       "types": "./dist/listening/index.d.ts",
       "import": "./dist/listening/index.js"

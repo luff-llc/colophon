@@ -94,3 +94,10 @@ export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefine
     );
   });
 }
+
+/** The typed error of every engine call (`AccountFault` in the glue): a real `Error` with `kind`, `code`, `detail`, `reason`. */
+export interface AccountFault extends Error { kind: string; code: string; detail: string; reason: string | undefined }
+export function isAccountFault(error: unknown): error is AccountFault {
+  return error instanceof Error && error.name === 'AccountFault' && typeof (error as Partial<AccountFault>).kind === 'string'
+    && typeof (error as Partial<AccountFault>).code === 'string';
+}

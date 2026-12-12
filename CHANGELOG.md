@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `@colophon/core/verify` verifies signed calls and membership proofs in Workers. Import `@colophon/core/verify.wasm` and pass the compiled module to `init`.
+
 ## 0.7.0 (10 December 2026)
 
 - **Much faster.** These are Register medians on one Mac mini against 0.7.0-dev at 67f9af08; the records are in `register/records/` and the method is in the perf doc.
