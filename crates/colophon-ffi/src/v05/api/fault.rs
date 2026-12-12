@@ -2,6 +2,29 @@
 use super::types::{AccountDenialReason, SignatureCheck};
 use colophon_core::v05::Failure;
 
+pub(crate) fn denial_reason(s: &str) -> (AccountDenialReason, Option<String>) {
+    match s {
+        "notGranted" => (AccountDenialReason::NotGranted, None),
+        "revoked" => (AccountDenialReason::Revoked, None),
+        "expired" => (AccountDenialReason::Expired, None),
+        "budgetSpent" => (AccountDenialReason::BudgetSpent, None),
+        "notReadable" => (AccountDenialReason::NotReadable, None),
+        "unavailable" => (AccountDenialReason::Unavailable, None),
+        other => (AccountDenialReason::Unknown, Some(other.to_string())),
+    }
+}
+fn denial_reason_text(r: AccountDenialReason, raw: &Option<String>) -> String {
+    match r {
+        AccountDenialReason::NotGranted => "notGranted".into(),
+        AccountDenialReason::Revoked => "revoked".into(),
+        AccountDenialReason::Expired => "expired".into(),
+        AccountDenialReason::BudgetSpent => "budgetSpent".into(),
+        AccountDenialReason::NotReadable => "notReadable".into(),
+        AccountDenialReason::Unavailable => "unavailable".into(),
+        AccountDenialReason::Unknown => raw.clone().unwrap_or_default(),
+    }
+}
+
 /// A failed call. `code` is the protocol result code of §1 and §19 (`malformed`, `badSignature`,
 /// `newerFormat`, `unavailable`, `refused:<reason>`) or one of the binding's own codes (`host`,
 /// `reentered`, `consumed`, `wrongObject`, `bound`, `locked`, `integrity`, `internal`). Hosts branch on the variant or
@@ -118,7 +141,7 @@ impl AccountError {
             Self::Refused { reason, .. } => Some(reason.clone()),
             Self::Denied {
                 reason, reason_raw, ..
-            } => Some(super::convert::denial_reason_text(*reason, reason_raw)),
+            } => Some(denial_reason_text(*reason, reason_raw)),
             _ => None,
         }
     }
@@ -164,7 +187,7 @@ impl AccountError {
         }
     }
     pub fn denied(reason: &str, detail: &str) -> Self {
-        let (r, raw) = super::convert::denial_reason(reason);
+        let (r, raw) = denial_reason(reason);
         Self::Denied {
             code: format!("denied:{reason}"),
             reason: r,
@@ -258,29 +281,6 @@ impl From<colophon_core::Error> for AccountError {
     }
 }
 
-/// Every §19 refusal reason, for the shared-names test.
-pub const REFUSAL_REASONS: [&str; 19] = [
-    "audience",
-    "window",
-    "replay",
-    "conflict",
-    "fork",
-    "revoked",
-    "expired",
-    "ended",
-    "notNarrower",
-    "outOfScope",
-    "origin",
-    "rollback",
-    "notGranted",
-    "wrongEpoch",
-    "clockJump",
-    "budgetSpent",
-    "invalidPayload",
-    "caveatedLive",
-    "vaultLocked",
-];
-
 /// A foreign exception that is not an `AccountError` (a Swift or Kotlin callback that threw
 /// something else) is a host failure, not a crash.
 #[cfg(feature = "native05")]
@@ -289,5 +289,16 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for AccountError {
         // The foreign error's own message, first line only: a Kotlin exception's reason carries
         // its whole stack trace.
         Self::host(e.reason.lines().next().unwrap_or_default())
+    }
+}
+
+/// Run a call so that no panic crosses the boundary. On a target without unwinding (wasm32) a
+/// panic aborts the instance instead; the contract says so.
+pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, AccountError>) -> Result<T, AccountError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(_) => Err(AccountError::internal(
+            "an internal error; the object may be unusable",
+        )),
     }
 }

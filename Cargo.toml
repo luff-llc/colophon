@@ -6,6 +6,7 @@ members = [
     "crates/colophon-notes",
     "crates/colophon-saved",
     "crates/colophon-wasm",
+    "crates/colophon-verify-wasm",
     "crates/colophon-ffi",
     "crates/colophon-home-wasm",
     "crates/colophon-conformance",
@@ -44,3 +45,11 @@ opt-level = 3
 [profile.release-wasm]
 inherits = "release"
 opt-level = "s"
+
+[profile.release-wasm-small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

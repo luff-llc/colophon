@@ -100,7 +100,7 @@ free_fn! {
     /// decided. It needs and keeps no state.
     pub fn account_verify_history(objects: AuthorityObjects, now_ms: i64) -> Result<HistoryReport, AccountError> {
         guard(|| {
-            let o = cv::authority_objects(objects)?;
+            let o = authority_objects(objects)?;
             let v = verify_history(&o, &Persisted::default(), now_ms);
             let detail = match &v.stop {
                 Some(Stop::Failed { failure, .. }) => Some(failure.detail().to_string()),

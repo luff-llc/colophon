@@ -1,6 +1,6 @@
 //! Core values to typed records, and the host's typed answers back to core values. Secrets the
 //! host passes are copied into the core's opaque types and every host-side copy is wiped here.
-use super::fault::AccountError;
+use super::fault::{denial_reason, AccountError};
 use super::types::*;
 use colophon_core::v05::account as acc;
 use colophon_core::v05::descriptor::{KeyDescriptor, KeyForm as CoreForm, WebAuthnKey};
@@ -505,28 +505,6 @@ pub(crate) fn member_kind_from(s: &str) -> AccountMemberKind {
 pub(crate) fn member_kind_raw_from(s: &str) -> Option<String> {
     kind_raw(member_kind(Some(s)), Some(s))
 }
-pub(crate) fn denial_reason(s: &str) -> (AccountDenialReason, Option<String>) {
-    match s {
-        "notGranted" => (AccountDenialReason::NotGranted, None),
-        "revoked" => (AccountDenialReason::Revoked, None),
-        "expired" => (AccountDenialReason::Expired, None),
-        "budgetSpent" => (AccountDenialReason::BudgetSpent, None),
-        "notReadable" => (AccountDenialReason::NotReadable, None),
-        "unavailable" => (AccountDenialReason::Unavailable, None),
-        other => (AccountDenialReason::Unknown, Some(other.to_string())),
-    }
-}
-pub(crate) fn denial_reason_text(r: AccountDenialReason, raw: &Option<String>) -> String {
-    match r {
-        AccountDenialReason::NotGranted => "notGranted".into(),
-        AccountDenialReason::Revoked => "revoked".into(),
-        AccountDenialReason::Expired => "expired".into(),
-        AccountDenialReason::BudgetSpent => "budgetSpent".into(),
-        AccountDenialReason::NotReadable => "notReadable".into(),
-        AccountDenialReason::Unavailable => "unavailable".into(),
-        AccountDenialReason::Unknown => raw.clone().unwrap_or_default(),
-    }
-}
 pub(crate) fn member(m: &acc::MemberInfo) -> Result<AccountMember, AccountError> {
     let v = serde_json::to_value(&m.member)
         .map_err(|_| AccountError::internal("a member could not be read"))?;
@@ -736,32 +714,6 @@ pub(crate) fn slot_plan(p: SlotPlan) -> Result<sl::SlotPlan, AccountError> {
     Ok(sl::SlotPlan {
         controllers: names(p.controllers, "slot controllers")?,
         label: p.label,
-    })
-}
-
-/// The authority objects of one attempt (genesis, entries, receipts, heads), as the core holds
-/// them. Every list and the total are bounded before anything is copied.
-pub(crate) fn authority_objects(
-    o: AuthorityObjects,
-) -> Result<colophon_core::v05::history::Objects, AccountError> {
-    let mut total = 0usize;
-    let mut take = |v: Vec<ByteString>, what: &str| -> Result<Vec<Vec<u8>>, AccountError> {
-        list_len(&v, what)?;
-        v.into_iter()
-            .map(|b| {
-                bytes_ok(&b.bytes, MAX_BYTES, what)?;
-                total = total.saturating_add(b.bytes.len());
-                if total > MAX_BYTES {
-                    return Err(AccountError::bound("the objects are over 40 MiB in all"));
-                }
-                Ok(b.bytes)
-            })
-            .collect()
-    };
-    Ok(colophon_core::v05::history::Objects {
-        entries: take(o.entries, "an entry")?,
-        pending: take(o.pending, "a pending object")?,
-        heads: take(o.heads, "a head")?,
     })
 }
 

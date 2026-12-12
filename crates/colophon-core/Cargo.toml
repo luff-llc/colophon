@@ -6,14 +6,14 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["parallel"]
+default = ["parallel", "colophon-law/wasm-api"]
 parallel = []
 # Per-thread counts of history verifications and recording-entry builds, for tests that bound
 # work by counting (v05::history::work). Off in every shipped build.
 work-counters = []
 
 [dependencies]
-colophon-law = { path = "../colophon-law" }
+colophon-law = { path = "../colophon-law", default-features = false }
 zeroize.workspace = true
 p256.workspace = true
 aes-gcm.workspace = true

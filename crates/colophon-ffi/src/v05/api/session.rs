@@ -6,28 +6,12 @@ use super::pairing::{AccountPairing, PairingTransferKey};
 use super::types::*;
 use super::guard;
 use super::engine::{seeds32, AccountEngine};
-use colophon_core::v05::account::CallTarget as CoreTarget;
 use colophon_core::v05::vault::SealedBox;
 #[cfg(feature = "native05")]
 use std::sync::Arc;
 
 type R<T> = Result<T, AccountError>;
 
-pub(crate) fn target_of(t: CallTarget) -> R<CoreTarget> {
-    let mut out = CoreTarget {
-        audiences: names(t.audiences, "audiences")?,
-        controller_purposes: names(t.controller_purposes, "controller purposes")?,
-        home_endpoints: names(t.home_endpoints, "home endpoints")?,
-        ..CoreTarget::default()
-    };
-    if t.call_origins.len() > MAX_NAMES {
-        return Err(AccountError::bound("too many call origins"));
-    }
-    for o in t.call_origins {
-        out.call_origins.insert(o.rp, names(o.origins, "origins")?);
-    }
-    Ok(out)
-}
 impl AccountEngine {
     fn written(&self, w: colophon_core::v05::engine::Written) -> Written {
         Written {

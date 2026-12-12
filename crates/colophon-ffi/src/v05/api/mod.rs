@@ -25,6 +25,8 @@ compile_error!(
 );
 
 #[macro_use]
+mod record;
+#[macro_use]
 mod types;
 mod action;
 mod convert;
@@ -46,7 +48,7 @@ mod websocket;
 pub use action::AccountAction;
 pub use create::{account_check_library_expiry, account_default_policy, AccountCreation};
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
-pub use fault::{AccountError, REFUSAL_REASONS};
+pub use fault::AccountError;
 pub use gateway::*;
 pub use join::*;
 pub use now_playing::*;
@@ -59,13 +61,37 @@ pub use stream::{stream_default_config, stream_redact_url, HomeStream};
 pub use tools::*;
 pub use types::*;
 #[cfg(feature = "web05")]
-pub(crate) use {convert::authority_objects, session::target_of};
+pub(crate) use types::{authority_objects, target_of};
+pub(crate) use fault::guard;
 pub use verify::*;
 pub use websocket::*;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Every §19 refusal reason, for the shared-names test.
+pub const REFUSAL_REASONS: [&str; 19] = [
+    "audience",
+    "window",
+    "replay",
+    "conflict",
+    "fork",
+    "revoked",
+    "expired",
+    "ended",
+    "notNarrower",
+    "outOfScope",
+    "origin",
+    "rollback",
+    "notGranted",
+    "wrongEpoch",
+    "clockJump",
+    "budgetSpent",
+    "invalidPayload",
+    "caveatedLive",
+    "vaultLocked",
+];
 
 /// The record source the host supplies: synchronous and read-only. It must not call back into
 /// the engine that is reading it (that fails with `Reentered`). The engine reads only paths it
@@ -318,16 +344,6 @@ impl<T> Cell<T> {
             g,
             flag: &self.owner,
         })
-    }
-}
-/// Run a call so that no panic crosses the boundary. On a target without unwinding (wasm32) a
-/// panic aborts the instance instead; the contract says so.
-pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, AccountError>) -> Result<T, AccountError> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(r) => r,
-        Err(_) => Err(AccountError::internal(
-            "an internal error; the object may be unusable",
-        )),
     }
 }
 

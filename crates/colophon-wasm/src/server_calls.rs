@@ -1,5 +1,5 @@
 //! The service's side of a call. JS owns the durable compare-and-swap.
-use crate::v05::api::{
+use crate::server_api::{
     authority_objects, guard, target_of, AccountError, AuthorityObjects, CallTarget,
 };
 use colophon_core::v05::{
@@ -185,3 +185,7 @@ fn scope(terms: &Terms, audience: &str) -> Result<Value, AccountError> {
         .map(|service| service.purposes.clone().unwrap_or_else(|| vec!["*".into()]));
     Ok(json!({ "purposes": purposes, "conditions": conditions, "depth": terms.depth() }))
 }
+
+#[cfg(test)]
+#[path = "server_calls/tests.rs"]
+mod tests;

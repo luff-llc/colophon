@@ -9,6 +9,8 @@ use wasm_bindgen::prelude::*;
 pub mod api;
 pub use api::*;
 
+mod js_fault;
+
 /// The zero-on-free allocator, the very source `colophon-ffi` compiles.
 #[path = "../../../colophon-ffi/src/v05/zero_alloc.rs"]
 pub mod zero_alloc;
@@ -28,17 +30,6 @@ extern "C" {
 }
 
 #[wasm_bindgen(inline_js = r#"
-export class AccountFault extends Error {
-  constructor(kind, code, detail, reason) {
-    super(detail);
-    this.name = 'AccountFault';
-    this.kind = kind;
-    this.code = code;
-    this.detail = detail;
-    this.reason = reason;
-  }
-}
-export function makeFault(kind, code, detail, reason) { return new AccountFault(kind, code, detail, reason); }
 function describe(v) {
   if (v === null) return 'null';
   if (v === undefined) return 'undefined';
@@ -61,8 +52,6 @@ export function messageOf(e) {
 }
 "#)]
 extern "C" {
-    #[wasm_bindgen(js_name = makeFault)]
-    fn make_fault(kind: &str, code: &str, detail: &str, reason: Option<String>) -> JsValue;
     #[wasm_bindgen(js_name = callRead, catch)]
     fn call_read(src: &JsSource, path: &str) -> Result<Vec<u8>, JsValue>;
     #[wasm_bindgen(js_name = callReadBlob, catch)]
@@ -126,14 +115,5 @@ impl AccountCreation {
         now_ms: i64,
     ) -> Result<AccountEngine, AccountError> {
         self.open_engine_inner(Box::new(JsHost(source)), listing, namespaces, batch, key, now_ms)
-    }
-}
-
-/// What is thrown is a real JS `Error` subclass (`AccountFault`) with `kind`, `code`, `detail`
-/// and `reason` (the §19 reason of a `Refused` or `Denied`, else `undefined`): a typed error with
-/// its protocol code, never a message to parse.
-impl From<AccountError> for JsValue {
-    fn from(e: AccountError) -> JsValue {
-        make_fault(&e.kind(), &e.code(), &e.detail(), e.reason())
     }
 }

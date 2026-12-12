@@ -402,6 +402,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "colophon-verify-wasm"
+version = "0.7.0"
+dependencies = [
+ "colophon-core",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "colophon-wasm"
 version = "0.7.0"
 dependencies = [

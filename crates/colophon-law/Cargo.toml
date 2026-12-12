@@ -13,6 +13,11 @@ crate-type = ["rlib", "cdylib"]
 name = "law"
 path = "src/bin/law.rs"
 
+[features]
+default = ["wasm-api"]
+# The standalone law checker's C exports are entry points even when linked into another wasm.
+wasm-api = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

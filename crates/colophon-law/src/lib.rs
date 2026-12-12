@@ -10,7 +10,7 @@ pub mod file;
 pub mod model;
 pub mod show;
 pub mod store;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "wasm-api"))]
 pub mod wasm;
 
 pub use model::*;

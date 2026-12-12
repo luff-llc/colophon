@@ -8,46 +8,7 @@
 //! No record here has `Debug`, `Clone` or `Serialize`: some carry secrets the host supplied
 //! (`UnlockSecret`, `PrfAnswer`, `EpochAnswer`), and those are wiped by the call that consumes
 //! them.
-use super::fault::AccountError;
 
-/// A plain record. On the web build every field is a getter and a setter, the class has a
-/// constructor taking every field in order, and the record is `Clone` (wasm-bindgen's getters
-/// clone their field). `secret_record!` is the same without `Clone`.
-///
-/// `record! { js = "Name"; … }` exports the record to JavaScript under another name (the Rust and
-/// UniFFI name stays the struct's), for a binding name that would collide in one language only.
-macro_rules! record {
-    (js = $js:literal; $(#[$m:meta])* pub struct $n:ident { $( $(#[$fm:meta])* pub $f:ident : $t:ty ),* $(,)? }) => {
-        $(#[$m])*
-        #[cfg_attr(feature = "web05", derive(Clone))]
-        #[cfg_attr(feature = "native05", derive(uniffi::Record))]
-        #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen(getter_with_clone, js_name = $js))]
-        pub struct $n { $( $(#[$fm])* pub $f: $t ),* }
-        #[cfg(feature = "web05")]
-        #[wasm_bindgen::prelude::wasm_bindgen(js_class = $js)]
-        impl $n {
-            /// Every field, in order.
-            #[wasm_bindgen::prelude::wasm_bindgen(constructor)]
-            #[allow(clippy::too_many_arguments)]
-            pub fn new($($f: $t),*) -> $n { $n { $($f),* } }
-        }
-    };
-    ($(#[$m:meta])* pub struct $n:ident { $( $(#[$fm:meta])* pub $f:ident : $t:ty ),* $(,)? }) => {
-        $(#[$m])*
-        #[cfg_attr(feature = "web05", derive(Clone))]
-        #[cfg_attr(feature = "native05", derive(uniffi::Record))]
-        #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen(getter_with_clone))]
-        pub struct $n { $( $(#[$fm])* pub $f: $t ),* }
-        #[cfg(feature = "web05")]
-        #[wasm_bindgen::prelude::wasm_bindgen]
-        impl $n {
-            /// Every field, in order.
-            #[wasm_bindgen::prelude::wasm_bindgen(constructor)]
-            #[allow(clippy::too_many_arguments)]
-            pub fn new($($f: $t),*) -> $n { $n { $($f),* } }
-        }
-    };
-}
 /// A record that carries a secret the host supplied: never `Clone`, never `Debug`.
 macro_rules! secret_record {
     ($(#[$m:meta])* pub struct $n:ident { $( $(#[$fm:meta])* pub $f:ident : $t:ty ),* $(,)? }) => {
@@ -84,6 +45,9 @@ macro_rules! cenum {
     };
 }
 
+// UniFFI includes the defining module path in the type ID. Keep these declarations here.
+include!("call_inputs.rs");
+
 cenum! {
     /// What a signature is for in a batch.
     pub enum StepRole { Primary, Cosignature, Possession }
@@ -112,19 +76,6 @@ cenum! {
 cenum! {
     /// Whether a home is serving, or its removal has not activated finally.
     pub enum HomeStatus { Home, RevocationPending, Unknown }
-}
-cenum! {
-    /// Why access was refused (§19 access reasons). `Unknown` is a reason a newer writer made;
-    /// the raw text is in `reason_raw`.
-    pub enum AccountDenialReason { NotGranted, Revoked, Expired, BudgetSpent, NotReadable, Unavailable, Unknown }
-}
-cenum! {
-    /// The check of §4.3 that failed in a WebAuthn assertion, in the order of the spec's steps.
-    pub enum SignatureCheck {
-        Point, RawLength, Scalar, Der, Verify, ClientData, ClientDataBound, UnknownForm, Type,
-        Challenge, Origin, CrossOrigin, RelyingParty, UserPresence, UserVerification, Form,
-        CallOrigin
-    }
 }
 cenum! {
     /// The kind of an identity: a session is a controller or a member.
@@ -229,10 +180,6 @@ record! {
 record! {
     /// A listed path with the provider's content-version token (none for none).
     pub struct ListedPath { pub path: String, pub version: Option<String> }
-}
-record! {
-    /// One byte string (a list of them cannot be a field on every platform).
-    pub struct ByteString { pub bytes: Vec<u8> }
 }
 record! {
     /// A key as the protocol writes it (§3.1), the one form the surface uses everywhere.
@@ -875,14 +822,6 @@ record! {
     }
 }
 record! {
-    /// The authority objects of an account, for the history verifier.
-    pub struct AuthorityObjects {
-        pub entries: Vec<ByteString>,
-        pub pending: Vec<ByteString>,
-        pub heads: Vec<ByteString>,
-    }
-}
-record! {
     /// A conflict the verifier decided (§8.6).
     pub struct Conflict { pub seq: u64, pub standing: String, pub losing: Vec<String> }
 }
@@ -930,19 +869,6 @@ record! {
 record! {
     /// A fault of the record source the host must show: it changed bytes it must never change.
     pub struct SourceFault { pub path: String, pub what: String }
-}
-record! {
-    /// The origins a call-ceremony `rp` may use.
-    pub struct CallOrigin { pub rp: String, pub origins: Vec<String> }
-}
-record! {
-    /// What the verifier of a call is configured with (§12.3).
-    pub struct CallTarget {
-        pub audiences: Vec<String>,
-        pub call_origins: Vec<CallOrigin>,
-        pub controller_purposes: Vec<String>,
-        pub home_endpoints: Vec<String>,
-    }
 }
 // --- The 0.6 home stream (`stream.rs`) ---------------------------------------------------------
 
@@ -1094,12 +1020,6 @@ record! {
 
 // --- Argument limits ---------------------------------------------------------------------------
 
-/// Most items in any list argument.
-pub const MAX_LIST: usize = 262_144;
-/// Most items in a list of names (signers, namespaces, controllers).
-pub const MAX_NAMES: usize = 256;
-/// Largest binary argument: 40 MiB.
-pub const MAX_BYTES: usize = 40 << 20;
 /// Largest domain JSON document: 1 MiB (a record payload, an import batch, a translated batch).
 /// Chosen from the core's own bounds: a record payload is at most 1 MiB canonical
 /// (`domains/saved` validation, `Engine::begin_import`) and an import batch is at most
@@ -1107,27 +1027,6 @@ pub const MAX_BYTES: usize = 40 << 20;
 /// item peak at 192 MiB. Checked on the raw length before anything is parsed.
 pub const MAX_JSON: usize = 1 << 20;
 
-pub(crate) type R<T> = Result<T, AccountError>;
-
-pub(crate) fn names(v: Vec<String>, what: &str) -> R<Vec<String>> {
-    if v.len() > MAX_NAMES {
-        return Err(AccountError::bound(&format!("{what} names too many")));
-    }
-    Ok(v)
-}
-pub(crate) fn list_len<T>(v: &[T], what: &str) -> R<()> {
-    if v.len() > MAX_LIST {
-        return Err(AccountError::bound(&format!("{what} is too long")));
-    }
-    Ok(())
-}
-pub(crate) fn bytes_ok(b: &[u8], max: usize, what: &str) -> R<()> {
-    if b.len() > max {
-        Err(AccountError::bound(&format!("{what} is too large")))
-    } else {
-        Ok(())
-    }
-}
 pub(crate) fn fixed<const N: usize>(b: &[u8], what: &str) -> R<[u8; N]> {
     b.try_into()
         .map_err(|_| AccountError::bound(&format!("{what} must be exactly {N} bytes")))
