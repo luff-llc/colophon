@@ -602,7 +602,11 @@ public struct ExistingLibrary: Sendable {
             loadNudge(for: note.account)
             session = candidate
             state = .open(arrival)
-            if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
+            // A completed exchange can still include a rejected upload from the previous launch.
+            let refused = candidate.homeFaults.contains { $0.fault.kind == .status || $0.fault.kind == .refused }
+            if refused || isOffline || candidate.settledSyncState == .unauthorized {
+                notice = LibraryNotice(kind: .notSyncing)
+            }
             keepSession = true
             if note.ownerPasskey == nil, hasOwner { declareCatalog(in: candidate) }
         }

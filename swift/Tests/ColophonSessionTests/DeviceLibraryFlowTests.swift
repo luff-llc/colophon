@@ -189,7 +189,16 @@ import ColophonKeys
             flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
             await flow.adopt(existing)
             let reopened = try #require(flow.session)
+            #expect(flow.notice?.kind == .notSyncing)
             #expect(try await reopened.acceptedAuthorityHead().digest == signedHead.digest)
+            // Predeclare the catalog so the normal launch cannot race a background declaration.
+            try await reopened.ensureCatalog()
+            let beforeLaunch = try await reopened.acceptedAuthorityHead()
+            reopened.stopSync()
+            flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
+            await flow.start()
+            let launched = try #require(flow.session)
+            #expect(try await launched.acceptedAuthorityHead().digest == beforeLaunch.digest)
         }
         #expect(flow.state == .open(.returning))
         let adopted = try #require(flow.session)
@@ -240,6 +249,7 @@ import ColophonKeys
         #expect(opened.hasUsableContent)
         #expect(opened.members.contains { $0.id == existing.oldMemberID && $0.revokedAt != nil })
         if hosted {
+            #expect(sibling.notice == nil)
             let siblingView = try await opened.view(namespace: "reading.saved")
             #expect(String(decoding: siblingView, as: UTF8.self).contains("Original saved link"))
         }
