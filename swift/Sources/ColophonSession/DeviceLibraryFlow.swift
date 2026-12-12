@@ -412,6 +412,17 @@ public struct ExistingLibrary: Sendable {
             }
             var keepSession = false
             defer { if !keepSession { candidate.stopSync() } }
+            // An earlier attempt may have saved retirement just before the app closed.
+            if existing.home != nil, candidate.members.contains(where: { $0.id == existing.oldMemberID && $0.revokedAt != nil }) {
+                // A completed pass can still report an unsuccessful upload.
+                let synced = await candidate.syncNow()
+                if !synced || !candidate.homeFaults.isEmpty || !candidate.homeIssues.isEmpty {
+                    notice = LibraryNotice(kind: .notSyncing)
+                }
+                _ = try await candidate.acceptedAuthorityHead()
+                guard candidate.members.contains(where: { $0.id == existing.oldMemberID && $0.revokedAt != nil })
+                else { throw SessionError.staleRevision }
+            }
             guard let note = try app.keychain.account(), note.account == existing.account, note.home == existing.home,
                   candidate.libraryID == note.account, candidate.memberID == note.memberID, candidate.hasUsableContent,
                   ColophonDevice.hasControl(ownerID, in: candidate),
@@ -428,11 +439,11 @@ public struct ExistingLibrary: Sendable {
             try Task.checkCancellation()
             _ = try registerApp(in: existing.account)
             if oldMember.revokedAt == nil {
-                do { try await candidate.revoke(memberID: oldMember.id, publish: true) }
-                catch SessionError.publicationUncertain {
-                    // The shared device can finish syncing a locally signed retirement.
-                    // Never require the retired member to open the library again.
-                    guard let current = try app.keychain.account(),
+                do { try await candidate.removeMember(oldMember.id, mode: .retireApp) }
+                catch let pending as SessionWorker.PendingRetirement {
+                    // Only resume the exact retirement we signed, even if another branch also retired the app.
+                    guard let verified = try? await candidate.acceptedAuthorityHead(), verified.digest == pending.digest,
+                          let current = try app.keychain.account(),
                           current.account == note.account, current.home == note.home, current.memberID == note.memberID,
                           candidate.hasUsableContent, candidate.libraryID == current.account, candidate.memberID == current.memberID,
                           ColophonDevice.hasControl(ownerID, in: candidate),

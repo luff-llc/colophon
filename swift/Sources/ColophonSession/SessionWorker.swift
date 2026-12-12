@@ -1576,7 +1576,8 @@ actor SessionWorker {
     }
 
     // Only revoke promises immediate removal. A named law act may be a proposal.
-    enum ActMode: Sendable { case law, revokeLocally, revokeAndPublish }
+    enum ActMode: Sendable { case law, revokeLocally, revokeAndPublish, retireApp }
+    struct PendingRetirement: Error { let digest: String }
     func performAct(_ act: String, arguments: Data, mode: ActMode,
                     confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws -> SessionSnapshot {
         let review = try await gated { () -> FinalSync? in
@@ -1650,14 +1651,19 @@ actor SessionWorker {
                 catch { throw SessionError.publicationUncertain }
             }
             do {
-                if mode != .revokeLocally || !review.scopes.isEmpty { _ = try await settleForSigning(signer, homes: review.homes) }
+                if mode != .revokeLocally || !review.scopes.isEmpty {
+                    _ = try await settleForSigning(signer, homes: review.homes)
+                }
                 return try await gated {
                     let snapshot = try await reconcile()
                     guard let engine, try await verifiedHead(engine) == signed, try await verifiedHead(owner) == signed
                     else { throw SessionError.publicationUncertain }
                     return snapshot
                 }
-            } catch { throw SessionError.publicationUncertain }
+            } catch {
+                if mode == .retireApp { throw PendingRetirement(digest: signed.digest) }
+                throw SessionError.publicationUncertain
+            }
         }
     }
     /// A later home may supply records the first one hasn't seen. Require every home

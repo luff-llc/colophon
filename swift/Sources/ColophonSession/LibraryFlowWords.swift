@@ -317,7 +317,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
 
     private static func suggestionLine(_ namespaces: [String]) -> String {
-        "It can suggest changes to \(parts(namespaces)). Those changes need your approval."
+        "It can suggest changes to " + parts(namespaces) + ". Those changes need your approval."
     }
 
     public func accessLines(_ access: LibraryAccess, now: Date = Date()) -> [String] {

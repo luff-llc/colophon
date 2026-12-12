@@ -477,8 +477,11 @@ import Observation
     /// By default the signed removal is sent on the next exchange. Set publish to wait
     /// for every home to receive it. A library with a delay needs an explicit law proposal.
     public func revoke(memberID: String, publish: Bool = false) async throws {
+        try await removeMember(memberID, mode: publish ? .revokeAndPublish : .revokeLocally)
+    }
+    func removeMember(_ memberID: String, mode: SessionWorker.ActMode) async throws {
         let arguments = try JSONEncoder().encode(["key": memberID])
-        try await applyAct("device.remove", arguments: arguments, mode: publish ? .revokeAndPublish : .revokeLocally)
+        try await applyAct("device.remove", arguments: arguments, mode: mode)
     }
     private func applyAct(_ act: String, arguments: Data, mode: SessionWorker.ActMode = .law,
                           confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
@@ -495,6 +498,12 @@ import Observation
         } catch {
             // A signed change is already local. Show it even when a home did not
             // acknowledge it, so the next step is a sync rather than a second signature.
+            if error is SessionWorker.PendingRetirement {
+                guard canPublish(lease, generation) else { throw SessionError.publicationUncertain }
+                await refresh()
+                guard canPublish(lease, generation) else { throw SessionError.publicationUncertain }
+                throw error
+            }
             if case SessionError.publicationUncertain = error, canPublish(lease, generation) { await refresh() }
             if canPublish(lease, generation) { handleCommandError(error) }
             throw error

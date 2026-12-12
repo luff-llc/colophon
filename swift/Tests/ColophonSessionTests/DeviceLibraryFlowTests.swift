@@ -148,7 +148,7 @@ import ColophonKeys
         let originalOps = try records.listing(prefix: "ops/").map { ($0.path, try records.read($0.path)) }
         try #require(!originalOps.isEmpty)
         let ceremonies = FlowPasskey(passkey: TestPasskey(), handle: nil)
-        let flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
+        var flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
         await flow.adopt(existing)
         guard case .otherLibrary = flow.state else {
             Issue.record("Expected the existing library choice")
@@ -181,7 +181,15 @@ import ColophonKeys
                 return HttpAnswer(status: 503, headers: [], body: Data())
             }
             await flow.adopt(existing)
-            fixture.home.answer = nil
+            // Reopening while the home still refuses publication must not hide the failure or sign again.
+            #expect(flow.notice?.kind == .notSyncing)
+            let first = try #require(flow.session)
+            let signedHead = try await first.acceptedAuthorityHead()
+            first.stopSync()
+            flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
+            await flow.adopt(existing)
+            let reopened = try #require(flow.session)
+            #expect(try await reopened.acceptedAuthorityHead().digest == signedHead.digest)
         }
         #expect(flow.state == .open(.returning))
         let adopted = try #require(flow.session)
@@ -200,6 +208,7 @@ import ColophonKeys
             // Retirement can also rotate keys. Publish the already signed history in full.
             let signed = try records.listing(prefix: "authority/").map(\.path).sorted()
             #expect(fixture.home.entryCount < signed.count)
+            fixture.home.answer = nil
             try #require(await adopted.syncNow())
             #expect(fixture.home.holds(prefix: "authority/") == signed)
             for path in signed { #expect(try fixture.home.files[path] == records.read(path)) }
