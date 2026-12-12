@@ -148,6 +148,7 @@ class DeviceAppsTest {
         val relay = RelayHome(base)
         val apps = ArrayList<App>()
         val flows = ArrayList<DeviceLibraryFlow>()
+        val local = App("Local", "notes", mutableListOf())
         try {
             val passkey = TestPasskey()
             var registeredHandle: ByteArray? = null
@@ -174,6 +175,22 @@ class DeviceAppsTest {
             assertEquals(0, passkey.assertCount)
             write(opened.session, "notes", "a")
 
+            // Two independent libraries. Empty counts still have a review bound to the exact pair and head.
+            val source = local.keep(ColophonDevice.create(local.device, null, SoftwareKeys()))
+            val review = first.previewRemoveImported(source)
+            assertEquals(source.libraryId, review.sourceLibrary)
+            assertEquals(opened.session.libraryId, review.keptLibrary)
+            assertTrue(review.counts.isEmpty())
+            refused { first.removeImported(opened.session, review) }
+            refused { source.removeImported(opened.session, review) }
+            source.lock()
+            try {
+                kotlin.test.assertFailsWith<SessionError> { first.removeImported(source, review) }
+            } finally { source.unlock() }
+            val saved = taupe.notes.read()!!
+            taupe.notes.write(saved.copy(account = review.sourceLibrary))
+            try { refused { first.removeImported(source, review) } } finally { taupe.notes.write(saved) }
+
             // A second app before the passkey exists: it knows the library but cannot get in alone.
             val tawny = App("Tawny", "notes", apps, relay).also { apps.add(it) }
             val second = flow(tawny)
@@ -188,6 +205,8 @@ class DeviceAppsTest {
             assertEquals(opened.session.libraryId, registeredHandle?.toString(Charsets.UTF_8), "the passkey's user handle is the library ID")
             assertEquals("$base/", taupe.notes.read()?.home)
             settle(opened.session)
+            // Adding the passkey changed the authority head, even though both counts are still empty.
+            refused { first.removeImported(source, review) }
 
             // The second app now: one passkey prompt, then in, and in again at its next launch with no prompt.
             second.start()
@@ -203,6 +222,7 @@ class DeviceAppsTest {
             assertIs<LibraryFlowState.Open>(relaunch.state.value)
             assertEquals(prompts, passkey.assertCount)
         } finally {
+            local.close()
             flows.forEach { it.session?.shutdown() }
             apps.forEach { it.close() }
             relay.stop()

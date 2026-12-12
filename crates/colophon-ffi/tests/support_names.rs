@@ -221,10 +221,13 @@ pub fn scan(feature: &str, glue: Option<&Path>) -> BTreeSet<String> {
     if feature == "native05" {
         let combine = std::fs::read_to_string(api_dir().join("api/engine/combine.rs")).unwrap();
         scan_text(&combine, feature, &mut out);
-        let callbacks = combine.split_once("pub trait CombineSessionHost:").unwrap().1;
-        for line in callbacks.lines().take_while(|line| *line != "}") {
-            if let Some(method) = line.trim().strip_prefix("fn ") {
-                out.insert(format!("callback:CombineSessionHost.{}", method.split('(').next().unwrap()));
+        for interface in ["CombineSessionHost", "CloseAsideSessionHost"] {
+            let declaration = format!("pub trait {interface}:");
+            let callbacks = combine.split_once(&declaration).unwrap().1;
+            for line in callbacks.lines().take_while(|line| *line != "}") {
+                if let Some(method) = line.trim().strip_prefix("fn ") {
+                    out.insert(format!("callback:{interface}.{}", method.split('(').next().unwrap()));
+                }
             }
         }
         for m in ["read", "read_blob"] {
@@ -337,7 +340,11 @@ pub fn check(feature: &str, glue: Option<&Path>) {
     }
     let mut expected = read_list(&list_file());
     if feature == "web05" {
-        expected.retain(|name| !name.starts_with("callback:CombineSessionHost."));
+        expected.retain(|name| {
+            !name.starts_with("callback:CombineSessionHost.")
+                && !name.starts_with("callback:CloseAsideSessionHost.")
+                && name != "AccountEngine.close_aside_run"
+        });
     }
     same(&release, &expected, "surface-names.txt");
 }

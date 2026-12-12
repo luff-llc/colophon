@@ -489,14 +489,21 @@ actor SessionWorker {
         }
     }
 
-    private func publishDeviceAuthority(account: String) throws {
-        guard let deviceKeychain, let note = try deviceKeychain.account(), note.account == account, note.home == nil,
-              let previous = note.history else { return }
+    func publishClosedSource(account: String, to keychain: DeviceKeychain) async throws {
+        try await gated {
+            guard accountID == account else { throw SessionError.destinationChanged }
+            try publishDeviceAuthority(account: account, to: keychain, requiringSelection: false)
+        }
+    }
+
+    private func publishDeviceAuthority(account: String, to keychain: DeviceKeychain, requiringSelection: Bool = true) throws {
+        let note = try requiringSelection ? keychain.account() : keychain.savedLibrary(account)
+        guard note?.account == account, note?.home == nil, let previous = note?.history else { return }
         let medium = try storage()
         let entries = try medium.listing().filter { DeviceAuthorityCopy.contains($0.path) }
         if entries.allSatisfy({ $0.version != nil }), entries == publishedDeviceAuthority { return }
         let files = try DeviceAuthorityCopy.files(in: medium, entries: entries)
-        let old = try previous.load(from: deviceKeychain)
+        let old = try previous.load(from: keychain)
         // A sibling may have advanced the history. Never replace its history with a stale or competing copy.
         guard old.allSatisfy({ files[$0.key] == $0.value }) else {
             // The sibling is only ahead (its copy holds everything this store does): nothing here to publish, and the
@@ -505,16 +512,19 @@ actor SessionWorker {
             throw SessionError.destinationChanged
         }
         if files != old {
-            let copy = try DeviceAuthorityCopy.save(files, to: deviceKeychain)
+            let copy = try DeviceAuthorityCopy.save(files, to: keychain)
             var replaced = false
-            try deviceKeychain.updateAccount(account) { note in
+            try keychain.updateAccount(account, requiringSelection: requiringSelection) { note in
                 replaced = false
                 // A sibling published while this copy was saved: keep its copy; the next reconcile compares again.
                 guard note.home == nil, note.history == previous else { return }
                 note.history = copy
                 replaced = true
             }
-            if !replaced { return }
+            if !replaced {
+                if !requiringSelection { throw SessionError.staleRevision }
+                return
+            }
         }
         publishedDeviceAuthority = entries
     }
@@ -683,11 +693,11 @@ actor SessionWorker {
         let pending = try await pendingRequests(members: members)
         let homes = try await engine.run { try $0.homes() }
         if standing.kind == .unknown {
-            try await ensureOwnRequest()
+            if !configuration.combineSourceOnly { try await ensureOwnRequest() }
             return snapshot(phase: .waitingForApproval, members: members, requests: pending, homes: homes)
         }
         let (phase, revisions) = try await readiness(engine, standing: standing)
-        if homes.isEmpty, let accountID { try publishDeviceAuthority(account: accountID) }
+        if homes.isEmpty, let accountID, let deviceKeychain { try publishDeviceAuthority(account: accountID, to: deviceKeychain) }
         let (controllers, ownerSlots) = try await engine.run { engine in
             let controllers = try engine.controllers()
             return (controllers, Self.usableOwnerSlots(controllers: controllers, slots: try engine.slots()))
@@ -1130,21 +1140,6 @@ actor SessionWorker {
 
     // MARK: Owner operations
 
-    func previewCombine(into destination: AccountEngine?, keepKeys: [String], expires: LibraryExpirySpec? = nil) async throws -> CombinePlan {
-        try await withCombineReader { snapshot in
-            let reader = try await snapshot.engine.run { $0 }
-            return try await withOwnerForMove { owner, _, _ in
-                let json = try await owner.run {
-                    if let destination {
-                        return try $0.combinePlanJson(readers: [reader], into: destination, keepKeys: keepKeys)
-                    }
-                    return try $0.combineNewPlanJson(readers: [reader], expires: expires)
-                }
-                return try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))
-            }
-        }
-    }
-
     /// Read the full scope of this device's verified access without changing the app's open scope.
     func withCombineReader<T: Sendable>(_ body: @Sendable (CombineSigningSession) async throws -> T) async throws -> T {
         let reader = try await gated {
@@ -1182,18 +1177,6 @@ actor SessionWorker {
         try await withOwner(body)
     }
 
-    func combineDeclarations() async throws -> [CatalogNamespace] {
-        let engine = try await requireOpenEngine()
-        let json = try await engine.run { try $0.namespacesJson() }
-        guard let rows = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]]
-        else { throw CombineFailure.itemsUnavailable }
-        return try rows.map { row in
-            guard let space = row["namespace"] as? String, let kinds = Self.canonicalJSON(row["kinds"] ?? [])
-            else { throw CombineFailure.itemsUnavailable }
-            return CatalogNamespace(namespace: space, kindsJSON: kinds)
-        }
-    }
-
     private var combining = false
 
     func withClosingLibrary<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
@@ -1224,22 +1207,11 @@ actor SessionWorker {
         try Self.checkCombineExchange(result)
     }
 
-    func refreshCombineReader(_ reader: CombineSigningSession) async throws {
-        try await gated {
-            try await refresh(reader.engine, listing: listed(try storage().listing()))
-            let agreements = try await reader.engine.run { try $0.beginUnlockEpochs() }
-            if !agreements.isEmpty {
-                let answers = try await reader.custody.answer(epochs: agreements)
-                _ = try await reader.engine.finishUnlockEpochs(answers: answers)
-            }
-        }
-    }
-
     private static func checkCombineExchange(_ result: ExchangeResult) throws {
         guard result.clean else { throw CombineFailure.homeRequired }
     }
 
-    private func makeCombineImporter(key: any AsyncKeyProvider, spaces: [String], account: String) async throws -> SessionWorker {
+    func makeCombineImporter(key: any AsyncKeyProvider, spaces: [String], account: String) async throws -> SessionWorker {
         let id = try await KeyCustody.keyID(of: key)
         let folder = configuration.privateContainer.appendingPathComponent("Combine access", isDirectory: true)
             .appendingPathComponent(id, isDirectory: true)
@@ -1250,8 +1222,7 @@ actor SessionWorker {
         return SessionWorker(configuration: config, expectedAccount: account)
     }
 
-    /// Called under the worker gate, before the first home for a new library and after catching
-    /// up with the home for an existing library. The same signed request is reused after a wait.
+    /// Reuse the signed request when the owner reopens the sheet during a delay.
     private func authorizeImporter(_ importer: SessionWorker, using owner: CombineSigningSession) async throws {
         let key = importer.configuration.keys
         let id = try await KeyCustody.keyID(of: key)
@@ -1283,6 +1254,18 @@ actor SessionWorker {
         try await shareCombineAccess(with: id, using: owner)
     }
 
+    /// Activation can be published before the owner finishes the share or display-name proof.
+    func importAccessReady(member: String, spaces: [String]) async throws -> Bool {
+        let engine = try await requireOpenEngine()
+        return try await engine.run {
+            if try $0.owedShares().contains(where: { $0.member == member && !$0.provisional }) { return false }
+            if spaces.contains(LibraryCatalog.displayNames.namespace) {
+                return try $0.memberLinkProofJson(member: member) != nil
+            }
+            return true
+        }
+    }
+
     private func shareCombineAccess(with id: String, using owner: CombineSigningSession) async throws {
         let engine = owner.engine
         if try await engine.run({ try $0.owedShares().contains(where: { $0.member == id && !$0.provisional }) }) {
@@ -1294,52 +1277,111 @@ actor SessionWorker {
         }
     }
 
-    func importCombineBatches(_ json: String, from source: ColophonSession, owner: CombineSigningSession,
-                              reader: AccountEngine, key: any AsyncKeyProvider) async throws {
+    private static func combineBatches(_ json: String) throws -> [(space: String, json: String)] {
         guard let rows = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[Any]] else {
             throw CombineFailure.itemsUnavailable
         }
-        let batches = try rows.map { row in
+        return try rows.map { row in
             guard row.count == 2, let space = row[0] as? String, let batch = Self.canonicalJSON(row[1]) else {
                 throw CombineFailure.itemsUnavailable
             }
             return (space: space, json: batch)
         }
-        let spaces = Set(batches.map(\.space))
-        let alreadyAuthorized = try reader.me().member?.grant?.import == true
-        let importer: SessionWorker
-        if alreadyAuthorized {
-            importer = self
-        } else {
-            let scope = try reader.combineImportScope()
-            guard spaces.isSubset(of: scope) else { throw CombineFailure.itemsUnavailable }
-            importer = try await makeCombineImporter(key: key, spaces: spaces.sorted(), account: owner.engine.account)
-            try await gated { try await authorizeImporter(importer, using: owner) }
-            try await publishCombine(as: owner)
-            let id = try await KeyCustody.keyID(of: key)
-            try await gated {
-                try await persistDueWrites(owner.engine)
-                guard let access = try await owner.engine.run({ try $0.members().first { $0.id == id } }),
-                      !access.provisional, access.grant?.import == true else {
-                    throw CombineFailure.pendingAccess
-                }
-                try await shareCombineAccess(with: id, using: owner)
-                if spaces.contains(LibraryCatalog.displayNames.namespace) {
-                    try await linkCombineImporter(id, using: owner)
-                }
-            }
-            _ = try await importer.restore()
+    }
+
+    private func writeCombineBatches(_ batches: [(space: String, json: String)], from source: ColophonSession) async throws {
+        for batch in batches {
+            let sealed = try await sealCombineBlobs(in: batch.json, space: batch.space, from: source)
+            try await writeCombineBatch(sealed, space: batch.space)
         }
-        do {
-            for batch in batches {
-                let sealed = try await importer.sealCombineBlobs(in: batch.json, space: batch.space, from: source)
-                try await importer.writeCombineBatch(sealed, space: batch.space)
+        try Self.checkCombineExchange(try await exchange())
+    }
+
+    func bringInBatches(_ json: String, from source: ColophonSession) async throws {
+        try await writeCombineBatches(Self.combineBatches(json), from: source)
+    }
+
+    private func grantImporter(spaces: Set<String>, owner: CombineSigningSession,
+                               reader: AccountEngine, key: any AsyncKeyProvider) async throws {
+        let scope = try reader.combineImportScope()
+        guard spaces.isSubset(of: scope) else { throw CombineFailure.itemsUnavailable }
+        let importer = try await makeCombineImporter(key: key, spaces: spaces.sorted(), account: owner.engine.account)
+        try await gated { try await authorizeImporter(importer, using: owner) }
+        try await publishCombine(as: owner)
+        let id = try await KeyCustody.keyID(of: key)
+        try await gated {
+            try await persistDueWrites(owner.engine)
+            guard let access = try await owner.engine.run({ try $0.members().first { $0.id == id } }),
+                  !access.provisional, access.grant?.import == true else {
+                throw CombineFailure.pendingAccess
             }
-            try Self.checkCombineExchange(try await importer.exchange())
-            if importer !== self { await importer.closeCombineImporter() }
-        } catch {
-            if importer !== self { await importer.closeCombineImporter() }
-            throw error
+            try await shareCombineAccess(with: id, using: owner)
+            if spaces.contains(LibraryCatalog.displayNames.namespace) {
+                try await linkCombineImporter(id, using: owner)
+            }
+        }
+    }
+
+    func requestImportAccess(key: any AsyncKeyProvider, spaces: [String]) async throws {
+        guard !spaces.isEmpty else { throw SessionError.notReady }
+        try await withCombineReader { reader in
+            let device = try await reader.engine.run { $0 }
+            try await self.withOwnerForMove { engine, custody, id in
+                let signer = CombineSigningSession(engine: engine, custody: custody, keyID: id)
+                try await self.grantImporter(spaces: Set(spaces), owner: signer, reader: device, key: key)
+                try await self.publishCombine(as: signer)
+            }
+        }
+    }
+
+    struct TakeBackPlan: Decodable, Sendable {
+        let counts: [String: Int]
+        let review: String
+
+        static func read(_ library: String, on engine: ColophonEngine) async throws -> Self {
+            let json = try await engine.run { try $0.takeBackPlanJson(sourceLibrary: library) }
+            return try JSONDecoder().decode(Self.self, from: Data(json.utf8))
+        }
+    }
+
+    func importedReview(from library: String) async throws -> TakeBackPlan? {
+        try await withCombineReader { reader in
+            let plan = try await TakeBackPlan.read(library, on: reader.engine)
+            return plan.counts.isEmpty ? nil : plan
+        }
+    }
+
+    func takeBack(_ library: String, reviewed: String) async throws {
+        try await withCombineReader { reader in
+            try await self.retractImports(from: library, as: reader, reviewed: reviewed)
+            try await self.publishCombine(as: reader)
+        }
+    }
+
+    private func retractImports(from library: String, as reader: CombineSigningSession, reviewed: String) async throws {
+        try await gated {
+            let engine = reader.engine
+            guard !locked, accountID == engine.account else { throw SessionError.destinationChanged }
+            try await refresh(engine, listing: listed(try storage().listing()))
+            let writable = configuration.access.contains(.write) ? Set(configuration.namespaces) : []
+            func remaining(expected: String? = nil) async throws -> [String: Int] {
+                let current = try await TakeBackPlan.read(library, on: engine)
+                if let expected, expected != current.review { throw SessionError.destinationChanged }
+                let plan = current.counts
+                guard Set(plan.keys).isSubset(of: writable) else { throw SessionError.invalidCommand("This app needs write access to all the items it would remove.") }
+                return plan
+            }
+            var plan = try await remaining(expected: reviewed)
+            while let space = plan.keys.sorted().first {
+                try Task.checkCancellation()
+                let written = try await engine.execute(custody: reader.custody) { engine in
+                    try withEntropy(32) { try engine.beginTakeBack(namespace: space, sourceLibrary: library, entropy: $0) }
+                }
+                try await persist(written, on: engine)
+                let next = try await remaining()
+                guard next[space, default: 0] < plan[space, default: 0] else { throw CombineFailure.itemsUnavailable }
+                plan = next
+            }
         }
     }
 
@@ -1373,7 +1415,7 @@ actor SessionWorker {
         }
     }
 
-    private func closeCombineImporter() async {
+    func closeCombineImporter() async {
         await engine?.lock()
         engine = nil
     }
@@ -2071,7 +2113,7 @@ actor SessionWorker {
 
     // MARK: Create
 
-    func create(combine: CombineCreation? = nil, expires: LibraryExpirySpec? = nil) async throws -> SessionSnapshot {
+    func create(expires: LibraryExpirySpec? = nil) async throws -> SessionSnapshot {
         try await gated {
             #if DEBUG
             guard !configuration.rehearsal else { throw SessionError.notReady }
@@ -2109,9 +2151,8 @@ actor SessionWorker {
             if let quorum = configuration.headQuorum { policy["headQuorum"] = quorum }
             let policyJSON = String(decoding: try JSONSerialization.data(withJSONObject: policy, options: [.sortedKeys]), as: UTF8.self)
             // The shared catalog is never declared bare at genesis: `ensureCatalog` declares it with its kind documents.
-            let documents = combine?.declarations.filter { $0.kindsJSON != "[]" } ?? []
-            let catalog = Set(combine == nil ? LibraryCatalog.namespaces.map(\.namespace) : documents.map(\.namespace))
-            let params = CreateParams(label: combine?.label ?? configuration.memberLabel, namespaces: configuration.libraryNamespaces.filter { !catalog.contains($0) }.sorted(), controllers: controllers,
+            let catalog = Set(LibraryCatalog.namespaces.map(\.namespace))
+            let params = CreateParams(label: configuration.memberLabel, namespaces: configuration.libraryNamespaces.filter { !catalog.contains($0) }.sorted(), controllers: controllers,
                 slots: slots, threshold: nil, recoverThreshold: nil, addThreshold: nil, countByHolders: false, policyJson: policyJSON,
                 signers: [ownerID], rekeySigners: [ownerID], expires: expires)
             let (creation, created) = try await AccountCreator.create(params: params, identity: AccountIdentity(kind: .controller, id: ownerID),
@@ -2123,28 +2164,7 @@ actor SessionWorker {
             let owner = try await ColophonEngine.openCreated(creation, label: "org.luff.colophon.owner", source: MediumSource(try storage()),
                 listing: listed(try storage().listing()), account: created.account, identity: AccountIdentity(kind: .controller, id: ownerID),
                 namespaces: configuration.libraryNamespaces, deviceKey: try configuration.deviceSecrets.key(for: created.account), nowMs: nowMs)
-            if let combine {
-                let signer = CombineSigningSession(engine: owner, custody: custody, keyID: ownerID)
-                do {
-                    if !documents.isEmpty {
-                        let declarations = try Self.declarationsJSON(documents)
-                        let written = try await owner.execute(custody: custody) { engine in
-                            try withEntropy(32) { try engine.beginAddNamespaces(declarationsJson: declarations, signers: [ownerID], entropy: $0) }
-                        }
-                        try await persist(written, on: owner)
-                    }
-                    if !configuration.libraryNamespaces.isEmpty {
-                        let importer = try await makeCombineImporter(key: combine.importerKey, spaces: configuration.libraryNamespaces,
-                                                                     account: created.account)
-                        try await authorizeImporter(importer, using: signer)
-                    }
-                } catch {
-                    await owner.lock()
-                    throw error
-                }
-            }
-            try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody,
-                                       includingCatalog: combine != nil, expires: expires)
+            try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody, expires: expires)
             return try await reconcile()
         }
     }
@@ -2153,7 +2173,7 @@ actor SessionWorker {
     /// engine (unlocked: the owner is not asked again). Every home is appointed in one transition, recorded at once
     /// (the state before it has no home to witness time, spec §13.1 "First upload").
     private func setUpFirstDevice(_ owner: ColophonEngine, account: String, ownerID: String, custody: KeyCustody,
-                                  includingCatalog: Bool = false, expires: LibraryExpirySpec? = nil) async throws {
+                                  expires: LibraryExpirySpec? = nil) async throws {
         do {
             var appoint: [[String: Any]] = []
             for home in configuration.homes {
@@ -2183,7 +2203,7 @@ actor SessionWorker {
             let own = try AccountPairing.scanRequest(account: account, request: memberRaw,
                                                      limiter: PairingFailureLimiter.fresh(), nowMs: at)
             // The catalog is not declared yet at genesis (see `create`): the first device gets it from `ensureCatalog`'s widen.
-            let catalog = includingCatalog ? [] : Set(LibraryCatalog.namespaces.map(\.namespace))
+            let catalog = Set(LibraryCatalog.namespaces.map(\.namespace))
             let terms = Self.terms(namespaces: configuration.requestNamespaces.filter { !catalog.contains($0) }, access: configuration.access, expires: nil,
                                   budget: nil, services: configuration.services, propose: configuration.proposeNamespaces.filter { !catalog.contains($0) })
             let signers = try await signers(owner, ownerID: ownerID, need: .member)

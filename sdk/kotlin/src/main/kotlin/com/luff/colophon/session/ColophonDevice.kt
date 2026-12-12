@@ -107,6 +107,8 @@ class DeviceApp(
 
 sealed class DeviceOpening {
     class Opened(val session: ColophonSession) : DeviceOpening()
+    /** The app has another library's records in its local storage. */
+    class OtherLibrary(val sourceLibrary: String, val kept: DeviceNote) : DeviceOpening()
     /**
      * The device's library is known (from this app or another LUFF app on the device) but this app is not in it yet: ask
      * the passkey once ([ColophonDevice.letIn]), or let it in from another device.
@@ -128,9 +130,13 @@ object ColophonDevice {
      */
     suspend fun open(app: DeviceApp, owner: AsyncKeyProvider): DeviceOpening {
         val siblings = reachable(app)
-        val known = app.notes.read() ?: agreedNote(siblings)?.also { app.notes.write(it) } ?: return DeviceOpening.NoLibrary
+        val saved = app.notes.read()
+        val known = saved ?: agreedNote(siblings) ?: return DeviceOpening.NoLibrary
+        val local = DeviceAuthority.localLibrary(app.medium, app.now())
+        if (local != null && local != known.account) return DeviceOpening.OtherLibrary(local, known)
+        if (saved == null) app.notes.write(known)
         val note = caughtUp(app, known, siblings)
-        if (!hasAuthority(app.medium)) {
+        if (local == null) {
             val home = note.home ?: run {
                 val files = siblings.firstNotNullOfOrNull { s -> attempt { s.authority(note.account) }?.takeIf { it.isNotEmpty() } }
                     ?: return DeviceOpening.NeedsPasskey(note)
@@ -139,9 +145,9 @@ object ColophonDevice {
             }
             // Let in from another device meanwhile: the home serves this app's own key the history.
             val join = ColophonJoin.recovery(app.configuration(note, owner), note.account, home)
-            when (val history = join.fetchHistory()) {
+            when (val history = join.fetchDeviceHistory()) {
                 is JoinHistory.NotAdmitted -> return DeviceOpening.NeedsPasskey(note)
-                is JoinHistory.Admitted -> join.store(history.files, join.request(), join.memberId())
+                is JoinHistory.Admitted -> join.store(history.files, history.request, join.memberId())
             }
         } else if (note.home == null) {
             // A library without a home: what another app changed (a passkey added, a home appointed) is in its authority
@@ -164,6 +170,8 @@ object ColophonDevice {
      */
     suspend fun letIn(app: DeviceApp, passkey: PasskeyAuthenticator, owner: (OwnerPasskey) -> AsyncKeyProvider): ColophonSession {
         val note = app.notes.read() ?: throw SessionError.DestinationChanged()
+        if (DeviceAuthority.localLibrary(app.medium, app.now())?.let { it != note.account } == true)
+            throw SessionError.DestinationChanged()
         val home = note.home
         val session = if (home != null) {
             ColophonJoin.recoverWithPasskey(app.configuration(note, NoOwner), note.account, home, passkey, note.passkey) { found ->
@@ -249,7 +257,9 @@ object ColophonDevice {
      */
     suspend fun leave(app: DeviceApp) {
         val note = app.notes.read()
-        if (note != null && hasAuthority(app.medium)) {
+        val local = DeviceAuthority.localLibrary(app.medium, app.now())
+        if (local != null && note != null) {
+            if (local != note.account) throw SessionError.DestinationChanged()
             val session = ColophonSession(app.configuration(note, NoOwner))
             try { session.leave() } finally { session.shutdown() }
         }
@@ -310,6 +320,14 @@ object ColophonDevice {
 object DeviceAuthority {
     const val MAXIMUM_BYTES = 256 * 1024
     const val MAXIMUM_FILES = 4_096
+
+    /** Establish the library from its verified genesis before touching the journal or making a request. */
+    internal fun localLibrary(medium: RecordMedium, nowMs: Long): String? {
+        if (!ColophonDevice.hasAuthority(medium)) return null
+        val genesis = "authority/00000001.json"
+        return verify(mapOf(genesis to medium.read(genesis)), nowMs)
+            ?: throw StorageException.Unavailable("This device could not verify the local library.")
+    }
 
     fun contains(path: String) = path.startsWith("authority/") || path.startsWith("transitions/") || path.startsWith("vetoes/") ||
         path.startsWith("receipts/") || path.startsWith("heads/")

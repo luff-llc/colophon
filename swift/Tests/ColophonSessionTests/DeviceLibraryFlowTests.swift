@@ -39,7 +39,7 @@ import ColophonKeys
     #else
     @Test(arguments: [false])
     #endif
-    func combinesSavedItemsIntoANewNamedLibrary(expiring: Bool) async throws {
+    func newLibraryHonorsExplicitExpiry(expiring: Bool) async throws {
         let fixture = try Fixture(expiring: expiring)
         let expires: Duration? = expiring ? .seconds(60) : nil
         let home = FlowHome()
@@ -54,27 +54,154 @@ import ColophonKeys
             try await reader.engine.run { try $0.testCopyExpiryMs() }
         }
         #expect((deadline != nil) == expiring)
-        try await source.ensureCatalog()
-        let link = try #require(URL(string: "https://example.org/reading"))
-        _ = try await source.perform(.saveLink(url: link, title: "Reading"), observed: source.observedRevision)
-        let plan = try await flow.previewCombineIntoNew()
-        #expect(plan.keptLibraryName == nil)
-        #expect(plan.countsByKind == [.init(label: "saved items", count: 1)])
-        #expect(flow.combineState == .idle)
+    }
 
-        await flow.combineIntoNew(label: "Reading at home")
-        guard case .done(let kept) = flow.combineState else {
-            Issue.record("Expected a completed combine, got \(flow.combineState)")
-            return
+    @Test func bringsInAsideUsingExistingAccessThenClosesAndRequestsKeptLibrary() async throws {
+        let fixture = try Fixture()
+        let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
+        let home = FlowHome(clock: clock)
+        var phone = fixture.app("Phone", folder: true, transport: home)
+        phone.now = { clock.date }
+        let leftPlace = fixture.homeBase.appendingPathComponent("earlier")
+        let leftHome = HomeConfiguration(endpoint: leftPlace, request: { id in
+            try await home.request(account: id, address: leftPlace)
+        }, transport: home)
+        var writer = phone
+        writer.namespaces.append("notes")
+        writer.deviceNamespaces.append("notes")
+        writer.libraryNamespaces.append("notes")
+        let original = try await ColophonDevice.create(writer, home: leftHome, owner: phone.keychain.ownerKeys)
+        let left = try #require(original.libraryID)
+        try await original.ensureCatalog()
+        let url = try #require(URL(string: "https://example.org/aside"))
+        _ = try await original.perform(.saveLink(url: url, title: "From the earlier library"), observed: original.observedRevision)
+        let notebook = try DomainCommand(namespace: "notes", kind: "createNotebook",
+                                         payloadJSON: Data(#"{"id":"n1","title":"Keep here"}"#.utf8))
+        _ = try await original.perform(notebook, observed: original.observedRevision)
+        try #require(await original.syncNow())
+
+        var tablet = fixture.app("Tablet", folder: true, items: MemoryKeychainItems(), transport: home)
+        tablet.now = { clock.date }
+        guard case .waiting(let request) = try await ColophonDevice.join(tablet, account: left, home: leftPlace, homeLabel: "Home")
+        else { Issue.record("The tablet needs access to the earlier library"); return }
+        let scanned = try await original.scanRequest(request.request)
+        try await original.approve(scanned.request, pairing: scanned.pairing)
+        try #require(await original.syncNow())
+        let other = fixture.flow(tablet, named: "Reader")
+        await other.start()
+        let otherSession = try #require(other.session)
+        defer { otherSession.stopSync() }
+
+        // Give the earlier phone an explicit grant on a normal library. The
+        // subsequent bring-in must never give either device more access.
+        var keptApp = fixture.app("Kept", items: MemoryKeychainItems(), transport: home)
+        keptApp.deviceLabel = "Reading together"
+        keptApp.namespaces = writer.namespaces
+        keptApp.deviceNamespaces = writer.deviceNamespaces
+        keptApp.libraryNamespaces = writer.libraryNamespaces
+        keptApp.now = { clock.date }
+        let keptPlace = fixture.homeBase.appendingPathComponent("kept")
+        let keptHome = HomeConfiguration(endpoint: keptPlace, request: { id in
+            try await home.request(account: id, address: keptPlace)
+        }, transport: home)
+        let kept = try await ColophonDevice.create(keptApp, home: keptHome, owner: keptApp.keychain.ownerKeys)
+        defer { kept.stopSync() }
+        try await kept.ensureCatalog()
+        try #require(await kept.syncNow())
+        let importer = phone.keychain.keys
+        await #expect(throws: CombineFailure.pendingAccess) {
+            try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces)
         }
-        #expect(kept.label == "Reading at home")
-        #expect(flow.combinedInto == kept)
-        #expect(!source.hasUsableContent)
-        #expect(await home.containsRecords(at: kept.address))
-        let reopened = fixture.flow(app, named: "Reader")
-        await reopened.start()
-        defer { reopened.session?.stopSync() }
-        #expect(reopened.combinedInto == kept)
+        try #require(await kept.syncNow())
+        let pending = try #require(kept.notices.pending.first { $0.components.contains("grant") })
+        clock.set(try #require(pending.dueMs) + 1_000)
+        try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces)
+        try #require(await kept.syncNow())
+        let destination = try #require(kept.libraryID)
+        // The kept library's ordinary writer can preview, but cannot publish import evidence.
+        let originalHead = try await original.acceptedAuthorityHead()
+        let keptHead = try await kept.acceptedAuthorityHead()
+        let blocked = try await LibraryCombine.bringInPlan(from: original, into: kept, spaces: phone.namespaces)
+        #expect(!blocked.canBringIn)
+        await #expect(throws: CombineFailure.importAccessRequired) {
+            try await LibraryCombine.bringIn(from: original, into: kept, spaces: phone.namespaces, reviewed: blocked)
+        }
+        #expect(try await kept.acceptedAuthorityHead().digest == keptHead.digest)
+        #expect(try await original.acceptedAuthorityHead().digest == originalHead.digest)
+        #expect(try await kept.view(namespace: "reading.saved").range(of: Data("From the earlier library".utf8)) == nil)
+        await original.lock()
+
+        var note = DeviceAccount(account: destination, home: keptPlace, homeLabel: "Home")
+        note.memberID = try await KeyCustody.keyID(of: phone.keychain.keys)
+        try phone.keychain.setAccount(note)
+        let flow = fixture.flow(phone, named: "Reader")
+        await flow.start()
+        guard case .otherLibrary = flow.state else { Issue.record("Expected a choice about the earlier library"); return }
+        let pair = try #require(flow.asideLibraries)
+        #expect(pair == LibraryPair(source: left, kept: destination))
+        let reversed = LibraryPair(source: destination, kept: left)
+        await #expect(throws: SessionError.destinationChanged) { _ = try await flow.previewCombineAside(reversed) }
+        let preview = try await flow.previewCombineAside(pair)
+        #expect(preview.canBringIn)
+        #expect(!preview.canCloseSource)
+        #expect(preview.countsByKind == [.init(label: "saved items", count: 1)])
+        #expect(preview.itemsThatCannotBeCarried == [.init(label: "notes", count: 1)])
+        #expect(preview.blockers.isEmpty)
+        await flow.combineAside(pair)
+        guard case .done(nil) = flow.combineState else { Issue.record("Expected bring-in to finish: \(flow.combineState)"); return }
+        #expect(flow.session?.libraryID == destination)
+        let imported = try #require(flow.session)
+        defer { imported.stopSync() }
+        #expect(try await imported.view(namespace: "reading.saved").range(of: Data("From the earlier library".utf8)) != nil)
+        #expect(try await LibraryRecords.inspect(phone.records, now: phone.now()).account == left)
+        try #require(await otherSession.syncNow())
+        #expect(other.combinedInto == nil)
+
+        await imported.lock()
+        let relaunched = fixture.flow(phone, named: "Reader")
+        await relaunched.start()
+        defer { relaunched.session?.stopSync() }
+        #expect(relaunched.session?.libraryID == destination)
+        #expect(relaunched.combineState == .done(successor: nil))
+        #expect(relaunched.importedLibraries == pair)
+        let partial = try await relaunched.previewCombineAside(pair)
+        #expect(!partial.canBringIn)
+        #expect(!partial.canCloseSource)
+        #expect(partial.alreadyImported == 1)
+        await #expect(throws: CloseAsideFailure.notAllowed) { try await relaunched.closeAside(pair) }
+        await #expect(throws: SessionError.destinationChanged) { try await relaunched.removeImported(reversed) }
+        let removal = try await relaunched.previewRemoveImported(pair)
+        #expect(removal == ["reading.saved": 1])
+        try await relaunched.removeImported(pair)
+        #expect(relaunched.importedLibraries == nil)
+        let afterUndo = try #require(relaunched.session)
+        #expect(try await afterUndo.view(namespace: "reading.saved").range(of: Data("From the earlier library".utf8)) == nil)
+        await afterUndo.lock()
+
+        // The same device can now review the complete set, including the excluded notebook.
+        let complete = fixture.flow(writer, named: "Reader")
+        await complete.start()
+        defer { complete.session?.stopSync() }
+        #expect(complete.importedLibraries == nil)
+        #expect(complete.session?.libraryID == destination)
+        #expect(complete.combineState == .idle)
+        let full = try await complete.previewCombineAside(pair)
+        #expect(full.canBringIn)
+        #expect(full.itemsThatCannotBeCarried.isEmpty)
+        await complete.combineAside(pair)
+        let ready = try await complete.previewCombineAside(pair)
+        try #require(ready.canCloseSource)
+        try await complete.closeAside(pair)
+        #expect(complete.importedLibraries == nil)
+        await #expect(throws: SessionError.destinationChanged) { try await complete.removeImported(pair) }
+        try #require(await otherSession.syncNow())
+        #expect(other.combinedInto?.into == destination)
+        #expect(other.combinedInto?.label == "Reading together")
+        guard case .waiting(let waiting) = await other.openKeptLibrary() else {
+            Issue.record("Expected the tablet to request access to the kept library"); return
+        }
+        #expect(waiting.keptLibraryLabel == "Reading together")
+        #expect(DeviceLibraryFlow.requestEnvelope(waiting.code) != nil)
     }
 
     @Test func combinesIntoAnExistingLibraryAfterAccessTakesEffect() async throws {
@@ -84,6 +211,9 @@ import ColophonKeys
         home.now = { clock.now }
         var keptApp = fixture.app("Kept", items: MemoryKeychainItems(), transport: home)
         keptApp.deviceLabel = "Kept library"
+        keptApp.namespaces.append("notes")
+        keptApp.deviceNamespaces.append("notes")
+        keptApp.libraryNamespaces.append("notes")
         keptApp.now = { clock.date }
         let endpoint = try #require(URL(string: home.base + "/"))
         let configuration = HomeConfiguration(endpoint: endpoint, request: { id in
@@ -96,6 +226,9 @@ import ColophonKeys
 
         var closingApp = fixture.app("Closing")
         closingApp.now = { clock.date }
+        closingApp.namespaces = keptApp.namespaces
+        closingApp.deviceNamespaces = keptApp.deviceNamespaces
+        closingApp.libraryNamespaces = keptApp.libraryNamespaces
         let flow = fixture.flow(closingApp, named: "Reader")
         await flow.start()
         let source = try #require(flow.session)
@@ -104,29 +237,73 @@ import ColophonKeys
         try await kept.ensureCatalog()
         let link = try #require(URL(string: "https://example.org/reading"))
         _ = try await source.perform(.saveLink(url: link, title: "Reading"), observed: source.observedRevision)
-        let preview = try await flow.previewCombine(into: kept)
-        #expect(preview.keptLibraryName == "Kept library")
-        #expect(preview.countsByKind == [.init(label: "saved items", count: 1)])
 
-        await flow.combine(into: kept)
-        guard case .failed(let message) = flow.combineState else {
-            Issue.record("Expected the kept library to wait for access, got \(flow.combineState)")
-            return
-        }
-        #expect(message == CombineFailure.pendingAccess.message)
-        #expect(source.hasUsableContent)
-        await kept.refresh()
-        let pending = try #require(kept.notices.pending.first { $0.components.contains("grant") })
+        let notebook = try DomainCommand(namespace: "notes", kind: "createNotebook",
+                                         payloadJSON: Data(#"{"id":"old","title":"Earlier notebook"}"#.utf8))
+        _ = try await source.perform(notebook, observed: source.observedRevision)
+
+        // The device belongs to the kept library. Only the app's earlier
+        // session can read the source. Neither key starts with import access.
+        try #require(await kept.syncNow())
+        let id = try #require(source.libraryID)
+        let prior = ExistingLibrary(account: id, home: nil, homeLabel: "Earlier",
+            oldMemberID: try #require(source.memberID), sourceSession: source) { _, _ in
+                Issue.record("A separate import must not adopt the source.")
+            }
+        var reader = closingApp
+        reader.keychain = keptApp.keychain
+        reader.homeTransport = home
+        let repair = fixture.flow(reader, named: "Reader")
+        await repair.adopt(prior)
+        let pair = try #require(repair.asideLibraries)
+        #expect(pair.kept == kept.libraryID)
+        let blocked = try await repair.previewCombineAside(pair)
+        #expect(!blocked.canBringIn)
+        #expect(blocked.keptLibraryName == "Kept library")
+        #expect(blocked.countsByKind == [.init(label: "saved items", count: 1), .init(label: "notes", count: 1)])
+        try #require(blocked.importAccessNamespaces == ["notes", "reading.saved"])
+        try await repair.requestImportAccess(pair)
+        let retry = try await repair.previewCombineAside(pair)
+        #expect(retry.importAccessNamespaces == blocked.importAccessNamespaces)
+        try await repair.requestImportAccess(pair)
+        try #require(await kept.syncNow())
+        let grants = kept.notices.pending.filter { $0.components.contains("grant") }
+        try #require(grants.count == 1)
+        let pending = try #require(grants.first)
         clock.set(try #require(pending.dueMs) + 1_000)
-        await flow.combine(into: kept)
-        guard case .done(let successor) = flow.combineState else {
-            Issue.record("Expected a completed combine after the wait, got \(flow.combineState)")
+        // A different session can publish activation before the owner supplies the shares.
+        _ = try await kept.worker.recordDue()
+        try #require(await kept.syncNow())
+        let afterWait = try await repair.previewCombineAside(pair)
+        #expect(afterWait.importAccessNamespaces == blocked.importAccessNamespaces)
+        try await repair.requestImportAccess(pair)
+        let ready = try await repair.previewCombineAside(pair)
+        try #require(ready.canBringIn)
+        #expect(source.combinedInto == nil)
+        await repair.combineAside(pair)
+        guard case .done(nil) = repair.combineState else {
+            Issue.record("Expected a separate import, got \(repair.combineState)")
             return
         }
-        #expect(successor.label == "Kept library")
-        #expect(!source.hasUsableContent)
-        let view = try await kept.view(namespace: "reading.saved")
-        #expect(String(decoding: view, as: UTF8.self).contains("Reading"))
+        let imported = try #require(repair.session)
+        #expect(try await imported.view(namespace: "reading.saved").range(of: Data("Reading".utf8)) != nil)
+        #expect(try await imported.view(namespace: "notes").range(of: Data("Earlier notebook".utf8)) != nil)
+        await imported.lock()
+        // Only saved items have new work. Reopen with the original approval for both collections.
+        let later = try #require(URL(string: "https://example.org/later"))
+        _ = try await source.perform(.saveLink(url: later, title: "Later"), observed: source.observedRevision)
+        let reopened = fixture.flow(reader, named: "Reader")
+        await reopened.adopt(prior)
+        defer { reopened.session?.stopSync() }
+        #expect(reopened.session?.libraryID == pair.kept)
+        #expect(reopened.importedLibraries == pair)
+        let resumed = try await reopened.previewCombineAside(pair)
+        try #require(resumed.canBringIn)
+        #expect(resumed.importAccessNamespaces.isEmpty)
+        await reopened.combineAside(pair)
+        let updated = try #require(reopened.session)
+        #expect(try await updated.view(namespace: "reading.saved").range(of: Data("Later".utf8)) != nil)
+        #expect(source.combinedInto == nil)
     }
 
     @Test(arguments: [false, true])
@@ -1309,12 +1486,12 @@ import ColophonKeys
         private var homes: [String: SimHome] = [:]
         var isReady: Bool { !homes.isEmpty }
 
-        func containsRecords(at address: String) -> Bool {
-            homes[SessionWorker.base(address)]?.holds(prefix: "ops/").isEmpty == false
-        }
+        private let clock: TestClock?
+        init(clock: TestClock? = nil) { self.clock = clock }
 
         func request(account: String, address: URL) throws -> Data {
             let home = SimHome(base: address.absoluteString)
+            if let clock { home.now = { clock.now } }
             home.setAccount(account)
             let request = try home.memberRequest(account: account, createdMs: home.now())
             homes[home.base] = home

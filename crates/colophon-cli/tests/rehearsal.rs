@@ -450,7 +450,12 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     let refused = rig.agent(&changed).unwrap_err();
     assert!(refused.detail().contains("another request"), "{refused}");
 
-    // 3. The owner cannot grant an unrequested namespace or skip confirmation.
+    // 3. The owner cannot turn an agent into an importer, grant an unrequested
+    // namespace, or skip confirmation.
+    let refused = rig
+        .owner(&["--as", "owner", "approve", &request, "--import-for", "device"])
+        .unwrap_err();
+    assert_eq!(refused.reason(), "notGranted");
     let refused = rig
         .owner(&["approve", &request, "--read", "notes", "--yes"])
         .unwrap_err();
@@ -658,40 +663,202 @@ fn create_and_combine_refuse_expiry_on_an_ordinary_home() {
 }
 
 #[test]
-fn combine_creates_the_kept_library_and_closes_in_one_run() {
+fn combine_reviews_an_existing_library_before_import_undo_and_close() {
     let rig = Rig::at(LOOPBACK_ORIGIN);
-    let cli = |argv: &[&str]| {
-        rig.clock.set(rig.clock.get() + 5 * SEC);
-        let mut env = rig.env(&rig.owner_root);
-        let args = args::parse(&strs(argv)).unwrap();
-        colophon_cli::commands::run(&mut env, &args)
-            .unwrap_or_else(|error| {
-                let world = rig.world.borrow();
-                let homes = world.sims.values().map(|sim| (
-                    &sim.account, sim.head_seq(), sim.files.keys().filter(|path| path.starts_with("ops/")).count(),
-                    &sim.requests[sim.requests.len().saturating_sub(25)..],
-                )).collect::<Vec<_>>();
-                panic!("{argv:?}: {error}; diagnostics {:?}; homes {homes:?}", rig.diag.borrow())
-            })
-            .value
+    let cli = |argv: &[&str]| rig.owner_ok(argv);
+    let kept_reply = cli(&[
+        "create",
+        "--home",
+        LOOPBACK_ORIGIN,
+        "--namespaces",
+        "notes",
+        "--expires",
+        "14d",
+    ]);
+    let kept = kept_reply["account"].as_str().unwrap();
+    let member = format!("{kept}/device");
+    let owner = format!("{kept}/owner");
+    let apply = |args: &[&str], plan: &Value| {
+        let approval = ["--yes", "--review", plan["review"].as_str().unwrap()];
+        rig.owner(&[args, &approval[..]].concat())
     };
-    let made = cli(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes", "--expires", "1m"]);
-    let left_expiry = rig.clock.get() + 60 * SEC;
-    assert_eq!(made["expiresAt"], format_date(left_expiry));
-    let left = made["account"].as_str().unwrap();
-    let device = format!("{left}/device");
-    assert_eq!(cli(&["--as", &device, "write", "notes", "createNotebook",
-        r#"{"id":"one","title":"One"}"#])["published"], true);
-    let plan = cli(&["combine", "--from", left, "--into-new", "--dry-run"]);
-    assert_eq!(plan["operations"]["notes"]["createNotebook"], 1);
+    // The ordinary library is the destination. Give only the other library
+    // an importer at creation, so this journey cannot rely on a prior grant.
+    let prepare = [
+        "combine",
+        "--from",
+        kept,
+        "--into-new",
+        "--label",
+        "Earlier",
+        "--expires",
+        "7d",
+    ];
+    let setup = cli(&prepare);
     assert_eq!(rig.world.borrow().provisioned.len(), 1);
-    let source_home = made["home"].as_str().unwrap();
+    let created = apply(&prepare, &setup).unwrap().value;
+    let left_expiry = rig.clock.get() + 7 * 86_400 * SEC;
+    assert_eq!(created["expiresAt"], format_date(left_expiry));
+    let left = created["account"].as_str().unwrap();
+    let device = format!("{left}/device");
+    let source_url = format!("{LOOPBACK_ORIGIN}/v1/libraries/{left}");
+    let source_home = source_url.as_str();
+    assert_ne!(kept, left);
+    assert_eq!(rig.world.borrow().provisioned.len(), 2);
+    assert_eq!(
+        cli(&[
+            "--as",
+            &device,
+            "write",
+            "notes",
+            "createNotebook",
+            r#"{"id":"one","title":"One"}"#
+        ])["published"],
+        true
+    );
     let before_close = rig.world.borrow().sims[source_home].head_seq();
-    let combined = cli(&["combine", "--from", left, "--into-new", "--label", "Kept", "--expires", "1d"]);
+
+    let blocked = cli(&["combine", "--from", left, "--into", &member, "--bring-in"]);
+    assert!(!blocked["blockers"].as_array().unwrap().is_empty());
+    let importer = "temporary-import";
+    let request = cli(&[
+        "--as",
+        importer,
+        "request",
+        "--account",
+        kept,
+        "--home",
+        kept_reply["home"].as_str().unwrap(),
+        "--role",
+        "device",
+        "--label",
+        "Temporary import",
+        "--write",
+        "notes",
+    ]);
+    let request = request["request"].as_str().unwrap();
+    let permission = [
+        "--as",
+        owner.as_str(),
+        "approve",
+        request,
+        "--import-for",
+        member.as_str(),
+    ];
+    assert!(rig
+        .owner(&["--as", &member, "approve", request, "--import-for", &member])
+        .is_err());
+    let preview = cli(&permission);
+    assert_eq!(
+        preview["records"],
+        json!([{"namespace":"notes","access":"write"}])
+    );
+    assert!(rig.owner(&["--as", importer, "sync"]).is_err());
+    let pending = apply(&permission, &preview).unwrap();
+    assert_eq!(pending.value["reason"], "importPending");
+    let due = pending.value["dueMs"].as_i64().unwrap();
+    rig.clock.set(due + SEC);
+    let retry = cli(&permission);
+    assert_eq!(retry["dueMs"], due);
+    assert_eq!(apply(&permission, &retry).unwrap().value["ok"], true);
+    cli(&["--as", importer, "sync"]);
+    let bring = ["combine", "--from", left, "--into", importer, "--bring-in"];
+    let close = ["combine", "--from", left, "--into", importer, "--close"];
+    let undo = ["combine", "--into", importer, "--take-back", left];
+    assert!(rig.owner(&bring[..5]).is_err());
+    assert!(rig.owner(&[&bring[..], &["--yes"]].concat()).is_err());
+    assert!(rig
+        .owner(&[&["--as", member.as_str()][..], &bring[..]].concat())
+        .is_err());
+    assert!(rig.owner(&close).is_err());
+
+    // The local server returns the same review a CLI caller can use. There is no
+    // single command to bring in records and close a library.
+    let requests = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"combine_bring_in","arguments":{"from":left}}}),
+    ].map(|v| v.to_string()).join("\n");
+    let mut bytes = Vec::new();
+    colophon_cli::mcp::serve(
+        &mut rig.env(&rig.owner_root),
+        Some(importer),
+        requests.as_bytes(),
+        &mut bytes,
+    )
+    .unwrap();
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&bytes)
+        .into_iter::<Value>()
+        .map(|v| v.unwrap())
+        .collect();
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    assert!(!tools.iter().any(|t| t["name"] == "combine"));
+    let first = &replies[2]["result"]["structuredContent"];
+    assert_eq!(first["operations"]["notes"]["createNotebook"], 1);
+    assert_eq!(first["review"], cli(&bring)["review"]);
+    cli(&[
+        "--as",
+        importer,
+        "write",
+        "notes",
+        "createNotebook",
+        r#"{"id":"local","title":"Local"}"#,
+    ]);
+    assert_eq!(apply(&bring, first).unwrap_err().reason(), "conflict");
+    assert_eq!(rig.home_ops(), 2);
+
+    // Lose the upload acknowledgement. A fresh preview sees the durable publication.
+    let plan = cli(&bring);
+    rig.world.borrow_mut().lose_copy_ack = true;
+    assert_eq!(apply(&bring, &plan).unwrap_err().reason(), "unavailable");
+    assert!(rig.world.borrow_mut().copy_heads_ahead.take().is_some());
+    let resume = cli(&bring);
+    assert_eq!(resume["alreadyImported"], 1);
+    assert_eq!(apply(&bring, &resume).unwrap().value["ok"], true);
+    assert_eq!(rig.home_ops(), 3);
+    assert_eq!(
+        rig.world.borrow().sims[source_home].head_seq(),
+        before_close
+    );
+    let read = || cli(&["--as", &member, "read", "notes", "notebooks"]).to_string();
+    let both = read();
+    assert!(both.contains("One") && both.contains("Local"), "{both}");
+
+    let old = cli(&undo);
+    assert_eq!(old["counts"]["notes"], 1);
+    cli(&[
+        "--as",
+        importer,
+        "write",
+        "notes",
+        "createNotebook",
+        r#"{"id":"later","title":"Later"}"#,
+    ]);
+    assert_eq!(apply(&undo, &old).unwrap_err().reason(), "conflict");
+    apply(&undo, &cli(&undo)).unwrap();
+    let after = read();
+    assert!(
+        after.contains("Local") && after.contains("Later") && !after.contains("One"),
+        "{after}"
+    );
+    assert_eq!(cli(&undo)["counts"], json!({}));
+    assert!(rig.owner(&close).is_err());
+    apply(&bring, &cli(&bring)).unwrap();
+    assert!(read().contains("One"));
+    let combined = apply(&close, &cli(&close)).unwrap().value;
+    assert_eq!(combined["combinedInto"]["into"], kept);
     let world = rig.world.borrow();
     let state = |base: &str| {
-        let objects = Objects { entries: world.sims[base].entries.values().cloned().collect(), ..Objects::default() };
-        colophon_core::v05::history::verify_history(&objects, &Default::default(), rig.clock.get()).state.unwrap()
+        let objects = Objects {
+            entries: world.sims[base].entries.values().cloned().collect(),
+            ..Objects::default()
+        };
+        colophon_core::v05::history::verify_history(&objects, &Default::default(), rig.clock.get())
+            .state
+            .unwrap()
     };
     let source = state(source_home);
     assert!(source.is_closed_test_copy());
@@ -699,20 +866,30 @@ fn combine_creates_the_kept_library_and_closes_in_one_run() {
     assert!(!source.keyring().slots.is_empty());
     assert!(!source.test_copy_expired(left_expiry - 1));
     assert!(source.test_copy_expired(left_expiry));
-    let destination = state(combined["combinedInto"]["address"].as_str().unwrap().trim_end_matches('/'));
+    let destination = state(
+        combined["combinedInto"]["address"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches('/'),
+    );
     assert!(destination.test_copy_expiry().is_some());
     drop(world);
-    assert_eq!(rig.world.borrow().sims[source_home].head_seq(), before_close + 2);
-    let kept = combined["combinedInto"]["into"].as_str().unwrap();
-    assert_ne!(kept, left);
-    let member = format!("{kept}/device");
-    let read = cli(&["--as", &member, "read", "notes", "notebooks"]);
-    assert!(read.to_string().contains("One"), "{read}");
-    let args = args::parse(&strs(&["--as", &device, "write", "notes", "createNotebook",
-        r#"{"id":"closed","title":"Closed"}"#])).unwrap();
-    let refusal = colophon_cli::commands::run(&mut rig.env(&rig.owner_root), &args)
-        .expect_err("the local source device must refuse a write after close");
+    assert_eq!(
+        rig.world.borrow().sims[source_home].head_seq(),
+        before_close + 2
+    );
+    let refusal = rig
+        .owner(&[
+            "--as",
+            &device,
+            "write",
+            "notes",
+            "createNotebook",
+            r#"{"id":"closed","title":"Closed"}"#,
+        ])
+        .unwrap_err();
     assert_eq!(refusal.reason(), "notGranted");
-    assert_eq!(cli(&["combine", "--from", left, "--into", &member])["combinedInto"],
-        combined["combinedInto"]);
+    assert_eq!(cli(&close)["alreadyClosed"], true);
+
+    assert!(rig.owner(&undo).is_err(), "a closed source is no longer recoverable");
 }

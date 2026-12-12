@@ -11,6 +11,8 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     var history: DeviceAuthorityCopy?
     var ownerPasskey: Data?
     var pendingLibraryKey: PendingLibraryKey?
+    var joiningKeptLabel: String?
+    var joiningKeptFrom: String?
 
     public init(account: String, home: URL?, homeLabel: String) {
         self.account = account; self.home = home; self.homeLabel = homeLabel
@@ -54,8 +56,8 @@ public struct DeviceKeychain: Sendable {
         KeychainKeys(service: Self.service + ".combine", account: scope, accessGroup: accessGroup, backend: backend, items: items)
     }
 
-    func removeCombineKey(for scope: String) throws {
-        try items.remove(KeychainItem(service: Self.service + ".combine", account: scope, accessGroup: accessGroup))
+    func hasCombineKey(for scope: String) throws -> Bool {
+        try items.read(KeychainItem(service: Self.service + ".combine", account: scope, accessGroup: accessGroup)) != nil
     }
 
     private var note: KeychainItem { KeychainItem(service: Self.service, account: "account", accessGroup: accessGroup) }
@@ -69,6 +71,10 @@ public struct DeviceKeychain: Sendable {
     }
 
     public func account() throws -> DeviceAccount? { try readNote()?.currentAccount }
+
+    func savedLibrary(_ id: String) throws -> DeviceAccount? {
+        try readNote()?.accounts.first { $0.account == id }
+    }
 
     private struct Note: Codable {
         var revision: UUID
@@ -106,6 +112,11 @@ public struct DeviceKeychain: Sendable {
         try storeAccount(account, replacing: old)
     }
 
+    func selectSuccessor(_ library: DeviceAccount, replacing id: String) throws {
+        guard let old = try readNote(), old.current == id else { throw SessionError.destinationChanged }
+        try storeAccount(library, replacing: old)
+    }
+
     func setAccountForAdoption(_ account: DeviceAccount) throws {
         let old = try readNote()
         guard old?.current == nil else { throw SessionError.destinationChanged }
@@ -118,9 +129,10 @@ public struct DeviceKeychain: Sendable {
         try writeNote(new, replacing: old)
     }
 
-    func updateAccount(_ id: String, _ update: (inout DeviceAccount) throws -> Void) throws {
+    func updateAccount(_ id: String, requiringSelection: Bool = true, _ update: (inout DeviceAccount) throws -> Void) throws {
         for _ in 0..<8 {
-            guard let old = try readNote(), old.current == id, let index = old.currentIndex else {
+            guard let old = try readNote(), !requiringSelection || old.current == id,
+                  let index = old.accounts.firstIndex(where: { $0.account == id }) else {
                 throw SessionError.destinationChanged
             }
             var new = old

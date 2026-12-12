@@ -107,7 +107,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
     match name {
         "create" => create(env, rest, None),
         "copy" => crate::copy::cli(env, rest),
-        "combine" => crate::combine::cli(env, rest),
+        "combine" => crate::combine::cli(env, wanted, rest),
         "request" => request(env, wanted, rest),
         "approve" => approve(env, wanted, rest),
         "members" => match rest.first().map(String::as_str) {
@@ -1363,6 +1363,166 @@ fn describe(terms: &Value) -> String {
     parts.join(", ")
 }
 
+// An importer is a separate device. Never add import to an ordinary approval or
+// change the writer's terms. This owner step cannot run through MCP.
+fn approve_import(
+    env: &mut Env,
+    wanted: Option<&str>,
+    o: &Opts,
+    writer: &str,
+    info: colophon_core::v05::account::AccessRequest,
+) -> CliResult<Reply> {
+    use colophon_core::v05::account::ImportDestination;
+
+    let review = o.get("--review");
+    if o.yes() != review.is_some()
+        || (o.yes() && o.has("--dry-run"))
+        || o.pairs
+            .iter()
+            .any(|(k, _)| !matches!(k.as_str(), "--import-for" | "--review"))
+    {
+        return Err(usage(
+            "preview --import-for alone, then repeat with --yes --review <review>",
+        ));
+    }
+    let actor = wanted.ok_or_else(|| usage("select the kept library's owner with --as"))?;
+    let key = crate::dir::select_member(&env.root, Some(actor))?;
+    let device = crate::dir::select_member(&env.root, Some(writer))?;
+    if key.name != OWNER || device.account != key.account || device.path == key.path {
+        return Err(usage(
+            "select the kept owner and a writing device in that library",
+        ));
+    }
+
+    let open = |env: &mut Env, dir| {
+        if review.is_none() {
+            return Session::open_snapshot(env, dir);
+        }
+        let mut s = Session::open(env, dir)?;
+        s.sync_required(env)?;
+        Ok(s)
+    };
+    let mut owner = open(env, key)?;
+    let device = open(env, device)?;
+    let account = owner.engine.account();
+    let scope = device.engine.account().combine_import_scope();
+    if &colophon_core::v05::members::Request::parse(&info.raw, false)?.account != account.id() {
+        return Err(usage("the request is for another library"));
+    }
+    let records = info.terms["records"]
+        .as_array()
+        .ok_or_else(|| usage("request write access first"))?;
+    if info.kind != "device"
+        || info.terms != json!({"records": records})
+        || records.is_empty()
+        || !records.iter().all(|r| {
+            scope
+                .iter()
+                .any(|ns| r == &json!({"namespace": ns, "access": "write"}))
+        })
+    {
+        return Err(CliError::refused(
+            "notGranted",
+            "request a new device with only the writing device's unrestricted write namespaces",
+        ));
+    }
+    if review.is_some() && account.head() != device.engine.account().head() {
+        return Err(CliError::refused(
+            "conflict",
+            "sync both kept keys and review again",
+        ));
+    }
+
+    let admission = |s: &Session| {
+        s.engine
+            .members()
+            .into_iter()
+            .find(|m| m.member.id == info.member)
+    };
+    let existing = admission(&owner);
+    let pending = account.pending_combine_import(&info.raw);
+    let delay = account.import_grant_delay(ImportDestination::Existing);
+    let seconds = delay + 7 * 86_400;
+    let mut result = json!({
+        "account": owner.dir.account, "owner": owner.id(), "writer": device.id(),
+        "member": info.member, "label": info.label, "records": records, "import": true,
+        "recoveryDelaySeconds": delay, "durationSeconds": seconds,
+        "pending": pending.as_ref().map(|p| &p.digest),
+        "dueMs": pending.as_ref().and_then(|p| p.due_ms),
+        "expiresMs": existing.as_ref().and_then(|m| m.expires_ms),
+    });
+    let subject = json!([
+        digest(&info.raw),
+        account.head(),
+        device.engine.account().head()
+    ]);
+    if !crate::combine::reviewed("approve-import", subject, &mut result, review)? {
+        return Ok(Reply {
+            value: result,
+            text: None,
+            exit: 0,
+        });
+    }
+    if existing.is_none() && pending.is_none() {
+        let mut terms = info.terms.clone();
+        terms["import"] = json!(true);
+        terms["expires"] = json!(format_date((env.now() / 1000 + seconds as i64) * 1000));
+        approve_request(&mut owner, &info.raw, terms)?;
+        owner.sync_required(env)?;
+    }
+    // Publish the activation first. Only a home head covering it can make
+    // the final entry due. Stop if we still need a receipt or a later clock.
+    let mut member = admission(&owner);
+    for _ in 0..2 {
+        if member.as_ref().is_some_and(|m| !m.provisional) || owner.act_due()? == 0 {
+            break;
+        }
+        owner.sync_required(env)?;
+        member = admission(&owner);
+    }
+    if let Some(m) = &member {
+        if m.member.kind != colophon_core::model::MemberKind::Device
+            || m.member.revoked_at.is_some()
+            || m.expires_ms.is_none_or(|end| end <= env.now())
+            || !m
+                .member
+                .grant
+                .as_ref()
+                .is_some_and(|g| g.import == Some(true))
+            || !m.provisional && m.writable.len() != records.len()
+            || m.declared_writable.len() != records.len()
+            || !m
+                .declared_writable
+                .iter()
+                .all(|ns| records.iter().any(|r| r["namespace"] == ns.as_str()))
+        {
+            return Err(CliError::refused(
+                "notGranted",
+                "this key does not have the reviewed import grant",
+            ));
+        }
+    }
+    if member.as_ref().is_none_or(|m| m.provisional) {
+        let transition = owner.engine.account().pending_combine_import(&info.raw);
+        let due = transition.and_then(|p| p.due_ms);
+        return Ok(Reply {
+            value: json!({"ok": false, "reason": "importPending", "dueMs": due,
+                "detail":"Review the same import request again after the waiting period."}),
+            text: None,
+            exit: crate::error::EXIT_REFUSED,
+        });
+    }
+    if share_import_epochs(&mut owner, &info.member)? {
+        owner.sync_required(env)?;
+    }
+    Ok(Reply {
+        value: json!({"ok": true, "member": info.member, "import": true,
+            "expiresMs": member.and_then(|m| m.expires_ms)}),
+        text: None,
+        exit: 0,
+    })
+}
+
 fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
@@ -1373,6 +1533,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             "--expires",
             "--service",
             "--purposes",
+            "--import-for",
+            "--review",
         ],
         &["--yes", "-y", "--dry-run"],
     )?;
@@ -1384,6 +1546,12 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let raw = read_request_line(line)?;
     let info = request_info(&raw)
         .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
+    if let Some(writer) = o.get("--import-for") {
+        return approve_import(env, wanted, &o, writer, info);
+    }
+    if o.get("--review").is_some() {
+        return Err(usage("--review needs --import-for"));
+    }
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;

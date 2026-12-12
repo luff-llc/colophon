@@ -66,14 +66,17 @@ public struct ExistingLibrary: Sendable {
     let account: String
     let home: URL?
     let homeLabel: String
+    /// Supplies the old app’s keys when it has a different identity from this device.
+    let sourceSession: ColophonSession?
     let oldMemberID: String
     let admit: @MainActor @Sendable (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void
 
-    public init(account: String, home: URL?, homeLabel: String, oldMemberID: String,
+    public init(account: String, home: URL?, homeLabel: String, oldMemberID: String, sourceSession: ColophonSession? = nil,
                 admit: @escaping @MainActor @Sendable (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void) {
         self.account = account
         self.home = home
         self.homeLabel = homeLabel
+        self.sourceSession = sourceSession
         self.oldMemberID = oldMemberID
         self.admit = admit
     }
@@ -173,7 +176,24 @@ public struct ExistingLibrary: Sendable {
         .sorted { $0.isMain && !$1.isMain }
     }
 
-    private let app: DeviceApp
+    private let originalApp: DeviceApp
+    private var app: DeviceApp
+    public private(set) var asideLibraries: LibraryPair? {
+        didSet {
+            if oldValue != asideLibraries {
+                reviewedAside = nil
+                confirmedRemoval = nil
+                importedReview = nil
+            }
+        }
+    }
+    public var importedLibraries: LibraryPair? {
+        guard let pair = asideLibraries, importedReview != nil, session?.libraryID == pair.kept else { return nil }
+        return pair
+    }
+    private var importedReview: SessionWorker.TakeBackPlan?
+    @ObservationIgnored private var confirmedRemoval: String?
+    @ObservationIgnored private var reviewedAside: CombinePlan?
     private let settings: LibraryFlowSettings
     private let ceremonies: any WebAuthnCeremonies
     private var deviceOwnerID: String?
@@ -201,6 +221,7 @@ public struct ExistingLibrary: Sendable {
                 ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
         var app = app
         app.now = settings.now
+        self.originalApp = app
         self.app = app
         self.settings = settings
         self.ceremonies = ceremonies
@@ -220,60 +241,6 @@ public struct ExistingLibrary: Sendable {
         #endif
     }
 
-    /// Preview combining the open library into another open library.
-    public func previewCombine(into kept: ColophonSession, keepKeys: [String] = []) async throws -> CombinePlan {
-        guard let source = session else { throw SessionError.notReady }
-        let sourceWorker = source.worker
-        let plan = try await kept.worker.withCombineReader { snapshot in
-            let destination = try await snapshot.engine.run { $0 }
-            return try await sourceWorker.previewCombine(into: destination, keepKeys: keepKeys)
-        }
-        guard session === source else { throw SessionError.destinationChanged }
-        return plan
-    }
-
-    /// Preview closing the open library into a new library.
-    public func previewCombineIntoNew() async throws -> CombinePlan {
-        guard let source = session else { throw SessionError.notReady }
-        let plan = try await source.worker.previewCombine(into: nil, keepKeys: [])
-        guard session === source else { throw SessionError.destinationChanged }
-        return plan
-    }
-
-    /// Close the open library into an existing library, keeping the selected keys by label.
-    public func combine(into kept: ColophonSession, keepKeys: [String] = []) async {
-        await performCombine { source in
-            guard let from = source.libraryID, let into = kept.libraryID else { throw CombineFailure.libraryRequired }
-            let scope = "\(from).\(into)"
-            let successor = try await LibraryCombine.run(from: source, into: kept, keepKeys: keepKeys,
-                                                        importerKey: app.keychain.combineKey(for: scope))
-            try? app.keychain.removeCombineKey(for: scope)
-            return successor
-        }
-    }
-
-    /// Create a new library and close the open library into it.
-    public func combineIntoNew(label: String) async {
-        let expires = testLibraryExpiry
-        await performCombine { source in
-            guard let home = provisionedHome() else {
-                if expires != nil { throw LibraryExpiryFailure.home }
-                throw CombineFailure.homeRequired
-            }
-            let expiry = try LibraryExpirySpec.checked(expires, home: home, now: settings.now())
-            guard let id = source.libraryID else { throw CombineFailure.libraryRequired }
-            let importerKey = app.keychain.combineKey(for: id)
-            let (kept, effectiveExpiry) = try await LibraryCombine.newLibrary(
-                label: label, from: source, app: app, home: home, importerKey: importerKey, expires: expiry
-            )
-            defer { kept.stopSync() }
-            let successor = try await LibraryCombine.run(from: source, into: kept, keepKeys: [],
-                                                        importerKey: importerKey, expires: effectiveExpiry)
-            try? app.keychain.removeCombineKey(for: id)
-            return successor
-        }
-    }
-
     private func provisionedHome() -> HomeConfiguration? {
         guard let homeRequest = settings.homeRequest else { return nil }
         let base = settings.defaultHomeBase
@@ -288,25 +255,314 @@ public struct ExistingLibrary: Sendable {
         }, transport: app.homeTransport)
     }
 
-    private func performCombine(_ operation: (ColophonSession) async throws -> LibrarySuccessor) async {
-        guard !isWorking else { return }
-        guard let source = session else {
-            combineState = .failed(message: CombineFailure.libraryRequired.message)
-            return
-        }
-        isWorking = true
-        combineState = .running(progress: nil)
-        defer { isWorking = false }
-        do {
-            let successor = try await operation(source)
-            await source.refresh()
+    /// The source stays in the app's original store. The selected library has its own replica and journal.
+    private func keptApp(_ account: String) throws -> DeviceApp {
+        guard account.count == 64, account.allSatisfy(\.isHexDigit) else { throw SessionError.destinationChanged }
+        var kept = originalApp
+        kept.privateContainer = originalApp.privateContainer.appendingPathComponent("Libraries", isDirectory: true)
+            .appendingPathComponent(account, isDirectory: true)
+        kept.records = .privateContainer(kept.privateContainer)
+        return kept
+    }
+
+    private func checkAside(_ pair: LibraryPair) async throws {
+        guard allowsDeviceLibraryActions, pair.source != pair.kept, asideLibraries == pair,
+              try await LibraryRecords.inspect(originalApp.records, now: settings.now()).account == pair.source,
+              asideLibraries == pair, try originalApp.keychain.account()?.account == pair.kept,
+              session == nil || session?.libraryID == pair.kept
+        else { throw SessionError.destinationChanged }
+    }
+
+    // This is a folder selection, independent of the import's present status.
+    private func selectionFile(_ pair: LibraryPair) throws -> URL {
+        try keptApp(pair.kept).privateContainer.appendingPathComponent("selected-for-source")
+    }
+
+    private func reopenKept(_ pair: LibraryPair) async throws -> Bool {
+        guard (try? AtomicFile.read(selectionFile(pair), maximumBytes: 64)) == Data(pair.source.utf8)
+        else { return false }
+        try await checkAside(pair)
+        try await showKept(pair.kept)
+        try await checkAside(pair)
+        importedReview = try? await session?.worker.importedReview(from: pair.source)
+        combineState = importedReview == nil ? .idle : .done(successor: nil)
+        return true
+    }
+
+    private func openAsideSource(_ id: String) async throws -> ColophonSession {
+        let old = pendingAdoption?.library
+        let note = try originalApp.keychain.savedLibrary(id)
+        let credentials = old?.sourceSession?.worker.configuration
+        if credentials == nil, try !originalApp.keychain.hasMemberKey() { throw SessionError.notReady }
+        let home = old?.home ?? note?.home
+        let folder = originalApp.privateContainer.appendingPathComponent("Sources", isDirectory: true)
+            .appendingPathComponent(id, isDirectory: true)
+        func read(home: URL?) async throws -> ColophonSession {
+            let configured = home.map {
+                HomeConfiguration(endpoint: $0, transport: credentials?.homes.first?.transport ?? originalApp.homeTransport)
+            }
+            // An empty engine scope reads every collection this source key can open, including
+            // the ones the destination will list under items it cannot bring in.
+            var config = SessionConfiguration(memberLabel: originalApp.deviceLabel, namespaces: [], access: [.read],
+                location: originalApp.records, privateContainer: folder, keys: credentials?.keys ?? originalApp.keychain.keys,
+                ownerController: NoOwnerHere(), homes: configured.map { [$0] } ?? [],
+                deviceSecrets: credentials?.deviceSecrets ?? originalApp.keychain.secrets, now: settings.now)
+            config.combineSourceOnly = true
+            let source = ColophonSession(configuration: config, expectedAccount: id)
             source.stopSync()
-            combineState = .done(successor: successor)
+            await source.restore()
+            guard source.libraryID == id, source.hasUsableContent || source.combinedInto != nil else { throw SessionError.notReady }
+            return source
+        }
+        var source = try await read(home: home)
+        // A local note can predate a home added by another device. Use the endpoint in verified history.
+        if home == nil, !source.homes.isEmpty {
+            guard let address = (source.homes.first(where: { $0.primary }) ?? source.homes.first)?.endpoints.first,
+                  let endpoint = URL(string: address) else { throw CombineFailure.homeRequired }
+            source = try await read(home: endpoint)
+        }
+        try await Self.syncForCombine(source)
+        return source
+    }
+
+    private static func syncForCombine(_ library: ColophonSession) async throws {
+        if library.hasConfiguredHomes {
+            guard await library.syncNow(), library.homeFaults.isEmpty, library.homeIssues.isEmpty
+            else { throw CombineFailure.homeRequired }
+        }
+        guard library.hasUsableContent || library.combinedInto != nil else { throw SessionError.notReady }
+    }
+
+    private func openAsideKept(_ id: String) async throws -> ColophonSession {
+        if let session, session.libraryID == id {
+            try await Self.syncForCombine(session)
+            return session
+        }
+        let kept = try keptApp(id)
+        let owner: any AsyncKeyProvider
+        if let descriptor = try kept.keychain.account()?.ownerPasskey {
+            owner = PasskeyProvider(descriptor: try KeyDescriptor(stored: descriptor), ceremonies: ceremonies)
+        } else {
+            owner = try kept.keychain.hasOwnerKey() ? kept.keychain.ownerKeys : NoOwnerHere()
+        }
+        guard case .opened(let library) = try await ColophonDevice.open(kept, owner: owner),
+              library.libraryID == id else { throw SessionError.notReady }
+        library.stopSync()
+        try await Self.syncForCombine(library)
+        return library
+    }
+
+    private func openedPair(_ pair: LibraryPair) async throws -> (ColophonSession, ColophonSession) {
+        try await checkAside(pair)
+        let source = try await openAsideSource(pair.source)
+        let kept = try await openAsideKept(pair.kept)
+        try await checkAside(pair)
+        return (source, kept)
+    }
+
+    private func importerScope(_ pair: LibraryPair, namespaces: [String]) -> String {
+        let names = SessionWorker.base64url(Data(namespaces.joined(separator: "\n").utf8))
+        return "bring-in.\(pair.source).\(pair.kept).\(names)"
+    }
+
+    /// A retry may have fewer collections left than the owner approved. Match the
+    /// original pair and approved key, then limit this attempt to the remaining work.
+    private func importKey(_ pair: LibraryPair, kept: ColophonSession, for requested: [String]) async throws -> (key: KeychainKeys, id: String)? {
+        guard !requested.isEmpty else { return nil }
+        let now = Int64(settings.now().timeIntervalSince1970 * 1_000)
+        for member in kept.members {
+            guard member.revokedAt == nil, !member.provisional, member.grant?.import == true,
+                  let end = member.expiresMs, end > now, let granted = member.grant?.writable,
+                  Set(requested).isSubset(of: granted) else { continue }
+            let scope = importerScope(pair, namespaces: granted.sorted())
+            guard try originalApp.keychain.hasCombineKey(for: scope) else { continue }
+            let key = originalApp.keychain.combineKey(for: scope)
+            if try await KeyCustody.keyID(of: key) == member.id { return (key, member.id) }
+        }
+        return nil
+    }
+
+    private func withImportReader<T>(
+        _ pair: LibraryPair, source: ColophonSession, kept: ColophonSession,
+        _ body: (CombinePlan, SessionWorker?, [String]) async throws -> T
+    ) async throws -> T {
+        let spaces = originalApp.namespaces
+        let device = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces)
+        let requested = device.importAccessNamespaces
+        guard let grant = try await importKey(pair, kept: kept, for: requested),
+              try await kept.worker.importAccessReady(member: grant.id, spaces: requested) else {
+            return try await body(device, nil, spaces)
+        }
+        let importer = try await kept.worker.makeCombineImporter(key: grant.key, spaces: requested, account: pair.kept)
+        do {
+            guard try await importer.restore().phase == .ready else { throw SessionError.notReady }
+            let plan = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: requested, importer: importer)
+            let result = try await body(plan, importer, requested)
+            await importer.closeCombineImporter()
+            return result
+        } catch {
+            await importer.closeCombineImporter()
+            throw error
+        }
+    }
+
+    public func requestImportAccess(_ pair: LibraryPair) async throws {
+        guard !isWorking, let plan = reviewedAside, !plan.importAccessNamespaces.isEmpty
+        else { throw SessionError.notReady }
+        isWorking = true
+        defer { isWorking = false }
+        reviewedAside = nil
+        let (source, kept) = try await openedPair(pair)
+        let current = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: originalApp.namespaces)
+        guard current == plan else { throw SessionError.destinationChanged }
+        let spaces = plan.importAccessNamespaces
+        let key = try await importKey(pair, kept: kept, for: spaces)?.key
+            ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))
+        try await checkAside(pair)
+        do {
+            try await kept.worker.requestImportAccess(key: key, spaces: spaces)
+        } catch CombineFailure.pendingAccess {
+            // The request reached the home. Only a fresh preview can confirm activation.
+        }
+        await kept.refresh()
+    }
+
+    public func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan {
+        guard !isWorking else { throw SessionError.notReady }
+        isWorking = true
+        defer { isWorking = false }
+        reviewedAside = nil
+        let (source, kept) = try await openedPair(pair)
+        let plan = try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
+        try await checkAside(pair)
+        reviewedAside = plan
+        return plan
+    }
+
+    public func combineAside(_ pair: LibraryPair) async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        combineState = .running(progress: nil)
+        do {
+            guard let plan = reviewedAside, asideLibraries == pair else { throw SessionError.destinationChanged }
+            reviewedAside = nil
+            let (source, kept) = try await openedPair(pair)
+            try await withImportReader(pair, source: source, kept: kept) { current, importer, spaces in
+                guard current == plan, plan.canBringIn else { throw SessionError.destinationChanged }
+                try await checkAside(pair)
+                // Persist the folder choice before the first write so an interruption
+                // can be reviewed from the kept library too.
+                try AtomicFile.write(Data(pair.source.utf8), to: selectionFile(pair))
+                confirmedRemoval = nil
+                do {
+                    try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces,
+                                                     reviewed: plan, importer: importer)
+                } catch {
+                    _ = try? await reopenKept(pair)
+                    throw error
+                }
+            }
+            guard try await reopenKept(pair) else { throw SessionError.destinationChanged }
+            combineState = .done(successor: nil)
         } catch {
             Self.trace(error)
-            await source.refresh()
             combineState = .failed(message: CombineFailure.message(for: error))
         }
+    }
+
+    public func closeAside(_ pair: LibraryPair) async throws {
+        guard !isWorking else { throw SessionError.notReady }
+        isWorking = true
+        defer { isWorking = false }
+        guard let reviewed = reviewedAside, reviewed.canCloseSource else { throw CloseAsideFailure.notAllowed }
+        reviewedAside = nil
+        let (source, kept) = try await openedPair(pair)
+        let current = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: originalApp.namespaces)
+        guard current.canCloseSource, current.review == reviewed.review else { throw SessionError.destinationChanged }
+        var keys: [any AsyncKeyProvider] = [originalApp.keychain.keys]
+        if try originalApp.keychain.hasOwnerKey() { keys.append(originalApp.keychain.ownerKeys) }
+        if let old = pendingAdoption?.library.sourceSession {
+            let owner = old.worker.configuration.ownerController
+            if !(owner is NoOwnerHere) { keys.append(owner) }
+            keys.append(old.worker.configuration.keys)
+            if let recovery = old.worker.configuration.recoveryKeys { keys.append(recovery) }
+        }
+        // A key descriptor identifies which credential the system must ask for. Only its verified
+        // assertion counts. The core prefers an available device key when the passkey is optional.
+        let securityKeyRP = settings.securityKeyRelyingParty ?? settings.defaultHomeBase.host()
+        for key in source.libraryKeys where key.form == .webauthn && !key.provisional && !key.suspended {
+            let descriptor = try KeyDescriptor(view: key.key)
+            if descriptor.relyingParty == settings.relyingParty ||
+                (descriptor.relyingParty == securityKeyRP && ceremonies.supportsSecurityKeys) {
+                keys.append(webAuthnProvider(descriptor))
+            }
+        }
+        try await checkAside(pair)
+        confirmedRemoval = nil
+        try await LibraryCombine.closeAside(source, into: kept, keys: keys)
+        importedReview = nil
+        if !source.hasConfiguredHomes {
+            try await source.worker.publishClosedSource(account: pair.source, to: originalApp.keychain)
+        }
+    }
+
+    private func undoDestination(_ pair: LibraryPair) async throws -> ColophonSession {
+        let (source, kept) = try await openedPair(pair)
+        guard source.combinedInto == nil, kept === session else {
+            importedReview = nil
+            throw SessionError.destinationChanged
+        }
+        return kept
+    }
+
+    public func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int] {
+        guard !isWorking else { throw SessionError.notReady }
+        isWorking = true
+        defer { isWorking = false }
+        confirmedRemoval = nil
+        let kept = try await undoDestination(pair)
+        let plan = try await kept.worker.importedReview(from: pair.source)
+        try await checkAside(pair)
+        importedReview = plan
+        confirmedRemoval = plan?.review
+        return plan?.counts ?? [:]
+    }
+
+    public func removeImported(_ pair: LibraryPair) async throws {
+        guard !isWorking, importedLibraries == pair, let review = confirmedRemoval
+        else { throw SessionError.destinationChanged }
+        isWorking = true
+        defer { isWorking = false }
+        confirmedRemoval = nil
+        let kept = try await undoDestination(pair)
+        reviewedAside = nil
+        try await kept.worker.takeBack(pair.source, reviewed: review)
+        await kept.refresh()
+        importedReview = nil
+        combineState = .idle
+    }
+
+    private func showKept(_ id: String) async throws {
+        if session?.libraryID == id { return }
+        let previous = app
+        app = try keptApp(id)
+        do {
+            guard try app.keychain.account()?.account == id else { throw SessionError.destinationChanged }
+            try await launch(tryQuietPasskey: false, expires: nil, selectedLibrary: id)
+            guard session?.libraryID == id else { throw SessionError.destinationChanged }
+        } catch { app = previous; throw error }
+    }
+
+    public func continueWithoutCombining() async {
+        guard !isWorking, case .otherLibrary = state else { return }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            guard let pair = asideLibraries else { throw SessionError.destinationChanged }
+            try await checkAside(pair)
+            try await showKept(pair.kept)
+        } catch { notice = LibraryNotice(kind: Self.notice(for: error)) }
     }
 
     #if DEBUG
@@ -392,6 +648,9 @@ public struct ExistingLibrary: Sendable {
             if let note, note.account != existing.account {
                 let records = try await LibraryRecords.inspect(app.records, now: settings.now())
                 pendingAdoption = (existing, note.account)
+                asideLibraries = records.account == existing.account
+                    ? LibraryPair(source: existing.account, kept: note.account) : nil
+                if let pair = asideLibraries, try await reopenKept(pair) { return }
                 state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
                 return
             }
@@ -463,7 +722,7 @@ public struct ExistingLibrary: Sendable {
             if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
             keepSession = true
         } catch {
-            if pendingAdoption == nil { state = .unreachable }
+            if pendingAdoption == nil || state == .starting { state = .unreachable }
             notice = LibraryNotice(kind: Self.notice(for: error))
         }
     }
@@ -496,6 +755,11 @@ public struct ExistingLibrary: Sendable {
         do {
             if settingAside {
                 try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now())
+                if let aside = asideLibraries, try app.keychain.account()?.account == aside.kept {
+                    let kept = try keptApp(aside.kept)
+                    if try await LibraryRecords.inspect(kept.records, now: settings.now()).account == aside.kept { app = kept }
+                }
+                asideLibraries = nil
             }
             state = .starting
             try await launch(tryQuietPasskey: quietPasskey && !settingAside && expires == nil, expires: expires)
@@ -508,15 +772,28 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    private func launch(tryQuietPasskey: Bool, expires: Duration?) async throws {
+    private func launch(tryQuietPasskey: Bool, expires: Duration?, selectedLibrary: String? = nil) async throws {
         let records = try await LibraryRecords.inspect(app.records, now: settings.now())
         let hasKey = try app.keychain.hasMemberKey()
         let note = try hasKey ? app.keychain.account() : nil
         let memberID: String? = if note != nil { try await KeyCustody.keyID(of: app.keychain.keys) } else { nil }
         let hasCurrentKey = note != nil && memberID != nil && (note?.memberID == nil || note?.memberID == memberID)
 
+        if let selectedLibrary {
+            guard hasCurrentKey, note?.account == selectedLibrary, records.account == nil || records.account == selectedLibrary
+            else { throw SessionError.destinationChanged }
+        }
+
         if records.hasRecords {
             if hasCurrentKey, let note, let account = records.account, account != note.account {
+                let pair = LibraryPair(source: account, kept: note.account)
+                asideLibraries = pair
+                if note.joiningKeptFrom == account {
+                    app = try keptApp(note.account)
+                    try await launch(tryQuietPasskey: false, expires: nil, selectedLibrary: note.account)
+                    return
+                }
+                if try await reopenKept(pair) { return }
                 state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
                 return
             }
@@ -560,7 +837,7 @@ public struct ExistingLibrary: Sendable {
             throw SessionError.destinationChanged
         case .waiting(let request):
             if records.hasRecords { await foundRecords(records) }
-            else { state = .waiting(Self.waiting(for: request)) }
+            else { state = .waiting(Self.waiting(for: request, keptLabel: note.joiningKeptLabel)) }
         case .opened(let candidate):
             var keepSession = false
             defer { if !keepSession { candidate.stopSync() } }
@@ -1385,13 +1662,40 @@ public struct ExistingLibrary: Sendable {
         await useLibrary(address: Self.address(account: found.account, home: found.home))
     }
 
-    public func openKeptLibrary() async {
-        guard !isWorking, let successor = combinedInto,
+    @discardableResult public func openKeptLibrary() async -> LibraryState {
+        guard !isWorking, let successor = combinedInto, let source = session, let from = source.libraryID,
               let target = Self.parseAddress("\(successor.into) \(successor.address)") else {
             if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
-            return
+            return state
         }
-        await switchLibrary(to: target)
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let kept = try keptApp(target.account)
+            guard try app.keychain.account()?.account == from else { throw SessionError.destinationChanged }
+            // Save the target and the library we came from together. A failed network request
+            // or a restart can now resume the ordinary join without moving the old records.
+            var note = try app.keychain.savedLibrary(target.account) ??
+                DeviceAccount(account: target.account, home: target.home, homeLabel: target.home.host() ?? "Home")
+            note.memberID = try await KeyCustody.keyID(of: kept.keychain.keys)
+            note.home = target.home
+            note.joiningKeptLabel = successor.label
+            note.joiningKeptFrom = from
+            try app.keychain.selectSuccessor(note, replacing: from)
+            await source.lock()
+            app = kept
+            session = nil
+            pendingApproval = nil
+            home = nil
+            asideLibraries = LibraryPair(source: from, kept: target.account)
+            state = .starting
+            try await launch(tryQuietPasskey: false, expires: nil, selectedLibrary: target.account)
+        } catch {
+            Self.trace(error)
+            if session == nil { state = .unreachable }
+            notice = LibraryNotice(kind: Self.notice(for: error))
+        }
+        return state
     }
 
     public func useLibrary(address: String) async {
@@ -1484,8 +1788,10 @@ public struct ExistingLibrary: Sendable {
 
     /// The waiting screen for a request: its envelope as one base64url line, which `colophon approve` and another
     /// device's Let a Device In read.
-    static func waiting(for request: DeviceRequest) -> WaitingForDevice {
-        WaitingForDevice(code: SessionWorker.base64url(request.request), link: nil, approvers: [], canUsePasskey: false)
+    static func waiting(for request: DeviceRequest, keptLabel: String? = nil) -> WaitingForDevice {
+        var waiting = WaitingForDevice(code: SessionWorker.base64url(request.request), link: nil, approvers: [], canUsePasskey: false)
+        waiting.keptLibraryLabel = keptLabel
+        return waiting
     }
 
     public func read(code: String) async -> DeviceAsking? {

@@ -1,11 +1,23 @@
 import Foundation
 
+/// The two verified identities shown together at review. Labels can change or coincide.
+public struct LibraryPair: Equatable, Sendable {
+    public let source: String
+    public let kept: String
+
+    public init(source: String, kept: String) {
+        self.source = source
+        self.kept = kept
+    }
+}
+
 /// The observable state of an attempt to combine libraries.
 public enum LibraryCombineState: Equatable, Sendable {
     case idle
     case running(progress: Double?)
     case failed(message: String)
-    case done(successor: LibrarySuccessor)
+    /// A successor is present only after the source library closed.
+    case done(successor: LibrarySuccessor?)
 }
 
 /// A preview of what will move from one library to another.
@@ -28,11 +40,21 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
     /// Nil when some items could not be projected.
     public let conflictsExpected: Int?
     public let newAccess: [String]
+    public let blockers: [String]
+    public let alreadyImported: Int
+    /// Exclusions outside the app's scope do not block other eligible operations.
+    public let canBringIn: Bool
+    /// Collections eligible for a separate, time-limited import key after owner approval.
+    public let importAccessNamespaces: [String]
+    /// A new review is needed after import. Signing is still subject to the source library's law.
+    public let canCloseSource: Bool
+    let review: String?
     public let itemsThatCannotBeCarried: [Count]
 
     private enum CodingKeys: String, CodingKey {
+        case review, alreadyImported, canCloseSource, importAccessNamespaces
         case closingLibraryName, keptLibraryName, operations, knownKinds, itemsPresentInBoth, conflictsExpected
-        case keyAccess, deviceAccess, appAccess, operationBlockers, notices, intoNew
+        case keyAccess, deviceAccess, appAccess, operationBlockers, notices, intoNew, cantBringHere, blockers
     }
 
     private struct Access: Decodable {
@@ -58,6 +80,7 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
             kinds.map { kind, count in (Self.label(namespace: namespace, kind: kind, known: known), count) }
         })
         itemsPresentInBoth = try values.decodeIfPresent(Int.self, forKey: .itemsPresentInBoth) ?? 0
+        blockers = try values.decodeIfPresent([String].self, forKey: .blockers) ?? []
         let keys = try values.decodeIfPresent([String].self, forKey: .keyAccess) ?? []
         let devices = try values.decodeIfPresent([String].self, forKey: .deviceAccess) ?? []
         let apps = try values.decodeIfPresent([Access].self, forKey: .appAccess) ?? []
@@ -65,13 +88,23 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
         let blocked = try values.decodeIfPresent([Issue].self, forKey: .operationBlockers) ?? []
         conflictsExpected = try values.decodeIfPresent(Int.self, forKey: .conflictsExpected)
             ?? (intoNew && blocked.isEmpty ? 0 : nil)
+        review = try values.decodeIfPresent(String.self, forKey: .review)
+        importAccessNamespaces = try values.decodeIfPresent([String].self, forKey: .importAccessNamespaces) ?? []
+        alreadyImported = try values.decodeIfPresent(Int.self, forKey: .alreadyImported) ?? 0
+        canBringIn = review != nil && blockers.isEmpty && blocked.isEmpty
+            && countsByKind.reduce(0) { $0 + $1.count } > alreadyImported
+        canCloseSource = try values.decodeIfPresent(Bool.self, forKey: .canCloseSource) ?? false
         let notices = try values.decodeIfPresent([Issue].self, forKey: .notices) ?? []
         let excluded = notices.filter { issue in
             issue.reasons?.contains(where: {
                 $0 == "declined proposal has no accepted result" || $0 == "pending proposal has no accepted result"
             }) == true
         }
-        itemsThatCannotBeCarried = Self.counts((blocked + excluded).map {
+        let skipped = try values.decodeIfPresent([String: [String: Int]].self, forKey: .cantBringHere) ?? [:]
+        let skippedCounts = skipped.flatMap { space, kinds in
+            kinds.map { kind, count in (Self.label(namespace: space, kind: kind, known: known), count) }
+        }
+        itemsThatCannotBeCarried = Self.counts(skippedCounts + (blocked + excluded).map {
             (Self.label(namespace: $0.namespace, kind: $0.kind, known: known), $0.count)
         })
     }

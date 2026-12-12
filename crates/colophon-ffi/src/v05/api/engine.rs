@@ -1052,6 +1052,14 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         done(e.account().begin_resolution(&namespace, accept, &names(proposals, "proposals")?, sd[0]))
     }
+    /// Retract verified publications from one source library. 32 bytes of entropy.
+    fn begin_take_back(namespace: String, source_library: String) Write |e, s| {
+        let seed = seeds32(s, 1)?[0];
+        Ok(match e.begin_take_back(&namespace, &source_library, seed)? {
+            Ok(action) => Prepared::Action(action),
+            Err(denial) => Prepared::Denied(denial),
+        })
+    }
     /// An import batch (the 0.4 batch JSON) under a grant that carries `import`. 32 bytes.
     fn begin_import(namespace: String, batch_json: String) Import |e, s| {
         let sd = seeds32(s, 1)?;
@@ -1068,6 +1076,14 @@ begin_methods! {
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 impl AccountEngine {
+    /// Number of import publications that take-back will retract, by collection.
+    pub fn take_back_plan_json(&self, source_library: String) -> Result<String, AccountError> {
+        self.acct(|kept| {
+            let (counts, review) = kept.take_back_review(&source_library)?;
+            Ok(serde_json::json!({"counts": counts, "review": review}).to_string())
+        })
+    }
+
     /// Counts in this source member's readable snapshot.
     pub fn copy_plan_json(&self) -> Result<String, AccountError> {
         self.acct(|from| {
@@ -1094,6 +1110,35 @@ impl AccountEngine {
             let writes = copy.copy_run(&from.copy_plan()?)?;
             serde_json::to_string(&writes).map_err(|e| AccountError::internal(&e.to_string()))
         })
+    }
+
+    /// Preview a source-only bring-in within this app's record scope.
+    pub fn bring_in_plan_json(
+        &self,
+        into: &AccountEngine,
+        spaces: Vec<String>,
+    ) -> Result<String, AccountError> {
+        self.with_destination(into, |from, kept| {
+            let plan = Account::bring_in_plan(from, kept, &spaces)?;
+            serde_json::to_string(&plan).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// The ordinary import batches the kept reader can publish under existing access.
+    pub fn bring_in_batches_json(
+        &self,
+        into: &AccountEngine,
+        spaces: Vec<String>,
+    ) -> Result<String, AccountError> {
+        self.with_destination(into, |from, kept| {
+            let batches = Account::bring_in_batches(from, kept, &spaces)?;
+            serde_json::to_string(&batches).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// The local keys selected for closing this source, or the reason it needs more authority.
+    pub fn close_aside_keys_json(&self, held: Vec<String>) -> Result<String, AccountError> {
+        self.acct(|from| Ok(serde_json::json!(from.close_aside_keys(&held)).to_string()))
     }
 
     /// Preview a combine with this engine as source signer and other engines as source readers.

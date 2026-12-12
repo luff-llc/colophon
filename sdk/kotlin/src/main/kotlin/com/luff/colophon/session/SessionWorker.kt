@@ -81,6 +81,7 @@ internal data class SessionSnapshot(
     val notices: SessionNotices = SessionNotices.empty,
     val homes: List<Home> = listOf(),
     val duties: HostDuties = HostDuties(),
+    val combinedInto: LibrarySuccessor? = null,
 ) {
     val usable: Boolean get() = phase.usable
 }
@@ -321,10 +322,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     private fun snapshot(phase: SessionPhase, members: List<AccountMember> = listOf(), requests: List<AccessRequest> = listOf(),
                          notices: SessionNotices = SessionNotices.empty, revisions: Map<String, ULong> = mapOf(), homes: List<Home> = listOf(),
-                         duties: HostDuties = HostDuties()): SessionSnapshot {
+                         duties: HostDuties = HostDuties(), combinedInto: LibrarySuccessor? = null): SessionSnapshot {
         if (phase != lastPhase || revisions != lastRevisions) revision++
         lastPhase = phase; lastRevisions = revisions
-        return SessionSnapshot(phase, revision, revisions, accountId, memberId, members, requests, notices, homes, duties)
+        return SessionSnapshot(phase, revision, revisions, accountId, memberId, members, requests, notices, homes, duties, combinedInto)
     }
 
     /**
@@ -354,6 +355,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         status.stopped?.let { return stoppedSnapshot(engine, it, standing) }
         if (status.kind == StatusKind.NEWER_FORMAT) return snapshot(SessionPhase.UpdateRequired)
         val members = engine.run { it.members() }
+        val law = Json.obj(engine.run { it.lawShowJson() }) ?: throw SessionError.NotReady()
+        val successor = law.obj("combinedInto")?.let {
+            LibrarySuccessor(it.getValue("into") as String, it.getValue("address") as String,
+                it.getValue("at") as String, it.string("label"))
+        }
+        if (law["combinedFrozen"] == true) return snapshot(SessionPhase.Denied, members, combinedInto = successor)
         val pending = pendingRequests(members)
         val homes = engine.run { it.homes() }
         var phase: SessionPhase
@@ -378,7 +385,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val head = engine.run { it.headSeq() }
         if (phase == SessionPhase.Ready) revisions["colophon.authority"] = head
         val duties = hostDuties(notices, homes)
-        return snapshot(phase, members, pending, notices, if (phase == SessionPhase.Ready) revisions else mapOf(), homes, duties)
+        return snapshot(phase, members, pending, notices, if (phase == SessionPhase.Ready) revisions else mapOf(), homes, duties, successor)
     }
 
     private suspend fun ownerId(): String? = try { KeyCustody.keyId(configuration.ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
@@ -1118,6 +1125,57 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     // Writes and queries
+
+    private suspend fun removalLibrary(expected: String): ColophonEngine {
+        val fresh = reconcile()
+        if (fresh.libraryId != expected || fresh.combinedInto != null) throw SessionError.DestinationChanged()
+        val opened = engine ?: throw SessionError.NotReady()
+        val status = opened.run { it.status() }
+        if (fresh.phase != SessionPhase.Ready || (homeConfigurations.isEmpty() && fresh.homes.isNotEmpty()) ||
+            status.kind != StatusKind.OK || status.rollback) throw SessionError.NotReady()
+        return opened
+    }
+
+    suspend fun checkRemovalSource(expected: String): Unit = gated {
+        removalLibrary(expected)
+        Unit
+    }
+
+    private suspend fun ColophonEngine.removalReview(source: String): ImportRemovalReview {
+        val result = Json.obj(this.run { it.takeBackPlanJson(source) }) ?: throw SessionError.NotReady()
+        val token = result.string("review")?.takeIf { it.isNotBlank() } ?: throw SessionError.NotReady()
+        val counts = result.obj("counts")?.mapValues { (_, n) ->
+            (n as? Long)?.takeIf { it > 0 } ?: throw SessionError.NotReady()
+        } ?: throw SessionError.NotReady()
+        if (AccessKind.WRITE !in configuration.access || !configuration.namespaces.containsAll(counts.keys))
+            throw SessionError.InvalidCommand("This app needs write access to all the records being taken back.")
+        return ImportRemovalReview(source, account, java.util.Collections.unmodifiableMap(counts), token)
+    }
+
+    suspend fun previewRemoveImported(source: String, kept: String): ImportRemovalReview = gated {
+        removalLibrary(kept).removalReview(source)
+    }
+
+    suspend fun removeImported(review: ImportRemovalReview, checkPair: () -> Unit): SessionSnapshot = gated {
+        val engine = removalLibrary(review.keptLibrary)
+        val custody = memberCustody ?: throw SessionError.NotReady()
+        val current = engine.removalReview(review.sourceLibrary)
+        checkPair()
+        if (current.token != review.token || current.counts != review.counts) throw SessionError.DestinationChanged()
+        // Each signed marker changes the review. Continue only while the remaining publication count falls.
+        var remaining = current.counts
+        while (remaining.isNotEmpty()) {
+            val space = remaining.keys.first()
+            currentCoroutineContext().ensureActive()
+            checkPair()
+            engine.execute(custody, persistOn(null)) { e -> withEntropy(32) { e.beginTakeBack(space, review.sourceLibrary, it) } }
+            val next = engine.removalReview(review.sourceLibrary).counts
+            if ((next[space] ?: 0L) >= remaining.getValue(space))
+                throw SessionError.NotReady("Some records from this library still need to be taken back.")
+            remaining = next
+        }
+        build()
+    }
 
     suspend fun write(command: DomainCommand, observed: Long, claimedMs: Long? = null): Pair<WriteReceipt, SessionSnapshot> = gated {
         if (claimedMs != null && !claimable(claimedMs, nowMs)) throw SessionError.InvalidCommand()

@@ -266,6 +266,17 @@ data class HostDuties(
     val pollIntervalMs: Long = 600_000,
 )
 
+/** Show the two libraries and publication counts before asking the person to confirm Undo. */
+class ImportRemovalReview internal constructor(
+    val sourceLibrary: String,
+    val keptLibrary: String,
+    val counts: Map<String, Long>,
+    internal val token: String,
+)
+
+/** The kept library named by the source library's signed history. */
+data class LibrarySuccessor(val into: String, val address: String, val at: String, val label: String?)
+
 /** Everything the session publishes, as one value. */
 data class SessionState(
     val phase: SessionPhase = SessionPhase.Opening,
@@ -284,4 +295,5 @@ data class SessionState(
     val lastSyncedMs: Long? = null,
     val homeFaults: List<HomeFault> = listOf(),
     val homeIssues: List<HomeIssue> = listOf(),
+    val combinedInto: LibrarySuccessor? = null,
 )

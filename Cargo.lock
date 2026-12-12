@@ -310,6 +310,7 @@ version = "0.8.0-dev"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "colophon-books",
  "colophon-core",
  "colophon-law",
  "colophon-listening",
@@ -348,6 +349,7 @@ name = "colophon-home-wasm"
 version = "0.8.0-dev"
 dependencies = [
  "base64 0.22.1",
+ "colophon-books",
  "colophon-core",
  "colophon-listening",
  "colophon-notes",

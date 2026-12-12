@@ -6,6 +6,7 @@
 //! key is a fact about one account, namespace and epoch and never changes). The account builds
 //! a candidate `Derived` from candidate inputs and replaces its own only when the build
 //! succeeds, so a failed merge or finish leaves no partial change.
+use super::take_back::Removals;
 use super::unlock::SeedRing;
 use super::Identity;
 use crate::domain::{AuthorContext, ModuleRegistry};
@@ -165,6 +166,7 @@ pub(super) struct Derived {
     pub auth: RecordAuthority,
     pub keys: EpochKeys,
     pub judgement: Judgement,
+    pub(super) removals: Removals,
     pub windex: WriteIndex,
     /// What the live judgement reads of the judged durable records.
     pub durable: crate::v05::live::DurableIndex,
@@ -436,6 +438,8 @@ impl Derived {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             judge_cached(&auth, &keys, inputs.records, &mut c, print)
         };
+        let mut removals = Removals::default();
+        for record in &judgement.records { removals.add(record); }
         let durable = crate::v05::live::DurableIndex::of(&judgement);
         let (live, live_idx) = {
             let mut c = cache
@@ -463,6 +467,7 @@ impl Derived {
             keys,
             windex,
             judgement,
+            removals,
             durable,
             head_order,
             touched_live: BTreeSet::new(),
@@ -506,6 +511,7 @@ impl Derived {
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if kind == super::take_back::KIND || self.removals.covers(&self.auth, j) { return None; }
         if kind == "colophon.accept" || kind == "colophon.decline" {
             return None;
         }
@@ -627,6 +633,7 @@ impl Derived {
             let Some(j) = self.judgement.records.get(at) else {
                 continue;
             };
+            full_fold |= self.removals.add(j);
             if let (Some(item), Some(ns)) = (self.fold_item(j, &accepted), j.namespace.as_ref()) {
                 by_ns.entry(ns.clone()).or_default().push(item);
             }
@@ -1095,12 +1102,54 @@ impl Derived {
                 }
             }
         }
-        let o = Arc::new(self.build_overlay(ns, self.head_items(ns), p, Self::token_of(&chain))?);
+        let o = Arc::new(self.build_overlay(ns, self.head_items(ns), p, Self::token_of(&chain), None)?);
         self.overlays
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(ns.to_string(), (chain, o.clone()));
         Some(o)
+    }
+
+    /// Replay the kept operations, including live heads, in the same order as a read.
+    /// A surviving edit can still be admitted but lose its target (e.g. a note on
+    /// an imported book). A net count of conflicts cannot establish that it survived.
+    pub(super) fn check_take_back(&self, ns: &str, removed: &BTreeSet<String>) -> Result<()> {
+        let Some(module) = self.auth.modules().module(ns) else {
+            return Ok(());
+        };
+        let unavailable = || Failure::Unavailable("Cannot preview this collection.".into());
+        let base = self.folded.get(ns).ok_or_else(unavailable)?;
+        let live = self.overlaid(ns);
+        let before = live.as_ref().map_or(&base.fold, |o| &o.fold);
+        // Split at zero so no checkpoint can include a removed publication, and the
+        // tail below contains every surviving operation rather than just the live suffix.
+        let kept = self
+            .build_overlay(ns, self.head_items(ns), 0, 0, Some(removed))
+            .ok_or_else(unavailable)?;
+        let lost = |kind: &str, payload: &Value| {
+            let category = module.identity_category(kind);
+            payload["id"].as_str().is_some_and(|id| {
+                before.state.projection.identity_exists(category, id)
+                    && !kept.fold.state.projection.identity_exists(category, id)
+            })
+        };
+        for op in &kept.admitted {
+            let orphaned = if op.kind == crate::imports::BATCH_KIND {
+                op.payload["children"].as_array().is_some_and(|children| {
+                    children.iter().any(|child| {
+                        child["kind"].as_str().is_some_and(|kind| lost(kind, &child["payload"]))
+                    })
+                })
+            } else {
+                lost(&op.kind, &op.payload)
+            };
+            if orphaned {
+                return Err(Failure::Unavailable(
+                    "An edit in the kept library still depends on an imported item.".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn build_overlay(
@@ -1109,6 +1158,7 @@ impl Derived {
         heads: Vec<FoldItem>,
         p: usize,
         revision: u64,
+        removed: Option<&BTreeSet<String>>,
     ) -> Option<Overlaid> {
         let base = self.folded.get(ns)?;
         // Where the replay starts: the snapshot at or before `p` the durable fold still holds.
@@ -1148,6 +1198,9 @@ impl Derived {
                     j += 1;
                     (it.3.as_str(), &it.1, self.ctx_of(&it.1.author), &it.0, true)
                 };
+            if removed.is_some_and(|set| set.contains(digest)) {
+                continue;
+            }
             state.apply_with_context(view, ctx.as_ref(), self.kind_context(ns, view, position));
             h = crate::engine::roll(h, digest);
             state.bind_admitted_prefix(h);

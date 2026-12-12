@@ -3,15 +3,21 @@
   summary: Bring another library's records into the kept library and show which access would change.
   surfaces: [library]
   interactions:
-    - trigger: Select the two libraries and the keys to keep.
-      result: Preview the records, shared items, expected conflicts and access changes.
-    - trigger: Confirm the combine.
-      result: The left library closes only after the kept library has the records and the agreed access.
+    - trigger: Choose the source and kept libraries.
+      result: Preview what can be copied and any additional access needed. Bringing in records leaves both libraries open.
+    - trigger: Review a CLI or local MCP step, then confirm it with the returned review.
+      result: Only the selected step runs. A changed selection requires another review.
+    - trigger: Choose Bring In when the app finds records from another library.
+      result: The app previews which kinds it can bring here and copies them with their source evidence if its key has import access.
+    - trigger: Take back the records from a selected source library.
+      result: The kept library retracts the matching import publications and replays its other records.
+    - trigger: Close the source library.
+      result: The source library's keys sign the kept library's address and freeze the source. Its other devices can request access to the kept library.
   states: [preview, unavailable, combined]
   settings: []
   data:
     reads: [admitted operations, current laws, encrypted import evidence]
-    writes: [import publications, kept library amendment, left library close]
+    writes: [import publications, signed take-back records, kept library amendment, left library close]
   copy: []
   accessibility: {label: Combine libraries, identifier: library.combine, notes: []}
   design: []
@@ -20,14 +26,14 @@
   platforms:
     core:
       status: partial
-      source: [crates/colophon-core/src/v05/account/combine.rs#combine_plan_with_keys]
+      source: [crates/colophon-core/src/imports.rs, crates/colophon-core/src/v05/account/combine.rs, crates/colophon-core/src/v05/account/take_back.rs]
       tests: [crates/colophon-core/tests/v05_account.rs#combine_law_is_judged_under_the_kept_librarys_prior_law]
     cli:
       status: partial
       source: [crates/colophon-cli/src/combine.rs, crates/colophon-cli/src/mcp.rs]
-      tests: []
-    swift: {status: partial, source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#previewCombine, crates/colophon-ffi/src/v05/api/engine.rs#combine_plan_json], tests: []}
-    kotlin: {status: partial, source: [crates/colophon-ffi/src/v05/api/engine.rs#combine_plan_json], tests: []}
+      tests: [crates/colophon-cli/tests/rehearsal.rs#combine_reviews_an_existing_library_before_import_undo_and_close]
+    swift: {status: partial, source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#previewCombineAside, crates/colophon-ffi/src/v05/api/engine.rs#bring_in_plan_json], tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#bringsInAsideUsingExistingAccessThenClosesAndRequestsKeptLibrary]}
+    kotlin: {status: partial, source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeImported], tests: []}
     js: {status: partial, source: [crates/colophon-wasm/src/v05/mod.rs], tests: []}
   acceptance:
     - given: Two libraries contain the same book with different ratings.
@@ -63,11 +69,11 @@
     cli:
       status: implemented
       source: [crates/colophon-cli/src/owner.rs, crates/colophon-cli/src/combine.rs, crates/colophon-cli/src/copy.rs]
-      tests: [crates/colophon-cli/tests/rehearsal.rs#create_and_combine_refuse_expiry_on_an_ordinary_home, crates/colophon-cli/tests/rehearsal.rs#combine_creates_the_kept_library_and_closes_in_one_run]
+      tests: [crates/colophon-cli/tests/rehearsal.rs#create_and_combine_refuse_expiry_on_an_ordinary_home, crates/colophon-cli/tests/rehearsal.rs#combine_reviews_an_existing_library_before_import_undo_and_close]
     swift:
       status: implemented
-      source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#start, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#combineIntoNew]
-      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift]
+      source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#start]
+      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#newLibraryHonorsExplicitExpiry]
   acceptance:
     - given: A temporary library has reached its signed expiry.
       when: The home sweeps its provisioned slots.

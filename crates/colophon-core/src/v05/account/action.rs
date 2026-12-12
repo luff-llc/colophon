@@ -1845,6 +1845,32 @@ impl Account {
         &self,
         namespace: &str,
         kind: &str,
+        payload: Value,
+        level: Level,
+        claimed_ms: Option<i64>,
+        seed: [u8; 32],
+    ) -> Result<std::result::Result<PendingAction, crate::model::Denial>> {
+        require(
+            kind != super::take_back::KIND,
+            "use the reviewed take-back operation",
+        )?;
+        self.prepare_record(namespace, kind, payload, level, claimed_ms, seed)
+    }
+
+    pub(crate) fn begin_take_back(
+        &self,
+        namespace: &str,
+        source: &str,
+        seed: [u8; 32],
+    ) -> Result<std::result::Result<PendingAction, crate::model::Denial>> {
+        let payload = self.take_back_payload(namespace, source)?;
+        self.prepare_record(namespace, super::take_back::KIND, payload, Level::Write, None, seed)
+    }
+
+    fn prepare_record(
+        &self,
+        namespace: &str,
+        kind: &str,
         mut payload: Value,
         level: Level,
         claimed_ms: Option<i64>,

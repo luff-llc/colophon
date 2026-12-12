@@ -1748,6 +1748,21 @@ impl<S: RecordSource> Engine<S> {
     // -----------------------------------------------------------------------------------------
     // Imports (§9.3, §10.1).
 
+    /// Retract exact earlier import publications with an ordinary signed write on the kept library.
+    pub fn begin_take_back(
+        &self,
+        namespace: &str,
+        source_library: &str,
+        seed: [u8; 32],
+    ) -> Result<std::result::Result<crate::v05::account::PendingAction, Denial>> {
+        self.check_ready()?;
+        self.account.refuse_if_stopped()?;
+        if let Some(d) = self.partial_budget_denial() {
+            return Ok(Err(d));
+        }
+        self.account.begin_take_back(namespace, source_library, seed)
+    }
+
     /// Begin an import batch under a grant whose terms carry `import`. The batch is an
     /// ordinary `colophon.importBatch` record: every admission rule applies (0.3 §7.2).
     pub fn begin_import(

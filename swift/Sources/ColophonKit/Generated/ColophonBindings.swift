@@ -1415,6 +1415,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginSuspend(key: String, transition: String, signer: String, entropy: Data) throws  -> AccountAction
     
     /**
+     * Retract verified publications from one source library. 32 bytes of entropy.
+     */
+    func beginTakeBack(namespace: String, sourceLibrary: String, entropy: Data) throws  -> AccountAction
+    
+    /**
      * A pending transition; `change_json` is the §8.7 `change` object. A change with a `grant`
      * component is `refused:outOfScope` here: it spends a confirmed pairing through
      * `begin_grant_transition` (§9.1). No entropy.
@@ -1480,9 +1485,24 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func blobManifestJson(namespace: String, digest: String) throws  -> String
     
     /**
+     * The ordinary import batches the kept reader can publish under existing access.
+     */
+    func bringInBatchesJson(into: AccountEngine, spaces: [String]) throws  -> String
+    
+    /**
+     * Preview a source-only bring-in within this app's record scope.
+     */
+    func bringInPlanJson(into: AccountEngine, spaces: [String]) throws  -> String
+    
+    /**
      * Namespaces whose budget cannot be judged until more is read.
      */
     func budgetScopeUnavailable() throws  -> [String]
+    
+    /**
+     * The local keys selected for closing this source, or the reason it needs more authority.
+     */
+    func closeAsideKeysJson(held: [String]) throws  -> String
     
     /**
      * Whether access for this signed request is waiting to take effect.
@@ -1825,6 +1845,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func suggestSigners(available: [String], need: SignerNeed) throws  -> [String]
     
     /**
+     * Number of import publications that take-back will retract, by collection.
+     */
+    func takeBackPlanJson(sourceLibrary: String) throws  -> String
+    
+    /**
      * The signed deadline of a temporary library, if it has one.
      */
     func testCopyExpiryMs() throws  -> UInt64?
@@ -1859,6 +1884,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Why this session may not write `namespace` now, or none.
      */
     func writeDenial(namespace: String) throws  -> AccountDenial?
+    
+    /**
+     * Freeze this source separately from bringing in its records.
+     */
+    func closeAsideRun(into: AccountEngine, held: [String], host: CloseAsideSessionHost) throws 
     
     /**
      * Run the shared combine using the host's signing, import and publication sessions.
@@ -2545,6 +2575,21 @@ open func beginSuspend(key: String, transition: String, signer: String, entropy:
 }
     
     /**
+     * Retract verified publications from one source library. 32 bytes of entropy.
+     */
+open func beginTakeBack(namespace: String, sourceLibrary: String, entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_take_back(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(sourceLibrary),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * A pending transition; `change_json` is the §8.7 `change` object. A change with a `grant`
      * component is `refused:outOfScope` here: it spends a confirmed pairing through
      * `begin_grant_transition` (§9.1). No entropy.
@@ -2719,6 +2764,34 @@ open func blobManifestJson(namespace: String, digest: String)throws  -> String  
 }
     
     /**
+     * The ordinary import batches the kept reader can publish under existing access.
+     */
+open func bringInBatchesJson(into: AccountEngine, spaces: [String])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_bring_in_batches_json(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountEngine_lower(into),
+        FfiConverterSequenceString.lower(spaces),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Preview a source-only bring-in within this app's record scope.
+     */
+open func bringInPlanJson(into: AccountEngine, spaces: [String])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_bring_in_plan_json(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountEngine_lower(into),
+        FfiConverterSequenceString.lower(spaces),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Namespaces whose budget cannot be judged until more is read.
      */
 open func budgetScopeUnavailable()throws  -> [String]  {
@@ -2726,6 +2799,19 @@ open func budgetScopeUnavailable()throws  -> [String]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_budget_scope_unavailable(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The local keys selected for closing this source, or the reason it needs more authority.
+     */
+open func closeAsideKeysJson(held: [String])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_close_aside_keys_json(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(held),uniffiCallStatus
     )
 })
 }
@@ -3585,6 +3671,19 @@ open func suggestSigners(available: [String], need: SignerNeed)throws  -> [Strin
 }
     
     /**
+     * Number of import publications that take-back will retract, by collection.
+     */
+open func takeBackPlanJson(sourceLibrary: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_take_back_plan_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(sourceLibrary),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The signed deadline of a temporary library, if it has one.
      */
 open func testCopyExpiryMs()throws  -> UInt64?  {
@@ -3673,6 +3772,20 @@ open func writeDenial(namespace: String)throws  -> AccountDenial?  {
         FfiConverterString.lower(namespace),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Freeze this source separately from bringing in its records.
+     */
+open func closeAsideRun(into: AccountEngine, held: [String], host: CloseAsideSessionHost)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_close_aside_run(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountEngine_lower(into),
+        FfiConverterSequenceString.lower(held),
+        FfiConverterCallbackInterfaceCloseAsideSessionHost_lower(host),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -19719,6 +19832,226 @@ public func FfiConverterTypeWriteLevel_lower(_ value: WriteLevel) -> RustBuffer 
 
 
 /**
+ * The source device signs using the keys selected by the source library's amend rule.
+ */
+public protocol CloseAsideSessionHost: AnyObject, Sendable {
+    
+    func sign(steps: [AccountSigningStep]) throws  -> [Signature]
+    
+    func signLaw(signers: [String], body: Data) throws  -> [Signature]
+    
+    func store(stores: [Store]) throws 
+    
+    func publish() throws 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceCloseAsideSessionHost {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceCloseAsideSessionHost = UniffiVTableCallbackInterfaceCloseAsideSessionHost(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface CloseAsideSessionHost: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface CloseAsideSessionHost: handle missing in uniffiClone")
+            }
+        },
+        sign: { (
+            uniffiHandle: UInt64,
+            steps: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> [Signature] in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.sign(
+                     steps: try FfiConverterSequenceTypeAccountSigningStep.lift(steps)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterSequenceTypeSignature.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        signLaw: { (
+            uniffiHandle: UInt64,
+            signers: RustBuffer,
+            body: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> [Signature] in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.signLaw(
+                     signers: try FfiConverterSequenceString.lift(signers),
+                     body: try FfiConverterData.lift(body)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterSequenceTypeSignature.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        store: { (
+            uniffiHandle: UInt64,
+            stores: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.store(
+                     stores: try FfiConverterSequenceTypeStore.lift(stores)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        publish: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.publish(
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceCloseAsideSessionHost> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceCloseAsideSessionHost>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitCloseAsideSessionHost() {
+    uniffi_colophon_ffi_fn_init_callback_vtable_closeasidesessionhost(UniffiCallbackInterfaceCloseAsideSessionHost.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceCloseAsideSessionHost {
+    fileprivate static let handleMap = UniffiHandleMap<CloseAsideSessionHost>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceCloseAsideSessionHost : FfiConverter {
+    typealias SwiftType = CloseAsideSessionHost
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceCloseAsideSessionHost_lift(_ handle: UInt64) throws -> CloseAsideSessionHost {
+    return try FfiConverterCallbackInterfaceCloseAsideSessionHost.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceCloseAsideSessionHost_lower(_ v: CloseAsideSessionHost) -> UInt64 {
+    return FfiConverterCallbackInterfaceCloseAsideSessionHost.lower(v)
+}
+
+
+
+
+/**
  * The host supplies the two libraries' keys, storage and home exchanges. Calls are made
  * without holding any engine locks so the host can use the ordinary session operations.
  */
@@ -22819,6 +23152,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_suspend() != 12346) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_take_back() != 22381) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_transition() != 1156) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22852,7 +23188,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_blob_manifest_json() != 64054) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_bring_in_batches_json() != 57600) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_bring_in_plan_json() != 33451) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() != 8162) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_close_aside_keys_json() != 25478) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_combine_import_pending() != 58006) {
@@ -23050,6 +23395,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_suggest_signers() != 58391) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_take_back_plan_json() != 1465) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_test_copy_expiry_ms() != 8245) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23069,6 +23417,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_write_denial() != 3368) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_close_aside_run() != 6918) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_combine_run() != 51454) {
@@ -23557,6 +23908,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_hostsource_read_blob() != 9297) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_sign() != 28498) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_sign_law() != 23820) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_store() != 24528) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_publish() != 47569) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_combinesessionhost_sign() != 36131) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23573,6 +23936,7 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
 
+    uniffiCallbackInitCloseAsideSessionHost()
     uniffiCallbackInitCombineSessionHost()
     uniffiCallbackInitHostSource()
     return InitializationResult.ok

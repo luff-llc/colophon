@@ -115,7 +115,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return ("This is your library from another device", lines)
     }
     func otherLibrary(_ other: OtherLibrary) -> (title: String, lines: [String]) {
-        var lines = ["\(capitalThisDevice) opens a different library. What \(appName) has here stays on \(thisDevice), kept aside, and is not deleted."]
+        var lines = ["\(capitalThisDevice) opens a different library. You can bring these \(items) into that library or keep them separate."]
         if !other.unsentItemsKnown {
             lines.insert("Some \(items) here may never have been sent.", at: 0)
         } else if other.unsentItems > 0 {
@@ -135,7 +135,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         ("Can’t reach your library yet", ["Check that \(thisDevice) is online. Nothing here is lost."])
     }
     public func waiting(_ waiting: WaitingForDevice) -> (title: String, lines: [String]) {
-        let on = waiting.approvers.isEmpty ? "a device that has your library" : Self.list(waiting.approvers)
+        let library = waiting.keptLibraryLabel ?? "your library"
+        let on = waiting.approvers.isEmpty ? "a device that has \(library)" : Self.list(waiting.approvers)
         var lines = ["Open \(appName) on \(on), choose Let a Device In in Library, and point it at this code."]
         if waiting.approvers.isEmpty { lines.append("On a computer, copy the request and run colophon approve with it.") }
         return ("Bring your library here", lines)

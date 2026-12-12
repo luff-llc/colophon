@@ -50,6 +50,7 @@ AccountEngine.begin_resolve
 AccountEngine.begin_revoke
 AccountEngine.begin_rotate_vault
 AccountEngine.begin_suspend
+AccountEngine.begin_take_back
 AccountEngine.begin_tool_proposal
 AccountEngine.begin_transition
 AccountEngine.begin_unlock_epochs
@@ -62,7 +63,11 @@ AccountEngine.begin_write_claimed
 AccountEngine.blob_availability
 AccountEngine.blob_chunk
 AccountEngine.blob_manifest_json
+AccountEngine.bring_in_batches_json
+AccountEngine.bring_in_plan_json
 AccountEngine.budget_scope_unavailable
+AccountEngine.close_aside_keys_json
+AccountEngine.close_aside_run
 AccountEngine.combine_import_pending
 AccountEngine.combine_import_scope
 AccountEngine.combine_new_plan_json
@@ -142,6 +147,7 @@ AccountEngine.status
 AccountEngine.stream_begin_call
 AccountEngine.stream_client
 AccountEngine.suggest_signers
+AccountEngine.take_back_plan_json
 AccountEngine.test_copy_expiry_ms
 AccountEngine.test_copy_law_json
 AccountEngine.tool_ledger
@@ -290,6 +296,10 @@ WebSocketClient.send_text
 WebSocketClient.tick
 WebSocketClient.write_failed
 WebSocketClient.written
+callback:CloseAsideSessionHost.publish
+callback:CloseAsideSessionHost.sign
+callback:CloseAsideSessionHost.sign_law
+callback:CloseAsideSessionHost.store
 callback:CombineSessionHost.import_batches
 callback:CombineSessionHost.publish
 callback:CombineSessionHost.sign

@@ -43,12 +43,12 @@ import Testing
         #expect(unknown.secondary?.action == .setAside(unsent: nil), "no number when the count is not known")
         #expect(words.setAsideConfirmation(unsent: nil).title == "Set aside books that may not have been sent?")
         let otherUnknown = try message(.otherLibrary(OtherLibrary(unsentItems: 0, unsentItemsKnown: false)))
-        #expect(otherUnknown.lines.first == "Some books here may never have been sent." && otherUnknown.primary?.action == .setAside(unsent: nil))
+        #expect(otherUnknown.lines.first == "Some books here may never have been sent." && otherUnknown.alternative?.action == .setAside(unsent: nil))
 
         let other = try message(.otherLibrary(OtherLibrary(unsentItems: 12)))
         #expect(other.title == "Tawny has books from another library")
         #expect(other.lines.first == "12 books here were never sent.", "the count comes before anything is set aside")
-        #expect(other.primary?.action == .setAside(unsent: 12))
+        #expect(other.controls.map(\.action) == [.bringIn, .setAside(unsent: 12), .notNow])
 
         let day = try #require(Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 3)))
         let removed = try message(.removed(RemovedDevice(since: day, canStillRead: true)))

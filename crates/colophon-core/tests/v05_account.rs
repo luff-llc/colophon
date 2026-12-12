@@ -4986,6 +4986,13 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
         importer,
         interrupt_before_freeze: true,
     };
+    let kept_key = host.kept.d.clone();
+    let before = host.left.account.head();
+    assert!(host.left.account.close_aside_keys(std::slice::from_ref(&kept_key)).reason.is_some());
+    assert!(Account::close_aside_run(&mut host, &[kept_key]).is_err());
+    assert_eq!(host.left.account.head(), before);
+    assert!(host.left.account.combined_into().is_none());
+    assert!(!host.left.account.is_combined_frozen());
     let reader = host.reader.as_ref().unwrap();
     let refusal = Account::combine_plan(reader, &[], &host.importer, &[]).unwrap_err();
     assert!(matches!(refusal, Failure::BadSignature(_)));

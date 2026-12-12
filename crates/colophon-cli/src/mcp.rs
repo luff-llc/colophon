@@ -127,14 +127,25 @@ impl MemberTools<'_> {
 // relay pairing or agent grant is scoped to a single member.
 struct LocalTools<'a>(MemberTools<'a>);
 
-impl LocalTools<'_> {
-    fn can_select_library(&self) -> bool {
-        use colophon_core::v05::account::Standing;
-        match self.0.session.engine.account().me() {
-            Standing::Controller(_) => true,
-            Standing::Member(m) => m.member.kind == colophon_core::model::MemberKind::Device && m.member.revoked_at.is_none(),
-            _ => false,
+// These tools can select local keys for a second library. Offer them on the local
+// device surface only. Relay and scoped chat connections cannot select other keys.
+const COMBINE_STEPS: &[(&str, crate::combine::Step, &str)] = &[
+    ("combine_bring_in", crate::combine::Step::BringIn, "Bring records from another local library into this library. The source stays open."),
+    ("combine_close", crate::combine::Step::Close, "Permanently close the source library by full ID with its own keys. Confirm this separately with its owner."),
+    ("combine_take_back", crate::combine::Step::TakeBack, "Remove records that were brought into this library from the given source library ID."),
+];
+
+pub(crate) fn can_select_library(session: &Session, now: i64) -> bool {
+    use colophon_core::v05::account::Standing;
+    match session.engine.account().me() {
+        Standing::Controller(key) => !key.provisional && !key.suspended,
+        Standing::Member(m) => {
+            m.member.kind == colophon_core::model::MemberKind::Device
+                && m.member.revoked_at.is_none()
+                && !m.provisional
+                && m.expires_ms.is_none_or(|end| now <= end)
         }
+        _ => false,
     }
 }
 
@@ -146,15 +157,16 @@ impl Surface for LocalTools<'_> {
             input_schema:serde_json::json!({"type":"object","required":["from"],"additionalProperties":false,"properties":{"from":{"type":"string"},"expires":{"type":"string"},"dry-run":{"type":"boolean"}}}),
             effect: Some(Effect::Write),
         });
-        if !self.can_select_library() { return tools; }
-        tools.push(Spec {
-            name: "combine".into(),
-            description: "Combine another local library into this member’s library. Set from to a library ID or one of its local members. Use dry-run for a preview.".into(),
-            input_schema: serde_json::json!({"type":"object","required":["from","into"],
-                "additionalProperties":false,"properties":{"from":{"type":"string"},"into":{"type":"string"},
-                "keep-key":{"type":"array","items":{"type":"string"}},"dry-run":{"type":"boolean"}}}),
-            effect: Some(Effect::Write),
-        });
+        if !can_select_library(&self.0.session, self.0.env.now()) { return tools; }
+        for (name, _, description) in COMBINE_STEPS {
+            tools.push(Spec {
+                name: (*name).into(),
+                description: format!("{description} Preview first. Repeat with yes=true and the returned review to apply this step."),
+                input_schema: serde_json::json!({"type":"object","required":["from"],"additionalProperties":false,
+                    "properties":{"from":{"type":"string"},"into":{"type":"string"},"yes":{"type":"boolean","default":false},"review":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}),
+                effect: Some(Effect::Write),
+            });
+        }
         tools
     }
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
@@ -166,13 +178,13 @@ impl Surface for LocalTools<'_> {
                 Ok(r) => Called::Reply(r.value), Err(e) => Called::Failed(e.to_json()),
             };
         }
-        if tool == "combine" {
-            if !self.can_select_library() { return Called::Unknown; }
+        if let Some((_, step, _)) = COMBINE_STEPS.iter().find(|(name, _, _)| *name == tool) {
+            if !can_select_library(&self.0.session, self.0.env.now()) { return Called::Unknown; }
             let options = match serde_json::from_value(input) {
                 Ok(options) => options,
                 Err(e) => return Called::Failed(crate::error::CliError::Usage(e.to_string()).to_json()),
             };
-            return match crate::combine::run(self.0.env, Some(&mut self.0.session), options) {
+            return match crate::combine::run_step(self.0.env, Some(&mut self.0.session), *step, options) {
                 Ok(r) => Called::Reply(r.value),
                 Err(e) => Called::Failed(e.to_json()),
             };

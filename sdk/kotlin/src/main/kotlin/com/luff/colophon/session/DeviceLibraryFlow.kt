@@ -72,6 +72,8 @@ sealed class LibraryFlowState {
     class Open(val session: ColophonSession, val hasPasskey: Boolean) : LibraryFlowState()
     /** Another LUFF app on this device is in a library; this app joins it with the passkey ([DeviceLibraryFlow.letIn]). */
     class NeedsPasskey(val note: DeviceNote) : LibraryFlowState()
+    /** The local records and the selected library are separate. Both stay in place. */
+    class OtherLibrary(val sourceLibrary: String, val kept: DeviceNote) : LibraryFlowState()
     /** Nothing opened; [LibraryFlowNotice] says why. Starting again is safe. */
     object Unavailable : LibraryFlowState() { override fun toString() = "Unavailable" }
 }
@@ -107,6 +109,28 @@ class DeviceLibraryFlow(
     private val descriptorFile = File(app.privateDirectory, "library-passkey.json")
 
     val session: ColophonSession? get() = (state.value as? LibraryFlowState.Open)?.session
+    val combinedInto: LibrarySuccessor? get() = session?.combinedInto
+
+    private fun selectedLibrary(): ColophonSession {
+        val kept = session ?: throw SessionError.NotReady()
+        val id = kept.libraryId ?: throw SessionError.NotReady()
+        if (app.notes.read()?.account != id) throw SessionError.DestinationChanged()
+        return kept
+    }
+
+    suspend fun previewRemoveImported(source: ColophonSession): ImportRemovalReview = lock.withLock {
+        val kept = selectedLibrary()
+        kept.previewRemoveImported(source).also {
+            if (selectedLibrary() !== kept) throw SessionError.DestinationChanged()
+        }
+    }
+
+    suspend fun removeImported(source: ColophonSession, review: ImportRemovalReview): Unit = lock.withLock {
+        val kept = selectedLibrary()
+        kept.removeImported(source, review) {
+            if (app.notes.read()?.account != review.keptLibrary) throw SessionError.DestinationChanged()
+        }
+    }
 
     fun dismissNotice() { _notice.value = null }
 
@@ -114,6 +138,10 @@ class DeviceLibraryFlow(
         when (val opening = ColophonDevice.open(app, owner())) {
             is DeviceOpening.Opened -> opened(opening.session)
             is DeviceOpening.NeedsPasskey -> needsPasskey(opening.note)
+            is DeviceOpening.OtherLibrary -> {
+                session?.shutdown()
+                _state.value = LibraryFlowState.OtherLibrary(opening.sourceLibrary, opening.kept)
+            }
             DeviceOpening.NoLibrary -> {
                 val expiry = settings.testLibraryExpiry?.checked(app.now())
                 val home = expiry?.let {

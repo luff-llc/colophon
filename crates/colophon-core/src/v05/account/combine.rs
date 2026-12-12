@@ -282,3 +282,200 @@ impl Account {
         self.check_combine_amend(self.identity().id())
     }
 }
+
+/// Which additional authority would permit the irreversible close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseAsideReason {
+    /// A registered passkey can complete this device's signatures.
+    NeedsPasskey,
+    /// Other keys of the source library must participate.
+    NeedsOtherDevice,
+    /// This library cannot be closed immediately under its current rule.
+    NotAllowed,
+}
+
+/// The subset of this device's keys needed for the source library's amend rule.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseAsideKeys {
+    /// Signers in signing order. An already frozen library needs no more signatures.
+    pub signers: Vec<String>,
+    /// Present when the supplied keys cannot close the library.
+    pub reason: Option<CloseAsideReason>,
+    /// The signed successor and freeze are already in verified history.
+    pub already_closed: bool,
+}
+
+/// The source signing, storage and home operations for a close. The destination is read-only.
+pub trait CloseAsideHost {
+    /// A host refusal can carry the core's reason.
+    type Error: From<crate::v05::Failure>;
+    /// Borrow the current source and kept snapshots between effects.
+    fn libraries<T>(
+        &self,
+        read: impl FnOnce(&Account, &Account) -> Result<T>,
+    ) -> std::result::Result<T, Self::Error>;
+    /// Commit the source library's signed successor.
+    fn successor(&mut self, action: PendingAction) -> std::result::Result<(), Self::Error>;
+    /// Sign and commit the source's law amendment.
+    fn freeze_source(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error>;
+    /// Publish the committed source entries.
+    fn publish_close(&mut self) -> std::result::Result<(), Self::Error>;
+}
+
+impl<H: super::CombineHost> CloseAsideHost for H {
+    type Error = H::Error;
+    fn libraries<T>(
+        &self,
+        read: impl FnOnce(&Account, &Account) -> Result<T>,
+    ) -> std::result::Result<T, Self::Error> {
+        self.inspect(|from, _, into, _| read(from, into))
+    }
+    fn successor(&mut self, action: PendingAction) -> std::result::Result<(), Self::Error> {
+        self.record_successor(action)
+    }
+    fn freeze_source(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error> {
+        self.freeze(evidence)
+    }
+    fn publish_close(&mut self) -> std::result::Result<(), Self::Error> {
+        self.publish_source()
+    }
+}
+
+impl Account {
+    /// Classify a close against this source's verified directory and amend rule.
+    pub fn close_aside_keys(&self, held: &[String]) -> CloseAsideKeys {
+        let mut plan = CloseAsideKeys {
+            signers: Vec::new(),
+            reason: None,
+            already_closed: self.is_combined_frozen(),
+        };
+        if plan.already_closed {
+            return plan;
+        }
+        let state = self.d.auth.state();
+        if self.require_writable().is_err() || state.law_in_force().amend_delay != 0 {
+            plan.reason = Some(CloseAsideReason::NotAllowed);
+            return plan;
+        }
+        let now = self.now_ms.max(state.last_issued_ms());
+        let mut here = Vec::new();
+        let mut passkeys = Vec::new();
+        let mut all = Vec::new();
+        for (id, key) in state.signer_directory() {
+            if state.controller_provisional(id).is_some() || state.suspended(id, now) {
+                continue;
+            }
+            if held.contains(id) {
+                here.push(id.clone());
+            }
+            if key.key().webauthn().is_some() && !held.contains(id) {
+                passkeys.push(id.clone());
+            }
+            all.push(id.clone());
+        }
+        let enough = |ids: &[String]| state.check_combined_signers(ids, now).is_ok();
+        if enough(&here) {
+            // Remove optional keys, preferring a device key over an optional passkey.
+            here.sort_by_key(|id| state.signer_directory()[id].key().webauthn().is_some());
+            for i in (0..here.len()).rev() {
+                let key = here.remove(i);
+                if !enough(&here) {
+                    here.insert(i, key);
+                }
+            }
+            plan.signers = here;
+        } else {
+            here.extend(passkeys);
+            plan.reason = Some(if enough(&here) {
+                CloseAsideReason::NeedsPasskey
+            } else if enough(&all) {
+                CloseAsideReason::NeedsOtherDevice
+            } else {
+                CloseAsideReason::NotAllowed
+            });
+        }
+        plan
+    }
+
+    /// Validate the requested destination, including on retries after the successor was stored.
+    pub fn check_close_destination(&self, into: &Account) -> Result<()> {
+        require(self.id() != into.id(), "choose two different libraries")?;
+        if let Some(successor) = self.combined_into() {
+            return require(
+                &successor.into == into.id(),
+                "the source names a different kept library",
+            );
+        }
+        self.require_writable()?;
+        into.require_writable()?;
+        into.combine_address().map(|_| ())
+    }
+
+    /// Record the successor, freeze the source under its own law, and publish. Each
+    /// completed entry is recognized after a crash. This never changes the kept library.
+    pub fn close_aside_run<H: CloseAsideHost>(
+        host: &mut H,
+        held: &[String],
+    ) -> std::result::Result<(), H::Error> {
+        Self::close_aside_to(host, held, None)
+    }
+
+    pub(super) fn close_aside_to<H: CloseAsideHost>(
+        host: &mut H,
+        held: &[String],
+        expected: Option<&AccountId>,
+    ) -> std::result::Result<(), H::Error> {
+        let (destination, signers, action) = host.libraries(|from, into| {
+            require(expected.is_none_or(|id| id == into.id()), "the kept library changed during import")?;
+            // The full combine has already used all its readers and published its
+            // checked imports. A standalone close needs its own complete proof.
+            if expected.is_none() && !from.is_combined_frozen() {
+                from.check_aside_copies(into)?;
+            } else {
+                from.check_close_destination(into)?;
+            }
+            let keys = from.close_aside_keys(held);
+            if let Some(reason) = keys.reason {
+                let message = match reason {
+                    CloseAsideReason::NeedsPasskey => "Closing this library needs a passkey.",
+                    CloseAsideReason::NeedsOtherDevice => {
+                        "Closing this library needs another device."
+                    }
+                    CloseAsideReason::NotAllowed => "This library does not allow closing now.",
+                };
+                return Err(crate::v05::Failure::Unavailable(message.into()));
+            }
+            let action = if from.combined_into().is_none() {
+                Some(from.begin_library_combined(
+                    into.id().clone(),
+                    into.combine_address()?,
+                    into.library_label(),
+                    &keys.signers,
+                )?)
+            } else {
+                None
+            };
+            Ok((into.id().clone(), keys.signers, action))
+        })?;
+        if let Some(action) = action {
+            host.successor(action)?;
+        }
+        let freeze = host.libraries(|from, _| {
+            require(
+                from.combined_into().is_some_and(|s| s.into == destination),
+                "the source must name the kept library before closing",
+            )?;
+            if from.is_combined_frozen() {
+                return Ok(None);
+            }
+            let change = LawChange::Amend(Law::single(Validator::Nobody));
+            from.begin_law_evidence(change, vec![], &signers).map(Some)
+        })?;
+        if let Some(evidence) = freeze {
+            host.freeze_source(evidence)?;
+        }
+        host.publish_close()
+    }
+}

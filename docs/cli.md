@@ -247,6 +247,83 @@ with it; a key that opens none is refused and leaves nothing. The library's key 
 fresh `device`, as `create` does, so `namespace add`, `approve` and the other owner commands
 work at once. The old device is named in the output (`oldDevice`): revoke it once this works.
 
+## Bring records into another library
+
+Use the full source library ID for `LEFT` and a local device key with import
+access for `KEPT_KEY`, for example `<kept library ID>/importer`. Each step
+previews the last verified local records. Check the counts, exclusions and
+blockers. To apply that step, repeat the command with `--yes --review <review>`
+using its returned `review` value. The CLI syncs before applying. If the
+selection changed, it refuses with `conflict`. Preview again before approving.
+
+```sh
+colophon --json combine --from "$LEFT" --into "$KEPT_KEY" --bring-in
+colophon --json combine --from "$LEFT" --into "$KEPT_KEY" --bring-in --yes --review "$REVIEW"
+```
+
+Bring-in leaves the source open. It uses existing access and keeps the target
+library's rules. An ordinary writing device can preview but needs import access
+to publish new imports. After an interruption, preview again with the same
+keys. Check `alreadyImported` and approve the remaining work.
+
+The owner can separately choose to close the source permanently. Use the full
+source ID. Its local device must be able to check the source records against
+the kept library, and the available source keys must satisfy its amend rule.
+Other source devices can follow the signed address to request access.
+
+```sh
+colophon --json combine --from "$LEFT" --into "$KEPT_KEY" --close
+```
+
+Before closing, you can undo an import. The preview counts publications from
+the selected source. Check the source and kept IDs before confirming. Undo
+requires the source device to verify that the original library is still open.
+Once a successor is recorded, undo is unavailable. The kept library replays
+its other records.
+
+```sh
+colophon --json combine --into "$KEPT_KEY" --take-back "$LEFT"
+```
+
+If you need a new kept library, preview
+`colophon --json combine --from "$LEFT" --into-new --label "Kept"`. Only on
+a staging or loopback home, you can also set `--expires 1d`. Confirm setup
+with its own review. This creates an empty library on the source home and
+returns the `importer` key selector. Use it for `KEPT_KEY` above. Setup
+alone leaves both libraries open and moves no records.
+
+The local MCP tools are `combine_bring_in`, `combine_take_back` and
+`combine_close`. Pass `from` and use the member serving the tool as the
+kept key. Repeat with both `yes: true` and the returned `review` to apply.
+Scoped agent and relay connections do not offer these tools.
+
+### Ask the owner for temporary access
+
+If the kept device cannot import, the owner can authorize a separate temporary
+device. It will be able to read, write and import across the requested namespaces
+for the grant's duration, including records unrelated to this source. Ask only
+for the namespaces needed. Each must already allow unrestricted writing by the
+kept device. The original device's permissions stay unchanged.
+
+Use the kept library's member URL for `KEPT_HOME`. Choose a fresh local key
+name for this request. Review the key, namespaces, waiting period and duration
+before the owner confirms.
+
+```sh
+colophon --as incoming request --account "$KEPT" --home "$KEPT_HOME" \
+  --label "Temporary import" --role device --write notes
+colophon --json --as "$KEPT/owner" approve "$REQUEST" --import-for "$KEPT/device"
+colophon --json --as "$KEPT/owner" approve "$REQUEST" --import-for "$KEPT/device" \
+  --yes --review "$REVIEW"
+```
+
+The grant expires seven days plus the library's recovery delay after approval.
+If the result is `importPending`, wait until `dueMs` if given, then preview
+and confirm the same request again. Reuse the original request. Once approved,
+run `colophon --as incoming sync` and use `incoming` as `KEPT_KEY` for a
+new bring-in preview. This step gives no controller link for display names and
+does not import data or close a library.
+
 ## Import saved articles from Reader
 
 Use Node 24 or later to export the old Reader SQLite database. The export writes

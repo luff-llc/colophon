@@ -90,6 +90,8 @@ public struct OtherLibrary: Sendable, Equatable {
 }
 
 public struct WaitingForDevice: Sendable, Equatable {
+    /// The name in the source library's signed successor entry, when following a close.
+    public var keptLibraryLabel: String?
     /// What the other device scans: one code that carries the request. Text for a QR code.
     public var code: String
     /// A link that opens the request on a device that has the library.
@@ -246,7 +248,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 
 /// The flow an app holds for the life of its process. Implemented in `ColophonSession`
 /// (`DeviceLibraryFlow`); app screens take `any LibraryFlow`.
-/// Every method returns when the state has settled; none throws to the screen.
+/// Actions return when the state has settled. The app can preview, close or undo a bring-in separately.
 @MainActor public protocol LibraryFlow: AnyObject, Observable {
     var state: LibraryState { get }
     /// Set while `state` is `.open`.
@@ -276,7 +278,22 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// The kept library named by the verified history.
     var combinedInto: LibrarySuccessor? { get }
     /// Open the kept library through the ordinary device join.
-    func openKeptLibrary() async
+    @discardableResult func openKeptLibrary() async -> LibraryState
+    var combineState: LibraryCombineState { get }
+    /// Capture this pair when opening review. Use the same pair for confirmation.
+    var asideLibraries: LibraryPair? { get }
+    var importedLibraries: LibraryPair? { get }
+    func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan
+    /// Ask the kept library for separate, temporary import access. Does not import records.
+    func requestImportAccess(_ pair: LibraryPair) async throws
+    /// Bring in the items this app can write. The original library stays open.
+    func combineAside(_ pair: LibraryPair) async
+    /// Permanently close the original library under its own rule.
+    func closeAside(_ pair: LibraryPair) async throws
+    /// The verified publication counts to show before a separate undo confirmation.
+    func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int]
+    func removeImported(_ pair: LibraryPair) async throws
+    func continueWithoutCombining() async
     /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`).
     /// A requirement, not only an extension member: screens hold `any LibraryFlow`, and an extension-only member
     /// would always answer the default there.
@@ -361,8 +378,17 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 
 public extension LibraryFlow {
     var combinedInto: LibrarySuccessor? { nil }
-    func openKeptLibrary() async {}
-
+    @discardableResult func openKeptLibrary() async -> LibraryState { state }
+    var combineState: LibraryCombineState { .idle }
+    var asideLibraries: LibraryPair? { nil }
+    var importedLibraries: LibraryPair? { nil }
+    func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan { throw SessionError.notReady }
+    func requestImportAccess(_ pair: LibraryPair) async throws { throw SessionError.notReady }
+    func combineAside(_ pair: LibraryPair) async {}
+    func closeAside(_ pair: LibraryPair) async throws { throw SessionError.notReady }
+    func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int] { throw SessionError.notReady }
+    func removeImported(_ pair: LibraryPair) async throws { throw SessionError.notReady }
+    func continueWithoutCombining() async {}
 
     #if DEBUG
     func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws { throw SessionError.notReady }

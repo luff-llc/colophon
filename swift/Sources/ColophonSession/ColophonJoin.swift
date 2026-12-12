@@ -203,6 +203,11 @@ public struct ColophonJoin: Sendable {
             switch fields["kind"] as? String {
             case "grant":
                 if let raw = request(fields["request"]) { return raw }
+            case "law":
+                // The core verifies this candidate against the final branch and the signed head.
+                for admission in fields["members"] as? [[String: Any]] ?? [] {
+                    if let raw = request(admission["request"]) { return raw }
+                }
             case "activate":
                 guard let text = fields["transition"] as? String, let bytes = Data(base64Encoded: text),
                       let change = body(bytes)?["change"] as? [String: Any],

@@ -59,6 +59,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     val phase: SessionPhase get() = _state.value.phase
     val revision: Long get() = _state.value.revision
     val libraryId: String? get() = _state.value.libraryId
+    val combinedInto: LibrarySuccessor? get() = _state.value.combinedInto
     val memberId: String? get() = _state.value.memberId
     val requests: List<AccessRequest> get() = _state.value.requests
     val notices: SessionNotices get() = _state.value.notices
@@ -398,6 +399,56 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** The verified history as the engine reports it (JSON). */
     suspend fun ledger(): String = facade { restore(); worker.ledger() }
 
+    /** A verified source must still be open. A closed source can no longer supply its imported records. */
+    suspend fun previewRemoveImported(source: ColophonSession): ImportRemovalReview =
+        withRemovalPair(source, null) { from, into, checkPair ->
+            worker.previewRemoveImported(from, into).also { checkPair() }
+        }
+
+    /** Apply only the reviewed publications. Preview again to resume after an interruption. */
+    suspend fun removeImported(source: ColophonSession, review: ImportRemovalReview): Unit =
+        removeImported(source, review) {}
+
+    internal suspend fun removeImported(source: ColophonSession, review: ImportRemovalReview,
+                                        checkSelection: () -> Unit): Unit =
+        withRemovalPair(source, review) { _, _, checkPair ->
+            val updated = worker.removeImported(review) { checkPair(); checkSelection() }
+            checkPair()
+            apply(updated)
+            if (homesConfigured && (!syncNow() || homeFaults.isNotEmpty() || homeIssues.isNotEmpty()))
+                throw SessionError.NotReady("The records were taken back here. Sync with the home to finish.")
+        }
+
+    private suspend fun syncForRemoval(): Boolean {
+        val sync = homesConfigured
+        if (sync && (!syncNow() || homeFaults.isNotEmpty() || homeIssues.isNotEmpty()))
+            throw SessionError.NotReady("The library could not sync with its home.")
+        return sync
+    }
+
+    private suspend fun <T> withRemovalPair(source: ColophonSession, review: ImportRemovalReview?,
+                                            body: suspend (String, String, () -> Unit) -> T): T = facade {
+        restore()
+        source.restore()
+        val from = source.libraryId ?: throw SessionError.NotReady()
+        val into = libraryId ?: throw SessionError.NotReady()
+        if (from == into || (review != null && (review.sourceLibrary != from || review.keptLibrary != into)))
+            throw SessionError.DestinationChanged()
+        val lease = context
+        val sourceLease = source.context
+        val synced = syncForRemoval()
+        val sourceSynced = source.syncForRemoval()
+        source.worker.checkRemovalSource(from)
+        fun checkPair() {
+            if (context != lease || source.context != sourceLease || libraryId != into || source.libraryId != from ||
+                homesConfigured != synced || source.homesConfigured != sourceSynced ||
+                combinedInto != null || source.combinedInto != null) throw SessionError.DestinationChanged()
+            if (source.phase != SessionPhase.Ready && source.phase != SessionPhase.Refreshing) throw SessionError.NotReady()
+        }
+        checkPair()
+        body(from, into, ::checkPair)
+    }
+
     // Adding a device, pending changes
 
     /** Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms. */
@@ -625,7 +676,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         val lost = !s.usable
         set {
             copy(phase = s.phase, revision = s.revision, namespaceRevisions = s.namespaceRevisions,
-                libraryId = s.libraryId ?: libraryId, memberId = s.memberId ?: memberId, members = s.members, requests = s.requests,
+                libraryId = s.libraryId ?: libraryId, memberId = s.memberId ?: memberId, members = s.members, requests = s.requests, combinedInto = s.combinedInto,
                 notices = s.notices, homes = s.homes, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
         }
         usable = !lost
@@ -633,7 +684,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     }
     private fun invalidateContext() {
         usable = false
-        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, notices = SessionNotices.empty) }
+        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty) }
     }
     private fun handleCommandError(e: Exception) {
         when (e) {

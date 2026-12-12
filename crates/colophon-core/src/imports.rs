@@ -1,6 +1,6 @@
 //! Encrypted import publication, immutable evidence and historical alternatives.
 //! The enclosing ordinary operation supplies encryption, signature, admission and namespace scope.
-use super::{Account, LawChange, LawEvidence, PendingAction};
+use super::{Account, LawEvidence, PendingAction};
 use crate::{
     domain::{AuthorContext, DomainModule, ProjectionState},
     ensure,
@@ -14,13 +14,13 @@ use crate::{
     },
     Error, Result,
 };
-use colophon_law::{Law, Validator};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Reserved engine operation. Only a member with an import grant may publish it.
 pub const BATCH_KIND: &str = "colophon.importBatch";
+pub use super::take_back::TAKE_BACK_LIMIT;
 /// Maximum encoded publication size; large originals belong in blobs.
 pub const MAX_BATCH_BYTES: usize = 1024 * 1024;
 
@@ -863,8 +863,19 @@ pub struct CombinePlan {
     pub open_kept_library: Option<String>,
     /// Number of source operations by namespace and kind.
     pub operations: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Source operations outside this app’s write access in the kept library.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub cant_bring_here: BTreeMap<String, BTreeMap<String, usize>>,
     /// The built-in operation kinds in the source, for clients grouping counts by domain.
     pub known_kinds: BTreeMap<String, Vec<String>>,
+    /// Binds a bring-in review to these libraries, readers, heads and ordered operations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    /// True only after a full source reader verified each operation in the destination.
+    pub can_close_source: bool,
+    /// Exact write scopes eligible for a separate, expiring importer under the kept law.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub import_access_namespaces: Vec<String>,
     /// Operations already published with the same source identity.
     pub already_imported: usize,
     /// Distinct shared objects recognized by the domain reducers.
@@ -1010,6 +1021,14 @@ struct PreparedImports {
     shared: BTreeSet<(String, String, String)>,
     already_imported: usize,
     conflicts_expected: usize,
+    excluded: BTreeMap<String, BTreeMap<String, usize>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ImportMode {
+    Copy,
+    Combine,
+    BringIn,
 }
 
 /// Whether import access comes from creation or from a subsequent grant.
@@ -1123,6 +1142,9 @@ impl Account {
                     "An admitted operation has not been opened.".into(),
                 ));
             };
+            if p["kind"] == super::take_back::KIND || self.d.removals.covers(&self.d.auth, r) {
+                continue;
+            }
             add(ns, author, id, digest, level, r.clock, p)?;
         }
         for h in &self.d.live.heads {
@@ -1472,7 +1494,12 @@ impl Account {
                 counts.insert(ns.clone(), BTreeMap::new());
             }
         }
-        let (imports, operations) =
+        let (imports, operations) = self.scoped_import_operations()?;
+        Ok(self.preview_empty_destination(imports, operations, counts))
+    }
+
+    fn scoped_import_operations(&self) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
+        Ok(
             self.scan_import(self.read_import_operations(true, None)?, |op| {
                 self.d
                     .auth
@@ -1481,8 +1508,8 @@ impl Account {
                     .and_then(|terms| terms.iter().find(|entry| entry.namespace == op.namespace))
                     .and_then(|entry| entry.kinds.as_ref())
                     .is_none_or(|kinds| kinds.contains(&op.kind))
-            });
-        Ok(self.preview_empty_destination(imports, operations, counts))
+            }),
+        )
     }
 
     fn preview_empty_destination(
@@ -1618,7 +1645,7 @@ impl Account {
         )?;
         plan.imports.require_clear()?;
         let mut report = ImportReport::default();
-        let writes = self.plan_writes(&plan.operations, true, &mut report);
+        let writes = self.plan_writes(&plan.operations, ImportMode::Copy, &mut report);
         report.require_clear()?;
         Ok(writes.writes)
     }
@@ -1707,7 +1734,7 @@ impl Account {
                 .entry(op.kind.clone())
                 .or_default() += 1;
         }
-        let prepared = into.plan_writes(&source_operations, false, &mut imports);
+        let prepared = into.plan_writes(&source_operations, ImportMode::Combine, &mut imports);
         let preview = into.law_preview(&draft)?;
         let check = into.law_check(&draft)?;
         let before = colophon_law::law_keys(into.d.auth.state().law_in_force());
@@ -1737,6 +1764,10 @@ impl Account {
             combined_into: successor,
             app_access,
             operations,
+            cant_bring_here: BTreeMap::new(),
+            review: None,
+            can_close_source: false,
+            import_access_namespaces: Vec::new(),
             known_kinds: from.combine_known_kinds(),
             already_imported: prepared.already_imported,
             items_present_in_both: prepared.shared.len(),
@@ -1752,10 +1783,235 @@ impl Account {
         })
     }
 
+    /// A separate close must account for the entire source, even when bring-in was
+    /// restricted to one app. Compare the original publications, never just counts.
+    pub fn check_aside_copies(&self, into: &Account) -> TransferResult<()> {
+        self.check_close_destination(into)?;
+        require(
+            self.status().is_clean() && into.status().is_clean(),
+            "verify both libraries before closing",
+        )?;
+        require(
+            !self.d.judgement.records.iter().any(|r| {
+                matches!(r.outcome, Outcome::Held(_) | Outcome::NewerFormat)
+            }),
+            "some source records still need to be verified",
+        )?;
+        use crate::v05::live::LiveVerdict;
+        require(
+            !self.live_verdicts().iter().any(|(_, v)| {
+                matches!(v, LiveVerdict::Quarantined(_) | LiveVerdict::Equivocation)
+            }),
+            "verify the source's latest changes before closing",
+        )?;
+        let (report, operations) = self.combine_operations(&[self])?;
+        report.require_clear()?;
+        let mut revisions = BTreeMap::new();
+        for op in operations {
+            if let Some(reason) = op.omission {
+                require(reason != "pending proposal has no accepted result", "resolve pending proposals before closing")?;
+                continue;
+            }
+            let prior = revisions.entry(op.namespace.clone()).or_default();
+            require(
+                into.import_operation(&op, prior)?.is_none(),
+                "the kept library is missing a source operation",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Preview only the records this source reader can open. Closing and sharing keys
+    /// are separate decisions and have no effect on this plan.
+    pub fn bring_in_plan(
+        from: &Account,
+        into: &Account,
+        spaces: &[String],
+    ) -> TransferResult<CombinePlan> {
+        Ok(Self::prepare_bring_in(from, into, spaces)?.0)
+    }
+
+    /// Recheck access and prepare the existing import publications at the current heads.
+    pub fn bring_in_batches(
+        from: &Account,
+        into: &Account,
+        spaces: &[String],
+    ) -> TransferResult<Vec<(String, ImportBatch)>> {
+        let (plan, batches) = Self::prepare_bring_in(from, into, spaces)?;
+        plan.imports.require_clear()?;
+        if !plan.blockers.is_empty() {
+            return Err(Failure::Refused(crate::v05::Reason::NotGranted));
+        }
+        Ok(batches)
+    }
+
+    fn prepare_bring_in(
+        from: &Account,
+        into: &Account,
+        spaces: &[String],
+    ) -> TransferResult<(CombinePlan, Vec<(String, ImportBatch)>)> {
+        require(from.id() != into.id(), "choose two different libraries")?;
+        into.require_writable()?;
+        let (mut imports, mut source) = from.scoped_import_operations()?;
+        let mut operations = BTreeMap::<String, BTreeMap<String, usize>>::new();
+        let mut cant_bring_here = BTreeMap::<String, BTreeMap<String, usize>>::new();
+        let member = into.d.auth.member(into.identity().id());
+        let may_import = member.is_some_and(|m| m.terms.import());
+        let may_write = |ns: &str, kind: &str| {
+            let Some(member) = member else { return false };
+            let entry = member
+                .terms
+                .records()
+                .unwrap_or_default()
+                .iter()
+                .find(|e| e.namespace == ns);
+            spaces.iter().any(|space| space == ns)
+                && into.scope.as_ref().is_none_or(|scope| scope.contains(ns))
+                && into.write_denial(ns).is_none()
+                && entry.is_some_and(|e| {
+                    e.kinds.as_ref().is_none_or(|kinds| {
+                        kinds.iter().any(|k| k == kind) && (!may_import || kinds.iter().any(|k| k == BATCH_KIND))
+                    })
+                })
+                && into.modules().role_allows(
+                    ns,
+                    kind,
+                    super::derived::model_kind(&member.request.kind),
+                )
+                && (!is_display_name(ns, kind) || into.can_import_display_names())
+        };
+        imports.operation_blockers.retain(|issue| {
+            if may_write(&issue.namespace, &issue.kind) {
+                return true;
+            }
+            *cant_bring_here
+                .entry(issue.namespace.clone())
+                .or_default()
+                .entry(issue.kind.clone())
+                .or_default() += issue.count;
+            false
+        });
+        source.retain(|op| {
+            let admitted = may_write(&op.namespace, &op.kind)
+                && (!may_import || member.is_some_and(|m| m.terms.conditions().is_none())
+                    || into.d.auth.kinds(&op.namespace).is_none())
+                && (blob_kind(&op.kind)
+                    || match into.d.auth.kinds(&op.namespace) {
+                        Some(kinds) => op.declared && kinds.get(&op.kind).is_some(),
+                        None => {
+                            !op.declared
+                                && into.modules().module(&op.namespace).is_some_and(|m| {
+                                    m.operations().iter().any(|kind| kind.name == op.kind)
+                                })
+                        }
+                    });
+            let counts = if admitted {
+                &mut operations
+            } else {
+                &mut cant_bring_here
+            };
+            *counts
+                .entry(op.namespace.clone())
+                .or_default()
+                .entry(op.kind.clone())
+                .or_default() += 1;
+            admitted
+        });
+        let prepared = into.plan_writes(&source, ImportMode::BringIn, &mut imports);
+        for (ns, kinds) in prepared.excluded {
+            let excluded = cant_bring_here.entry(ns.clone()).or_default();
+            for (kind, count) in kinds {
+                *excluded.entry(kind.clone()).or_default() += count;
+                if let Some(eligible) = operations
+                    .get_mut(&ns)
+                    .and_then(|kinds| kinds.get_mut(&kind))
+                {
+                    *eligible -= count;
+                }
+            }
+        }
+        operations.retain(|_, kinds| {
+            kinds.retain(|_, count| *count > 0);
+            !kinds.is_empty()
+        });
+        let blockers = if !may_import && !prepared.writes.is_empty() {
+            vec!["This key needs import access in the kept library.".into()]
+        } else {
+            Vec::new()
+        };
+        let mut import_access_namespaces = Vec::new();
+        if !may_import && imports.operation_blockers.is_empty() {
+            let scope = into.combine_import_scope();
+            let requested: BTreeSet<_> = prepared.writes.iter().map(|(ns, _)| ns.clone()).collect();
+            if requested.iter().all(|ns| scope.contains(ns)) {
+                import_access_namespaces.extend(requested);
+            }
+        }
+        let can_close_source = prepared.writes.is_empty()
+            && cant_bring_here.is_empty()
+            && from.check_aside_copies(into).is_ok();
+        let review = digest(&crate::v05::encoding::canonical(&json!([
+            "bring-in", from.id().as_str(), from.identity().id(), from.head(),
+            into.id().as_str(), into.identity().id(), into.head(), spaces,
+            source.iter().map(|op| &op.signed_body_digest).collect::<Vec<_>>(),
+            prepared.writes.iter().map(|(ns, batch)| (ns, &batch.key)).collect::<Vec<_>>(),
+            operations, cant_bring_here, blockers, imports, prepared.conflicts_expected,
+            prepared.already_imported, can_close_source, import_access_namespaces
+        ]))?);
+        Ok((
+            CombinePlan {
+                review: Some(review),
+                can_close_source,
+                import_access_namespaces,
+                closing_library_name: from.library_label(),
+                kept_library_name: into.library_label(),
+                key_access: Vec::new(),
+                device_access: Vec::new(),
+                app_access: Vec::new(),
+                combined_into: from.combined_into().cloned(),
+                status: None,
+                open_kept_library: None,
+                operations,
+                cant_bring_here,
+                known_kinds: from.combine_known_kinds(),
+                already_imported: prepared.already_imported,
+                items_present_in_both: prepared.shared.len(),
+                conflicts_expected: imports
+                    .operation_blockers
+                    .is_empty()
+                    .then_some(prepared.conflicts_expected),
+                imports,
+                blockers,
+                draft: Value::Null,
+                law_preview: Value::Null,
+                law_check: Value::Null,
+            },
+            prepared.writes,
+        ))
+    }
+
+    fn permits_bring_in_batch(&self, namespace: &str, batch: &ImportBatch) -> bool {
+        use crate::v05::records::{admit_opened, Admission};
+        let Some(member) = self.d.auth.member(self.identity().id()) else {
+            return false;
+        };
+        let Some(scope) = member.record_entry_at(namespace, self.d.auth.authority_seq()) else {
+            return false;
+        };
+        let allowed = |op: &Value| admit_opened(op, scope, &member.terms) == Admission::Admitted;
+        // Conditions and kind restrictions apply to the remapped child as an everyday
+        // write and to the actual signed import envelope under its existing access.
+        batch
+            .children
+            .iter()
+            .all(|child| allowed(&json!({"kind":child.kind,"payload":child.payload})))
+            && (!member.terms.import() || allowed(&json!({"kind":BATCH_KIND,"payload":batch})))
+    }
+
     fn plan_writes(
         &self,
         operations: &[VerifiedOperation],
-        detached: bool,
+        mode: ImportMode,
         report: &mut ImportReport,
     ) -> PreparedImports {
         use crate::domain::ProjectionState;
@@ -1783,7 +2039,7 @@ impl Account {
         {
             let ns = &op.namespace;
             let revisions = revisions.entry(ns.clone()).or_default();
-            let batch = match self.prepare_import(op, revisions, detached) {
+            let batch = match self.prepare_import(op, revisions, mode == ImportMode::Copy) {
                 Ok(Some(batch)) => batch,
                 Ok(None) => {
                     out.already_imported += 1;
@@ -1794,6 +2050,11 @@ impl Account {
                     continue;
                 }
             };
+            if mode == ImportMode::BringIn && !self.permits_bring_in_batch(ns, &batch) {
+                *out.excluded.entry(ns.clone()).or_default().entry(op.kind.clone()).or_default() += 1;
+                revisions.remove(&op.operation_id);
+                continue;
+            }
             if !publications.insert((ns.clone(), batch.key.clone())) {
                 out.already_imported += 1;
                 continue;
@@ -1889,7 +2150,12 @@ impl Account {
                     if let Err(detail) =
                         state.validate(kind, &projected.payload, author, controller)
                     {
-                        ImportReport::issue(&mut report.operation_blockers, op, &detail);
+                        if mode == ImportMode::BringIn {
+                            *out.excluded.entry(ns.clone()).or_default().entry(op.kind.clone()).or_default() += 1;
+                            revisions.remove(&op.operation_id);
+                        } else {
+                            ImportReport::issue(&mut report.operation_blockers, op, &detail);
+                        }
                         continue;
                     }
                     state.apply_version(
@@ -1964,10 +2230,7 @@ impl Account {
                 }
             }
             into.require_writable()?;
-            let address = match from.combined_into() {
-                Some(successor) => successor.address.clone(),
-                None => into.combine_address()?,
-            };
+            from.check_close_destination(into)?;
             let source_signer = from.identity().id().to_owned();
             from.check_combine_amend(&source_signer)?;
             require(
@@ -1980,11 +2243,11 @@ impl Account {
                 owner.check_combine_amend(&kept_signer)?;
             }
             let (mut report, operations) = from.combine_operations(readers)?;
-            let imports = into.plan_writes(&operations, false, &mut report);
+            let imports = into.plan_writes(&operations, ImportMode::Combine, &mut report);
             report.require_clear()?;
-            Ok(Some((into.id().clone(), address, source_signer, kept_signer, adoption, report, imports.writes)))
+            Ok(Some((into.id().clone(), source_signer, kept_signer, adoption, report, imports.writes)))
         })?;
-        let Some((to, address, source_signer, kept_signer, adoption, report, writes)) = prepared else {
+        let Some((destination, source_signer, kept_signer, adoption, report, writes)) = prepared else {
             host.publish_source()?;
             return Ok(ImportReport::default());
         };
@@ -2006,27 +2269,7 @@ impl Account {
             }
         }
         host.publish_destination()?;
-        let action = host.inspect(|from, _, into, _| {
-            if from.combined_into().is_some() {
-                return Ok(None);
-            }
-            from.begin_library_combined(
-                to.clone(), address, into.library_label(), std::slice::from_ref(&source_signer),
-            ).map(Some)
-        })?;
-        if let Some(action) = action {
-            host.record_successor(action)?;
-        }
-        let freeze = host.inspect(|from, _, _, _| {
-            require(
-                from.combined_into().is_some_and(|successor| successor.into == to),
-                "the source must attest this kept library before freezing",
-            )?;
-            let freeze = LawChange::Amend(Law::single(Validator::Nobody));
-            from.begin_law_evidence(freeze, vec![], &[source_signer])
-        })?;
-        host.freeze(freeze)?;
-        host.publish_source()?;
+        Self::close_aside_to(host, &[source_signer], Some(&destination))?;
         Ok(report)
     }
 }

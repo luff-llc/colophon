@@ -15,6 +15,9 @@ a library's owner (in its own --dir):
                       that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
                       --history public lets anyone read its history, which a person's library
                       needs for its member links to be checked elsewhere.
+  --as <kept/owner> approve <request> --import-for <kept/device> [--yes --review <review>]
+                      review temporary write and import access for a separate device
+                      in the named device's unrestricted write namespaces
   approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
        [--yes] [--dry-run]
                       let in the app, agent or device that printed <request>: no wider than it
@@ -62,13 +65,16 @@ a library's owner (in its own --dir):
                       copy readable records to COLOPHON_STAGING_PREFIX or a local home;
                       --resume continues a copy using its saved source and keys;
                       --gc removes expired test libraries and --delete removes one by its full ID
-  combine --from <library-or-key> (--into <key> | --into-new [--label L] [--expires 1d])
-          [--keep-key <label>]... [--dry-run]
-                      close the source under its amend rule after importing its records
-                      --into-new creates an empty kept library with immediate import access
-                      --expires takes 1m, 1h, 1d, 7d and similar durations
-                      use expiry only on the staging home or a loopback home
-                      an existing kept library's new grant waits out its recovery window
+  combine --from <source> --into <kept-key> --bring-in
+                      bring in records with existing import access and leave the source open
+  combine --into <kept-key> --take-back <source-library-id>
+                      retract matching import publications from the kept library
+  combine --from <source-library-id> --into <kept-key> --close
+                      permanently close the source after checking its records in the kept library
+  combine --from <source> --into-new [--label L] [--expires 1d]
+                      set up an empty library with a separate importer, without moving records
+                      expiry requires the staging home or a loopback home
+  Each combine step previews by default. Repeat with --yes --review <review> to apply it.
   import books <file|folder> [--dry-run]
   import saved <reader-export.json> [--dry-run]
                       bring an export in as this directory's device; a dry run reports
