@@ -8,33 +8,36 @@ import ColophonSession
 /// an attach that does not return fails the open, a detach that does not return is abandoned, and `leave()` always ends
 /// the host within its bound.
 @MainActor @Suite(.serialized, .timeLimit(.minutes(1))) struct CarrierTimeoutTests {
-    /// The loop carrier, with calls that can be made never to return.
+    /// Keep selected calls suspended through the deadline and release them at teardown.
     final class Hanging: CellCarrier {
         struct Hangs { var attach = false, send = false, detach = false }
         let inner: any CellCarrier
         let hangs = OSAllocatedUnfairLock(initialState: Hangs())
+        let teardown = OneShot<Void>()
         init(_ loop: LoopCarrier) { inner = loop.view() }
-        private func forever() async { await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }
         func attach(_ cell: any StreamCell) async throws {
-            if hangs.withLock({ $0.attach }) { await forever() }
+            if hangs.withLock({ $0.attach }) {
+                await teardown.wait()
+                throw CancellationError()
+            }
             try await inner.attach(cell)
         }
         func detach(_ cell: any StreamCell) async {
-            if hangs.withLock({ $0.detach }) { await forever() }
+            if hangs.withLock({ $0.detach }) { await teardown.wait() }
             await inner.detach(cell)
         }
         func sendSession(_ frame: String) async -> Bool {
-            if hangs.withLock({ $0.send }) { await forever(); return false }
+            if hangs.withLock({ $0.send }) { await teardown.wait(); return false }
             return await inner.sendSession(frame)
         }
         func sendSession(_ frame: String, fence: SendFence) async -> Bool {
-            if hangs.withLock({ $0.send }) { await forever(); return false }
+            if hangs.withLock({ $0.send }) { await teardown.wait(); return false }
             return await inner.sendSession(frame, fence: fence)
         }
         func onPass(_ listener: @escaping @Sendable () -> Void) async -> ListenerToken? { nil }
     }
 
-    func options(_ clock: ManualClock, _ carrier: Hanging) async throws -> CellHostOptions {
+    func options(_ clock: ManualClock, _ carrier: any CellCarrier) async throws -> CellHostOptions {
         let (first, _) = try await NowPlayingSessionTests.Pair.get()
         var o = CellHostOptions(source: try first.account(), carrier: carrier, namespace: listening, cell: nowPlaying, store: MemoryClaimStore())
         o.clock = clock
@@ -44,6 +47,7 @@ import ColophonSession
 
     @Test func aSendThatNeverReturnsCountsAsUnsentAndLeaveStillEndsTheHost() async throws {
         let clock = ManualClock(), carrier = Hanging(LoopCarrier())
+        defer { carrier.teardown.resolve(()) }
         let log = Log<CellHostEvent>()
         let host = try await SessionCellHost.open(try await options(clock, carrier)) { log.append($0) }
         await settle()
@@ -70,16 +74,21 @@ import ColophonSession
 
     @Test func closeEndsTheHostWhenTheDetachNeverReturns() async throws {
         let clock = ManualClock(), carrier = Hanging(LoopCarrier())
+        defer { carrier.teardown.resolve(()) }
         let host = try await SessionCellHost.open(try await options(clock, carrier))
         carrier.hangs.withLock { $0.detach = true }
         host.close()
-        await settle()
+        // The phase changes before detach. A refused leave waits for the actual end.
+        await eventually("the host closes") { await host.state == .closed }
         await clock.advance(1_000)
-        await eventually("the host ends") { await host.state == .closed }
+        let ended = OneShot<Void>()
+        Task { _ = try? await host.leave(); ended.resolve(()) }
+        await eventually("the host ends") { ended.value != nil }
     }
 
     @Test func anAttachThatNeverReturnsFailsTheOpenWithinTheBound() async throws {
         let clock = ManualClock(), carrier = Hanging(LoopCarrier())
+        defer { carrier.teardown.resolve(()) }
         carrier.hangs.withLock { $0.attach = true }
         let o = try await options(clock, carrier)
         let opening = Task { try await SessionCellHost.open(o) }
@@ -119,14 +128,6 @@ import ColophonSession
             return ListenerToken { registered.withLock { $0 -= 1 } }
         }
     }
-    func options(_ clock: ManualClock, _ carrier: Late) async throws -> CellHostOptions {
-        let (first, _) = try await NowPlayingSessionTests.Pair.get()
-        var o = CellHostOptions(source: try first.account(), carrier: carrier, namespace: listening, cell: nowPlaying, store: MemoryClaimStore())
-        o.clock = clock
-        o.carrierTimeoutMs = 1_000
-        return o
-    }
-
     @Test func anAttachThatCompletesAfterItsBoundIsUndone() async throws {
         let clock = ManualClock(), loop = LoopCarrier(), carrier = Late(loop)
         carrier.delays.withLock { $0.attach = true }
