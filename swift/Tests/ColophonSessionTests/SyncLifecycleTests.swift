@@ -165,6 +165,7 @@ actor PausingTransport: HomeTransport {
     private let signal: AsyncStream<Void>.Continuation
     private let resume: AsyncStream<Void>
     private var armed = false
+    private(set) var sent = 0
     init(home: any HomeTransport) {
         self.home = home
         (started, signal) = AsyncStream<Void>.makeStream()
@@ -177,6 +178,7 @@ actor PausingTransport: HomeTransport {
             signal.yield(())
             for await _ in resume {}
         }
+        sent += 1
         return try await home.send(request)
     }
 }

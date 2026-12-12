@@ -772,6 +772,15 @@ fn the_bounds_hold_for_a_hostile_listing_and_hostile_bytes() {
     src.put(&victim, vec![0xff; 64]);
     let e = open(&w, &src, src.listing(), None);
     assert_eq!(ids(&view(&e)).len(), 1);
+    // The record limit is larger than the authority limit. A failed read must still
+    // prevent approval even when the engine has moved past that path.
+    use colophon_core::v05::engine::{MAX_OBJECT, MAX_RECORD};
+    for (size, skipped) in [(MAX_OBJECT + 1, false), (MAX_RECORD + 1, true)] {
+        src.put(&victim, vec![0xff; size]);
+        let e = open(&w, &src, src.listing(), None);
+        assert_eq!(e.stats().skipped_reads != 0, skipped);
+        assert_eq!(e.check_final_sync_reads().is_err(), skipped);
+    }
     let _ = Objects::default();
     let _ = Admission::Admitted;
 }

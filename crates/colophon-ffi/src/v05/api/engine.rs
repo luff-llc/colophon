@@ -277,13 +277,14 @@ fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
 /// one named act with its arguments, `{"operation": "do", "act": name, "args": {…}}`: the core
 /// builds the change the act makes to the law in force.
 fn law_evidence(
-    account: &colophon_core::v05::account::Account,
+    engine: &Engine<Source>,
     change_json: &str,
     keys: Vec<Value>,
     signers: &[String],
     seed: Option<[u8; 32]>,
 ) -> R<colophon_core::v05::account::LawEvidence> {
     let v = auth_json(change_json, "the law change")?;
+    let account = engine.account();
     let evidence = if v["operation"].as_str() == Some("do") {
         let act = v["act"].as_str().ok_or_else(|| AccountError::bad("a named act names its act"))?;
         account.begin_act(act, &v["args"], keys, signers, seed)?
@@ -297,6 +298,9 @@ fn law_evidence(
         Some(Value::Array(scopes)) => scopes.as_slice(),
         Some(_) => return Err(AccountError::bad("approvedFinalSync must list the approved permissions")),
     };
+    if !approved.is_empty() {
+        engine.check_final_sync_reads()?;
+    }
     Ok(evidence.approve_final_sync(approved)?)
 }
 /// A draft law to check or preview: a law file, or `{"act": name, "args": {…}}` for the law a
@@ -898,13 +902,15 @@ begin_methods! {
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
         let evidence = cv::signatures(evidence)?;
-        let account = e.account();
-        let made = law_evidence(account, &change_json, keys, &signers, seed)?;
-        done(account.begin_law(made, evidence))
+        let made = law_evidence(e, &change_json, keys, &signers, seed)?;
+        done(e.account().begin_law(made, evidence))
     }
     /// Enact a held law change whose delay has passed (the home records it). No entropy.
     fn begin_law_enact(proposal: String) Law |e, s| {
         no_entropy(s)?;
+        if e.account().proposal_effects(&proposal)?.1 {
+            e.check_final_sync_reads()?;
+        }
         done(e.account().begin_law_enact(&proposal))
     }
     /// Prepare this person's controller signature on a project member-link proof. No entropy.
@@ -1311,6 +1317,7 @@ impl AccountEngine {
             let s = e.stats();
             Ok(EngineStats {
                 records_read: s.records_read,
+                skipped_reads: s.skipped_reads,
                 signatures_verified: s.signatures_verified,
                 payloads_decrypted: s.payloads_decrypted,
                 walked_last: s.walked_last,
@@ -1463,7 +1470,7 @@ impl AccountEngine {
     pub fn law_statement(&self, change_json: String, keys_json: Vec<String>, signers: Vec<String>) -> Result<Vec<u8>, AccountError> {
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
-        self.run(|e| Ok(law_evidence(e.account(), &change_json, keys, &signers, None)?.statement_bytes()))
+        self.run(|e| Ok(law_evidence(e, &change_json, keys, &signers, None)?.statement_bytes()))
     }
     /// The law in force: `{"law", "text"}`, the rules as data and in words.
     pub fn law_show_json(&self) -> Result<String, AccountError> {

@@ -141,6 +141,8 @@ pub enum OpenMode {
 pub struct EngineStats {
     /// Objects read from the source.
     pub records_read: u64,
+    /// Ingestion reads the source failed or the engine refused for size, since open.
+    pub skipped_reads: u64,
     /// Signatures verified by the account's judgement (cumulative).
     pub signatures_verified: u64,
     /// Payloads decrypted by the account's judgement (cumulative).
@@ -300,9 +302,14 @@ fn read_source<S: RecordSource>(
     cap: usize,
 ) -> Result<Vec<u8>> {
     stats.records_read += 1;
-    let bytes = source.read(path).map_err(|e| unavailable(path, &e.0))?;
-    require(bytes.len() <= cap, "an object exceeds its bound")?;
-    Ok(bytes)
+    source
+        .read(path)
+        .map_err(|e| unavailable(path, &e.0))
+        .and_then(|bytes| {
+            require(bytes.len() <= cap, "an object exceeds its bound")?;
+            Ok(bytes)
+        })
+        .inspect_err(|_| stats.skipped_reads += 1)
 }
 
 fn in_scope(options: &EngineOptions, ns: &str) -> bool {
@@ -1135,6 +1142,19 @@ impl<S: RecordSource> Engine<S> {
     /// The record source.
     pub fn source(&self) -> &S {
         &self.source
+    }
+    /// A final sync uses a fresh replica. Do not sign a snapshot that may omit a local edit.
+    pub fn check_final_sync_reads(&self) -> Result<()> {
+        if self.stats.skipped_reads != 0
+            || !self.ix.unread.is_empty()
+            || !self.missing.is_empty()
+            || !self.source_faults.is_empty()
+        {
+            return Err(Failure::Unavailable(
+                "a final sync needs a complete local read. Reopen the library and try again".into(),
+            ));
+        }
+        Ok(())
     }
     /// Engine work counters.
     pub fn stats(&self) -> EngineStats {

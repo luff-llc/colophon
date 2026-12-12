@@ -472,7 +472,7 @@ impl Persisted {
         let initial = Self::default();
         let verdict = verify_history(&objects, &initial, now_ms);
         // Check the accepted branch before rebuilding discards the old checkpoint.
-        if !verdict.set_aside.is_empty() && !saved["state"].is_null() {
+        if !saved["state"].is_null() {
             let accepted: Vec<String> =
                 serde_json::from_value(saved["state"]["digests"].clone()).map_err(|_| unknown())?;
             verdict.check_home_replay(&accepted, &objects)?;
@@ -619,22 +619,31 @@ pub struct Verdict {
     pub(crate) required_version: Option<String>,
 }
 impl Verdict {
-    /// A rejected law normally leaves the prefix usable. A home must not serve that
-    /// prefix as current if it had already accepted the very law now set aside.
+    /// Refusing an extra envelope is normal. Refusing the previously accepted
+    /// body at the first divergence must not silently change the home's history.
     fn check_home_replay(&self, accepted: &[String], objects: &Objects) -> crate::v05::Result<()> {
-        if self.stop.is_some() || self.set_aside.is_empty() {
+        if self.stop.is_some() {
             return Ok(());
         }
-        let Some([lost, ..]) = accepted.strip_prefix(self.branch.as_slice()) else {
+        let Some((index, lost)) = accepted
+            .iter()
+            .enumerate()
+            .find(|(i, body)| self.branch.get(*i) != Some(*body))
+        else {
             return Ok(());
         };
-        if objects.entries.iter().any(|raw| {
-            self.set_aside
-                .contains_key(&crate::v05::encoding::digest(raw))
-                && parse_entry(raw).is_ok_and(|e| e.is_law() && &e.env.digest == lost)
-        }) {
+        use crate::v05::encoding::digest;
+        // A missing or unreadable envelope may have no body to match at all.
+        // A different provisional winner can be legitimate. Check its displaced body.
+        if index == self.branch.len()
+            || (!self.set_aside.is_empty()
+                && objects.entries.iter().any(|raw| {
+                    self.set_aside.contains_key(&digest(raw))
+                        && state::raw_body_bytes(raw).is_some_and(|body| digest(&body) == *lost)
+                }))
+        {
             return Err(Failure::Unavailable(
-                "the home could not replay a previously accepted law".into(),
+                "the home could not replay a previously accepted entry".into(),
             ));
         }
         Ok(())
@@ -1529,15 +1538,24 @@ mod tests {
         let mut stored = serde_json::to_value(&admission.state).unwrap();
         let mut saved = admission.state.persisted().unwrap();
         let cp = saved.checkpoint.as_mut().unwrap();
-        let entry = cp.objects.entries.last_mut().unwrap();
+        let entry = cp.objects.entries.last().unwrap();
         let body = parse_entry(entry).unwrap().env.body;
-        *entry = write::envelope(&body, None, &[], &[]).unwrap();
-        for version in [CHECKPOINT_VERSION, CHECKPOINT_VERSION - 1] {
-            cp.version = version;
-            stored["checkpoint"] = json!(STANDARD.encode(serde_json::to_vec(&**cp).unwrap()));
-            let replay = home::HomeState::from_bytes(&serde_json::to_vec(&stored).unwrap())
-                .and_then(|home| home.verified_history(now));
-            assert!(matches!(replay, Err(Failure::Unavailable(_))));
+        let unsigned = write::envelope(&body, None, &[], &[]).unwrap();
+        let mut malformed: Value = serde_json::from_slice(&unsigned).unwrap();
+        malformed["signature"] = json!(false);
+        for rejected in [
+            unsigned,
+            serde_json::to_vec(&malformed).unwrap(),
+            b"{}".to_vec(),
+        ] {
+            *cp.objects.entries.last_mut().unwrap() = rejected;
+            for version in [CHECKPOINT_VERSION, CHECKPOINT_VERSION - 1] {
+                cp.version = version;
+                stored["checkpoint"] = json!(STANDARD.encode(serde_json::to_vec(&**cp).unwrap()));
+                let replay = home::HomeState::from_bytes(&serde_json::to_vec(&stored).unwrap())
+                    .and_then(|home| home.verified_history(now));
+                assert!(matches!(replay, Err(Failure::Unavailable(_))));
+            }
         }
     }
 

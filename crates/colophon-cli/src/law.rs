@@ -258,6 +258,8 @@ fn sync_writer(env: &mut Env, owner: &mut Session, device: MemberDir) -> CliResu
     let mut writer = Session::open(env, device)?;
     writer.sync_required(env)?;
     owner.sync_required(env)?;
+    writer.engine.check_final_sync_reads()?;
+    owner.engine.check_final_sync_reads()?;
     if owner.engine.account().head() != head || writer.engine.account().head() != head {
         return Err(CliError::refused(
             "conflict",

@@ -127,8 +127,11 @@ import ColophonSavedKit
         let quietFull = await worker.fullRefreshes
         #expect(quietFull == 0, "the baseline taken at the open serves an unchanged listing")
 
-        let source = try #require(await worker.engineSource)
-        #expect(throws: (any Error).self) { _ = try source.read(path: "ops/absent/reading.saved/000000000001-x.json") }
+        let engine = try await worker.requireEngine()
+        let id = String(repeating: "a", count: 32)
+        let missing = ListedPath(path: "ops/\(id)/reading.saved/000000000001-\(id).json", version: "1")
+        _ = try? await engine.run { try $0.applyPaths(paths: [missing]) }
+        #expect(try await engine.run { try $0.stats().skippedReads } == 1)
         _ = try await worker.refresh()
         let afterDrop = await worker.fullRefreshes
         #expect(afterDrop == 1, "a drop since the baseline means a full refresh")

@@ -3,29 +3,11 @@ import Foundation
 import os
 
 /// The record source the engine reads through: the medium, nothing else. It never calls the engine.
-final class MediumSource: HostSource, @unchecked Sendable {
+final class MediumSource: HostSource {
     let medium: any RecordMedium
-    /// Protects `unconfirmed`, the only mutable property.
-    private let lock = NSLock()
-    private var unconfirmed: UInt64 = 0
     init(_ medium: any RecordMedium) { self.medium = medium }
-    /// Reads the engine may have skipped because the host threw or the bytes exceeded the path's limit.
-    var unconfirmedReads: UInt64 { lock.withLock { unconfirmed } }
-    // Each callback in its own autorelease pool: Foundation's file reads autorelease, and the engine's queue runs a
-    // whole engine call (many callbacks) as one job.
-    func read(path: String) throws -> Data {
-        do {
-            let bytes = try autoreleasepool { try medium.read(path) }
-            // Match the engine's MAX_RECORD for operations and live slots, MAX_OBJECT for authority.
-            let record = path.hasPrefix("ops/") || path.hasPrefix("state/")
-            let limit = (record ? 16_777_216 : 2_097_152) + 4_096
-            if bytes.count > limit { lock.withLock { unconfirmed &+= 1 } }
-            return bytes
-        } catch {
-            lock.withLock { unconfirmed &+= 1 }
-            throw error
-        }
-    }
+    // Drain Foundation's autoreleased file reads between callbacks in a long engine job.
+    func read(path: String) throws -> Data { try autoreleasepool { try medium.read(path) } }
     func readBlob(path: String) throws -> Data { try autoreleasepool { try medium.readBlob(path) } }
 }
 
@@ -111,8 +93,6 @@ actor SessionWorker {
     private var memberCustody: KeyCustody?
     /// The listing the engine last took (see `take(_:into:)`). Nil means the next reconcile refreshes in full.
     private var listingBaseline: ListingBaseline?
-    /// The source `engine` reads through, which counts the reads it could not confirm (tests read it).
-    private(set) var engineSource: MediumSource?
     /// How many reconciles handed the engine the whole listing, and how many only what changed (tests read these).
     private(set) var fullRefreshes = 0
     private(set) var incrementalRefreshes = 0
@@ -542,12 +522,12 @@ actor SessionWorker {
         let opened = try await ColophonEngine.open(source: source, listing: listed(entries),
             identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.openedNamespaces,
             saved: saved, deviceKey: key, nowMs: nowMs)
-        engine = opened; accountID = account; engineSource = source
+        engine = opened; accountID = account
         // Without a baseline the next reconcile refreshes in full: never a reason to fail this one. A read the open
         // could not confirm leaves none, so the next reconcile's full refresh reads that path again. The load and
         // unlock below can still drop a path; the next reconcile sees the counters moved and refreshes in full.
-        if source.unconfirmedReads == 0, let stale = try? await opened.run({ try $0.staleLive() }).count, stale == 0 {
-            listingBaseline = (try? await ListingBaseline(engine: opened, entries: entries, drops: .init(reads: 0, stale: 0))) ?? nil
+        if let initial = await drops(opened), initial.reads == 0, initial.stale == 0 {
+            listingBaseline = try? await ListingBaseline(engine: opened, entries: entries, drops: initial)
         }
         // A member that is not approved yet holds no keys; the records can still be read and the exchange can
         // still bring the approval in. A member opens its epoch shares in `unlockIfPossible`.
@@ -602,8 +582,9 @@ actor SessionWorker {
 
     /// The counters of paths `engine` may have dropped, or nil when they cannot be read (no baseline is kept then).
     private func drops(_ engine: ColophonEngine) async -> ListingBaseline.Drops? {
-        guard let source = engineSource, let stale = try? await engine.run({ try $0.staleLive() }).count else { return nil }
-        return ListingBaseline.Drops(reads: source.unconfirmedReads, stale: stale)
+        try? await engine.run {
+            try ListingBaseline.Drops(reads: $0.stats().skippedReads, stale: $0.staleLive().count)
+        }
     }
 
     /// A member opens its epoch shares with its own agreement key (silent for a Secure Enclave key): at first, and
@@ -1377,22 +1358,22 @@ actor SessionWorker {
         await engine?.lock()
         engine = nil
     }
-    private func withOwner<T: Sendable>(finalSync: (device: ColophonEngine, source: MediumSource)? = nil,
+    private func withOwner<T: Sendable>(finalSyncDevice: ColophonEngine? = nil,
                                        _ body: (ColophonEngine, KeyCustody, String) async throws -> T) async throws -> T {
         guard let account = accountID else { throw SessionError.notReady }
         let custody = try await ownerCustody()
         let ownerID = try await KeyCustody.keyID(of: ownerController)
         let entries = try storage().listing()
         let key = try configuration.deviceSecrets.key(for: account)
-        let owner = try await ColophonEngine.open(label: "org.luff.colophon.owner", source: finalSync?.source ?? MediumSource(storage()), listing: listed(entries),
+        let owner = try await ColophonEngine.open(label: "org.luff.colophon.owner", source: MediumSource(storage()), listing: listed(entries),
             identity: AccountIdentity(kind: .controller, id: ownerID), account: account, namespaces: [],
             saved: nil, deviceKey: key, nowMs: nowMs)
         do {
             guard try await owner.run({ try $0.controllers() }).contains(where: { $0.id == ownerID }) else { throw SessionError.ownerRequired }
-            if let finalSync {
+            if let finalSyncDevice {
                 // Other owner operations already hold the gate. A final sync releases it for network I/O.
                 try await gated {
-                    guard !locked, engine === finalSync.device else { throw SessionError.staleRevision }
+                    guard !locked, engine === finalSyncDevice else { throw SessionError.staleRevision }
                     finalExchange = .signing(owner)
                     try await unlockOwner(owner, custody: custody, ownerID: ownerID)
                 }
@@ -1624,8 +1605,7 @@ actor SessionWorker {
         defer { finalExchange = nil }
         try Task.checkCancellation()
         guard engine === review.device, try await verifiedHead(review.device) == review.head else { throw SessionError.staleRevision }
-        let source = MediumSource(try storage())
-        return try await withOwner(finalSync: (review.device, source)) { owner, custody, ownerID in
+        return try await withOwner(finalSyncDevice: review.device) { owner, custody, ownerID in
             guard try await verifiedHead(owner) == review.head, engine === review.device else { throw SessionError.staleRevision }
             let signer = CombineSigningSession(engine: owner, custody: custody, keyID: ownerID)
             let pulled = try await exchange(signingAs: signer)
@@ -1634,7 +1614,7 @@ actor SessionWorker {
             }
             let signed = try await gated {
                 guard engine === review.device, try await verifiedHead(review.device) == review.head,
-                      try await verifiedHead(owner, requireComplete: true) == review.head, source.unconfirmedReads == 0
+                      try await verifiedHead(owner, requireComplete: true) == review.head
                 else { throw SessionError.staleRevision }
                 try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
                                  finalSync: (review.scopes, inputs))

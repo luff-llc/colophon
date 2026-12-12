@@ -715,12 +715,18 @@ impl Session {
         }
         let mut outcome = Ok(());
         'homes: for home in &homes {
-            for _ in 0..MAX_PASSES {
+            for n in 1..=MAX_PASSES {
                 let pass = self.pass(env, home, &mut out);
                 if self.engine.stopped().is_some() {
                     break 'homes;
                 }
                 match pass {
+                    Ok(true) if n == MAX_PASSES => {
+                        // Partial progress is useful for reads, but cannot confirm an
+                        // absent request or a complete final sync before signing.
+                        out.faults
+                            .push("the home is still changing. Sync again".into());
+                    }
                     Ok(true) => continue,
                     Ok(false) => break,
                     Err(e) => {

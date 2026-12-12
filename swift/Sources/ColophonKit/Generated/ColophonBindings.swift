@@ -9573,6 +9573,7 @@ public func FfiConverterTypeCreated_lower(_ value: Created) -> RustBuffer {
  */
 public struct EngineStats: Equatable, Hashable {
     public let recordsRead: UInt64
+    public let skippedReads: UInt64
     public let signaturesVerified: UInt64
     public let payloadsDecrypted: UInt64
     public let walkedLast: UInt64
@@ -9583,8 +9584,9 @@ public struct EngineStats: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(recordsRead: UInt64, signaturesVerified: UInt64, payloadsDecrypted: UInt64, walkedLast: UInt64, foldsAppliedLast: UInt64, ignoredPaths: UInt64, heldPaths: UInt64, unreadPaths: UInt64) {
+    public init(recordsRead: UInt64, skippedReads: UInt64, signaturesVerified: UInt64, payloadsDecrypted: UInt64, walkedLast: UInt64, foldsAppliedLast: UInt64, ignoredPaths: UInt64, heldPaths: UInt64, unreadPaths: UInt64) {
         self.recordsRead = recordsRead
+        self.skippedReads = skippedReads
         self.signaturesVerified = signaturesVerified
         self.payloadsDecrypted = payloadsDecrypted
         self.walkedLast = walkedLast
@@ -9611,6 +9613,7 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
         return
             try EngineStats(
                 recordsRead: FfiConverterUInt64.read(from: &buf), 
+                skippedReads: FfiConverterUInt64.read(from: &buf), 
                 signaturesVerified: FfiConverterUInt64.read(from: &buf), 
                 payloadsDecrypted: FfiConverterUInt64.read(from: &buf), 
                 walkedLast: FfiConverterUInt64.read(from: &buf), 
@@ -9623,6 +9626,7 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
 
     public static func write(_ value: EngineStats, into buf: inout [UInt8]) {
         FfiConverterUInt64.write(value.recordsRead, into: &buf)
+        FfiConverterUInt64.write(value.skippedReads, into: &buf)
         FfiConverterUInt64.write(value.signaturesVerified, into: &buf)
         FfiConverterUInt64.write(value.payloadsDecrypted, into: &buf)
         FfiConverterUInt64.write(value.walkedLast, into: &buf)

@@ -602,6 +602,7 @@ record! {
     /// Work the engine did.
     pub struct EngineStats {
         pub records_read: u64,
+        pub skipped_reads: u64,
         pub signatures_verified: u64,
         pub payloads_decrypted: u64,
         pub walked_last: u64,

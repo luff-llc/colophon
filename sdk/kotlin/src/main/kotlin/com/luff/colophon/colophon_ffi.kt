@@ -16033,6 +16033,8 @@ public object FfiConverterTypeCreated: FfiConverterRustBuffer<Created> {
 data class EngineStats (
     val `recordsRead`: kotlin.ULong
     , 
+    val `skippedReads`: kotlin.ULong
+    , 
     val `signaturesVerified`: kotlin.ULong
     , 
     val `payloadsDecrypted`: kotlin.ULong
@@ -16070,11 +16072,13 @@ public object FfiConverterTypeEngineStats: FfiConverterRustBuffer<EngineStats> {
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
         )
     }
 
     override fun allocationSize(value: EngineStats) = (
             FfiConverterULong.allocationSize(value.`recordsRead`) +
+            FfiConverterULong.allocationSize(value.`skippedReads`) +
             FfiConverterULong.allocationSize(value.`signaturesVerified`) +
             FfiConverterULong.allocationSize(value.`payloadsDecrypted`) +
             FfiConverterULong.allocationSize(value.`walkedLast`) +
@@ -16086,6 +16090,7 @@ public object FfiConverterTypeEngineStats: FfiConverterRustBuffer<EngineStats> {
 
     override fun write(value: EngineStats, buf: ByteBuffer) {
             FfiConverterULong.write(value.`recordsRead`, buf)
+            FfiConverterULong.write(value.`skippedReads`, buf)
             FfiConverterULong.write(value.`signaturesVerified`, buf)
             FfiConverterULong.write(value.`payloadsDecrypted`, buf)
             FfiConverterULong.write(value.`walkedLast`, buf)
