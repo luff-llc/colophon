@@ -794,6 +794,21 @@ fn an_immutable_action_on_an_episode_retains_the_live_head_it_relies_on() {
     );
     let live = s.live(&mut e, position("e1", 10.0));
     let (slot_path, slot_bytes) = live.stores.last().unwrap().clone();
+    // The verified slot disappears just before the tool tries to retain it.
+    s.src.remove(&slot_path);
+    let failed = e.begin_tool_call(
+        "listening.podcasts__position",
+        json!({"id": "e1", "show": "show", "seconds": 50.0, "seek": true}),
+        Some("seek-e1"),
+        s.host.fresh(),
+    );
+    assert!(matches!(
+        failed,
+        Err(colophon_core::v05::Failure::Unavailable(detail)) if detail.contains(&slot_path)
+    ));
+    assert!(e.account().tool_ledger().is_empty(), "no stranded request");
+    s.src.put(&slot_path, slot_bytes.clone());
+
     // Preparing a second seek must not displace the first seek's retained head.
     let mut seek = |id: &str, seconds: f64| {
         e.begin_write(

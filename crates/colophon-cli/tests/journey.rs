@@ -754,6 +754,20 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     assert!(refused
         .detail()
         .starts_with("Update to a newer Colophon to keep writing to this library"));
+    // Observe the in-memory ledger before dropping the stopped engine.
+    let mut helper = rig.session("helper");
+    let before = helper.engine.account().tool_ledger();
+    let blocked = helper.engine.begin_tool_call(
+        "reading.books__addBook",
+        json!({"id": "third", "title": "Third", "creator": "Test writer"}),
+        Some("after-stop"),
+        colophon_cli::host::fresh().unwrap(),
+    );
+    assert!(matches!(
+        blocked,
+        Err(colophon_core::v05::Failure::NewerFormat(_))
+    ));
+    assert_eq!(helper.engine.account().tool_ledger(), before);
     assert_eq!(rig.sent.borrow().len(), contacted);
 }
 
