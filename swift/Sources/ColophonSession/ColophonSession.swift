@@ -16,6 +16,16 @@ import Observation
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
     private(set) var combinedInto: LibrarySuccessor?
+    /// The namespaces this device's key writes as an everyday act of an app the library granted them to. The law puts
+    /// those writes at its use level: nothing there asks for a person.
+    public private(set) var everydayNamespaces: [String] = []
+    /// Whether everything this session works in is everyday for its key. The library granted an app these namespaces
+    /// for ordinary use, so the host has no reason to lock the session when it leaves the foreground: a listening
+    /// position or a reading mark is written without an unlock. False for a plain device member and for any session
+    /// that works in a namespace the law holds back.
+    public var staysOpen: Bool {
+        !worker.configuration.namespaces.isEmpty && Set(worker.configuration.namespaces).isSubset(of: everydayNamespaces)
+    }
     private(set) var libraryKeys: [Controller] = []
     /// The library's current passkeys that can change its keys, as verified history names them: cosigners for
     /// `addController(cosigners:)` (`PasskeyProvider(descriptor: KeyDescriptor(passkey:))`).
@@ -93,9 +103,21 @@ import Observation
         guard !suspended else { return }
         checkpointTask?.cancel()
         checkpointTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(1)); try await self?.worker.saveCheckpoint() }
-            catch is CancellationError {}
-            catch { self?.lastError = error.localizedDescription }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { try? await self?.checkpoint() }
+        }
+    }
+
+    private func checkpoint() async throws {
+        let lease = context, generation = lockGeneration
+        do { try await worker.saveCheckpoint() }
+        catch {
+            if canPublish(lease, generation) {
+                // Cancellation cannot restore an engine the audit already discarded.
+                if case ColophonError.integrity = error, phase == .ready { fail(error) }
+                else if !Task.isCancelled, !(error is CancellationError) { lastError = error.localizedDescription }
+            }
+            throw error
         }
     }
 
@@ -388,10 +410,17 @@ import Observation
     /// changes until a person with write access accepts it (`suggestions(in:)`, `resolve`). Refused like `perform` before
     /// it signs (`destinationChanged`, `notReady`, `staleRevision`, `invalidCommand` for a namespace it may not propose in).
     @discardableResult public func propose(_ command: DomainCommand, observed: ObservedRevision) async throws -> WriteReceipt {
+        guard case .operation(let id) = try await propose(command, observed: observed, chat: nil) else {
+            throw SessionError.invalidCommand
+        }
+        return .saved(operationID: id)
+    }
+
+    func propose(_ command: DomainCommand, observed: ObservedRevision, chat: ChatProposal?) async throws -> ProposalReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {
-            let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision, namespaces: observed.namespaces)
+            let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision, namespaces: observed.namespaces, chat: chat)
             guard observed.context == context else { throw SessionError.destinationChanged }
             apply(snapshot)
             if homesConfigured { requestSync() }
@@ -430,11 +459,55 @@ import Observation
             throw error
         }
     }
-    public func revoke(memberID: String) async throws {
+    /// What one named act of the library's law would change, before anyone signs: the keys that gain or lose something,
+    /// what doing it needs, and its warnings, as the core words them. `arguments` is the act's one JSON object, for
+    /// example `app.add` with `{"keys": [...], "nonce": "...", "scope": {"reading.books": "write"}}`.
+    public func previewAct(_ act: String, arguments: Data) async throws -> Data {
         await restore()
-        let lease = context
-        do { let snapshot = try await worker.revoke(memberID); if lease == context { apply(snapshot) } }
-        catch { if lease == context { handleCommandError(error) }; throw error }
+        return try await worker.previewAct(act, arguments: arguments)
+    }
+    /// When an app loses writing access, show the owner the supplied preview and ask to sync
+    /// one last time. Edits still offline elsewhere will be excluded. Declining throws
+    /// `SessionError.finalSyncDeclined`. A completed act remains successful if the session changes.
+    public func performAct(_ act: String, arguments: Data,
+                           confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
+        try await applyAct(act, arguments: arguments, confirmFinalSync: confirmFinalSync)
+    }
+    /// Hosted libraries must reach every home to collect the member’s work before signing.
+    /// By default the signed removal is sent on the next exchange. Set publish to wait
+    /// for every home to receive it. A library with a delay needs an explicit law proposal.
+    public func revoke(memberID: String, publish: Bool = false) async throws {
+        try await removeMember(memberID, mode: publish ? .revokeAndPublish : .revokeLocally)
+    }
+    func removeMember(_ memberID: String, mode: SessionWorker.ActMode) async throws {
+        let arguments = try JSONEncoder().encode(["key": memberID])
+        try await applyAct("device.remove", arguments: arguments, mode: mode)
+    }
+    private func applyAct(_ act: String, arguments: Data, mode: SessionWorker.ActMode = .law,
+                          confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
+        await restore()
+        let lease = context, generation = lockGeneration
+        do {
+            let snapshot = try await worker.performAct(act, arguments: arguments, mode: mode,
+                                                       confirmFinalSync: confirmFinalSync)
+            if canPublish(lease, generation) { apply(snapshot) }
+        } catch SessionError.finalSyncDeclined {
+            throw SessionError.finalSyncDeclined
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // A signed change is already local. Show it even when a home did not
+            // acknowledge it, so the next step is a sync rather than a second signature.
+            if error is SessionWorker.PendingRetirement {
+                guard canPublish(lease, generation) else { throw SessionError.publicationUncertain }
+                await refresh()
+                guard canPublish(lease, generation) else { throw SessionError.publicationUncertain }
+                throw error
+            }
+            if case SessionError.publicationUncertain = error, canPublish(lease, generation) { await refresh() }
+            if canPublish(lease, generation) { handleCommandError(error) }
+            throw error
+        }
     }
     /// Declares Colophon's shared catalog (`LibraryCatalog`) in a library that lacks part of it, and gives this device
     /// write access to it, when this device holds the library's own key as a device key. A passkey owner is never asked:
@@ -852,7 +925,7 @@ import Observation
         guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return false }
         // With no library there is nothing to exchange. A pass here would refresh to `noLibrary` and erase what a failed
         // `create()` just published (its `failed` phase and error), which an app would see as a missing error.
-        guard libraryID != nil else { return false }
+        guard libraryID != nil, phase != .locked else { return false }
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
         if phase.isStopped { syncState = .disabled; return true }
         defer {
@@ -865,25 +938,25 @@ import Observation
         do {
             let result = try await worker.exchange()
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
-            if result.unauthorized || result.failed || result.homeUnavailable {
-                DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(result.homeUnavailable) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
+            let offline = result.issues.contains { $0.problem.isUnavailable }
+            if result.unauthorized || result.failed || offline {
+                DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
             homeFaults = result.faults; homeIssues = result.issues
-            lastSynced = .now
             if result.stopped { syncState = .disabled; await refresh(); return true }
-            // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as
-            // this device being stopped, which only its own verified history decides).
-            if result.homeUnavailable, !result.changed {
-                syncState = .offline(reason: HomeWords.unavailable)
-                if result.owesRefresh { await refresh(coalescing: true) }
-                return false
-            }
-            syncState = result.unauthorized ? .unauthorized : result.failed ? .error(reason: "a pass could not finish: the engine was still waiting") : .idle
+            // A reachable home can supply new records even when the whole sync must retry.
+            if result.unauthorized { syncState = .unauthorized }
+            else if result.failed { syncState = .error(reason: "a pass could not finish: the engine was still waiting") }
+            else if offline { syncState = .offline(reason: HomeWords.unavailable) }
+            else { syncState = .idle; lastSynced = .now }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
             if phase != .ready { await refresh() }
             else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
             else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot) }
-            return !result.unauthorized && !result.failed
+            return !result.unauthorized && !result.failed && !offline
+        } catch SessionError.notReady {
+            if canPublish(lease, generation) { syncState = stateBeforeExchange }
+            return false
         } catch is CancellationError {
             return false
         } catch let error as HomeTransportError {
@@ -1083,6 +1156,7 @@ import Observation
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
         combinedInto = snapshot.combinedInto
+        if snapshot.usable { everydayNamespaces = snapshot.everyday }
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
@@ -1152,11 +1226,8 @@ import Observation
         let id = UUID(); caches[id] = callback; return id
     }
     func unregisterCache(_ id: UUID) { caches[id] = nil }
-    func projection(namespace: String) async throws -> Data {
-        try await query(namespace: namespace, name: "read", arguments: Data("{}".utf8))
-    }
     /// Persist acceleration state in the private cache, after durable publication.
-    public func flushCheckpoint() async throws { checkpointTask?.cancel(); checkpointTask = nil; try await worker.saveCheckpoint() }
+    public func flushCheckpoint() async throws { checkpointTask?.cancel(); checkpointTask = nil; try await checkpoint() }
 }
 
 /// A one-shot wake-up for the sync loop. Firing while nobody waits is remembered once.

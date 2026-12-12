@@ -274,8 +274,9 @@ provider is worth setting. `close()` runs synchronously, as a process that ends 
 `pause` is delivered exactly once each time this device stops holding the role, whatever the cause, and the kit
 never reports this device as the holder after it. While the stream is down a holder keeps the role and keeps
 playing locally (§S0 rule 1); it is told to pause only if, once the stream returns, another device holds a greater
-claim. Write passive `episode.position` progress only while `state.writesPassiveProgress` (the holder, or a device
-that cannot reach the others).
+claim. Write passive `episode.position` progress only while `state.writesPassiveProgress`. The holder and a writer
+that cannot reach the others can record progress. A read-only member or one without access can still play locally.
+A stream outage does not give either member permission to save progress.
 
 ## 6. Background and life cycle
 

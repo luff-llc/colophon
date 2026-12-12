@@ -17,6 +17,6 @@ cargo test --locked -p colophon-home-wasm --no-fail-fast
 # The kill loop (at least 200 SIGKILLs, about 5 minutes): ignored in the workspace run, run here.
 cargo test --locked -p colophon-home-wasm --test v05_relay_kill -- --ignored --nocapture 2>&1 | grep -v '^trace '
 cargo test --locked -p colophon-core --test v05_home --test v05_home_h1 --test v05_home_h2 --test v05_engine_home
-# The CLI against the relay: the rehearsal, and kinds update with member links across two libraries.
-cargo test --locked -p colophon-cli --test rehearsal_relay --test links_relay --test migrate_relay -- --ignored
+# Run every CLI integration case that requires the real relay.
+cargo test --locked -p colophon-cli -- --ignored
 (cd relay && bun test)

@@ -620,10 +620,10 @@ impl BooksState {
             .map(|(id, n)| {
                 let v = &n.value;
                 let location = v["location"].as_str().filter(|l| !l.is_empty());
-                let mut reference = json!({"namespace": "reading.books", "kind": "book", "id": s(v, "book")});
-                if let Some(location) = location {
-                    reference["anchor"] = json!({"location": location});
-                }
+                // Several notes can share a page. Keep the display location in place, separate from the target.
+                let reference = json!({
+                    "namespace": "reading.books", "kind": "book", "id": s(v, "book"), "anchor": {"note": id}
+                });
                 mark(
                     reference,
                     id,

@@ -498,11 +498,17 @@ impl SavedState {
                     .max_by_key(|n| (n["clock"].as_u64().unwrap_or(0), strv(n, "author").to_owned()))?;
                 let anchor = &node["anchor"];
                 let mut reference = json!({"namespace": "reading.saved", "kind": "item", "id": g.item});
-                if anchor.is_object() && strv(anchor, "kind") != "item" {
+                let kind = strv(anchor, "kind");
+                if anchor.is_object() && kind != "item" {
                     reference["anchor"] = anchor.clone();
+                    // A page or passage belongs to the cited revision's capture, even
+                    // after the reader selects a different version of this item.
+                    if matches!(kind, "page" | "text" | "passage") {
+                        reference["anchor"]["source"] = node["source"].clone();
+                    }
                 }
-                let place = match strv(anchor, "kind") {
-                    "page" => anchor["index"].as_u64().map(|i| format!("page {}", i + 1)),
+                let place = match kind {
+                    "page" => anchor["index"].as_u64().map(|i| format!("page {i}")),
                     _ => None,
                 };
                 Some(mark(

@@ -2,25 +2,16 @@
 //! `docs/constitution/`, colophon `docs/colophon-0.7-acts.md`). Show it, draw its graph, check a
 //! draft for warnings and preview what a draft would newly allow and refuse, for every key this
 //! library knows. `law adopt|propose <file>`, `law cancel` and `law enact <proposal>` are the
-//! law acts, signed by this device's key (a passkey can't sign law evidence yet).
-use crate::commands::Reply;
-use crate::error::{CliError, CliResult};
-use crate::host::{Env, Session};
+//! law acts. Enactment applies the proposal the owner already signed.
+use crate::commands::{ok, Reply};
+use crate::dir::MemberDir;
+use crate::error::{usage, CliError, CliResult};
+use crate::host::{fresh, Env, Session};
+use colophon_core::v05::account::{LawChange, LawEvidence, LawView, PendingAction};
+use colophon_core::v05::write::SignatureResult;
 use colophon_law::file::{parse_json, parse_law};
 use colophon_law::Law;
 use serde_json::{json, Value};
-
-fn usage(s: impl Into<String>) -> CliError {
-    CliError::Usage(s.into())
-}
-
-fn ok(value: Value, text: String) -> Reply {
-    Reply {
-        value,
-        text: Some(text),
-        exit: 0,
-    }
-}
 
 /// `colophon law show|graph|check|preview`: the views the core draws (`Account::law_*`).
 pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply> {
@@ -29,39 +20,349 @@ pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply>
     let view = match rest {
         [cmd] if cmd == "show" => account.law_show()?,
         [cmd] if cmd == "graph" => account.law_graph()?,
+        [cmd] if cmd == "acts" => {
+            let acts = colophon_law::modules::named::ACTS;
+            return Ok(ok(json!({"acts": acts}), acts.join("\n") + "\n"));
+        }
         [cmd, file] if cmd == "check" => account.law_check(&read_draft(file)?)?,
         [cmd, file] if cmd == "preview" => account.law_preview(&read_draft(file)?)?,
+        [cmd, act, args] if cmd == "try" => {
+            let args = read_args(args)?;
+            let mut view = account.act_preview(act, &args)?;
+            if let Some(ends) = view.value["endsReading"]
+                .as_array()
+                .filter(|v| !v.is_empty())
+            {
+                view.text.push_str(&format!(
+                    "\nReaders leave {}. Each namespace gets a new key afterwards.\n",
+                    ends.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            view
+        }
         _ => return Err(usage(USE)),
     };
     Ok(ok(view.value, view.text))
 }
 
 const USE: &str = "law show | law graph | law check <file> | law preview <file> | \
-                   law adopt <file> | law propose <file> | law cancel | law enact <proposal>";
+                   law adopt <file> [--yes] | law propose <file> [--yes] | law cancel | \
+                   law enact <proposal> [--yes] | law acts | law try <act> <json> | law do <act> <json> [--yes]";
 
-/// The law acts: sign the statement and the entry with this device's key, store it and sync.
-pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply> {
-    use colophon_core::v05::account::LawChange;
-    use colophon_core::v05::write::SignatureResult;
-    let me = s.id().to_string();
+/// The read binding for a law that takes effect, also the receipt of a named act.
+#[derive(Default)]
+pub struct Done {
+    /// The signed change that must wait out the law's delay, if any.
+    pub proposal: Option<String>,
+    /// The law's revision afterwards.
+    pub revision: u64,
+    /// The namespaces a reader left.
+    pub ends: Vec<String>,
+    /// Those namespaces got a new key.
+    pub rekeyed: bool,
+    /// The members that were sealed keys they were owed.
+    pub shared: std::collections::BTreeSet<String>,
+}
+
+impl Session {
+    fn sign_and_install(
+        &mut self,
+        mut evidence: LawEvidence,
+        approval: Option<&FinalSync>,
+        binding: Option<&mut Done>,
+    ) -> CliResult<()> {
+        // The core compares every scope with the actual change after sync. Even
+        // an empty approval must still be empty before the owner key signs.
+        if let Some(sync) = approval {
+            evidence = evidence.approve_final_sync(&sync.approved)?;
+        }
+        let signature = SignatureResult {
+            signature: self.sign_raw(&evidence.statement_bytes()),
+            assertion: None,
+        };
+        let action = self.engine.account().begin_law(evidence, vec![signature])?;
+        self.install_law(action, binding)
+    }
+
+    /// Internal member admission and combine steps handle their own shares.
+    /// Only an interactive law change may close a continuing writer's grant.
+    pub(crate) fn adopt(&mut self, evidence: LawEvidence) -> CliResult<()> {
+        self.sign_and_install(evidence, None, None)
+    }
+
+    /// Prepare every dependent action on the locked session before the first file write.
+    /// A proposal has no follow-up until it takes effect.
+    fn install_law(
+        &mut self,
+        action: PendingAction,
+        mut binding: Option<&mut Done>,
+    ) -> CliResult<()> {
+        let already_retiring = self.engine.account().retiring_vault_namespaces().is_some();
+        let mut stores = self.stage_action(action)?;
+        let me = self.id().to_owned();
+        let signers = std::slice::from_ref(&me);
+        let account = self.engine.account();
+        let rotation = account
+            .retiring_vault_namespaces()
+            .filter(|_| !already_retiring);
+        let ends = rotation
+            .or_else(|| binding.as_ref().map(|d| d.ends.as_slice()))
+            .unwrap_or_default()
+            .to_vec();
+        if rotation.is_some() {
+            // The default plan keeps sealed slots only. Never discard a passkey.
+            if account.slots()?.iter().any(|slot| slot.kind != "sealed") {
+                return Err(CliError::refused(
+                    "unavailable",
+                    "use a device that can confirm the surviving passkey slots to remove this key",
+                ));
+            }
+            let rotate = account.begin_rotate_vault(&me, fresh()?, None, fresh()?)?;
+            stores.extend(self.stage_action(rotate)?);
+        }
+        if let Some(done) = &mut binding {
+            done.shared = self
+                .engine
+                .account()
+                .owed_shares()
+                .into_iter()
+                .filter(|o| !o.provisional)
+                .map(|o| o.member)
+                .collect();
+            for member in &done.shared {
+                let share = self
+                    .engine
+                    .account()
+                    .begin_renew_shares(member, signers, fresh()?)?;
+                stores.extend(self.stage_action(share)?);
+            }
+        }
+        if !ends.is_empty() {
+            let rekey = self
+                .engine
+                .account()
+                .begin_rekey(&ends, signers, fresh()?)?;
+            stores.extend(self.stage_action(rekey)?);
+        }
+        if let Some(done) = binding {
+            done.rekeyed = !ends.is_empty();
+            done.ends = ends;
+        }
+        // Store each retained operation before the authority that names it.
+        // Keep the original order within each group, including dependent entries.
+        stores.sort_by_key(|(path, _)| !path.starts_with("ops/"));
+        self.commit_actions(&stores).map_err(|e| {
+            e.with_detail(|d| {
+                format!(
+                    "{d}. Local save incomplete. Review the library before repeating this change."
+                )
+            })
+        })
+    }
+}
+
+/// Internal grants and member removals have no approval to close other permissions.
+pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliResult<Done> {
+    named(env, s, act, args, None)
+}
+
+/// Complete a named act and its read binding before one publication attempt.
+fn named(
+    env: &mut Env,
+    s: &mut Session,
+    act: &str,
+    args: &Value,
+    approval: Option<&FinalSync>,
+) -> CliResult<Done> {
     let account = s.engine.account();
-    let before = account.law_revision();
-    let (action, done) = match rest {
+    let ends = account.act_ends_reading(act, args)?;
+    let evidence = account.begin_act(act, args, vec![], &[s.id().to_owned()], Some(fresh()?))?;
+    let held = matches!(evidence.change(), LawChange::Propose(_));
+    let mut done = Done {
+        ends,
+        ..Done::default()
+    };
+    s.sign_and_install(evidence, approval, (!held).then_some(&mut done))?;
+    done.proposal = held.then(|| s.engine.account().head().1);
+    done.revision = publish_law(env, s)?;
+    Ok(done)
+}
+
+fn publish_law(env: &mut Env, s: &mut Session) -> CliResult<u64> {
+    let (seq, digest) = s.engine.account().head();
+    s.sync_required(env).map_err(|e| {
+        e.with_detail(|d| format!("{d}. Saved locally. Publication is unconfirmed. Run `colophon --as {}/owner sync`, review any warnings and check `law show` before repeating this change.", s.dir.account))
+    })?;
+    let account = s.engine.account();
+    if seq == 0 || account.branch_digests().get(seq as usize - 1) != Some(&digest) {
+        return Err(CliError::refused(
+            "unavailable",
+            "the signed change is no longer on the verified branch",
+        ));
+    }
+    Ok(account.law_revision())
+}
+
+struct FinalSync {
+    approved: Vec<Value>,
+    _writer: Option<Session>,
+}
+
+/// Preview from the locked owner replica before either session contacts a home. Keep
+/// the device lock through publication so a local write cannot slip past its last pass.
+fn sync_before_change(
+    env: &mut Env,
+    owner: &mut Session,
+    device: MemberDir,
+    yes: bool,
+    mut plan: LawView,
+) -> CliResult<FinalSync> {
+    let Value::Array(approved) = plan.value["endsWriting"].take() else {
+        return Err(CliError::local(
+            "the law preview omitted writing permissions",
+        ));
+    };
+    let device = if approved.is_empty() {
+        owner.sync_required(env)?;
+        None
+    } else {
+        env.say(&plan.text);
+        for scope in &approved {
+            let [id, level, ns] =
+                ["member", "level", "namespace"].map(|k| scope[k].as_str().unwrap_or("?"));
+            env.say(&format!("{id} loses permission to {level} in {ns}."));
+        }
+        env.say("Sync other devices first. Edits still offline there will be excluded.");
+        if plan.value["held"] == true {
+            env.say("This proposal fixes the approved edits now. If any change during the delay, cancel it and propose again.");
+        }
+        crate::owner::agree(
+            env,
+            yes,
+            "Sync this device and sign the change with the work received so far? [y/N] ",
+            "nothing changed",
+        )?;
+        Some(sync_writer(env, owner, device)?)
+    };
+    Ok(FinalSync {
+        approved,
+        _writer: device,
+    })
+}
+
+fn sync_writer(env: &mut Env, owner: &mut Session, device: MemberDir) -> CliResult<Session> {
+    let head = owner.engine.account().head();
+    let mut writer = Session::open(env, device)?;
+    writer.sync_required(env)?;
+    owner.sync_required(env)?;
+    writer.engine.check_final_sync_reads()?;
+    owner.engine.check_final_sync_reads()?;
+    if owner.engine.account().head() != head || writer.engine.account().head() != head {
+        return Err(CliError::refused(
+            "conflict",
+            "the library changed during sync. Preview the change again before signing",
+        ));
+    }
+    Ok(writer)
+}
+
+/// Sign the approved law, store it and sync. A held proposal binds the decision now.
+pub fn write(
+    env: &mut Env,
+    mut s: Session,
+    device: MemberDir,
+    rest: &[String],
+    yes: bool,
+) -> CliResult<Reply> {
+    if let [cmd, act, args] = rest {
+        if cmd == "do" {
+            let args = read_args(args)?;
+            let plan = s.engine.account().act_preview(act, &args)?;
+            let sync = sync_before_change(env, &mut s, device, yes, plan)?;
+            let before = s.engine.account().law_revision();
+            let done = named(env, &mut s, act, &args, Some(&sync))?;
+            let Done {
+                proposal,
+                revision: rev,
+                ends,
+                rekeyed,
+                shared: owed,
+            } = done;
+            let mut text = if let Some(id) = &proposal {
+                format!(
+                    "{act} is waiting out the law's delay. Run `colophon law enact {id}` after it."
+                )
+            } else {
+                format!("Done: {act}. The law is at revision {rev} (was {before}).")
+            };
+            if rekeyed {
+                text.push_str(&format!(
+                    "\nA reader left {}: what is written there next has a new key.",
+                    ends.join(", ")
+                ));
+            } else if !ends.is_empty() {
+                text.push_str(&format!(
+                    "\nA reader leaves {} when this takes effect; a new key starts there then.",
+                    ends.join(", ")
+                ));
+            }
+            return Ok(ok(
+                json!({"ok": true, "act": act, "held": proposal.is_some(), "proposal": proposal, "revision": rev, "was": before, "endsReading": ends, "endsWriting": sync.approved, "rekeyed": rekeyed, "shared": owed}),
+                text,
+            ));
+        }
+    }
+    let (action, done, approval) = match rest {
         [cmd, file] if cmd == "adopt" || cmd == "propose" => {
             let draft = read_draft(file)?;
+            let mut plan = s.engine.account().law_preview(&draft)?;
+            plan.value["held"] = json!(cmd == "propose");
+            let sync = sync_before_change(env, &mut s, device, yes, plan)?;
             let change = if cmd == "adopt" {
                 LawChange::Amend(draft)
             } else {
                 LawChange::Propose(draft)
             };
-            (change, cmd.as_str())
+            (change, cmd.as_str(), Some(sync))
         }
-        [cmd] if cmd == "cancel" => (LawChange::Cancel, "cancel"),
+        [cmd] if cmd == "cancel" && !yes => {
+            s.sync_required(env)?;
+            (LawChange::Cancel, "cancel", None)
+        }
         [cmd, proposal] if cmd == "enact" => {
+            s.sync_required(env)?;
+            let (ends, check_writes) = s.engine.account().proposal_effects(proposal)?;
+            // The proposal already fixes the approved records. Check this device
+            // for any later writing before installing that decision.
+            let _writer = if check_writes {
+                crate::owner::agree(
+                    env,
+                    yes,
+                    "Sync this device before enacting? New writing requires a new proposal. [y/N] ",
+                    "proposal remains pending",
+                )?;
+                Some(sync_writer(env, &mut s, device)?)
+            } else {
+                None
+            };
+            let account = s.engine.account();
+            let before = account.law_revision();
+            let mut binding = Done {
+                ends,
+                ..Done::default()
+            };
             let action = account.begin_law_enact(proposal)?;
-            s.act(action)?;
-            s.sync(env)?;
-            let rev = s.engine.account().law_revision();
+            s.install_law(action, Some(&mut binding))?;
+            let rev = publish_law(env, &mut s)?;
+            if rev <= before || s.engine.account().retiring_vault_namespaces().is_some() {
+                return Err(CliError::refused(
+                    "unavailable",
+                    "the change or its vault rotation is still pending",
+                ));
+            }
             return Ok(ok(
                 json!({"ok": true, "revision": rev}),
                 format!("Enacted the held change. The law is at revision {rev}."),
@@ -69,26 +370,40 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
         }
         _ => return Err(usage(USE)),
     };
-    let evidence = account.begin_law_evidence(action, vec![], &[me])?;
-    let signature = SignatureResult {
-        signature: s.sign_raw(&evidence.statement_bytes()),
-        assertion: None,
+    let account = s.engine.account();
+    let before = account.law_revision();
+    // An empty list still needs the share pass when a reader gains access.
+    let mut binding = match &action {
+        LawChange::Amend(draft) => Some(Done {
+            ends: account.law_ends_reading(draft),
+            ..Done::default()
+        }),
+        _ => None,
     };
-    let action = s.engine.account().begin_law(evidence, vec![signature])?;
-    s.act(action)?;
-    s.sync(env)?;
-    let rev = s.engine.account().law_revision();
+    let evidence = account.begin_law_evidence(action, vec![], &[s.id().to_owned()])?;
+    s.sign_and_install(evidence, approval.as_ref(), binding.as_mut())?;
+    let proposal = (done == "propose").then(|| s.engine.account().head().1);
+    let rev = publish_law(env, &mut s)?;
+    if let Some(id) = proposal {
+        return Ok(ok(
+            json!({"ok": true, "revision": rev, "was": before, "proposal": id}),
+            format!("Proposed the new law. After the delay, run `colophon law enact {id}`."),
+        ));
+    }
     let text = match done {
         "adopt" => format!("Adopted the new law. It is at revision {rev} (was {before})."),
-        "propose" => "Proposed the new law. It takes effect after the delay, unless someone \
-                      cancels it; then run `colophon law enact <proposal>`."
-            .to_owned(),
         _ => "Cancelled the changes that were waiting.".to_owned(),
     };
     Ok(ok(
         json!({"ok": true, "revision": rev, "was": before}),
         text,
     ))
+}
+
+/// The arguments of a named act: one JSON object.
+fn read_args(text: &str) -> CliResult<serde_json::Value> {
+    serde_json::from_str(text)
+        .map_err(|e| CliError::local(format!("the act's arguments are one JSON object: {e}")))
 }
 
 fn read_draft(file: &str) -> CliResult<Law> {

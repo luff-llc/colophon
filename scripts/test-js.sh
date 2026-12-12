@@ -8,8 +8,8 @@
 # Chrome, openssl or the modules it fails; nothing passes by skipping. Extra arguments go to `bun test` (for example
 # `-t quorum`).
 #
-# It leaves no relay and no browser behind: each run stops what it started (and an exit hook kills the relays if the
-# run dies), and this script then looks for any relay or browser started during the run, kills it and fails.
+# Each test stops its own children. Allow browser helpers to exit, then fail and clean up
+# only processes that still name this run's relay directory or browser profile.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
@@ -37,21 +37,31 @@ npm ci --prefix js --no-audit --no-fund
 (cd js && ./node_modules/.bin/tsc -p tsconfig.json && ./node_modules/.bin/tsc -p test05/tsconfig.json && ./node_modules/.bin/tsc -p test06/tsconfig.json)
 echo "test-js: TypeScript built (strict), tests typechecked"
 
-# The tests' relays run with a data directory named colophon-js-relay-<pid>-..., the browser with a profile under
-# colophon-js-browser-...; remember any already running (another checkout's run) so only this run's are judged.
-strays() { pgrep -f "colophon-js-relay-|colophon-js-browser-" 2>/dev/null | sort || true; }
-before="$(strays)"
-leftover() { comm -13 <(printf '%s\n' "$before") <(strays) | sed '/^$/d'; }
+# Bun creates both relay config files and Chrome profiles under tmpdir(). Concurrent
+# checkouts can start and finish during this run, so a machine-wide PID diff is unsafe.
+run="$(mktemp -d /tmp/colophon-js-XXXXXXXX)"
+trap 'rm -r -- "$run"' EXIT
+export TMPDIR="$run"
+bun -e 'if (require("node:os").tmpdir() !== process.env.TMPDIR) throw Error("Bun did not select the test directory")'
 status=0
 (cd js && bun test test05 "$@") || status=$?
 (cd js && bun test test06 "$@") || status=$?
 (cd js && bun test05/run-browser.ts) || status=$?
-left="$(leftover)"
-if [[ -n "$left" ]]; then
-  echo "test-js: processes were left behind: $(echo $left); killing them" >&2
-  echo "$left" | xargs kill -9 2>/dev/null || true
-  status=1
-else
-  echo "test-js: no relay or browser process left behind"
-fi
-exit "$status"
+
+# Chrome can exit before its helpers do. A failed process query is not a clean run.
+pattern="/${run##*/}/colophon-js-(relay|browser)-"
+for attempt in {0..50}; do
+  if left="$(pgrep -f "$pattern")"; then
+    if (( attempt == 50 )); then
+      echo "test-js: processes still running after five seconds: $left" >&2
+      ps -p "${left//$'\n'/,}" -o pid=,comm= >&2 || true
+      pkill -KILL -f "$pattern" || true
+      exit 1
+    fi
+    sleep 0.1
+  else
+    [[ $? == 1 ]] || { echo "test-js: process check failed" >&2; exit 1; }
+    echo "test-js: no relay or browser process left behind"
+    exit "$status"
+  fi
+done

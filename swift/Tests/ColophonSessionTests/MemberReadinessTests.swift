@@ -30,7 +30,8 @@ import Testing
         await device.session.create()
         let member = try #require(device.session.members.first { $0.id == device.session.memberID })
         let grant = try #require(member.grant)
-        let emptyGrant = AccountGrant(namespaces: [], access: grant.access, expires: grant.expires, writeBudget: grant.writeBudget, import: grant.import)
+        let emptyGrant = AccountGrant(namespaces: [], declaredWritable: [], readable: [], writable: [], proposalOnly: [],
+                                      expires: grant.expires, writeBudget: grant.writeBudget, import: grant.import)
         func changed(provisional: Bool, revokedAt: UInt64?) -> AccountMember {
             AccountMember(id: member.id, label: member.label, kind: member.kind, kindRaw: member.kindRaw, grant: emptyGrant,
                           since: member.since, revokedAt: revokedAt, writes: member.writes, expiresMs: member.expiresMs,

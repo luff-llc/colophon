@@ -15,15 +15,16 @@
 //! The wire contract (paths, headers, the `marginalia-sealed-v1` sealing and the pairing proof)
 //! is the relay's (luff-mcp-relay, first written for the JavaScript CLI); its names are
 //! protocol constants, not words a person reads.
-use crate::commands::Reply;
+use crate::commands::{ok, Reply};
 use crate::dir::{hex, select_member};
-use crate::error::{CliError, CliResult};
+use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use crate::mcp::{Called, MemberTools, Server, Surface};
-use colophon_core::domain::{Effect, Spec};
+use colophon_core::domain::Spec;
+use colophon_core::gateway::mcp::pairing_tools;
 use colophon_core::gateway::{
     self, Drbg, GatewayDevice, GatewayError, GatewayEvent, GatewayResult, GatewayStore,
-    GatewayTools, Handled, Identity,
+    Deferred, GatewayCall, Identity,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -33,10 +34,6 @@ use std::path::{Path, PathBuf};
 const DAY_MS: i64 = 86_400_000;
 /// A pairing's end when none is given.
 pub const DEFAULT_DAYS: i64 = 30;
-
-fn usage(s: impl Into<String>) -> CliError {
-    CliError::Usage(s.into())
-}
 
 fn cli(e: GatewayError) -> CliError {
     match e.reason.as_str() {
@@ -232,14 +229,6 @@ fn member_end(dir: &crate::dir::MemberDir) -> Option<i64> {
         .standing?
         .get("expires_ms")?
         .as_i64()
-}
-
-fn ok(value: Value, text: String) -> Reply {
-    Reply {
-        value,
-        text: Some(text),
-        exit: 0,
-    }
 }
 
 /// Run a pairing command.
@@ -441,60 +430,29 @@ pub fn command(
 // ---------------------------------------------------------------------------------------------
 // What a pairing may call.
 
-/// The member's tools as a pairing sees them: reads, and suggestions when it may propose;
-/// never a write; only the namespaces served.
-pub struct PairingTools<'a> {
-    inner: MemberTools<'a>,
-    /// The namespaces served.
-    namespaces: Option<Vec<String>>,
-    /// Whether the pairing being answered may propose.
-    pub propose: bool,
+/// Answer one authenticated gateway message with that pairing's permissions.
+/// The member session is shared, but the pairing and its approval last one call.
+pub fn answer_call(
+    member: &mut MemberTools<'_>,
+    call: &GatewayCall,
+    namespaces: Option<&[String]>,
+) -> Option<Value> {
+    Server::initialized(PairingTools { member, call, namespaces }).handle(&call.body)
 }
 
-impl PairingTools<'_> {
-    fn allowed(&self, spec_name: &str, effect: Option<Effect>) -> bool {
-        let ns = spec_name.split("__").next().unwrap_or_default();
-        let served = self
-            .namespaces
-            .as_ref()
-            .is_none_or(|n| n.iter().any(|x| x == ns));
-        served
-            && match effect.unwrap_or(Effect::Read) {
-                Effect::Read => true,
-                Effect::Propose => self.propose,
-                Effect::Write => false,
-            }
-    }
+struct PairingTools<'m, 'env> {
+    member: &'m mut MemberTools<'env>,
+    call: &'m GatewayCall,
+    namespaces: Option<&'m [String]>,
 }
 
-impl Surface for PairingTools<'_> {
+impl Surface for PairingTools<'_, '_> {
     fn list(&mut self) -> Vec<Spec> {
-        let all = self.inner.list();
-        all.into_iter()
-            .filter(|s| self.allowed(&s.name, s.effect))
-            .collect()
+        pairing_tools(&self.member.list(), self.call.propose, self.namespaces)
     }
+
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
-        let effect = self.inner.session.effect_of(tool);
-        if !self.allowed(tool, effect) {
-            return Called::refused("outOfScope", "this chat app may not call that tool");
-        }
-        self.inner.call(tool, input, request_id)
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The tunnel (the protocol is the core's `gateway::GatewayDevice`).
-
-/// A pairing's MCP calls, answered by the member's tools as that pairing may see them.
-struct Router<'a> {
-    server: Server<PairingTools<'a>>,
-}
-
-impl GatewayTools for Router<'_> {
-    fn handle(&mut self, body: &[u8], propose: bool) -> Handled {
-        self.server.surface_mut().propose = propose;
-        Handled::Now(self.server.handle(body))
+        self.member.dispatch(tool, input, request_id, Some((self.call, self.namespaces)))
     }
 }
 
@@ -647,7 +605,7 @@ fn serve_http(
     Ok(ok(json!({"ok": true}), String::new()))
 }
 
-/// The member's tools over HTTP: everything the member may call, in the namespaces served.
+/// The local HTTP surface can call every member tool in the served namespaces.
 struct HttpTools<'a> {
     inner: MemberTools<'a>,
     namespaces: Option<Vec<String>>,
@@ -745,17 +703,10 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
     let identity = Identity::load_or_create(&pairings, &origin, &mut rng()?).map_err(cli)?;
     let session: Session = crate::join::open(env, dir)?;
     let mut env2 = Env::process(env.root.clone(), false);
-    let tools = PairingTools {
-        inner: MemberTools {
-            env: &mut env2,
-            session,
-            synced_ms: None,
-        },
-        namespaces,
-        propose: false,
-    };
-    let mut router = Router {
-        server: Server::new(tools),
+    let mut member = MemberTools {
+        env: &mut env2,
+        session,
+        synced_ms: None,
     };
     let mut device = GatewayDevice::new(&identity, None);
     println!("{}", identity.tunnel());
@@ -771,7 +722,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
             eprintln!("colophon mcp: reconnecting to the relay");
         }
         first = false;
-        match connect_once(env, &identity, &pairings, &mut device, &mut router) {
+        match connect_once(env, &identity, &pairings, &mut device, &mut member, namespaces.as_deref()) {
             Ok(()) => backoff = 1_000,
             Err(e) => eprintln!("colophon mcp: relay disconnected: {}", e.detail()),
         }
@@ -785,7 +736,8 @@ fn connect_once(
     identity: &Identity,
     pairings: &Pairings,
     device: &mut GatewayDevice,
-    router: &mut Router,
+    member: &mut MemberTools,
+    namespaces: Option<&[String]>,
 ) -> CliResult<()> {
     use tungstenite::client::IntoClientRequest;
     let mut request = identity
@@ -816,7 +768,7 @@ fn connect_once(
         );
     };
     status(true, env.now());
-    let result = tunnel_loop(env, &mut socket, pairings, device, router);
+    let result = tunnel_loop(env, &mut socket, pairings, device, member, namespaces);
     status(false, env.now());
     result
 }
@@ -826,7 +778,8 @@ fn tunnel_loop(
     socket: &mut Socket,
     pairings: &Pairings,
     device: &mut GatewayDevice,
-    router: &mut Router,
+    member: &mut MemberTools,
+    namespaces: Option<&[String]>,
 ) -> CliResult<()> {
     use tungstenite::Message;
     set_timeout(socket, 1_000);
@@ -862,7 +815,7 @@ fn tunnel_loop(
             Message::Close(_) => return Err(CliError::transport("the relay closed the tunnel")),
             _ => continue,
         };
-        let out = device.receive(&text, env.now(), pairings, router, fresh()?);
+        let out = device.receive(&text, env.now(), pairings, &mut Deferred, fresh()?);
         for event in &out.events {
             match event {
                 GatewayEvent::SelectionCode(c) => {
@@ -879,6 +832,11 @@ fn tunnel_loop(
             }
         }
         send(socket, out.frames)?;
+        for call in out.calls {
+            let reply = answer_call(member, &call, namespaces);
+            let frame = device.answer(call.call, reply, fresh()?).map_err(cli)?;
+            send(socket, vec![frame])?;
+        }
     }
 }
 

@@ -5,19 +5,26 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
+# Match CI for the cryptographic replay suites. Keep test assertions and overflow checks.
+export CARGO_PROFILE_TEST_OPT_LEVEL="${CARGO_PROFILE_TEST_OPT_LEVEL:-1}"
 
 step() { printf '\n== %s\n' "$*"; }
 
-step "home module (wasm)"
-cargo build --locked --target wasm32-unknown-unknown --release -p colophon-home-wasm
-step "Rust workspace"
-cargo test --locked --workspace
+# test-cli starts the reference home, building this module for the workspace too.
+export COLOPHON_HOME_WASM="${CARGO_TARGET_DIR:-$PWD/target}/wasm32-unknown-unknown/release/colophon_home_wasm.wasm"
+export COLOPHON_REQUIRE_RELAY=1
+export CONCORDANCE_RECORD_DIR="${CONCORDANCE_RECORD_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/colophon/checks}"
+step "CLI, relay journeys and Concordance"
+scripts/test-cli.sh
+step "Rust workspace (CLI and law have dedicated checks)"
+cargo test --locked --workspace --exclude colophon-cli --exclude colophon-law
 step "core without default features"
 cargo test --locked -p colophon-core --no-default-features
 step "law"
 cargo test --locked -p colophon-law
 step "JS and browser"
-scripts/test-js.sh
+# Match CI's limit for crypto-heavy relay setup. Journey deadlines still apply.
+scripts/test-js.sh --timeout 30000
 step "relay"
 (cd relay && bun test)
 step "clippy"

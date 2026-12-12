@@ -4,7 +4,6 @@
 product = "colophon"
 remote = "origin"
 main = "main"
-ledger = "releases/ledger.toml"
 
 [release]
 # `edition check` runs this on the line's tip; `edition rc` and `edition tag` refuse a commit
@@ -14,7 +13,7 @@ check = ["bash", "scripts/release-check.sh"]
 [tags]
 final = "v{version}"
 prerelease = "v{version}-rc.{n}"
-# Version files carry 0.6.0 at every 0.6.0-rc.N tag; only the tag name changes.
+# Release candidates keep the final version in the version files.
 prerelease_files = "base"
 
 [lines]
@@ -25,8 +24,16 @@ hotfix_branch = "hotfix/{version}"
 [verify]
 tags_since = "0.5.0"
 
-# Every file that states the package version. They must agree with each other, and
-# with the tag at every release tag. `edition bump <version>` rewrites all of them.
+# The 0.6 release was frozen at the reviewed commit before its version bump.
+# Keep verifying that exact tree and every other release since 0.5.
+[verify.frozen_tags."v0.6.0"]
+commit = "1a7a68090c0fe99fdd83dc5fe91325c32cfd61e2"
+version = "0.6.0-dev"
+
+# Edition verifies these paths on historical tags and release branches too.
+# Newer crates inherit the workspace version and use local path dependencies.
+# After `edition bump <version> --apply`, run `cargo update --workspace --offline`
+# to refresh their Cargo.lock entries. colophon-law keeps its own version.
 [[version_files]]
 path = "Cargo.toml"
 after = "[workspace.package]"
@@ -123,12 +130,13 @@ production_site = ""
 # The operator's ssh-agent socket: the kit reaches the host over ssh, and commands run
 # with a cleared environment.
 ssh_auth_sock = ""
-# Where cargo puts build output for checks, so a shared build cache can be used.
-cargo_target_dir = ""
+# One operator identity for Pressroom admission and the home kit's devdisk claims.
+holder = ""
 
 [checks.rust]
-run = ["cargo", "test", "--workspace", "--locked"]
-env = { CARGO_TARGET_DIR = "{var.cargo_target_dir}" }
+run = ["pressroom", "run", "--lane", "colophon", "--toolchain", "rust-1.99.1",
+       "--holder", "{var.holder}", "--class", "gate", "--threads", "4", "--disk-gb", "4",
+       "--", "cargo", "test", "--workspace", "--locked"]
 
 [checks.relay]
 run = ["bun", "test"]
@@ -155,7 +163,7 @@ platform = "home"
 target = "https://colophon.toolsperson.com"
 checks = ["rust"]
 run = ["{var.home_kit_script}", "release", "{commit}"]
-env = { COLOPHON_HOME_SITE = "{var.staging_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
+env = { HOLDER = "{var.holder}", COLOPHON_HOME_SITE = "{var.staging_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
 probe = ["curl", "-fsS", "https://colophon.toolsperson.com/healthz"]
 
 # prod: a final vX.Y.Z tag on release/X.Y, on the remote. The home kit additionally
@@ -169,5 +177,5 @@ target = "https://colophon.luff.works"
 approval = "owner"
 checks = ["rust"]
 run = ["{var.home_kit_script}", "release", "{commit}"]
-env = { COLOPHON_HOME_SITE = "{var.production_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
+env = { HOLDER = "{var.holder}", COLOPHON_HOME_SITE = "{var.production_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
 probe = ["curl", "-fsS", "https://colophon.luff.works/healthz"]

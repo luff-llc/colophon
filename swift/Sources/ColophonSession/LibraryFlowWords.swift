@@ -35,13 +35,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case "reading.books": "books"
         case "notes": "notes"
         case "connections": "connections"
+        case "library": "app settings"
         default: namespace
         }
     }
-    /// The parts a person sees, in order; `library` (which app opens what) is the library's own and never listed.
-    static func parts(_ namespaces: [String]) -> String {
-        andList(namespaces.filter { $0 != "library" }.map(part))
-    }
+    static func parts(_ namespaces: [String]) -> String { andList(namespaces.map(part)) }
 
     // MARK: Moments in the app (M2, M3, M5)
 
@@ -240,11 +238,15 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let useExisting = "Use a Library You Already Have"
         public static let useExistingLine = "Paste the library’s address. You can copy it from the library page on a device that has it, or with the colophon command."
         public static let addressField = "Library address"
+        public static let passkeyAtHome = "Use Passkey at This Home"
+        public static let homeOrAddress = "Home or library address"
+        public static let homePasskeyLine = "Enter the home’s HTTPS address or the full library address to use your passkey."
+        public static let homeOrAddressLine = "Enter the home’s HTTPS address to use a passkey. To ask another device for approval, paste the full library address."
         public static let join = "Ask to Join"
         public static let copyRequest = "Copy Request"
         // The ways back in, in this order: a passkey, what you bought or rent, another device, and the address last.
         public static let byPasskey = "With a Passkey"
-        public static let byPasskeyLine = "Your passkey opens your library wherever it’s kept."
+        public static let byPasskeyLine = "Use your library’s passkey. If you run your own home, you can enter its address below."
         public static let byPurchase = "From Your Purchase or Rented Home"
         public static let findLibrary = "Find My Library"
         public static let setupCodeField = "Setup code (rented home only)"
@@ -311,14 +313,19 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let removeDevice = "Remove"
     public func removeDeviceConfirmation(_ name: String) -> (title: String, message: String) {
         ("Remove “\(name)”?",
-         "It will stop syncing straight away and cannot open your library again. What it already downloaded stays on it until it is erased.")
+         "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
+    }
+
+    private static func suggestionLine(_ namespaces: [String]) -> String {
+        "It can suggest changes to " + parts(namespaces) + ". Those changes need your approval."
     }
 
     public func accessLines(_ access: LibraryAccess, now: Date = Date()) -> [String] {
         var lines: [String] = []
         if !access.reads.isEmpty { lines.append("Reads " + Self.parts(access.reads)) }
         if !access.changes.isEmpty { lines.append("Changes " + Self.parts(access.changes)) }
-        if access.reads.isEmpty && access.changes.isEmpty { lines.append("Nothing in your library") }
+        if !access.suggests.isEmpty { lines.append(Self.suggestionLine(access.suggests)) }
+        if lines.isEmpty { lines.append("Nothing in your library") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
     }
@@ -332,7 +339,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     public static let removeAccess = "Remove"
     public func removeAccessConfirmation(_ name: String) -> (title: String, message: String) {
-        ("Remove access for “\(name)”?", "It can no longer read or change your library. What it already read stays with it.")
+        ("Remove access for “\(name)”?", "Once removal syncs, it can’t get new records or change your library. It keeps what it already read.")
     }
 
     // MARK: Let a device in
@@ -363,13 +370,12 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .app: ["An app that calls itself “\(asking.name)”."]
         case .agent: ["An agent that calls itself “\(asking.name)”. It acts for you, wherever it runs."]
         }
-        let reads = asking.reads.filter { $0 != "library" }
-        if !reads.isEmpty { lines.append("It will read \(Self.parts(reads)).") }
+        if !asking.reads.isEmpty { lines.append("It will read \(Self.parts(asking.reads)).") }
         if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
-        if !asking.suggests.isEmpty {
-            lines.append("It can suggest changes to \(Self.parts(asking.suggests)). Nothing changes until you accept.")
+        if !asking.suggests.isEmpty { lines.append(Self.suggestionLine(asking.suggests)) }
+        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty {
+            lines.append("It asks for nothing in your library.")
         }
-        if reads.isEmpty && asking.changes.isEmpty { lines.append("It asks for nothing in your library.") }
         if asking.kind != .device, let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
         return ("Let “\(asking.name)” in?", lines)
     }

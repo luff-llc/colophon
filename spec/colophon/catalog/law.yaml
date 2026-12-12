@@ -1,0 +1,93 @@
+- id: law.show
+  title: Show the law
+  summary: Read the current grants and revision.
+  surfaces: [library]
+  interactions: [{trigger: Show the law, result: Show the current revision}]
+  control:
+    argv: [--json, --dir, owner, law, show]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: Show the law, identifier: law.show, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#run]}
+  acceptance:
+    - {given: A library with an owner, when: Show the law, then: Show the current revision}
+
+- id: law.acts
+  title: List acts
+  summary: Discover named changes to the law.
+  surfaces: [library]
+  interactions: [{trigger: List acts, result: Include adding and removing an agent}]
+  control:
+    argv: [--json, --dir, owner, law, acts]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: List acts, identifier: law.acts, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#run]}
+  acceptance:
+    - {given: A library with an owner, when: List acts, then: Include adding and removing an agent}
+
+- id: law.try
+  title: Preview an act
+  summary: Show access changes and the namespaces that will need new keys.
+  surfaces: [library]
+  interactions: [{trigger: Preview an act, result: Keep the revision unchanged}]
+  control:
+    inputs:
+      - {name: act, label: Act, type: string}
+      - {name: payload, label: JSON input, type: string}
+    argv: [--json, --dir, owner, law, try, {input: act}, {input: payload}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: Preview an act, identifier: law.try, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#run]}
+  acceptance:
+    - {given: An active law, when: Preview an act, then: Keep the revision unchanged}
+
+- id: law.do
+  title: Apply an act
+  summary: Sign and sync a named change to the law.
+  surfaces: [library]
+  interactions: [{trigger: Apply an act, result: Record the revision and rotate affected keys when a reader leaves}]
+  control:
+    inputs:
+      - {name: act, label: Act, type: string}
+      - {name: payload, label: JSON input, type: string}
+    argv: [--json, --dir, owner, law, do, {input: act}, {input: payload}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: [law]}
+  copy: []
+  accessibility: {label: Apply an act, identifier: law.do, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#do_act]}
+  acceptance:
+    - {given: A previewed change, when: Apply an act, then: Record the revision and rotate affected keys when a reader leaves}

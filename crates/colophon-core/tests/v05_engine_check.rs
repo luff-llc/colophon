@@ -1404,11 +1404,8 @@ fn check_one_call_is_replayed_on_every_request() {
     assert!(matches!(first, Step::NeedCall(_)), "{first:?}");
 }
 
-/// F-11 (exchange): a listed path whose digest differs from the local bytes is neither pulled
-/// nor reported (0.3 §8.4 step 3 asks for a reported conflict). With garbage at the path
-/// locally and the real record on the home, the device never gets the record.
 #[test]
-fn check_a_digest_conflict_with_local_garbage_is_silent_and_the_record_never_arrives() {
+fn exchange_retries_missing_bytes_and_only_replaces_verified_junk() {
     let mut w = home_world();
     let home = w.s.home.clone();
     let written = engine_write(
@@ -1419,12 +1416,26 @@ fn check_a_digest_conflict_with_local_garbage_is_silent_and_the_record_never_arr
         "queue",
         json!({"episodes": ["e9"]}),
     );
-    let (path, _real) = written
+    let (path, real) = written
         .stores
         .iter()
         .find(|(p, _)| p.starts_with("ops/"))
         .unwrap()
         .clone();
+    // The source disappears after ingestion. Do not sign a final sync even
+    // when a later exchange with the same open engine can publish the record.
+    w.phone_src.remove(&path);
+    sync_pass(
+        &mut w.phone,
+        &w.phone_src,
+        &home,
+        &mut w.s.sim,
+        &w.host,
+        NOW + 500,
+    );
+    assert!(!w.s.sim.files.contains_key(&path));
+    assert!(w.phone.stats().skipped_reads > 0);
+    w.phone_src.put(&path, real.clone());
     let f = sync_pass(
         &mut w.phone,
         &w.phone_src,
@@ -1434,17 +1445,24 @@ fn check_a_digest_conflict_with_local_garbage_is_silent_and_the_record_never_arr
         NOW + 1_000,
     );
     assert!(f.is_empty(), "{f:?}");
-    // A device whose folder holds garbage at that path.
+    assert_eq!(w.s.sim.files.get(&path), Some(&real));
+    assert!(w.phone.missing_covered().is_empty());
+    assert!(w.phone.check_final_sync_reads().is_err());
+
+    // An unreadable local copy cannot be replaced, even when the last
+    // successful read saw junk. Once the bytes are back, retry the pull.
     let src = device_source(&w.s);
     src.put(&path, b"{}".to_vec());
     let mut other = member_engine(&w.s.f, &w.host, &src, &w.phone_id, NOW + 2_000);
-    let f = sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000);
-    let _ = f;
-    assert_ne!(
-        src.get(&path),
-        Some(b"{}".to_vec()),
-        "the real record arrives over the garbage"
-    );
+    src.remove(&path);
+    let faults = sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000);
+    assert!(faults.iter().any(|f| matches!(f, Fault::More { feed, .. } if feed == "records")));
+    assert!(src.get(&path).is_none());
+    assert!(other.stats().skipped_reads > 0);
+    assert!(other.check_final_sync_reads().is_err());
+    src.put(&path, b"{}".to_vec());
+    sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 3_000);
+    assert_eq!(src.get(&path), Some(real));
     assert_eq!(
         other.account().record_verdict(&path).as_deref(),
         Some("admitted")

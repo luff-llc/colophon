@@ -597,10 +597,6 @@ pub fn prepare_law(
                 .get(id)
                 .ok_or_else(|| bad_signature("a law signer is not in the law's directory"))?,
         };
-        require(
-            c.key().webauthn().is_none(),
-            "law evidence requires a raw P-256 signer",
-        )?;
         steps.push(SigningStep::new(
             path.clone(),
             body.clone(),
@@ -611,7 +607,8 @@ pub fn prepare_law(
                 StepRole::Cosignature
             },
             c.key().clone(),
-            false,
+            // A change of law is under the control rule: a passkey verifies its user.
+            c.key().webauthn().is_some(),
         ));
     }
     Ok(PendingBatch {

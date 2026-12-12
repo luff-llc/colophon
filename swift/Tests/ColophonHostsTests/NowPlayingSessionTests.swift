@@ -560,9 +560,11 @@ import ColophonSession
         try await play(a, from: 5_000)
         await eventually { b.session.state.holder?.id == a.id }
         let reads = OSAllocatedUnfairLockBox(0)
+        let provider = OneShot<Void>()
+        defer { provider.resolve(()) }
         a.session.positionProvider = {
             reads.set(reads.get() + 1)
-            await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+            await provider.wait()
             return nil
         }
         let asking = request(b)

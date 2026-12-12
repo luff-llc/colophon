@@ -197,6 +197,7 @@ describe('the stream host', () => {
     await settle();
     expect(refused.host.status.blocked).toBe(glue.StreamBlockedKind.Refused);
     expect(refused.host.status.refused).toBe('refused:revoked');
+    expect(refused.sockets.all.length).toBe(0);
     refused.host.stop();
 
     const failing = rig({ streamCall: async () => { throw Object.assign(new Error('no fresh head'), { name: 'AccountFault', kind: 'Unavailable', code: 'unavailable' }); } });

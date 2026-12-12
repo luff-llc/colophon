@@ -58,6 +58,7 @@ class RelayJourneyTest {
         for (n in 1..tries) {
             device.session.syncNow()
             device.session.refresh()
+            // A pending storage notification can start another refresh as soon as we observe Ready.
             if (device.session.phase == SessionPhase.Ready) return n
             assertTrue(device.session.homeFaults.isEmpty() && device.session.homeIssues.all { it.problem == HomeProblem.CallRefused("refused:revoked") },
                 "only the device's own check may hold it back: ${device.describe()}")
@@ -94,7 +95,6 @@ class RelayJourneyTest {
             approveByCode(second.session, first.session)
             assertTrue(settle(first), first.describe())
             val secondPasses = untilApproved(second)
-            assertEquals(SessionPhase.Ready, second.session.phase, "the phone learnt its approval through the home: ${second.describe()}")
             assertTrue(settle(second), second.describe())
             assertEquals(3, admitted(second.session), "the second device reads the note and the two blob publications")
             assertEquals(BlobAvailabilityState.Available, second.session.blobAvailability("notes", a.digest), "a required blob comes with the sync")
@@ -118,10 +118,18 @@ class RelayJourneyTest {
             approveByScan(third.session, first.session)
             assertTrue(settle(first), first.describe())
             val thirdPasses = untilApproved(third)
-            assertEquals(SessionPhase.Ready, third.session.phase, third.describe())
             assertTrue(settle(third), third.describe())
             assertEquals(4, admitted(third.session))
-            first.session.revoke(third.session.memberId ?: fail("the third device has a member ID"))
+            note(third.session, "before-removal")
+            assertTrue(settle(third), third.describe())
+            assertEquals(4, admitted(first.session), "the owner has not yet seen the last note")
+            val departing = third.session.memberId ?: fail("the third device has a member ID")
+            first.session.revoke(departing)
+            assertEquals(5, admitted(first.session), "the owner retained the last published note")
+            assertTrue(settle(first), first.describe())
+            assertTrue(settle(second), second.describe())
+            assertTrue(second.session.state.value.members.any { it.id == departing && it.revokedAt != null })
+            assertEquals(5, admitted(second.session), "the other reader learns the note after removal")
             note(first.session, "c")
             assertTrue(settle(first), first.describe())
             thirdRefusals.clear()
@@ -145,7 +153,7 @@ class RelayJourneyTest {
             if (third.session.phase == SessionPhase.Denied) {
                 try { admitted(third.session); fail("a denied session served a read") } catch (_: SessionError.NotReady) {}
             } else {
-                assertTrue(admitted(third.session) <= 4, "the revoked device reads nothing new: ${third.describe()}")
+                assertTrue(admitted(third.session) <= 5, "the revoked device reads nothing new: ${third.describe()}")
             }
 
             // A pending change proposed on the first device is shown on the second and vetoed there: a policy change

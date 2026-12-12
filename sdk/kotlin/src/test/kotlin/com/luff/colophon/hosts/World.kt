@@ -144,7 +144,7 @@ class World private constructor(val relay: RelayHome, val a: Member, val b: Memb
         }
 
         fun make(transport: Transport = Transport.JDK): World = runBlocking {
-            val relay = RelayHome("https://home-0.test/v1/accounts/kt06-${UUID.randomUUID().toString().take(8)}", port = 0)
+            val relay = RelayHome("https://home-0.test/v1/accounts/kt06-${UUID.randomUUID().toString().take(8)}")
             // The relay runs on a test clock set by each request; keep it moving so its rate buckets refill and timers run.
             val ticking = Thread { try { while (true) { relay.touch(); Thread.sleep(20) } } catch (_: InterruptedException) {} }.apply { isDaemon = true; start() }
             try {

@@ -97,10 +97,7 @@ public struct ExistingLibrary: Sendable {
     public var isOffline: Bool {
         guard let session else { return false }
         if case .offline = session.settledSyncState { return true }
-        return session.homeIssues.contains { issue in
-            if case .homeUnavailable = issue.problem { return true }
-            return false
-        }
+        return session.homeIssues.contains { $0.problem.isUnavailable }
     }
 
     /// A key held on this device changes the library's keys: the device's own key, or a passkey stored for it here.
@@ -148,10 +145,9 @@ public struct ExistingLibrary: Sendable {
 
     public var access: [LibraryAccess] {
         currentMembers.filter { $0.kind == .app || $0.kind == .agent }.map {
-            let namespaces = $0.grant?.namespaces ?? []
-            return LibraryAccess(id: $0.id, name: $0.label, reads: namespaces,
-                                 changes: $0.grant?.access.contains(.write) == true ? namespaces : [],
-                                 ends: $0.expiresMs.map { Date(timeIntervalSince1970: Double($0) / 1000) })
+            LibraryAccess(id: $0.id, name: $0.label, reads: $0.grant?.readable ?? [],
+                          changes: $0.grant?.writable ?? [], suggests: $0.grant?.proposalOnly ?? [],
+                          ends: $0.expiresMs.map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }
     }
     private var currentMembers: [AccountMember] {
@@ -413,6 +409,17 @@ public struct ExistingLibrary: Sendable {
             }
             var keepSession = false
             defer { if !keepSession { candidate.stopSync() } }
+            // An earlier attempt may have saved retirement just before the app closed.
+            if existing.home != nil, candidate.members.contains(where: { $0.id == existing.oldMemberID && $0.revokedAt != nil }) {
+                // A completed pass can still report an unsuccessful upload.
+                let synced = await candidate.syncNow()
+                if !synced || !candidate.homeFaults.isEmpty || !candidate.homeIssues.isEmpty {
+                    notice = LibraryNotice(kind: .notSyncing)
+                }
+                _ = try await candidate.acceptedAuthorityHead()
+                guard candidate.members.contains(where: { $0.id == existing.oldMemberID && $0.revokedAt != nil })
+                else { throw SessionError.staleRevision }
+            }
             guard let note = try app.keychain.account(), note.account == existing.account, note.home == existing.home,
                   candidate.libraryID == note.account, candidate.memberID == note.memberID, candidate.hasUsableContent,
                   ColophonDevice.hasControl(ownerID, in: candidate),
@@ -421,15 +428,26 @@ public struct ExistingLibrary: Sendable {
             if oldMember.revokedAt == nil {
                 guard let grant = oldMember.grant,
                       let deviceGrant = candidate.members.first(where: { $0.id == note.memberID && $0.kind == .device })?.grant,
-                      Set(grant.namespaces).isSubset(of: Set(deviceGrant.namespaces)),
-                      Set(grant.access).isSubset(of: Set(deviceGrant.access))
+                      // Retirement requires coverage of the old terms even if a later law limited their use.
+                      Set(grant.namespaces).isSubset(of: deviceGrant.readable),
+                      Set(grant.declaredWritable).isSubset(of: deviceGrant.writable)
                 else { throw SessionError.notReady }
             }
             try Task.checkCancellation()
             _ = try registerApp(in: existing.account)
             if oldMember.revokedAt == nil {
-                try await candidate.revoke(memberID: oldMember.id)
-                if existing.home != nil { await candidate.syncNow() }
+                do { try await candidate.removeMember(oldMember.id, mode: .retireApp) }
+                catch let pending as SessionWorker.PendingRetirement {
+                    // Only resume the exact retirement we signed, even if another branch also retired the app.
+                    guard let verified = try? await candidate.acceptedAuthorityHead(), verified.digest == pending.digest,
+                          let current = try app.keychain.account(),
+                          current.account == note.account, current.home == note.home, current.memberID == note.memberID,
+                          candidate.hasUsableContent, candidate.libraryID == current.account, candidate.memberID == current.memberID,
+                          ColophonDevice.hasControl(ownerID, in: candidate),
+                          candidate.members.contains(where: { $0.id == oldMember.id && $0.revokedAt != nil })
+                    else { throw SessionError.publicationUncertain }
+                    notice = LibraryNotice(kind: .notSyncing)
+                }
             }
             // The adoption's own key changes (this device let in, its owner added, the app member retired) are not news.
             await acceptHistory(candidate)
@@ -581,7 +599,11 @@ public struct ExistingLibrary: Sendable {
             loadNudge(for: note.account)
             session = candidate
             state = .open(arrival)
-            if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
+            // A completed exchange can still include a rejected upload from the previous launch.
+            let refused = candidate.homeFaults.contains { $0.fault.kind == .status || $0.fault.kind == .refused }
+            if refused || isOffline || candidate.settledSyncState == .unauthorized {
+                notice = LibraryNotice(kind: .notSyncing)
+            }
             keepSession = true
             if note.ownerPasskey == nil, hasOwner { declareCatalog(in: candidate) }
         }
@@ -667,7 +689,7 @@ public struct ExistingLibrary: Sendable {
             return .passkeyNotForLibrary
         case PasskeySignInRefusal.anotherLibrary:
             return .passkeyForAnotherLibrary
-        case HomeTransportError.offline, JoinError.rejected(code: "unavailable", detail: _):
+        case SessionError.syncRequired, SessionError.publicationUncertain, HomeTransportError.offline, JoinError.rejected(code: "unavailable", detail: _):
             return .notSyncing
         case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
             return .homeBusy(retryAt: nil)
@@ -797,6 +819,13 @@ public struct ExistingLibrary: Sendable {
         } catch { Self.trace(error); throw KeyProviderError.map(error) }
         return try KeyDescriptor(registration: registration, relyingParty: relyingParty)
     }
+    public var canSignInWithPasskey: Bool {
+        guard allowsDeviceLibraryActions else { return false }
+        guard let session else { return true }
+        // Only a local library can be set aside for the one the passkey opens.
+        return home == nil && session.homes.isEmpty && session.hasUsableContent
+    }
+
     public func signInWithPasskey() async { await signInWithPasskey(typedHome: nil) }
 
     public func signInWithPasskey(home: String) async {
@@ -809,11 +838,8 @@ public struct ExistingLibrary: Sendable {
     }
 
     private func signInWithPasskey(typedHome: String?) async {
-        guard allowsDeviceLibraryActions, !isWorking else { return }
-        // An open library can be exchanged for the passkey's only while it lives on this device alone: what it holds
-        // is set aside, never merged and never deleted.
+        guard canSignInWithPasskey, !isWorking else { return }
         let replacing = session
-        if let replacing { guard home == nil, replacing.homes.isEmpty, replacing.hasUsableContent else { return } }
         let previous = state
         isWorking = true
         notice = nil
@@ -1018,6 +1044,10 @@ public struct ExistingLibrary: Sendable {
         guard let account = session.libraryID, let note = try app.keychain.account(),
               note.account == account, note.home != nil else { throw SessionError.destinationChanged }
         let context = session.context
+        if let replacing {
+            try await session.worker.checkKeyReplacement(replacing)
+            guard session.context == context else { throw SessionError.destinationChanged }
+        }
         let pending: PendingLibraryKey
         let descriptor: KeyDescriptor
         var existing = note.pendingLibraryKey
@@ -1203,20 +1233,27 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
+    /// Rotating the vault needs the credentials for every retained WebAuthn slot.
+    private func retainedPasskeys(in session: ColophonSession, excluding ids: Set<String>) throws -> [any AsyncKeyProvider] {
+        try session.libraryKeys.compactMap { controller in
+            guard !ids.contains(controller.id), controller.form == .webauthn, controller.hasSlot else { return nil }
+            return webAuthnProvider(try KeyDescriptor(view: controller.key))
+        }
+    }
+
     private func finishReplacement(_ id: String, with key: any AsyncKeyProvider, descriptor: KeyDescriptor,
                                    in session: ColophonSession, account: String) async throws {
         let replacementID = try accountKeyId(signing: descriptor.signing)
         guard session.libraryOwnerSlots.contains(Set([replacementID])) else { throw SessionError.notReady }
         guard session.libraryKeys.contains(where: { $0.id == id }) else { return }
 
-        // Rotating the vault needs the credentials for every retained WebAuthn slot.
-        let keys = try session.libraryKeys.compactMap { controller -> (any AsyncKeyProvider)? in
-            guard controller.id != id, controller.id != replacementID,
-                  controller.form == .webauthn, controller.hasSlot else { return nil }
-            return webAuthnProvider(try KeyDescriptor(view: controller.key))
-        }
+        let keys = try retainedPasskeys(in: session, excluding: [id, replacementID])
         if let stored = try app.keychain.account()?.ownerPasskey,
            try accountKeyId(signing: KeyDescriptor(stored: stored).signing) == id {
+            // Registration and home approval can span a law change.
+            let context = session.context
+            try await session.worker.checkKeyReplacement(id)
+            guard session.context == context, session.libraryID == account else { throw SessionError.destinationChanged }
             let replacement = try descriptor.stored
             try app.keychain.updateAccount(account) { note in
                 guard note.ownerPasskey == stored else { throw SessionError.destinationChanged }
@@ -1229,7 +1266,8 @@ public struct ExistingLibrary: Sendable {
     public func removeKey(_ id: String) async {
         await manage { session in
             guard keys.contains(where: { $0.id == id && !$0.isLastOwner }) else { throw SessionError.invalidCommand }
-            try await session.removeLibraryKey(id)
+            let retained = try retainedPasskeys(in: session, excluding: [id])
+            try await session.removeLibraryKey(id, keeping: retained)
             if session.hasConfiguredHomes { await session.syncNow() }
         }
     }
@@ -1525,16 +1563,14 @@ public struct ExistingLibrary: Sendable {
     public func removeDevice(_ id: String) async {
         await manage { session in
             guard devices.contains(where: { $0.id == id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
-            try await session.revoke(memberID: id)
-            if session.hasConfiguredHomes { await session.syncNow() }
+            try await session.revoke(memberID: id, publish: true)
         }
     }
 
     public func removeAccess(_ id: String) async {
         await manage { session in
             guard access.contains(where: { $0.id == id }) else { throw SessionError.invalidCommand }
-            try await session.revoke(memberID: id)
-            if session.hasConfiguredHomes { await session.syncNow() }
+            try await session.revoke(memberID: id, publish: true)
         }
     }
 
@@ -1545,15 +1581,11 @@ public struct ExistingLibrary: Sendable {
 
     public func suggestions() async -> [LibrarySuggestion] {
         guard let session else { return [] }
-        let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
         var found: [LibrarySuggestion] = []
         // `library` holds which app is the default for each kind: an app from another maker suggests itself there.
         for namespace in app.namespaces + (app.namespaces.contains("library") ? [] : ["library"]) {
             guard let waiting = try? await session.suggestions(in: namespace) else { continue }
-            found += waiting.map {
-                LibrarySuggestion(id: $0.id, namespace: $0.namespace, from: names[$0.proposer] ?? $0.proposer, kind: $0.kind,
-                                  line: Self.line(of: $0.payload))
-            }
+            found += await Self.review(waiting, session: session)
         }
         return found
     }
@@ -1562,11 +1594,80 @@ public struct ExistingLibrary: Sendable {
 
     private func resolve(_ suggestion: LibrarySuggestion, accept: Bool) async {
         await manage { session in
+            let observed = session.observedRevision
             let waiting = try await session.suggestions(in: suggestion.namespace)
-            guard let found = waiting.first(where: { $0.id == suggestion.id }) else { throw SessionError.destinationChanged }
-            try await session.resolve([found], accept: accept, observed: session.observedRevision)
+            let current = await Self.review(waiting, session: session)
+            guard current.contains(suggestion), self.session === session else { throw SessionError.destinationChanged }
+            if accept, suggestion.namespace == "library", ["app", "default"].contains(suggestion.kind),
+               suggestion.destination == nil {
+                throw SessionError.notReady
+            }
+            let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
+            try await session.resolve(selected, accept: accept, observed: observed)
             if session.hasConfiguredHomes { await session.syncNow() }
         }
+    }
+
+    /// A player can suggest its description and its selection separately. Show one
+    /// choice only when the two signed operations unambiguously name the same app.
+    private static func review(_ waiting: [Suggestion], session: ColophonSession) async -> [LibrarySuggestion] {
+        guard !waiting.isEmpty else { return [] }
+        let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        let groups = Dictionary(grouping: waiting.filter { $0.namespace == "library" }, by: \.proposer)
+        var rows: [LibrarySuggestion] = []
+        var paired = Set<String>()
+        for item in waiting {
+            var row = LibrarySuggestion(id: item.id, namespace: item.namespace, from: names[item.proposer] ?? item.proposer,
+                                        kind: item.kind, line: line(of: item.payload))
+            if item.namespace == "library", item.kind == "app" {
+                row.line = "The suggested app is unavailable."
+                if let app = try? JSONDecoder().decode(LibraryApp.self, from: item.payload),
+                   !app.name.isEmpty, !app.link.isEmpty, app.id == item.proposer {
+                    do {
+                        let existing = try await session.libraryApp(id: app.id)
+                        row.destination = existing ?? app
+                        if let existing, existing != app {
+                            row.line = "Change how \(existing.name) by \(existing.publisher) opens records to \(app.name) by \(app.publisher) at \(app.link)"
+                        } else {
+                            row.line = "Register \(app.name) by \(app.publisher) to open records"
+                        }
+                    } catch {
+                        // A failed lookup cannot be treated as a new registration.
+                    }
+                }
+            }
+            if item.namespace == "library", item.kind == "default",
+               let target = try? JSONDecoder().decode([String: String].self, from: item.payload),
+               let part = target["id"], let id = target["app"] {
+                // A changed registration is a separate decision. A failed lookup
+                // cannot stand in for a missing app.
+                do {
+                    let existing = try await session.libraryApp(id: id)
+                    if id == item.proposer, let group = groups[id], group.count == 2,
+                       let registration = group.first(where: { $0.kind == "app" }),
+                       let offered = try? JSONDecoder().decode(LibraryApp.self, from: registration.payload),
+                       offered.id == id, !offered.name.isEmpty, !offered.link.isEmpty,
+                       existing == nil || existing == offered {
+                        row.registrationID = registration.id
+                        row.destination = offered
+                        paired.insert(registration.id)
+                    } else if let existing, !existing.name.isEmpty, !existing.link.isEmpty {
+                        row.destination = existing
+                    }
+                } catch {
+                    row.destination = nil
+                }
+                let subject = LibraryFlowWords.part(part)
+                if let app = row.destination {
+                    let action = row.registrationID == nil ? "Open" : "Add this app and open"
+                    row.line = "\(action) \(subject) with \(app.name) by \(app.publisher)"
+                } else {
+                    row.line = "The suggested app for \(subject) is unavailable."
+                }
+            }
+            rows.append(row)
+        }
+        return rows.filter { !paired.contains($0.id) }
     }
 
     /// The first text a payload carries under a common name, cut to one short line.

@@ -666,7 +666,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     // Owner operations
 
     /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
-    private suspend fun <T> withOwner(body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
+    private suspend fun <T> withOwner(expected: ColophonEngine? = null, body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
         val account = accountId ?: throw SessionError.NotReady()
         val custody = ownerCustody()
         val ownerId = KeyCustody.keyId(configuration.ownerController)
@@ -678,6 +678,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         })
         try {
             if (owner.run { it.controllers() }.none { it.id == ownerId }) throw SessionError.OwnerRequired()
+            if (expected != null && (locked || expected !== engine)) throw SessionError.StaleRevision()
             unlockOwner(owner, custody, ownerId)
             return body(owner, custody, ownerId)
         } finally {
@@ -712,14 +713,100 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         accountId?.let { keepLedgerChange(it) }
         reconcile()
     }
-    suspend fun revoke(member: String): SessionSnapshot = gated {
-        if (engine == null) reconcile()
-        withOwner { owner, custody, ownerId ->
-            val signers = signers(owner, ownerId, SignerNeed.CONTROL)
-            owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginRevoke(member, RevokeKeep(KeepMode.EVERYTHING, listOf(), listOf()), signers, it) } }
+    private fun actJson(act: String, argsJson: String, change: Boolean): String =
+        "{${if (change) "\"operation\":\"do\"," else ""}\"act\":${Json.quote(act)},\"args\":$argsJson}"
+    /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
+    suspend fun previewAct(act: String, argsJson: String): String =
+        onLane { (engine ?: throw SessionError.NotReady()).run { it.lawPreviewJson(actJson(act, argsJson, false)) } }
+
+    private data class ActPlan(val head: String, val held: Boolean, val endsMembership: Boolean, val endsReading: List<String>, val homes: List<Home>)
+
+    private suspend fun actPlan(source: ColophonEngine, draft: String): ActPlan = source.run { e ->
+        val plan = Json.obj(e.lawPreviewJson(draft)) ?: throw SessionError.InvalidCommand()
+        val losses = plan["endsWriting"] as? List<*> ?: throw SessionError.InvalidCommand()
+        if (losses.isNotEmpty()) throw SessionError.InvalidCommand("Use a client that can confirm the final sync before reducing write access.")
+        val held = plan["held"] as? Boolean ?: throw SessionError.InvalidCommand()
+        val closing = plan["endsMembership"] as? Boolean ?: throw SessionError.InvalidCommand()
+        if (closing) {
+            val status = e.status()
+            if (status.kind != StatusKind.OK || status.rollback || status.stopped != null) throw SessionError.StaleRevision()
         }
-        reconcile()
+        val ends = (plan["endsReading"] as? List<*>)?.map { it as? String ?: throw SessionError.InvalidCommand() }
+            ?: throw SessionError.InvalidCommand()
+        ActPlan(e.headDigest(), held, closing, ends, if (closing) e.exchangeHomes() else emptyList())
     }
+
+    /** The member may see only part of the library. Collect the departing member's writes as the owner. */
+    suspend fun performAct(act: String, argsJson: String, requireRemoval: Boolean = false): SessionSnapshot = onLane {
+        val draft = actJson(act, argsJson, false)
+        val (device, plan) = gated {
+            // A sibling may have written new authority to the shared folder.
+            reconcile()
+            val device = engine ?: throw SessionError.NotReady()
+            device to actPlan(device, draft)
+        }
+        val change = actJson(act, argsJson, true)
+        if (requireRemoval && (plan.held || !plan.endsMembership))
+            throw SessionError.InvalidCommand("The library did not allow immediate member removal.")
+        if (plan.homes.any { it.status != HomeStatus.HOME || transportFor(it)?.isAllowed != true || (notBefore[it.id] ?: 0L) > nowMs })
+            throw SessionError.NotReady("Sync all homes before removing a member.")
+        suspend fun sign(owner: ColophonEngine, custody: KeyCustody, ownerId: String, inputs: Set<MediumEntry>?) = gated {
+            fun checkInputs() {
+                if (locked || engine !== device || (inputs != null && signingInputs(storage().listing()) != inputs))
+                    throw SessionError.StaleRevision()
+            }
+            val current = actPlan(owner, draft)
+            if (current.head != plan.head || current.held != plan.held || current.endsMembership != plan.endsMembership ||
+                current.homes != plan.homes || device.run { it.headDigest() } != plan.head) throw SessionError.StaleRevision()
+            checkInputs()
+            val held = current.held
+            val ends = current.endsReading
+            val removing = !held && (act == "device.remove" || act == "key.remove")
+            suspend fun retiring() = owner.run { it.notices(0uL, emptyList(), emptyList()).vaultRetiring }
+            if (removing && retiring()) throw SessionError.InvalidCommand()
+            val statement = owner.run { it.lawStatement(change, listOf(), listOf(ownerId)) }
+            val challenge = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(statement))
+            val proof = custody.sign(statement, ownerId, custody.provider(ownerId).form, challenge)
+            // Stage on the temporary owner so a cancelled prompt leaves the original library intact.
+            val stores = owner.execute(custody) { e ->
+                withEntropy(32) { e.beginLaw(change, listOf(), listOf(ownerId), listOf(proof), it) }
+            }.stores.toMutableList()
+            if (!held) {
+                if (removing && retiring()) {
+                    // The default plans omit PRF slots. Preserve combined slots as one plan each.
+                    val plans = owner.run { it.slots() }.map { slot ->
+                        SlotPlan(slot.controllers.map { it.id }, slot.label)
+                    }
+                    if (plans.isEmpty()) throw SessionError.InvalidCommand()
+                    stores += owner.execute(custody) { e ->
+                        withEntropy(64) { e.beginRotateVault(ownerId, true, plans, it) }
+                    }.stores
+                }
+                val owed = owner.run { it.owedShares() }.filter { !it.provisional }.map { it.member }.toSortedSet()
+                for (member in owed) {
+                    stores += owner.execute(custody) { e ->
+                        withEntropy(32) { e.beginRenewShares(member, listOf(ownerId), it) }
+                    }.stores
+                }
+                if (ends.isNotEmpty()) {
+                    stores += owner.execute(custody) { e ->
+                        withEntropy(32) { e.beginRekey(ends, listOf(ownerId), it) }
+                    }.stores
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            checkInputs()
+            withContext(NonCancellable) { persist(stores, owner) }
+            reconcile()
+        }
+        withOwner(device) { owner, custody, ownerId ->
+            if (owner.run { it.headDigest() } != plan.head) throw SessionError.StaleRevision()
+            val inputs = if (plan.endsMembership) settleRemoval(ClosingOwner(owner, custody, ownerId, device), plan.homes) else null
+            sign(owner, custody, ownerId, inputs)
+        }
+    }
+    /** Removes a member: a change of law (`device.remove`). The namespaces it read get a new key; what it wrote stays. */
+    suspend fun revoke(member: String): SessionSnapshot = performAct("device.remove", "{\"key\":${Json.quote(member)}}", requireRemoval = true)
     /** The removal follow-up's one action (§17.5): revokes the members and removes the controllers a removed key admitted. */
     suspend fun removeFollowUp(seq: ULong): SessionSnapshot = gated {
         if (engine == null) reconcile()
@@ -1063,6 +1150,45 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private fun transportFor(home: Home): HomeConfiguration? =
         homeConfigurations.firstOrNull { configured -> home.endpoints.any { it.trim('/') == configured.endpoint.trim('/') } }
 
+    private class ClosingOwner(val engine: ColophonEngine, val custody: KeyCustody, val id: String, val device: ColophonEngine)
+
+    private fun signingInputs(entries: List<MediumEntry>): Set<MediumEntry> = entries.filterTo(HashSet()) {
+        if (it.path.startsWith("state/") && it.version == null) throw SessionError.NotReady("Cannot confirm changes to unversioned records.")
+        it.path.startsWith("state/") || it.path.startsWith("ops/") || it.path.startsWith("authority/")
+    }
+
+    private suspend fun refreshOwner(owner: ColophonEngine): Set<MediumEntry> {
+        val entries = storage().listing()
+        owner.run { it.refresh(listed(entries)) }
+        withContext(NonCancellable) { for (written in owner.run { it.recordDue() }) persist(written, owner) }
+        return signingInputs(entries)
+    }
+
+    private suspend fun settleRemoval(owner: ClosingOwner, homes: List<Home>): Set<MediumEntry> {
+        if (owner.engine.run { it.exchangeHomes() } != homes) throw SessionError.StaleRevision()
+        val expected = homes.map { it.id }.toSet()
+        val inputs = if (expected.isEmpty()) gated { refreshOwner(owner.engine) } else {
+            var settled: Set<MediumEntry>? = null
+            for (attempt in 1..HomeLimits.PASSES) {
+                val sweep = exchange(owner) ?: break
+                if (sweep.failed || sweep.stopped || sweep.unauthorized || sweep.homeUnavailable ||
+                    sweep.faults.isNotEmpty() || sweep.issues.isNotEmpty()) break
+                if (sweep.settledHomes != expected) continue
+                // A later home can supply a record the first home had not seen.
+                settled = sweep.signingInputs
+                if (settled != null) break
+            }
+            settled ?: throw SessionError.NotReady("Sync all homes before removing a member.")
+        }
+        owner.engine.run { e ->
+            val status = e.status()
+            val stats = e.stats()
+            if (status.kind != StatusKind.OK || status.rollback || status.stopped != null || stats.unreadPaths != 0uL ||
+                stats.skippedReads != 0uL || e.missingCovered().isNotEmpty() || e.sourceFaults().isNotEmpty()) throw SessionError.NotReady()
+        }
+        return inputs
+    }
+
     class ExchangeResult(var passes: Int = 0, val faults: MutableList<HomeFault> = ArrayList(), val issues: MutableList<HomeIssue> = ArrayList(),
                          var changed: Boolean = false, var unauthorized: Boolean = false,
                          /** A pass that did not finish (the engine still waited after its one recovery): the exchange failed. */
@@ -1070,7 +1196,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                          /** The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that brought the stop in ended there. Not a failure. */
                          var stopped: Boolean = false,
                          /** A home answered `503 {"result":"unavailable"}`: the home is not available. Retried with backoff; not about this device. */
-                         var homeUnavailable: Boolean = false)
+                         var homeUnavailable: Boolean = false) {
+        val settledHomes = mutableSetOf<String>()
+        var signingInputs: Set<MediumEntry>? = null
+    }
 
     /** Tests only: answers `exchange_next` for a home instead of the engine when it returns a step. */
     @Volatile internal var nextStepOverride: ((String) -> ExchangeStep?)? = null
@@ -1079,10 +1208,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * One exchange with every home. The network calls run outside the gate; each engine step and the persistence of
      * its stores run inside it, so an unpersisted answer is never visible to a refresh. A home is held to [HomeLimits].
      */
-    suspend fun exchange(): ExchangeResult = onLane {
-        gated { if (engine == null) reconcile() }
+    suspend fun exchange(): ExchangeResult? = exchange(null)
+    private suspend fun exchange(owner: ClosingOwner?): ExchangeResult? = onLane {
+        if (owner == null) gated { if (engine == null) reconcile() }
+        val engine = owner?.engine ?: engine ?: return@onLane null
+        fun checkDevice() {
+            if (owner != null && openEngine() !== owner.device) throw SessionError.StaleRevision()
+        }
         val result = ExchangeResult()
-        val engine = engine ?: return@onLane result
         val homes = engine.run { it.exchangeHomes() }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
         val awaitingApproval = runCatching { engine.run { it.me() }.kind == StandingKind.UNKNOWN }.getOrDefault(false)
@@ -1098,11 +1231,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             waitingIssue.remove(home.id)
             if (!configured.isAllowed) { result.issues.add(HomeIssue(home.id, HomeProblem.InsecureEndpoint(configured.endpoint))); continue }
             // The pass starts from fresh local state.
-            gated {
-                val list = listed(storage().listing()); val at = nowMs
+            var passInputs = gated {
+                val at = nowMs
                 engine.run { it.advance(at) }
-                engine.run { it.refresh(list) }
-                unlockIfPossible()
+                if (owner != null) refreshOwner(engine) else {
+                    val list = listed(storage().listing())
+                    engine.run { it.refresh(list) }
+                    unlockIfPossible()
+                    null
+                }
             }
             // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
             if (isStopped(engine)) { result.stopped = true; break }
@@ -1117,6 +1254,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             // A pass can end before everything moved (the engine plans the next stage from what the home just said):
             // run passes until one moves nothing, at most HomeLimits.PASSES.
             homeLoop@ while (progress && passIndex < HomeLimits.PASSES) {
+                if (owner != null && passIndex > 0) passInputs = gated { refreshOwner(engine) }
                 progress = false; passIndex++
                 var steps = 0
                 while (true) {
@@ -1124,9 +1262,19 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     currentCoroutineContext().ensureActive()
                     if (steps > HomeLimits.STEPS_PER_PASS) { stopped = HomeProblem.TooManySteps(HomeLimits.STEPS_PER_PASS); break@homeLoop }
                     if ((System.nanoTime() - started) / 1_000_000 > exchangeTimeMs) { stopped = HomeProblem.TooSlow((exchangeTimeMs / 1000).toInt()); break@homeLoop }
-                    val step = gated { nextStepOverride?.invoke(home.id) ?: engine.run { it.exchangeNext(home.id) } }
+                    val step = gated {
+                        checkDevice()
+                        nextStepOverride?.invoke(home.id) ?: engine.run { it.exchangeNext(home.id) }
+                    }
                     when (step.kind) {
-                        ExchangeStepKind.DONE -> break
+                        ExchangeStepKind.DONE -> {
+                            if (owner != null && !progress) {
+                                if (result.settledHomes.isEmpty()) result.signingInputs = passInputs
+                                else if (result.signingInputs != passInputs) result.signingInputs = null
+                                result.settledHomes.add(home.id)
+                            }
+                            break
+                        }
                         // This loop answers every request it is given, so an outstanding one belongs to a pass that was
                         // interrupted (a cancelled caller): abandon it and run the pass again, once. A second `Waiting` after that
                         // recovery means the pass cannot finish: a failed exchange, never "done".
@@ -1137,7 +1285,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                         }
                         ExchangeStepKind.NEED_CALL -> {
                             val need = step.need ?: break
-                            try { provideCall(need, home, configured) } catch (e: HomeProblemException) { stopped = if (e.problem == HomeProblem.CallRefused("refused:revoked") && awaitingApproval) HomeProblem.WaitingForApproval else e.problem; break@homeLoop }
+                            try { provideCall(need, home, configured, owner) } catch (e: HomeProblemException) { stopped = if (e.problem == HomeProblem.CallRefused("refused:revoked") && awaitingApproval) HomeProblem.WaitingForApproval else e.problem; break@homeLoop }
                         }
                         ExchangeStepKind.REQUEST -> {
                             val request = step.request ?: break
@@ -1199,9 +1347,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                             }
                             // The answer and the persistence of its stores are one step: never abandoned half way.
                             val report: Report = gated {
+                                checkDevice()
                                 withContext(NonCancellable) {
                                     val report = engine.run { it.exchangeAnswer(home.id, request.ticket, answer) }
-                                    persist(report.store)
+                                    persist(report.store, engine)
                                     report
                                 }
                             }
@@ -1215,7 +1364,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 result.faults.add(HomeFault(home.id, fault))
                                 if (fault.kind == ExchangeFaultKind.UNAUTHORIZED) result.unauthorized = true
                             }
-                            if (report.store.isNotEmpty() || report.changes.authorityToSeq != report.changes.authorityFromSeq || report.changes.namespaces.isNotEmpty()) {
+                            if (report.store.isNotEmpty() || report.changes.reorganized || report.changes.authorityToSeq != report.changes.authorityFromSeq || report.changes.namespaces.isNotEmpty()) {
                                 result.changed = true; progress = true
                             }
                             if (refusedCall != null) { stopped = refusedCall; result.unauthorized = true; break@homeLoop }
@@ -1246,18 +1395,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     private suspend fun abortPass(engine: ColophonEngine, home: String) = withContext(NonCancellable) {
-        gated { persist(engine.run { it.exchangeAbort(home) }.store) }
+        gated { if (!engine.isLocked) persist(engine.run { it.exchangeAbort(home) }.store, engine) }
     }
 
     private fun base(text: String) = if (text.endsWith("/")) text.dropLast(1) else text
 
     /**
-     * The call a `NeedCall` asked for, built by the engine for exactly the request it will send, signed by this
-     * device's member key and judged by the core with the home's own rule before it is returned. A need for another
+     * The engine builds the call for exactly the request it will send. The member signs ordinary exchanges,
+     * the owner signs the final read. The core judges both by the home's own rule. A need for another
      * home or audience is not signed (`CallNotBound`); a call the core's own check refuses is `CallRefused`.
      */
-    private suspend fun provideCall(need: CallNeed, home: Home, configured: HomeConfiguration) {
-        val engine = engine; val custody = memberCustody; val id = memberId
+    private suspend fun provideCall(need: CallNeed, home: Home, configured: HomeConfiguration, owner: ClosingOwner?) {
+        val engine = owner?.engine ?: engine
+        val custody = owner?.custody ?: memberCustody
+        val id = owner?.id ?: memberId
         if (engine == null || custody == null || id == null) throw SessionError.NotReady()
         if (need.home != home.id || base(need.audience) != base(configured.endpoint) || need.url != base(need.audience) + need.path) {
             throw HomeProblemException(HomeProblem.CallNotBound("the engine asked a call for another home than the configured one"))

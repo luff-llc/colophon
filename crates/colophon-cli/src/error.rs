@@ -53,7 +53,24 @@ pub enum CliError {
     },
 }
 
+pub(crate) fn usage(s: impl Into<String>) -> CliError {
+    CliError::Usage(s.into())
+}
+
 impl CliError {
+    pub(crate) fn with_detail(mut self, describe: impl FnOnce(&str) -> String) -> Self {
+        let detail = match &mut self {
+            Self::HeadAhead => return Self::refused(self.reason(), &describe(self.detail())),
+            Self::Usage(detail)
+            | Self::Local(detail)
+            | Self::Refused { detail, .. }
+            | Self::Standing { detail, .. }
+            | Self::Transport { detail, .. } => detail,
+        };
+        *detail = describe(detail);
+        self
+    }
+
     /// A refusal, sorted into a standing problem when the reason is one.
     pub fn refused(reason: &str, detail: &str) -> Self {
         if STANDING_REASONS.contains(&reason) {

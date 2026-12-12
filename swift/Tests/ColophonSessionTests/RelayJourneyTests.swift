@@ -20,15 +20,16 @@ import ColophonSession
     private static func base(_ n: Int) -> String { "https://home-\(n).test/v1/accounts/swift" }
 
     /// The homes, their session configurations, and the relays they start when the owner creates the account.
-    private func homes(_ count: Int) -> ([RelayHome], [HomeConfiguration]) {
-        let relays = (0..<count).map { RelayHome(base: Self.base($0), port: RelayHome.freePort()) }
-        let configs = relays.map { relay in
+    private func homes(_ count: Int) -> ([RelayHome], [HomeConfiguration], PausingTransport) {
+        let relays = (0..<count).map { RelayHome(base: Self.base($0)) }
+        let transports = relays.map { PausingTransport(home: $0.transport()) }
+        let configs = zip(relays, transports).map { relay, transport in
             HomeConfiguration(endpoint: URL(string: relay.base + "/")!, label: "Relay \(relay.base.prefix(14))", request: { account in
                 try relay.start(account: account, peers: relays.filter { $0 !== relay })
                 return try relay.memberRequest(account: account)
-            }, transport: relay.transport())
+            }, transport: transport)
         }
-        return (relays, configs)
+        return (relays, configs, transports[0])
     }
     /// The same homes for a device that does not appoint them.
     private func joining(_ relays: [RelayHome], refusals: RelayHome.Refusals? = nil) -> [HomeConfiguration] {
@@ -52,8 +53,8 @@ import ColophonSession
     }
 
     private func journey(history: HistoryAccess, homeCount: Int) async throws {
-        let (relays, configs) = homes(homeCount)
-        defer { relays.forEach { $0.stop() } }
+        let (relays, configs, transport) = homes(homeCount)
+        defer { transport.release.finish(); relays.forEach { $0.stop() } }
         let phoneOwner = SoftwareKeys()
         let first = Device(homes: configs, createWithoutHome: false, additional: [AdditionalController(provider: phoneOwner, label: "Phone owner key")],
                            history: history, headQuorum: homeCount)
@@ -108,7 +109,17 @@ import ColophonSession
         #expect(third.session.phase == .ready, "\(describe(third))")
         #expect(await settle(third), "\(describe(third))")
         #expect(try await items(third) == 2)
-        try await first.session.revoke(memberID: try #require(third.session.memberID))
+        // The owner is one update behind. Remove must keep what this member already published.
+        try await third.session.perform(try .saveLink(id: "before-removal", url: URL(string: "https://example.org/kept")!, title: "Kept"), observed: third.session.observedRevision)
+        try #require(await settle(third))
+        try #require(try await items(first) == 2)
+        let departing = try #require(third.session.memberID)
+        try await first.session.revoke(memberID: departing, publish: true)
+        #expect(try await items(first) == 3, "the departing member’s last published item survives removal")
+        // Check before any ordinary owner exchange could publish a local-only removal.
+        try #require(await settle(second))
+        #expect(second.session.members.contains { $0.id == departing && $0.revokedAt != nil })
+        #expect(try await items(second) == 3, "a reader that missed the update learns it after removal")
         try await first.session.perform(try .saveLink(id: "c", url: URL(string: "https://example.org/c")!, title: "C"), observed: first.session.observedRevision)
         #expect(await settle(first), "\(describe(first))")
         thirdRefusals.clear()
@@ -133,7 +144,7 @@ import ColophonSession
         if third.session.phase == .denied {
             await #expect(throws: SessionError.notReady) { try await items(third) }
         } else {
-            #expect(try await items(third) <= 2, "the revoked device reads nothing new: \(describe(third))")
+            #expect(try await items(third) <= 3, "the revoked device reads nothing new: \(describe(third))")
         }
 
         // A pending key change proposed on the first device is shown on the second and vetoed there.
@@ -153,10 +164,57 @@ import ColophonSession
             if !gone { try? await Task.sleep(for: .milliseconds(150)) }
         }
         #expect(gone, "the home recorded the veto and the first device no longer shows the change: \(describe(first))")
+        if history == .members && homeCount == 1 {
+            // This device becomes a reader. Its last edit must reach the other device
+            // only after the owner agrees to the final exchange.
+            let member = try #require(first.session.memberID)
+            let args = Data(#"{"keys":["\#(member)"],"nonce":"reader","scope":{"reading.saved":"read"}}"#.utf8)
+            // Lock while the owner's first request is in flight. Its answer belongs to
+            // the discarded owner even if the person has already unlocked again.
+            await transport.arm()
+            let interrupted = Task {
+                try await first.session.performAct("app.add", arguments: args) { _ in true }
+            }
+            var held = transport.started.makeAsyncIterator()
+            try #require(await held.next() != nil)
+            await first.session.lock()
+            #expect(first.session.phase == .locked)
+            await first.session.unlock()
+            let sent = await transport.sent
+            transport.release.finish()
+            await #expect(throws: SessionError.staleRevision) { try await interrupted.value }
+            #expect(await transport.sent == sent + 1, "only the already requested head may finish")
+
+            try await first.session.perform(try .saveLink(id: "last", url: URL(string: "https://example.org/last")!, title: "Last"), observed: first.session.observedRevision)
+            let priorError = first.session.lastError
+            await #expect(throws: SessionError.finalSyncDeclined) {
+                try await first.session.performAct("app.add", arguments: args) { _ in false }
+            }
+            #expect(first.session.lastError == priorError)
+            try #require(await settle(second))
+            #expect(try await items(second) == 4)
+            try await first.session.performAct("app.add", arguments: args) { preview in
+                let plan = try JSONSerialization.jsonObject(with: preview) as? [String: Any]
+                let losses = try #require(plan?["endsWriting"] as? [[String: String]])
+                return losses.contains { $0["member"] == member && $0["namespace"] == "reading.saved" && $0["level"] == "write" }
+            }
+            try #require(await settle(second))
+            #expect(try await items(second) == 5)
+            #expect(try await items(first) == 5)
+        }
         for device in [first, second, third] { device.session.stopSync() }
+        if homeCount == 2 {
+            // A public head requested during the survivor's pass still belongs to its peer.
+            await first.session.drainSync()
+            let last = first.session.lastSynced
+            relays[0].stop()
+            #expect(await first.session.syncNow() == false)
+            #expect(first.session.lastSynced == last)
+            #expect(first.session.homeIssues.map(\.home) == [relays[0].id], "\(describe(first))")
+        }
     }
 
-    @Test func twoDevicesAndARealHomeWithTheHistoryForMembers() async throws {
+    @Test(.timeLimit(.minutes(2))) func twoDevicesAndARealHomeWithTheHistoryForMembers() async throws {
         try await journey(history: .members, homeCount: 1)
     }
     @Test func twoDevicesAndARealHomeWithAPublicHistory() async throws {

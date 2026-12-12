@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "checks": [
+    {
+      "name": "cli-journeys",
+      "command": "bash scripts/test-cli.sh",
+      "timeoutMs": 1200000,
+      "definedBy": [
+        "checks.json",
+        "scripts/test-cli.sh",
+        "scripts/cli-evidence.ts",
+        "scripts/local-home.sh",
+        "spec/colophon/catalog.toml",
+        "spec/colophon/catalog/",
+        "spec/colophon/chains/",
+        "crates/colophon-cli/tests/",
+        "crates/colophon-cli/Cargo.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/"
+      ]
+    },
+    {
+      "name": "library-core",
+      "command": "cargo test --locked -p colophon-core --no-default-features",
+      "timeoutMs": 1800000,
+      "definedBy": [
+        "checks.json",
+        "crates/colophon-core/Cargo.toml",
+        "crates/colophon-core/tests/",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/"
+      ]
+    },
+    {
+      "name": "library-law",
+      "command": "cargo test --locked -p colophon-law",
+      "timeoutMs": 600000,
+      "definedBy": [
+        "checks.json",
+        "crates/colophon-law/Cargo.toml",
+        "crates/colophon-law/tests/",
+        "crates/colophon-law/conformance/",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/"
+      ]
+    }
+  ]
+}

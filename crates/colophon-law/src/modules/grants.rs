@@ -1,0 +1,238 @@
+//! Grants: what a holder may do. Record acts, the founding law, and setting or ending access.
+//!
+//! Every namespace has four record acts and no more: `<namespace>.read`, `.propose`, `.write`
+//! and `.accept`. Each operation a kind or domain defines maps to exactly one of them, so a
+//! grant does not change when a kind gains an operation.
+
+use super::{drop_grant, put_grant, refuse, Refused};
+use crate::model::{Act, Grant, Law, Level, Validator};
+use std::collections::BTreeMap;
+
+/// One of a namespace's four record acts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RecordAct {
+    Read,
+    Propose,
+    Write,
+    Accept,
+}
+
+impl RecordAct {
+    pub const ALL: [RecordAct; 4] = [
+        RecordAct::Read,
+        RecordAct::Propose,
+        RecordAct::Write,
+        RecordAct::Accept,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RecordAct::Read => "read",
+            RecordAct::Propose => "propose",
+            RecordAct::Write => "write",
+            RecordAct::Accept => "accept",
+        }
+    }
+}
+
+/// The act string a law names: `reading.books.write`.
+pub fn record_act(namespace: &str, act: RecordAct) -> Act {
+    format!("{namespace}.{}", act.name())
+}
+
+/// The namespace and record act an act string names, if it is one.
+pub fn parse_record_act(act: &str) -> Option<(&str, RecordAct)> {
+    let (namespace, last) = act.rsplit_once('.')?;
+    let which = RecordAct::ALL.into_iter().find(|a| a.name() == last)?;
+    (!namespace.is_empty()).then_some((namespace, which))
+}
+
+/// How much of a namespace a holder may use. Each includes the one before: whoever may propose
+/// reads everything in the namespace, and whoever may write also proposes and accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Access {
+    Read,
+    Propose,
+    Write,
+}
+
+impl Access {
+    pub fn name(self) -> &'static str {
+        match self {
+            Access::Read => "read",
+            Access::Propose => "propose",
+            Access::Write => "write",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Access> {
+        [Access::Read, Access::Propose, Access::Write]
+            .into_iter()
+            .find(|a| a.name() == s)
+    }
+
+    /// The record acts this access is made of.
+    pub fn acts(self, namespace: &str) -> Vec<Act> {
+        let which: &[RecordAct] = match self {
+            Access::Read => &[RecordAct::Read],
+            Access::Propose => &[RecordAct::Read, RecordAct::Propose],
+            Access::Write => &RecordAct::ALL,
+        };
+        which.iter().map(|a| record_act(namespace, *a)).collect()
+    }
+}
+
+/// Access by namespace, as a person chooses it: "books: write, notes: read".
+pub type Scope = BTreeMap<String, Access>;
+
+/// The acts a scope lists, in namespace order.
+pub fn scope_acts(scope: &Scope) -> Vec<Act> {
+    scope
+        .iter()
+        .flat_map(|(ns, access)| access.acts(ns))
+        .collect()
+}
+
+/// The scope a grant's acts amount to: for each namespace, the widest access whose acts are
+/// all listed. Acts that are not record acts are left out.
+pub fn scope_of(g: &Grant) -> Scope {
+    let mut out = Scope::new();
+    for act in &g.acts {
+        if let Some((ns, _)) = parse_record_act(act) {
+            let widest = [Access::Write, Access::Propose, Access::Read]
+                .into_iter()
+                .find(|access| access.acts(ns).iter().all(|a| g.acts.contains(a)));
+            if let Some(access) = widest {
+                out.insert(ns.to_owned(), access);
+            }
+        }
+    }
+    out
+}
+
+/// Acts on the account itself that are sensitive in every founding law: they cannot be undone.
+pub const SENSITIVE: [&str; 2] = ["rekey", "export"];
+
+/// The law an account starts with: one silent key holds every level, record acts are everyday,
+/// and nothing is granted to anyone else. A stronger proof arrives only when the account wants
+/// something this one cannot give.
+pub fn founding(key: &str) -> Law {
+    let mut law = Law::single(Validator::Key(key.to_owned()));
+    for act in SENSITIVE {
+        law.levels.insert(act.into(), Level::Sensitive);
+    }
+    law
+}
+
+/// The act a member's grant names: its key is in the library's key directory.
+pub const MEMBER: &str = "member";
+
+/// `member.add`: let the key `id` in as a member. The grant says the key belongs here; what
+/// it reads and writes is in the terms it was admitted with, which travel in the same entry.
+/// `pass_on` lets it hand its membership to sessions it starts.
+pub fn member_add(law: &Law, id: &str, pass_on: bool) -> Result<Law, Refused> {
+    if law.grants.iter().any(|g| g.id == id) {
+        return refuse("that key is already a member");
+    }
+    let mut next = law.clone();
+    next.grants.push(Grant {
+        id: id.to_owned(),
+        holder: Validator::Key(id.to_owned()),
+        acts: vec![MEMBER.into()],
+        pass_on,
+        expires: None,
+        reach: Level::Sensitive,
+        since: 0,
+        cap: None,
+        budget: None,
+    });
+    Ok(next)
+}
+
+/// `member.access`: a member already in is given more to read or write. Its terms say what;
+/// they travel in the same entry, and the law itself only has to carry the member's grant.
+pub fn member_access(law: &Law, id: &str) -> Result<Law, Refused> {
+    if !law
+        .grants
+        .iter()
+        .any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER))
+    {
+        return refuse("that key is not a member");
+    }
+    Ok(law.clone())
+}
+
+/// Give `holder` this scope under the grant `id`, until `expires` (seconds since the Unix epoch;
+/// `None` is until removed). An existing grant of that id is replaced whole, so the scope
+/// written is the scope held. An empty scope is refused: ending access is [`end_access`].
+pub fn set_access(
+    law: &Law,
+    id: &str,
+    holder: Validator,
+    scope: &Scope,
+    expires: Option<u64>,
+    pass_on: bool,
+) -> Result<Law, Refused> {
+    if id.is_empty() {
+        return refuse("a grant needs an id");
+    }
+    if scope.is_empty() {
+        return refuse("a grant needs at least one namespace");
+    }
+    if scope.keys().any(|ns| ns.is_empty()) {
+        return refuse("a namespace needs a name");
+    }
+    let mut next = law.clone();
+    // Reading and writing records are everyday acts. A law that keeps its unnamed acts for
+    // amendments gets each granted record act named as everyday, so the grant can reach it.
+    // A level someone set on purpose is left alone, and the grant then does not reach it.
+    if next.default_level != Level::Use {
+        for act in scope_acts(scope) {
+            next.levels.entry(act).or_insert(Level::Use);
+        }
+    }
+    put_grant(
+        &mut next,
+        Grant {
+            id: id.to_owned(),
+            holder,
+            acts: scope_acts(scope),
+            pass_on,
+            expires,
+            reach: Level::Use,
+            since: 0,
+            cap: None,
+            budget: None,
+        },
+    );
+    Ok(next)
+}
+
+/// Drop the grant `id`. Whoever could read a namespace only through it stops being a reader,
+/// which starts a new key epoch for that namespace (the read binding, applied by the core).
+pub fn end_access(law: &Law, id: &str) -> Result<Law, Refused> {
+    let mut next = law.clone();
+    drop_grant(&mut next, id)?;
+    Ok(next)
+}
+
+/// The namespaces whose readers change between two laws: a grant that could read was removed,
+/// narrowed past reading, or changed holder. The core starts a new epoch for each.
+pub fn readers_changed(old: &Law, new: &Law) -> Vec<String> {
+    let mut out = vec![];
+    for g in &old.grants {
+        let kept = new
+            .grants
+            .iter()
+            .find(|n| n.id == g.id && n.holder == g.holder);
+        for act in &g.acts {
+            if let Some((ns, RecordAct::Read)) = parse_record_act(act) {
+                let still = kept.is_some_and(|n| n.acts.contains(act));
+                if !still && !out.iter().any(|o| o == ns) {
+                    out.push(ns.to_owned());
+                }
+            }
+        }
+    }
+    out
+}

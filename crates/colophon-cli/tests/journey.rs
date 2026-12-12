@@ -709,6 +709,23 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     }))
     .unwrap();
     rig.world.borrow_mut().sim.entries.insert(seq + 1, envelope);
+    // The home changed after our last catch-up. The shared CLI/MCP call stores
+    // the write locally, then discovers the stop while trying to publish it.
+    let pending = colophon_cli::commands::call_tool(
+        &mut rig.env(),
+        &mut rig.session("helper"),
+        "reading.books__addBook",
+        json!({"id": "pending", "title": "Pending", "creator": "Test writer"}),
+        None,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(pending.value["result"]["effect"], "written");
+    assert_eq!(pending.value["published"], false);
+    assert_eq!(pending.value["sync"]["reason"], "newerFormat");
+    assert_eq!(pending.exit, colophon_cli::error::EXIT_REFUSED);
+
     let stopped = rig.cli(&["--as", "helper", "sync"]).unwrap_err();
     assert_eq!(stopped.reason(), "newerFormat");
     assert!(stopped
@@ -719,10 +736,9 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
         .ok(&["--as", "helper", "read", NS])
         .to_string()
         .contains("second"));
-    assert!(rig
-        .ok(&["--as", "helper", "call", "books"])
-        .to_string()
-        .contains("second"));
+    let books = rig.ok(&["--as", "helper", "call", "books"]).to_string();
+    assert!(books.contains("second"));
+    assert!(books.contains("Pending"), "the local write must survive the stop");
     assert_eq!(rig.ok(&["--as", "helper", "inbox"])["ok"], true);
     let refused = rig
         .cli(&[
@@ -738,6 +754,20 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     assert!(refused
         .detail()
         .starts_with("Update to a newer Colophon to keep writing to this library"));
+    // Observe the in-memory ledger before dropping the stopped engine.
+    let mut helper = rig.session("helper");
+    let before = helper.engine.account().tool_ledger();
+    let blocked = helper.engine.begin_tool_call(
+        "reading.books__addBook",
+        json!({"id": "third", "title": "Third", "creator": "Test writer"}),
+        Some("after-stop"),
+        colophon_cli::host::fresh().unwrap(),
+    );
+    assert!(matches!(
+        blocked,
+        Err(colophon_core::v05::Failure::NewerFormat(_))
+    ));
+    assert_eq!(helper.engine.account().tool_ledger(), before);
     assert_eq!(rig.sent.borrow().len(), contacted);
 }
 
@@ -790,6 +820,14 @@ fn an_interrupted_call_resumes_from_the_ledger() {
         ])
         .unwrap_err();
     assert_eq!((busy.exit_code(), busy.reason()), (2, "inFlight"));
+    // A failed exchange cannot establish absence or advance the last good sync.
+    let last_sync = rig.session("worker").state.last_sync_ms;
+    rig.later(SEC);
+    let failed = Box::new(Fixed(500, vec![], "{}"));
+    let failure = rig.run_with(failed, &["--as", "worker", "sync"]).unwrap_err();
+    assert_eq!((failure.exit_code(), failure.reason()), (4, "transport"));
+    assert_eq!(entry("r-a").unwrap()["state"], "inFlight");
+    assert_eq!(rig.session("worker").state.last_sync_ms, last_sync);
     // With a sync: the record is absent after syncing this member's own records, so the
     // reservation is released and the call is made once.
     rig.later(5 * SEC);
@@ -1450,6 +1488,56 @@ fn an_agent_uses_its_tools_over_mcp() {
         first["structuredContent"].to_string()
     );
     assert_eq!(rig.home_ops(), ops);
+
+    // Reopen the same writer for each chat request. The two pairings and the
+    // direct call above use the same request ID but have separate receipts.
+    let paired = |pairing: &str, propose, body: Value| {
+        rig.later(5 * SEC);
+        let mut env = rig.env();
+        let mut tools = MemberTools {
+            env: &mut env,
+            session: rig.session("helper"),
+            synced_ms: None,
+        };
+        let request = colophon_core::gateway::GatewayCall {
+            call: 1,
+            pairing: pairing.into(),
+            propose,
+            body: serde_json::to_vec(&body).unwrap(),
+        };
+        colophon_cli::relay::answer_call(&mut tools, &request, None).unwrap()
+    };
+    let list = paired(
+        "a",
+        true,
+        json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list"}),
+    );
+    let add = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "reading.books__addBook")
+        .unwrap();
+    assert_eq!(add["_meta"]["colophon/effect"], "propose");
+    let suggest = |pairing: &str, propose, input| {
+        paired(pairing, propose, call(10, input, "mcp-1"))["result"]["structuredContent"].clone()
+    };
+    let emma = json!({"id": "b2", "title": "Emma", "creator": "Jane Austen"});
+    let contacts = rig.sent.borrow().len();
+    assert_eq!(suggest("a", false, emma.clone())["reason"], "outOfScope");
+    assert_eq!(rig.sent.borrow().len(), contacts);
+    let a = suggest("a", true, emma.clone());
+    assert_eq!(a["result"]["effect"], "proposed", "{a}");
+    assert_eq!(a["published"], true);
+    assert_eq!(suggest("a", false, emma.clone())["reason"], "outOfScope");
+    assert_eq!(suggest("a", true, emma.clone()), a);
+    assert_eq!(suggest("a", true, book)["reason"], "conflict");
+    let b = suggest("b", true, emma);
+    assert_eq!(b["result"]["effect"], "proposed", "{b}");
+    assert_ne!(a["result"]["proposal"], b["result"]["proposal"]);
+    assert_eq!(rig.home_ops().len(), 3);
+    let books = rig.ok(&["--as", "helper", "query", "books"]).to_string();
+    assert!(books.contains("Dune") && !books.contains("Emma"), "{books}");
 }
 
 #[test]
@@ -1509,12 +1597,17 @@ fn a_reading_history_imports_once_and_never_overwrites() {
 
     // The person changes a plan; a second import adds nothing and leaves the change alone.
     rig.later(5 * SEC);
-    rig.ok(&[
+    let change = [
         "call",
         "setPlan",
         "--input",
         r#"{"id":"booklist:3","status":"reading"}"#,
-    ]);
+        "--request-id",
+        "import:outside",
+    ];
+    let receipt = rig.ok(&change);
+    let prior = rig.ledger_on_disk("helper");
+    assert_eq!(prior.len(), 1);
     rig.later(5 * SEC);
     let again = rig.ok(&["import", "books", path]);
     assert_eq!(again["books"]["added"], 0, "{again}");
@@ -1522,9 +1615,11 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     assert_eq!(again["plans"]["set"], 0);
     assert_eq!(again["holdings"]["set"], 0);
     let edited = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:3"}"#]);
+    let edited = &edited["result"]["value"]["value"];
+    assert_eq!(edited["currentReading"]["status"], "reading");
     assert_eq!(
-        edited["result"]["value"]["value"]["currentReading"]["status"],
-        "reading"
+        edited["holding"],
+        json!({"ownership":"owned","place":"atHand"})
     );
     let all = rig.ok(&["call", "books", "--input", "{}"]);
     assert_eq!(all["result"]["value"]["value"]["total"], 4);
@@ -1546,6 +1641,8 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     let wish = rig.ok(&["import", "books", page.to_str().unwrap()]);
     assert_eq!(wish["source"]["format"], "amazon-wishlist-html", "{wish}");
     assert_eq!(wish["books"]["added"], 1);
+    assert_eq!(rig.ledger_on_disk("helper"), prior);
+    assert_eq!(rig.ok(&change), receipt);
     assert_eq!(wish["books"]["matched"], 1);
     assert_eq!(wish["matched"][0]["inLibrary"], "booklist:1");
     assert_eq!(wish["issues"][0]["reason"], "notABookLeftOut");

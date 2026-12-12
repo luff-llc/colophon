@@ -463,7 +463,8 @@ fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
     let identity = identity_of(&key)?;
     let request = member.request_bytes()?;
     let account = AccountId::parse(&member.account)?;
-    for _attempt in 0..3 {
+    let mut retries = 2;
+    loop {
         let (head_account, _, _, signed_head) = fetch_head(env, &member.home)?;
         if head_account != member.account {
             return Err(CliError::refused(
@@ -494,14 +495,44 @@ fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
                 drop(held);
                 return Session::open(env, dir.clone()).map(Some);
             }
-            // The home moved between the head and the pages: read again.
-            Err(Failure::Unavailable(_)) => continue,
+            // The head may have moved. Preserve the verifier's reason if retrying fails.
+            Err(Failure::Unavailable(_)) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
         }
     }
-    Err(CliError::transport(
-        "the home's history kept moving while it was read; try again",
-    ))
+}
+
+/// Joining and checking a member link need the same public evidence. Receipts
+/// count towards the download bounds, but only authority entries advance the cursor.
+#[derive(Default)]
+pub(crate) struct HistoryPages {
+    pub(crate) objects: Vec<Vec<u8>>,
+    after: u64,
+    bytes: usize,
+}
+
+impl HistoryPages {
+    pub(crate) fn path(&self) -> String {
+        history_page_path(self.after)
+    }
+
+    /// Append one page and report whether another is needed.
+    pub(crate) fn append(&mut self, body: &[u8]) -> CliResult<bool> {
+        let page = parse_history_page(body)?;
+        if page.more && page.entries.is_empty() {
+            return Err(CliError::refused(
+                "unavailable",
+                "the home's history page moved nothing",
+            ));
+        }
+        self.after += page.entries.len() as u64;
+        for object in page.entries.into_iter().chain(page.receipts) {
+            self.bytes = self.bytes.saturating_add(object.len());
+            self.objects.push(object);
+        }
+        check_history_size(self.objects.len(), self.bytes)?;
+        Ok(page.more)
+    }
 }
 
 /// Every page of the history, read with this member's own `colophon.history.read` calls; none
@@ -513,11 +544,9 @@ fn read_history(
 ) -> CliResult<Option<Vec<Vec<u8>>>> {
     let account = AccountId::parse(&member.account)?;
     let signing = identity.public().signing;
-    let mut entries: Vec<Vec<u8>> = Vec::new();
-    let mut bytes = 0usize;
-    let mut after = 0u64;
+    let mut history = HistoryPages::default();
     for _ in 0..MAX_PAGES {
-        let path = history_page_path(after);
+        let path = history.path();
         let created = format_date(env.now());
         let prepared = prepare_history_read(&HistoryReadSpec {
             account: &account,
@@ -564,23 +593,9 @@ fn read_history(
                 ))
             }
         }
-        let page = parse_history_page(&r.body)?;
-        let n = page.entries.len() as u64;
-        for e in page.entries {
-            bytes = bytes.saturating_add(e.len());
-            entries.push(e);
+        if !history.append(&r.body)? {
+            return Ok(Some(history.objects));
         }
-        check_history_size(entries.len(), bytes)?;
-        if !page.more {
-            return Ok(Some(entries));
-        }
-        if n == 0 {
-            return Err(CliError::refused(
-                "unavailable",
-                "the home's history page moved nothing",
-            ));
-        }
-        after += n;
     }
     Err(CliError::refused(
         "unavailable",
@@ -735,19 +750,6 @@ mod tests {
         assert!(parse_invite(&format!("{a} https://home.example extra")).is_err());
         let spaced = format!("{{\"home\": \"{h}\"}}");
         assert_eq!(parse_invite(&spaced).unwrap().home, h);
-        let place = format!("https://home.example/v1/libraries/{a}");
-        assert_eq!(address(&a, &place), format!("{a} https://home.example"));
-        assert_eq!(address(&a, h), format!("{a} {h}"));
-        assert_eq!(
-            parse_invite(&format!("{} https://home.example/", a.to_uppercase())).unwrap(),
-            Invite {
-                home: place.clone(),
-                account: Some(a.clone()),
-                head: None
-            }
-        );
-        assert_eq!(parse_invite(&address(&a, h)).unwrap().home, h);
-        assert!(parse_invite(&format!("{a} https://home.example extra")).is_err());
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"account\":\"x\"}}")).is_err());
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"seq\":0,\"head\":\"{d}\"}}")).is_err());
         assert!(parse_invite("{\"home\":\"ftp://x\"}").is_err());

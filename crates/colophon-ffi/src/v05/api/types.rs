@@ -447,10 +447,13 @@ record! {
     }
 }
 record! {
-    /// What a grant allows (the 0.4 shape).
+    /// Declared namespaces and the permissions in force under the current law.
     pub struct AccountGrant {
         pub namespaces: Vec<String>,
-        pub access: Vec<AccessKind>,
+        pub declared_writable: Vec<String>,
+        pub readable: Vec<String>,
+        pub writable: Vec<String>,
+        pub proposal_only: Vec<String>,
         pub expires: Option<String>,
         pub write_budget: Option<u64>,
         pub import: bool,
@@ -602,6 +605,7 @@ record! {
     /// Work the engine did.
     pub struct EngineStats {
         pub records_read: u64,
+        pub skipped_reads: u64,
         pub signatures_verified: u64,
         pub payloads_decrypted: u64,
         pub walked_last: u64,
@@ -857,9 +861,10 @@ record! {
     }
 }
 record! {
-    /// One page of a home's history: entries as canonical bytes, and whether more follow.
+    /// Advance by entries only. Include both arrays in the bounded history for verification.
     pub struct HistoryPage {
         pub entries: Vec<ByteString>,
+        pub receipts: Vec<ByteString>,
         pub more: bool,
     }
 }

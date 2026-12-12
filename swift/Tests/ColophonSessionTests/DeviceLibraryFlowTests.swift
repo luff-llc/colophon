@@ -148,7 +148,7 @@ import ColophonKeys
         let originalOps = try records.listing(prefix: "ops/").map { ($0.path, try records.read($0.path)) }
         try #require(!originalOps.isEmpty)
         let ceremonies = FlowPasskey(passkey: TestPasskey(), handle: nil)
-        let flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
+        var flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
         await flow.adopt(existing)
         guard case .otherLibrary = flow.state else {
             Issue.record("Expected the existing library choice")
@@ -164,7 +164,41 @@ import ColophonKeys
             #expect(old.members.contains { $0.id == existing.oldMemberID && $0.revokedAt == nil })
             let transition = try #require(old.notices.pending.first { $0.adds.contains(sharedOwnerID) })
             clock.set(try #require(transition.dueMs) + 1_000)
+            let keychain = app.keychain
+            // The owner cannot collect the last edits yet. Nothing should be signed.
+            fixture.home.answer = { _ in
+                guard (try? keychain.account())?.apps.contains("Taupe") == true else { return nil }
+                return HttpAnswer(status: 503, headers: [], body: Data())
+            }
             await flow.adopt(existing)
+            #expect(flow.state == .unreachable)
+            #expect(flow.session == nil)
+            #expect(try records.listing(prefix: "authority/").count == fixture.home.entryCount)
+            // Collection now works, but the home fails during publication.
+            fixture.home.answer = { request in
+                guard request.method == .post, request.url.hasSuffix("/authority"),
+                      (try? keychain.account())?.apps.contains("Taupe") == true else { return nil }
+                return HttpAnswer(status: 503, headers: [], body: Data())
+            }
+            await flow.adopt(existing)
+            // Reopening while the home still refuses publication must not hide the failure or sign again.
+            #expect(flow.notice?.kind == .notSyncing)
+            let first = try #require(flow.session)
+            let signedHead = try await first.acceptedAuthorityHead()
+            first.stopSync()
+            flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
+            await flow.adopt(existing)
+            let reopened = try #require(flow.session)
+            #expect(flow.notice?.kind == .notSyncing)
+            #expect(try await reopened.acceptedAuthorityHead().digest == signedHead.digest)
+            // Predeclare the catalog so the normal launch cannot race a background declaration.
+            try await reopened.ensureCatalog()
+            let beforeLaunch = try await reopened.acceptedAuthorityHead()
+            reopened.stopSync()
+            flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
+            await flow.start()
+            let launched = try #require(flow.session)
+            #expect(try await launched.acceptedAuthorityHead().digest == beforeLaunch.digest)
         }
         #expect(flow.state == .open(.returning))
         let adopted = try #require(flow.session)
@@ -178,7 +212,18 @@ import ColophonKeys
         #expect(controller.hasSlot)
         #expect(adopted.hasUsableContent)
         #expect(adopted.notices.unseenActivations.isEmpty)
-        #expect(flow.notice == nil)
+        if hosted {
+            #expect(flow.notice?.kind == .notSyncing)
+            // Retirement can also rotate keys. Publish the already signed history in full.
+            let signed = try records.listing(prefix: "authority/").map(\.path).sorted()
+            #expect(fixture.home.entryCount < signed.count)
+            fixture.home.answer = nil
+            try #require(await adopted.syncNow())
+            #expect(fixture.home.holds(prefix: "authority/") == signed)
+            for path in signed { #expect(try fixture.home.files[path] == records.read(path)) }
+        } else {
+            #expect(flow.notice == nil)
+        }
         #expect(adopted.homes.isEmpty == !hosted)
         let retired = try #require(adopted.members.first { $0.id == existing.oldMemberID })
         #expect(retired.revokedAt != nil)
@@ -204,6 +249,7 @@ import ColophonKeys
         #expect(opened.hasUsableContent)
         #expect(opened.members.contains { $0.id == existing.oldMemberID && $0.revokedAt != nil })
         if hosted {
+            #expect(sibling.notice == nil)
             let siblingView = try await opened.view(namespace: "reading.saved")
             #expect(String(decoding: siblingView, as: UTF8.self).contains("Original saved link"))
         }
@@ -591,8 +637,18 @@ import ColophonKeys
 
         let nextCeremonies = FlowPasskey(passkey: passkey, handle: await ceremonies.handle)
         let nextApp = fixture.app("New", items: MemoryKeychainItems(), transport: hosted)
-        let next = fixture.flow(nextApp, named: "New", ceremonies: nextCeremonies)
-        await next.signInWithPasskey()
+        let settings = LibraryFlowSettings(appName: "New", defaultHomeBase: try #require(URL(string: "https://elsewhere.example/")),
+                                           defaultHomeLabel: "Other", relyingParty: "example.org", now: nextApp.now,
+                                           locate: { _ in
+                                               Issue.record("A typed home must not consult the directory")
+                                               return nil
+                                           })
+        let next = DeviceLibraryFlow(app: nextApp, settings: settings, ceremonies: nextCeremonies)
+        let entry: any LibraryFlow = next
+        #expect(entry.canSignInWithPasskey)
+        await entry.signInWithPasskey(home: address.absoluteString)
+        #expect(next.home?.address == address)
+        #expect(!entry.canSignInWithPasskey)
         #expect(next.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
         #expect(next.session?.libraryID == account)
         #expect(next.session?.memberID != session.memberID)
@@ -607,6 +663,7 @@ import ColophonKeys
         let own = try #require(later.session?.libraryID)
         await laterCeremonies.arrive(await ceremonies.handle)
         await later.signInWithPasskey()
+        #expect(later.home?.address == address)
         #expect(later.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
         #expect(later.session?.libraryID == account && own != account)
         #expect(try laterApp.keychain.account()?.account == account)
@@ -935,6 +992,7 @@ import ColophonKeys
         let screenFlow: any LibraryFlow = flow
         let offered = screenFlow.canUseAnotherLibrary
         #expect(offered)
+        #expect(!screenFlow.canSignInWithPasskey)
         await session.lock()
     }
 
@@ -995,16 +1053,22 @@ import ColophonKeys
 
     @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
         let fixture = try Fixture()
-        let app = fixture.app("First")
+        var app = fixture.app("First")
+        let podcasts = "listening.podcasts"
+        app.namespaces += [podcasts, "library"]
+        app.libraryNamespaces = app.namespaces + ["notes"]
+        app.deviceNamespaces = app.libraryNamespaces
         let flow = fixture.flow(app, named: "First")
         await flow.start()
         let session = try #require(flow.session)
+        try await session.ensureCatalog()
         let account = try #require(session.libraryID)
         let agent = fixture.app("Agent", items: MemoryKeychainItems())
         let base = agent.configuration(home: nil)
         let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
-                                                 requestNamespaces: base.requestNamespaces, access: [.read],
-                                                 libraryNamespaces: base.libraryNamespaces, location: base.location,
+                                                 requestNamespaces: base.requestNamespaces, access: [.read, .write],
+                                                 proposeNamespaces: ["notes"], libraryNamespaces: app.libraryNamespaces,
+                                                 location: base.location,
                                                  privateContainer: base.privateContainer, keys: base.keys,
                                                  ownerController: base.ownerController, createWithoutHome: true)
         let raw = try await OwnRequest.make(configuration, keys: agent.keychain.keys, account: account,
@@ -1014,15 +1078,84 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.requestEnvelope("not a request") == nil)
         var asking = try #require(await flow.read(code: line))
         #expect(asking.kind == .agent)
-        #expect(asking.changes.isEmpty)
+        #expect(asking.changes == ["reading.saved"])
+        #expect(asking.suggests == ["notes"])
         let end = Date().addingTimeInterval(86_400)
         asking.ends = end
         await flow.allow(asking)
         #expect(flow.notice == nil)
+        await session.refresh()
         let entry = try #require(flow.access.first { $0.id == asking.id })
+        #expect(Set(entry.reads) == ["notes", "reading.saved"])
+        #expect(entry.changes == ["reading.saved"])
+        #expect(entry.suggests == ["notes"])
         let ends = try #require(entry.ends)
         #expect(abs(ends.timeIntervalSince(end)) < 2)
         #expect(!flow.devices.contains { $0.id == asking.id })
+
+        // A separate player writes podcasts but can only suggest a change of player.
+        let player = ColophonSession(configuration: SessionConfiguration(
+            memberLabel: "Bluebird", memberKind: .app, namespaces: [podcasts], proposeNamespaces: ["library"],
+            location: app.records, privateContainer: fixture.root.appendingPathComponent("Player"),
+            keys: SoftwareKeys(), ownerController: NoOwnerHere(), deviceSecrets: MemoryDeviceSecrets()))
+        await player.restore()
+        let code = SessionWorker.base64url(try await player.exportRequest())
+        let request = try #require(await flow.read(code: code))
+        #expect(request.kind == .app)
+        #expect(Set(request.reads) == [podcasts, "library"])
+        #expect(request.changes == [podcasts])
+        #expect(request.suggests == ["library"])
+        let words = LibraryFlowWords(appName: "First", collection: "articles", items: "articles", device: "iPhone")
+        let approvalLine = "It can suggest changes to app settings. Those changes need your approval."
+        #expect(words.letIn(request).lines.contains(approvalLine))
+        await flow.allow(request)
+        try #require(flow.notice == nil)
+        await player.refresh()
+
+        let choice = LibraryApp(id: request.id, name: "Bluebird", publisher: "Example",
+                                link: "bluebird://record/{namespace}/{kind}/{id}?anchor={anchor}")
+        try await player.propose(.libraryApp(choice), observed: player.observedRevision)
+        try await player.propose(.libraryDefault(for: podcasts, app: choice.id), observed: player.observedRevision)
+        await session.refresh()
+        let playerAccess = try #require(flow.access.first { $0.id == request.id })
+        #expect(playerAccess.changes == [podcasts])
+        #expect(words.accessLines(playerAccess).contains(approvalLine))
+        #expect(try await session.suggestions(in: "library").count == 2)
+        let decisions = await flow.suggestions()
+        try #require(decisions.count == 1)
+        let title = try #require(decisions[0].line)
+        #expect(title.contains(choice.name) && title.localizedCaseInsensitiveContains("podcasts"))
+        #expect(try await session.defaultApp(for: podcasts) == nil)
+        // The registration disappears while the question is visible. Never
+        // substitute a new proposal for the one the person saw.
+        let original = try await session.suggestions(in: "library")
+        let registration = try #require(original.first { $0.kind == "app" })
+        try await session.resolve([registration], accept: false, observed: session.observedRevision)
+        await player.refresh()
+        try await player.propose(.libraryApp(choice), observed: player.observedRevision)
+        await session.refresh()
+        await flow.accept(decisions[0])
+        #expect(flow.notice != nil)
+        #expect(try await session.defaultApp(for: podcasts) == nil)
+        let refreshed = await flow.suggestions()
+        try #require(refreshed.count == 1)
+        await flow.accept(refreshed[0])
+        #expect(flow.notice == nil)
+        #expect(try await session.defaultApp(for: podcasts) == choice)
+        #expect(try await session.suggestions(in: "library").isEmpty)
+        await player.refresh()
+        #expect(try await player.defaultApp(for: podcasts) == choice)
+        // A new link for an app that is already selected is a routing change.
+        let replacement = LibraryApp(id: choice.id, name: choice.name, publisher: choice.publisher,
+                                     link: "bluebird2://record/{namespace}/{kind}/{id}?anchor={anchor}")
+        try await player.propose(.libraryApp(replacement), observed: player.observedRevision)
+        await session.refresh()
+        let change = try #require(await flow.suggestions().first)
+        #expect(change.line?.contains(replacement.link) == true)
+        await flow.decline(change)
+        #expect(flow.notice == nil)
+        #expect(try await session.defaultApp(for: podcasts) == choice)
+        await player.lock()
         await session.lock()
     }
 

@@ -20,6 +20,10 @@ pub struct Reply {
     pub exit: i32,
 }
 
+pub(crate) fn ok(value: Value, text: String) -> Reply {
+    Reply::ok(value).with_text(text)
+}
+
 impl Reply {
     fn ok(value: Value) -> Self {
         Self {
@@ -135,13 +139,18 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             if !no_sync {
                 s.sync(env)?;
             }
-            let tool = resolve_tool(&s, tool)?;
-            if *read_only && s.effect_of(&tool).is_some_and(|e| e != Effect::Read) {
+            let (tool, effect) = if tool.contains("__") {
+                let effect = if *read_only { s.effect_of(tool) } else { None };
+                (tool.clone(), effect)
+            } else {
+                resolve_short_tool(&s, tool)?
+            };
+            if *read_only && effect.is_some_and(|e| e != Effect::Read) {
                 return Err(CliError::Usage(format!(
                     "`{tool}` is not a read tool: use `colophon call`"
                 )));
             }
-            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync)
+            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, None)
         }
         // Served by `crate::mcp::serve` over the process's standard streams (`main.rs`); a
         // caller that reaches here has no streams to serve on.
@@ -150,10 +159,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
         )),
         Command::Sync => {
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
-            let synced = s.sync(env)?;
-            if let Some(detail) = synced.stopped {
-                return Err(CliError::refused("newerFormat", &detail));
-            }
+            let synced = s.sync_active(env)?;
             for f in &synced.faults {
                 env.say(f);
             }
@@ -228,56 +234,56 @@ pub fn call_tool(
     input: Value,
     request_id: Option<&str>,
     publish: bool,
+    pairing: Option<&str>,
 ) -> CliResult<Reply> {
-    let result = s.call(tool, input, request_id).map_err(|e| {
+    let result = s.call(tool, input, request_id, pairing).map_err(|e| {
         if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
             CliError::refused("outOfScope", "This tool is not offered to this member")
         } else {
             e
         }
     })?;
-    let mut value = json!({"ok": true, "tool": tool, "result": result});
+    let value = json!({"ok": true, "tool": tool, "result": result});
     let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
     if wrote && publish {
-        if let Err(e) = s.sync(env) {
-            // Stored locally and committed; the next sync publishes it.
-            env.say(&format!(
-                "written on this machine, not yet published: {}",
-                e.detail()
-            ));
-            value["published"] = json!(false);
-            value["sync"] = e.to_json();
-            return Ok(Reply {
-                value,
-                text: None,
-                exit: e.exit_code(),
-            });
-        }
-        value["published"] = json!(true);
+        return Ok(publish_write(env, s, value));
     }
     Ok(Reply::ok(value))
 }
 
-/// A tool by its full name, or by its name alone when one listed tool has it.
-fn resolve_tool(s: &Session, tool: &str) -> CliResult<String> {
-    if tool.contains("__") {
-        return Ok(tool.to_string());
+/// The local write is durable even when its publication fails. Keep the receipt
+/// and report the sync error separately for write, call and MCP.
+pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) -> Reply {
+    let result = s.sync_active(env);
+    value["published"] = json!(result.is_ok());
+    let mut reply = Reply::ok(value);
+    if let Err(e) = result {
+        env.say(&format!(
+            "written on this machine, not yet published: {}",
+            e.detail()
+        ));
+        reply.value["sync"] = e.to_json();
+        reply.exit = e.exit_code();
     }
+    reply
+}
+
+/// Resolve a short name and its effect from the same member tool list.
+fn resolve_short_tool(s: &Session, tool: &str) -> CliResult<(String, Option<Effect>)> {
     let suffix = format!("__{tool}");
-    let found: Vec<String> = s
-        .tools()
-        .into_iter()
-        .map(|t| t.name)
-        .filter(|n| n.ends_with(&suffix))
-        .collect();
-    match found.as_slice() {
-        [one] => Ok(one.clone()),
-        [] => Ok(tool.to_string()),
-        _ => Err(CliError::Usage(format!(
-            "`{tool}` names several tools: {}",
-            found.join(", ")
-        ))),
-    }
+    let mut matches = s.tools().into_iter().filter(|t| t.name.ends_with(&suffix));
+    let Some(first) = matches.next() else {
+        return Ok((tool.to_string(), None));
+    };
+    let Some(second) = matches.next() else {
+        return Ok((first.name, first.effect));
+    };
+    let mut names = vec![first.name, second.name];
+    names.extend(matches.map(|t| t.name));
+    Err(CliError::Usage(format!(
+        "`{tool}` names several tools: {}",
+        names.join(", ")
+    )))
 }
 
 fn status(env: &Env) -> CliResult<Reply> {

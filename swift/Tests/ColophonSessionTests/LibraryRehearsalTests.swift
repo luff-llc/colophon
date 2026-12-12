@@ -9,7 +9,7 @@ import Testing
     func opensCopiedLibraryFromLaunchArguments(scalars: Bool) async throws {
         let base = "https://home.example/v1/libraries/rehearsal"
         let endpoint = try #require(URL(string: base))
-        let relay = RelayHome(base: base, port: RelayHome.freePort())
+        let relay = RelayHome(base: base)
         defer { relay.stop() }
         let transport = relay.transport()
         let home = HomeConfiguration(endpoint: endpoint, request: { account in

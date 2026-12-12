@@ -248,7 +248,7 @@ for domain,namespace in MODULES:
         overrides=None
         if domain=='Saved' and 'query' in schema['properties']:
             g.swift_type(schema['properties']['query'],'SavedViewFilter');overrides={'query':'SavedViewFilter'}
-        g.struct(public_name,schema,conformance=domain+'DomainQuery'+(', PagedDomainQuery' if paged else ''),statics=f'public static let name = "{ {"getEpisode":"episode","getQueue":"queue","getPosition":"position"}.get(wire,wire)}"\npublic typealias Value = {QUERIES[domain][wire]}',extras=False,types=overrides)
+        g.struct(public_name,schema,conformance=domain+'DomainQuery'+(', PagedDomainQuery' if paged else ''),statics=f'public static let name = "{ {"getEpisode":"episode","getQueue":"queue"}.get(wire,wire)}"\npublic typealias Value = {QUERIES[domain][wire]}',extras=False,types=overrides)
         queries.append((wire,public_name))
     (path/'Queries.swift').write_text(header+f'public protocol {domain}DomainQuery: TypedDomainQuery {{}}\nextension {domain}DomainQuery {{ public static var namespace: String {{ "{namespace}" }} }}\n\n'+'\n\n'.join(g.models.values())+'\n')
     (path/(domain+'Store.swift')).write_text(f'''import Observation

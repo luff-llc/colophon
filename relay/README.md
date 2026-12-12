@@ -560,6 +560,13 @@ serving), so an `activate` of a transition whose window fell wholly while it was
 
 ## Storage layout
 
+Run one relay per local data directory. The relay writes `.relay.lock` with its PID and,
+where available on Linux and macOS, the boot ID and process start time. After a crash it
+can reclaim the lock and its `.reclaim` marker when the PID is gone, the machine rebooted,
+or the PID now names a different process. A live PID with missing or inconclusive identity
+information keeps the lock regardless of age. Confirm the old relay is stopped before
+manually removing a lock. Containers also use a [volume lease](../docs/self-hosting/docker.md#one-container-per-volume).
+
 ```
 <dataDir>/<slot>/meta.json        {"instance": "<random>"}: cursors are bound to it
 <dataDir>/<slot>/log.jsonl        append-only change log: {"path","size","sha256"} per line

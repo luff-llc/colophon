@@ -117,6 +117,21 @@ pub(crate) struct Receipt {
     pub raw: RawEnvelope,
 }
 
+impl Receipt {
+    // The fold checks the ordering home at the entry. Intake and join also
+    // check the signature before storing a historical recording.
+    pub(crate) fn verifies_law_recording(&self, state: &State, issued: i64) -> bool {
+        self.account == state.account().as_str()
+            && self.received >= issued
+            && self.received <= issued.saturating_add(300_000)
+            && state.members().iter().any(|m| {
+                m.home != crate::v05::history::HomeStatus::NotHome
+                    && m.request.member_id() == self.by
+                    && self.raw.verify(&m.request.signing).is_ok()
+            })
+    }
+}
+
 pub(crate) fn receipt(bytes: &[u8]) -> Result<Receipt> {
     let raw =
         RawEnvelope::parse_bounded(bytes, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)?;
@@ -368,17 +383,7 @@ fn verified_receipts<'a>(
             };
             let r = receipt(bytes).ok()?;
             if let Some(issued) = law_targets.get(&r.object) {
-                // The fold checks the ordering home in the state at the entry. Intake
-                // checks the signature before letting a historical receipt spend storage.
-                if r.account != state.account().as_str()
-                    || r.received < *issued
-                    || r.received > issued.saturating_add(300_000)
-                    || !state.members().iter().any(|m| {
-                        m.home != crate::v05::history::HomeStatus::NotHome
-                            && m.request.member_id() == r.by
-                            && r.raw.verify(&m.request.signing).is_ok()
-                    })
-                {
+                if !r.verifies_law_recording(state, *issued) {
                     return None;
                 }
             } else {

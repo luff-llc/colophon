@@ -527,60 +527,41 @@ pub(crate) fn denial_reason_text(r: AccountDenialReason, raw: &Option<String>) -
         AccountDenialReason::Unknown => raw.clone().unwrap_or_default(),
     }
 }
-pub(crate) fn member(m: &acc::MemberInfo) -> Result<AccountMember, AccountError> {
-    let v = serde_json::to_value(&m.member)
-        .map_err(|_| AccountError::internal("a member could not be read"))?;
-    let grant = match v.get("grant") {
-        Some(g) if g.is_object() => Some(AccountGrant {
-            namespaces: strs(g.get("namespaces")),
-            access: g
-                .get("access")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .map(|x| {
-                            if x.as_str() == Some("write") {
-                                AccessKind::Write
-                            } else {
-                                AccessKind::Read
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            expires: g.get("expires").and_then(Value::as_str).map(str::to_string),
-            write_budget: g.get("writeBudget").and_then(Value::as_u64),
-            import: g.get("import").and_then(Value::as_bool).unwrap_or(false),
+pub(crate) fn member(m: &acc::MemberInfo) -> AccountMember {
+    use colophon_core::model::MemberKind;
+    let row = &m.member;
+    AccountMember {
+        id: row.id.clone(),
+        label: row.label.clone(),
+        kind: match row.kind {
+            MemberKind::Device => AccountMemberKind::Device,
+            MemberKind::App => AccountMemberKind::App,
+            MemberKind::Agent => AccountMemberKind::Agent,
+            MemberKind::Server => AccountMemberKind::Server,
+        },
+        kind_raw: None,
+        grant: row.grant.as_ref().map(|g| AccountGrant {
+            namespaces: g.namespaces.clone(),
+            declared_writable: m.declared_writable.clone(),
+            readable: m.readable.clone(),
+            writable: m.writable.clone(),
+            proposal_only: m.proposal_only.clone(),
+            expires: g.expires.clone(),
+            write_budget: g.write_budget,
+            import: g.import.unwrap_or(false),
         }),
-        _ => None,
-    };
-    Ok(AccountMember {
-        id: v["id"].as_str().unwrap_or_default().to_string(),
-        label: v["label"].as_str().unwrap_or_default().to_string(),
-        kind: member_kind(v["kind"].as_str()),
-        kind_raw: kind_raw(member_kind(v["kind"].as_str()), v["kind"].as_str()),
-        grant,
-        since: v["since"].as_u64().unwrap_or(0),
-        revoked_at: v["revokedAt"].as_u64(),
-        writes: v["writes"].as_u64().unwrap_or(0),
+        since: row.since,
+        revoked_at: row.revoked_at,
+        writes: row.writes,
         expires_ms: m.expires_ms,
         provisional: m.provisional,
         home: m.home,
         session: m.session,
         granted_by: m.granted_by.clone(),
-    })
+    }
 }
-fn strs(v: Option<&Value>) -> Vec<String> {
-    v.and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-pub(crate) fn standing(s: &acc::Standing) -> Result<Standing, AccountError> {
-    Ok(match s {
+pub(crate) fn standing(s: &acc::Standing) -> Standing {
+    match s {
         acc::Standing::Controller(c) => Standing {
             kind: StandingKind::Controller,
             controller: Some(controller(c)),
@@ -590,7 +571,7 @@ pub(crate) fn standing(s: &acc::Standing) -> Result<Standing, AccountError> {
         acc::Standing::Member(m) => Standing {
             kind: StandingKind::Member,
             controller: None,
-            member: Some(member(m)?),
+            member: Some(member(m)),
             unknown_id: None,
         },
         acc::Standing::Unknown(id) => Standing {
@@ -599,7 +580,7 @@ pub(crate) fn standing(s: &acc::Standing) -> Result<Standing, AccountError> {
             member: None,
             unknown_id: Some(id.clone()),
         },
-    })
+    }
 }
 pub(crate) fn home(h: &acc::HomeInfo) -> Home {
     Home {

@@ -5,9 +5,10 @@
 //
 // Usage: bun test05/run-browser.ts            (needs COLOPHON_HOME_WASM and js/dist/wasm, as scripts/test-js.sh makes)
 // Chrome: COLOPHON_CHROME, or the usual install locations.
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { loopbackTLS } from './loopback-tls.ts';
 import { BunRelayHost } from './relay-bun.ts';
 
 const here = import.meta.dir;
@@ -38,11 +39,8 @@ const json = (value: unknown, status = 200): Response => new Response(JSON.strin
 // served over TLS with a certificate made for this run (thrown away with the run), and Chrome is told that
 // https://colophon-js.test (port 443) is this server and that this run ignores certificate errors.
 const HOST = 'colophon-js.test';
-const made = Bun.spawnSync(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', join(work, 'key.pem'),
-  '-out', join(work, 'cert.pem'), '-days', '2', '-subj', `/CN=${HOST}`, '-addext', `subjectAltName=DNS:${HOST}`], { stdout: 'ignore', stderr: 'pipe' });
-if (made.exitCode !== 0) { console.error(`browser prerequisite missing: openssl could not make the run's certificate: ${made.stderr.toString()}`); process.exit(1); }
 const server = Bun.serve({
-  port: 0, hostname: '127.0.0.1', idleTimeout: 120, tls: { key: Bun.file(join(work, 'key.pem')), cert: Bun.file(join(work, 'cert.pem')) },
+  port: 0, hostname: '127.0.0.1', idleTimeout: 120, tls: loopbackTLS(work, HOST),
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/') return new Response(page, { headers: { 'content-type': 'text/html' } });

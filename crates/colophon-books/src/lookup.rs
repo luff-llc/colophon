@@ -1200,9 +1200,6 @@ mod tests {
             };
             Ok(CallResult::Read { value })
         }
-        fn prune_receipts(&mut self) -> Result<(), HostError> {
-            Ok(())
-        }
     }
     struct Canned;
     impl Fetch for Canned {

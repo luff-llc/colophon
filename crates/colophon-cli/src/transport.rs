@@ -80,8 +80,15 @@ pub struct HttpTransport {
 impl HttpTransport {
     /// A transport with the platform's TLS and trust store.
     pub fn new(loopback_http: bool) -> Self {
+        Self {
+            agent: ureq::Agent::new_with_config(Self::config_builder().build()),
+            loopback_http,
+        }
+    }
+
+    fn config_builder() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
         use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-        let config = ureq::Agent::config_builder()
+        ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_global(Some(DEADLINE))
@@ -93,12 +100,41 @@ impl HttpTransport {
                     .root_certs(RootCerts::PlatformVerifier)
                     .build(),
             )
-            .build();
-        Self {
-            agent: ureq::Agent::new_with_config(config),
-            loopback_http,
+    }
+}
+
+/// Send only this test home's requests directly to a local relay. The signed HTTPS
+/// audience stays intact. Only the destination of the outgoing copy changes.
+#[cfg(feature = "test-hooks")]
+pub fn local_home(origin: &'static str, port: std::num::NonZeroU16) -> Box<dyn Transport> {
+    struct Local {
+        inner: HttpTransport,
+        origin: &'static str,
+        port: std::num::NonZeroU16,
+    }
+
+    impl Transport for Local {
+        fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+            let path = req
+                .url
+                .strip_prefix(self.origin)
+                .filter(|s| s.starts_with('/'))
+                .ok_or_else(|| format!("expected test home {}", self.origin))?;
+            let mut local = req.clone();
+            local.url = format!("http://127.0.0.1:{}{path}", self.port);
+            self.inner.send(&local)
         }
     }
+
+    let config = HttpTransport::config_builder().proxy(None).build();
+    Box::new(Local {
+        inner: HttpTransport {
+            agent: ureq::Agent::new_with_config(config),
+            loopback_http: true,
+        },
+        origin,
+        port,
+    })
 }
 
 impl Transport for HttpTransport {
@@ -224,8 +260,7 @@ mod tests {
     #[test]
     fn a_home_that_does_not_speak_tls_is_not_trusted() {
         // A local listener answering in plain HTTP on an https URL: the handshake fails and
-        // nothing of its answer is taken. (A certificate the platform rejects needs a TLS
-        // server, which this crate has no dependency to stand up.)
+        // nothing of its answer is taken. scripts/test-cli.sh also checks an untrusted certificate.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {

@@ -107,6 +107,38 @@ With namespace flags, approval caps access per namespace. With neither flag it
 allows the requested records at up to read or write. `members` shows the SDK’s
 aggregate record access.
 
+## Before reducing an app’s access
+
+Use `law try <act> <json>` or `law preview <file>` to inspect the last verified local
+copy without sending pending edits. In JSON, `endsWriting` lists the member,
+namespace and permission (`write` or `propose`) each continuing member would lose.
+
+Sync any other devices whose offline work should be kept. Then run `law do`,
+`law adopt` or `law propose`. When permissions in that list would end, the CLI
+asks before syncing this device and then the owner. In a script, pass `--yes`
+only after reviewing the change. Without approval the command exits with
+`usage` (1) before contacting a home. A failed final sync stops signing. If the
+permissions change during sync, review the change again.
+
+The owner signs the set of records received by that point. The last approved
+playback position is saved with the change so losing its replaceable copy
+doesn’t lose the position. A delayed proposal fixes the set when signed. The
+receipt gives the proposal ID for `law enact <proposal>` after the delay.
+Enactment first syncs the owner replica to find the recorded proposal. If
+the signed proposal ends writing, the CLI asks to sync this device again
+(`--yes` for scripts). Pause playback first. A new playback position or other
+new work in the affected permissions requires cancelling, syncing and proposing
+again. Edits still offline elsewhere stay excluded even if access returns.
+
+A single change can name up to 15,405 record digests. The whole authority body
+must also fit in 1 MiB. Narrow fewer permissions at once if the change is too
+large. If one permission alone exceeds the limit, leave the change pending
+for review. The command never truncates the record list.
+
+If the change was saved locally but publication is unconfirmed, run
+`colophon --as <account>/owner sync`. Resolve any warnings and inspect
+`law show` as that owner before repeating the change.
+
 ## Watching and the call allowance
 
 A home keeps a row for every signed call for about two hours and gives each member
@@ -402,8 +434,11 @@ seconds for one to arrive. Pass `--code` with the verification code from the
 browser to skip the terminal prompt. Use `mcp-deny` in place of approval to
 reject a pending request. Pending requests expire after ten minutes. Revoke an
 approved pairing by the ID shown by `mcp-pairings`. Approved pairings can call
-the server member's read tools within its grant. The relay can
-read the calls and replies.
+the server member's read tools within its grant. With `mcp-approve --propose`,
+a pairing can also suggest operations that the member is allowed to offer.
+A suggestion waits for a person to accept it. A read-only member still offers
+only reads. Retrying a request ID on the same pairing repeats its receipt.
+The same ID on a different pairing is a separate request.
 
 The Ligature Worker seals its OAuth pairing and MCP requests to the device's
 public key. The device returns sealed replies and also accepts authenticated

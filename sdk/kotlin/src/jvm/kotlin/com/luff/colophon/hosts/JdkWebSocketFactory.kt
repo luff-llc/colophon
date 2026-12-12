@@ -19,9 +19,7 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * What it reports and what it cannot:
  * - A refused upgrade is reported with [SocketHandlers.refused] carrying the HTTP status and headers. The JDK discards
- *   the refused answer's body, so the body is empty: a `403 {"result":"refused:revoked"}` reads to the core as a 403
- *   without a result (it backs off and mints again, within its budget and breaker) instead of ending access at once; a
- *   revoked member still learns it from its next exchange pass, and close 1008 still ends a live stream.
+ *   the body. The core reads `Colophon-Result` to distinguish revoked access from an expired ticket.
  * - A close code the JDK refuses to send from a client (1002, for example) is sent as 1000; the stream host still tells
  *   the core the code it asked for.
  * - Messages are joined from their fragments and bounded by `maxMessage` characters; a longer one fails the socket

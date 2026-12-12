@@ -161,7 +161,7 @@ import Testing
         #expect(mac.nudgeTitle == "Your library lives on this Mac only")
         #expect(mac.rowStatus(protection: .thisDeviceOnly, home: nil, offline: false) == "On this Mac only")
         #expect(mac.removeDeviceConfirmation("Sam’s iPhone").message
-                == "It will stop syncing straight away and cannot open your library again. What it already downloaded stays on it until it is erased.")
+                == "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
     }
 
     /// The copy generated at runtime uses the library’s vocabulary.

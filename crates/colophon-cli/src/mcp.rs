@@ -31,7 +31,8 @@ use crate::commands::call_tool;
 use crate::dir::select_member;
 use crate::error::CliResult;
 use crate::host::{Env, Session};
-use colophon_core::domain::Spec;
+use colophon_core::domain::{Effect, Spec};
+use colophon_core::gateway::{mcp::pairing_tools, GatewayCall};
 use colophon_core::v05::account::Account;
 use serde_json::Value;
 use std::io::{BufRead, Write};
@@ -70,23 +71,52 @@ impl Surface for MemberTools<'_> {
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
-        if !Account::has_tool(&crate::modules(), tool) {
-            return Called::Unknown;
+        self.dispatch(tool, input, request_id, None)
+    }
+}
+
+impl MemberTools<'_> {
+    pub(crate) fn dispatch(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        chat: Option<(&GatewayCall, Option<&[String]>)>,
+    ) -> Called {
+        // Project only this spec. A refused chat request must not contact the
+        // home. A catch-up may narrow the grant, so repeat the check afterwards.
+        let offered = |session: &Session| {
+            let Some((call, namespaces)) = chat else {
+                return session.effect_of(tool);
+            };
+            let spec = session.tools().into_iter().find(|s| s.name == tool)?;
+            pairing_tools(&[spec], call.propose, namespaces).first()?.effect
+        };
+        let refused = || Called::refused("outOfScope", "this chat app may not call that tool");
+        let effect = offered(&self.session);
+        if effect.is_none() {
+            if chat.is_some() {
+                return refused();
+            }
+            // Unknown built-in grants still reach the member dispatcher.
+            if !Account::has_tool(&crate::modules(), tool) {
+                return Called::Unknown;
+            }
         }
-        let read = self
-            .session
-            .tools()
-            .iter()
-            .any(|t| t.name == tool && t.effect == Some(colophon_core::domain::Effect::Read));
         let now = self.env.now();
-        let fresh = read && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
+        let fresh = effect == Some(Effect::Read)
+            && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
         if !fresh {
             if let Err(e) = self.session.sync(self.env) {
                 return Called::Failed(e.to_json());
             }
             self.synced_ms = Some(now);
+            if chat.is_some() && offered(&self.session).is_none() {
+                return refused();
+            }
         }
-        match call_tool(self.env, &mut self.session, tool, input, request_id, true) {
+        let pairing = chat.map(|(call, _)| call.pairing.as_str());
+        match call_tool(self.env, &mut self.session, tool, input, request_id, true, pairing) {
             Ok(r) => Called::Reply(r.value),
             Err(e) => Called::Failed(e.to_json()),
         }
@@ -114,7 +144,7 @@ impl Surface for LocalTools<'_> {
         tools.push(Spec {
             name:"copy".into(), description:"Make a test copy of this member’s readable records.".into(),
             input_schema:serde_json::json!({"type":"object","required":["from"],"additionalProperties":false,"properties":{"from":{"type":"string"},"expires":{"type":"string"},"dry-run":{"type":"boolean"}}}),
-            effect:Some(colophon_core::domain::Effect::Write),
+            effect: Some(Effect::Write),
         });
         if !self.can_select_library() { return tools; }
         tools.push(Spec {
@@ -123,7 +153,7 @@ impl Surface for LocalTools<'_> {
             input_schema: serde_json::json!({"type":"object","required":["from","into"],
                 "additionalProperties":false,"properties":{"from":{"type":"string"},"into":{"type":"string"},
                 "keep-key":{"type":"array","items":{"type":"string"}},"dry-run":{"type":"boolean"}}}),
-            effect: Some(colophon_core::domain::Effect::Write),
+            effect: Some(Effect::Write),
         });
         tools
     }
@@ -251,7 +281,6 @@ pub fn run<S: Surface>(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use colophon_core::domain::Effect;
     use serde_json::json;
     use std::io::Cursor;
 

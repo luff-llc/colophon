@@ -27,7 +27,6 @@
 //!   once, as that record.
 use super::ids::AccountId;
 use super::records::{EpochKeys, HeldRecord, Judgement, Level, OperationHeader, Outcome};
-use super::signature::RawEnvelope;
 use super::terms::Access;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,7 +64,7 @@ pub struct LiveHead {
 pub enum LiveVerdict {
     /// The current head of its slot.
     Current,
-    /// Valid, but a higher generation is the head.
+    /// Verified, but superseded by a newer generation or the end of its writing grant.
     Superseded,
     /// Valid, and exactly an admitted immutable record: it folds as that record.
     Retained,
@@ -93,9 +92,6 @@ pub fn live_path(author: &str, namespace: &str, slot: &str) -> String {
     format!("state/{author}/{namespace}/{slot}.json")
 }
 
-/// The highest admitted durable clock in a namespace before a fold position.
-type Earlier<'a> = &'a dyn Fn(&str, (u64, &str, &str)) -> u64;
-
 struct Valid {
     idx: usize,
     head: LiveHead,
@@ -110,7 +106,7 @@ fn judge_one(
     auth: &super::records::RecordAuthority,
     keys: &EpochKeys,
     account: &AccountId,
-    earlier: Earlier<'_>,
+    durable: &DurableIndex,
     h: &HeldRecord,
     skip_signature: bool,
     mut cache: Option<&mut super::records::JudgeCache>,
@@ -138,30 +134,40 @@ fn judge_one(
     let vk = super::records::verified_key(&h.bytes, &member.request.signing);
     let known = cache.as_ref().is_some_and(|c| c.sig_known(&vk));
     if !skip_signature && !known {
-        if RawEnvelope::parse(
-            &h.bytes,
-            super::encoding::bounds::OPERATION_HEADER_BODY,
-            false,
-        )
-        .and_then(|e| OperationHeader::verify(&e, &member.request.signing))
-        .is_err()
-        {
+        if OperationHeader::verify(&env, &member.request.signing).is_err() {
             return Err(bad("bad signature"));
         }
         if let Some(c) = cache.as_mut() {
             c.mark_sig(vk);
         }
     }
-    let _ = env;
     let entry = member.record_entry_at(&hd.namespace, hd.authority);
     let Some(_) = entry.filter(|e| e.access >= Access::Write) else {
         return Err(LiveVerdict::Refused("notGranted"));
     };
-    if member.revoked_seq.is_none() && !auth.state().member_granted(&hd.author, false) {
-        return Err(LiveVerdict::Refused("notGranted"));
-    }
     if member.revoked_seq.is_some() {
         return Err(LiveVerdict::Refused("revoked"));
+    }
+    let state = auth.state();
+    let body = hd.digest();
+    let closed = state.retained_write(
+        &hd.author,
+        &hd.namespace,
+        false,
+        hd.authority,
+        hd.created.1,
+        &body,
+    );
+    if closed.is_none()
+        && !(state.member_granted(&hd.author, false)
+            && state.law_allows_records_at(
+                &hd.author,
+                &hd.namespace,
+                Access::Write,
+                state.last_issued_ms(),
+            ))
+    {
+        return Err(LiveVerdict::Refused("notGranted"));
     }
     if super::records::live_caveated_at(member, &hd.namespace, hd.authority) {
         return Err(LiveVerdict::Refused(super::Reason::CaveatedLive.as_str()));
@@ -175,7 +181,6 @@ fn judge_one(
     let Some(key) = keys.get(account, &hd.namespace, hd.epoch) else {
         return Err(LiveVerdict::Quarantined("unavailable"));
     };
-    let body = hd.digest();
     let opened = match cache.as_ref().and_then(|c| c.opened_get(&body)) {
         Some(o) => o,
         None => {
@@ -199,13 +204,23 @@ fn judge_one(
     {
         return Err(LiveVerdict::Refused("invalidPayload"));
     }
-    let before = earlier(&hd.namespace, (hd.clock, &hd.author, &hd.id));
+    let before = durable.earlier(&hd.namespace, (hd.clock, &hd.author, &hd.id));
     if hd.clock > before.saturating_add(1_024) {
         return Err(LiveVerdict::Refused("clockJump"));
     }
+    // The home can still serve a previous generation. It has passed all the
+    // checks needed to compare and replace the slot, but can never be a head.
+    // Only the approved, admitted immutable copy supplies a position.
+    if let Some(approved) = closed {
+        return Err(if approved && durable.retains(&body) {
+            LiveVerdict::Retained
+        } else {
+            LiveVerdict::Superseded
+        });
+    }
     Ok(LiveHead {
         path: h.path.clone(),
-        digest: hd.digest(),
+        digest: body,
         author: hd.author.clone(),
         namespace: hd.namespace.clone(),
         slot: stamp.slot,
@@ -325,7 +340,6 @@ pub(crate) fn judge_group(
     mut cache: Option<&mut super::records::JudgeCache>,
 ) -> GroupJudgement {
     let account = auth.account().clone();
-    let earlier = |ns: &str, key: (u64, &str, &str)| durable.earlier(ns, key);
     let mut verdicts: Vec<Option<LiveVerdict>> = vec![None; held.len()];
     let mut metas: Vec<Option<CandMeta>> = vec![None; held.len()];
     let mut valid: Vec<Valid> = Vec::new();
@@ -344,7 +358,7 @@ pub(crate) fn judge_group(
             auth,
             keys,
             &account,
-            &earlier,
+            durable,
             h,
             unsigned == Some(idx),
             cache.as_deref_mut(),

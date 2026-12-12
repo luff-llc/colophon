@@ -17,7 +17,9 @@ The two CLI packages are the npm form of the `colophon` binary: `@colophon/cli` 
 that names every platform package as an optional dependency of the same version, and
 `@colophon/cli-<platform>-<arch>` carries the binary for the machine that ran the build (macOS
 builds `darwin-arm64`, Linux `linux-x64` or `linux-arm64`). A release collects one platform
-package from each machine. Both carry the workspace crate version.
+package from each machine. Both carry the workspace crate version. Before packing a native
+binary, the script checks that its `--json version` reports the exported commit and crate version.
+The commit ends in `+` for a working-tree build.
 
 The home bundle is `relay/*.js`, `relay/package.json` and `colophon_home_wasm.wasm` under one
 top directory. A host with Bun or Node runs it without a Rust toolchain: point
@@ -30,15 +32,17 @@ digest over every exported source file), `SOURCE_DATE_EPOCH`, the number of pass
 artefact its name, size, sha256, whether it reproduced, how many payload files still contain a
 path of the build machine, and the tools used with the sha256 of their binaries.
 
-Each GitHub release carries the artefacts of a `--verify` run at its tag, with `SHA256SUMS`,
-the `.contents.sha256` files and `manifest.json`. Nothing is signed and nothing is published to a
-registry.
+For a release, run `--verify` at the tag. Attach the matching packages, `SHA256SUMS`,
+the `.contents.sha256` files and `manifest.json` together. The script leaves this to
+the publisher. A source tag alone does not establish that any packages are available.
+Before installation, check the manifest commit against `git rev-parse HEAD`, confirm
+the tree was clean and check each downloaded file against the matching checksum.
 
 ## Build from a tag
 
 ```sh
 git clone https://github.com/luff-llc/colophon && cd colophon
-git checkout v0.5.2
+git checkout v0.7.0
 bash scripts/package-release.sh --verify          # everything, each built twice and compared
 bash scripts/package-release.sh --only home       # one artefact (apple, android, js, home, cli or cli-native)
 ```

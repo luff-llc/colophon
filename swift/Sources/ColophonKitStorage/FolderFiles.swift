@@ -151,11 +151,21 @@ enum FolderFiles {
             let activity = LockActivity.hold("Colophon library lock")
             let fd = openat(journal.fd, "lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw FolderFiles.failure(errno, "lock") }
-            while flock(fd, exclusive ? LOCK_EX : LOCK_SH) != 0 {
-                if errno == EINTR { continue }
+            // A suspended app or extension can keep its lock until foregrounded.
+            // Allow short batches to finish, but bound every shared and exclusive wait.
+            let deadline = ContinuousClock.now + .seconds(1)
+            let mode = (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB
+            while flock(fd, mode) != 0 {
                 let code = errno
-                close(fd)
-                throw FolderFiles.failure(code, "lock")
+                guard code == EWOULDBLOCK || code == EINTR else {
+                    close(fd)
+                    throw FolderFiles.failure(code, "lock")
+                }
+                guard ContinuousClock.now < deadline else {
+                    close(fd)
+                    throw StorageError.busy
+                }
+                if code == EWOULDBLOCK { usleep(2_000) }
             }
             self.fd = fd
             self.activity = activity

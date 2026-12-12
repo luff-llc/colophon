@@ -50,6 +50,7 @@ AccountEngine.begin_resolve
 AccountEngine.begin_revoke
 AccountEngine.begin_rotate_vault
 AccountEngine.begin_suspend
+AccountEngine.begin_tool_proposal
 AccountEngine.begin_transition
 AccountEngine.begin_unlock_epochs
 AccountEngine.begin_unlock_slot
@@ -79,6 +80,7 @@ AccountEngine.exchange_provide_call
 AccountEngine.exchange_want_blob
 AccountEngine.finish
 AccountEngine.finish_live_write
+AccountEngine.finish_tool_proposal
 AccountEngine.finish_unlock_epochs
 AccountEngine.finish_unlock_slot
 AccountEngine.fork_candidates
@@ -126,6 +128,7 @@ AccountEngine.refresh
 AccountEngine.rejudged
 AccountEngine.removal_follow_up
 AccountEngine.required_blob_fetches
+AccountEngine.restore_tool_ledger
 AccountEngine.revision
 AccountEngine.revisions
 AccountEngine.save
@@ -141,6 +144,7 @@ AccountEngine.stream_client
 AccountEngine.suggest_signers
 AccountEngine.test_copy_expiry_ms
 AccountEngine.test_copy_law_json
+AccountEngine.tool_ledger
 AccountEngine.tools_json
 AccountEngine.transfer_seed
 AccountEngine.verdict_of
@@ -273,6 +277,8 @@ SessionEndpoint.receive
 SessionEndpoint.set_account
 SessionEndpoint.tick
 SessionEndpoint.view_json
+ToolProposal.answer
+ToolProposal.steps
 WebSocketClient.add_header
 WebSocketClient.connected
 WebSocketClient.deadline
@@ -561,7 +567,6 @@ fn:books_lookup_rank
 fn:books_lookup_requests
 fn:library_tools_begin
 fn:library_tools_failed
-fn:library_tools_proposed
 fn:library_tools_read
 fn:now_playing_decode_anchor
 fn:now_playing_decode_presence
@@ -589,13 +594,17 @@ object:PairingFailureLimiter
 object:PairingTransferKey
 object:SessionAccountView
 object:SessionEndpoint
+object:ToolProposal
 object:WebSocketClient
 record:AccountDenial
 record:AccountGrant
-record:AccountGrant.access
+record:AccountGrant.declared_writable
 record:AccountGrant.expires
 record:AccountGrant.import
 record:AccountGrant.namespaces
+record:AccountGrant.proposal_only
+record:AccountGrant.readable
+record:AccountGrant.writable
 record:AccountGrant.write_budget
 record:AccountIdentity
 record:AccountMember
@@ -720,6 +729,7 @@ record:EngineStats.ignored_paths
 record:EngineStats.payloads_decrypted
 record:EngineStats.records_read
 record:EngineStats.signatures_verified
+record:EngineStats.skipped_reads
 record:EngineStats.unread_paths
 record:EngineStats.walked_last
 record:EntryChange
@@ -774,6 +784,7 @@ record:Header
 record:HistoryPage
 record:HistoryPage.entries
 record:HistoryPage.more
+record:HistoryPage.receipts
 record:HistoryReadCall
 record:HistoryReadCall.authorization
 record:HistoryReadCall.envelope

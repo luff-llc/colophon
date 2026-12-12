@@ -5,8 +5,7 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use colophon_cli::host::Env;
-use colophon_cli::transport::{HttpRequest, HttpTransport, Transport};
-use colophon_core::v05::engine::exchange::Response;
+use colophon_cli::transport::local_home;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
@@ -15,23 +14,6 @@ use std::process::{Child, Command, Stdio};
 
 pub const ORIGIN: &str = "https://home-r.example";
 pub const TOKEN: &str = "rehearsal-token-0123456789abcdef0123456789";
-
-/// The account's HTTPS base, sent to the relay on this machine.
-pub struct Local {
-    inner: HttpTransport,
-    port: u16,
-}
-impl Transport for Local {
-    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
-        let rest = req
-            .url
-            .strip_prefix(ORIGIN)
-            .ok_or_else(|| format!("not this home: {}", req.url))?;
-        let mut r = req.clone();
-        r.url = format!("http://127.0.0.1:{}{rest}", self.port);
-        self.inner.send(&r)
-    }
-}
 
 pub struct Relay {
     pub child: Child,
@@ -96,10 +78,7 @@ pub fn start(dir: &Path) -> Relay {
 
 pub fn env(root: &Path, port: u16) -> Env {
     let mut env = Env::process(root.to_path_buf(), false);
-    env.transport = Box::new(Local {
-        inner: HttpTransport::new(true),
-        port,
-    });
+    env.transport = local_home(ORIGIN, port.try_into().expect("relay bound a port"));
     env
 }
 

@@ -4,25 +4,75 @@
 //! Goodreads, StoryGraph, a saved Amazon wish list or cart, a Douban page, HTML or
 //! `.webarchive`; a folder is an unzipped Amazon data download, read for its Kindle files), and writing
 //! is `exports::apply`, the same copy the apps use: never duplicate, never overwrite, removed
-//! books stay removed, request IDs make retries harmless, a full request ledger is pruned and
-//! the write retried once. It runs as this directory's device member.
+//! books stay removed. A checkpoint retires only this import's finished request IDs.
 //!
 //! `--dry-run` reads the library and prints the same report without writing.
 use crate::commands::Reply;
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
 use colophon_books::exports::{self, Host, HostError, Options};
-use colophon_core::v05::account::CallResult;
+use colophon_core::domain::Effect;
+use colophon_core::v05::account::{CallResult, MAX_LEDGER_ENTRIES};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 /// `exports::Host` over this directory's session; keeps the last CLI error so a failure the
 /// import can't go on from is reported as the CLI would report it.
 pub(crate) struct CliHost<'a> {
-    pub(crate) session: &'a mut Session,
-    pub(crate) last: Option<CliError>,
+    session: &'a mut Session,
+    last: Option<CliError>,
+    writable: HashSet<String>,
+    before_import: Option<HashSet<String>>,
+    ledger_full: bool,
 }
 
-impl CliHost<'_> {
+impl<'a> CliHost<'a> {
+    pub(crate) fn new(session: &'a mut Session) -> Self {
+        // Both batch commands read through this locked session and publish only
+        // after the batch. Neither command can handle a proposal as a write.
+        let writable = session
+            .tools()
+            .into_iter()
+            .filter(|t| t.effect == Some(Effect::Write))
+            .map(|t| t.name)
+            .collect();
+        Self {
+            session,
+            writable,
+            last: None,
+            before_import: None,
+            ledger_full: false,
+        }
+    }
+
+    /// A local write survives a failed publication. Both book commands report
+    /// that distinction, and neither publishes a preview or an unchanged batch.
+    pub(crate) fn finish(
+        self,
+        env: &mut Env,
+        result: Result<Value, HostError>,
+    ) -> CliResult<Value> {
+        let mut report = result.map_err(|e| {
+            self.last
+                .unwrap_or_else(|| CliError::Usage(format!("{}: {}", e.reason, e.detail)))
+        })?;
+        report["published"] = if report["wrote"] == true {
+            match self.session.sync_active(env) {
+                Ok(_) => json!(true),
+                Err(e) => {
+                    env.say(&format!(
+                        "written on this machine, not yet published: {}",
+                        e.detail()
+                    ));
+                    json!(false)
+                }
+            }
+        } else {
+            Value::Null
+        };
+        Ok(report)
+    }
+
     fn keep(&mut self, e: CliError) -> HostError {
         let out = HostError {
             reason: e.reason().to_string(),
@@ -40,20 +90,47 @@ impl Host for CliHost<'_> {
         input: Value,
         request: Option<&str>,
     ) -> Result<CallResult, HostError> {
-        match self.session.call(tool, input, request) {
-            Ok(r) => Ok(r),
+        if let Some(id) = request {
+            if !self.writable.contains(tool) {
+                return Err(self.keep(CliError::refused(
+                    "outOfScope",
+                    "this operation requires write access",
+                )));
+            }
+            let ledger = &self.session.state.ledger;
+            if ledger.len() == MAX_LEDGER_ENTRIES
+                && !ledger.iter().any(|entry| entry.request_id == id)
+            {
+                if !self.ledger_full {
+                    self.checkpoint()?;
+                }
+                if self.ledger_full {
+                    return Err(self.keep(CliError::refused(
+                        "unavailable",
+                        "the ledger is full. Sync unfinished requests or wait for receipts to expire",
+                    )));
+                }
+            }
+        }
+        match self.session.call(tool, input, request, None) {
+            Ok(r) => {
+                if request.is_some() {
+                    self.ledger_full = false;
+                }
+                Ok(r)
+            }
             Err(e) => Err(self.keep(e)),
         }
     }
-    fn prune_receipts(&mut self) -> Result<(), HostError> {
-        let now = self.session.engine.account().now_ms();
-        self.session
-            .engine
-            .prune_tool_receipts(now.saturating_add(1));
-        self.session.persist().map_err(|e| self.keep(e))
-    }
     fn checkpoint(&mut self) -> Result<(), HostError> {
-        self.session.persist().map_err(|e| self.keep(e))
+        if let Some(prior) = &self.before_import {
+            self.session
+                .engine
+                .prune_tool_receipts_where(|id, _| !prior.contains(id));
+        }
+        self.session.persist().map_err(|e| self.keep(e))?;
+        self.ledger_full = self.session.state.ledger.len() == MAX_LEDGER_ENTRIES;
+        Ok(())
     }
 }
 
@@ -99,36 +176,22 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
         exports::parse(&std::fs::read(&path)?)
     }
     .map_err(CliError::Usage)?;
-    let mut host = CliHost {
-        session: &mut session,
-        last: None,
-    };
+    // The member lock excludes other callers. Even an ID starting with "import:"
+    // can belong to a CLI or MCP request made before we took the lock.
+    let prior = session
+        .state
+        .ledger
+        .iter()
+        .map(|e| e.request_id.clone())
+        .collect();
+    let mut host = CliHost::new(&mut session);
+    host.before_import = Some(prior);
     let options = Options {
         dry_run,
         ..Options::default()
     };
-    let mut report = match exports::apply(&mut host, &parsed, &options) {
-        Ok(r) => r,
-        Err(e) => {
-            return Err(host
-                .last
-                .take()
-                .unwrap_or(CliError::Usage(format!("{}: {}", e.reason, e.detail))))
-        }
-    };
-    let mut published = Value::Null;
-    if report["wrote"] == true {
-        published = match session.sync(env) {
-            Ok(_) => json!(true),
-            Err(e) => {
-                env.say(&format!(
-                    "written on this machine, not yet published: {}",
-                    e.detail()
-                ));
-                json!(false)
-            }
-        };
-    }
+    let result = exports::apply(&mut host, &parsed, &options);
+    let mut report = host.finish(env, result)?;
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     let len = |v: &Value| v.as_array().map_or(0, Vec::len);
     let word = if dry_run { "would add" } else { "added" };
@@ -145,7 +208,6 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
     );
     let exit = if report["ok"] == true { 0 } else { 1 };
     report["file"] = json!(path);
-    report["published"] = published;
     if let Some(o) = report.as_object_mut() {
         o.remove("wrote");
         o.remove("outcomes");

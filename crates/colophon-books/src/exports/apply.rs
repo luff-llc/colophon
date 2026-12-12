@@ -6,9 +6,8 @@
 //!   (`find_held`) is not added again; its plan is filled only if the book is still unplanned.
 //!   A book that was removed stays removed.
 //! - **Retries are harmless.** Writes carry request IDs (`import:<id>:add|plan|holding`), so a
-//!   retried write returns the first one. When the request ledger is full the host forgets
-//!   finished receipts (`Host::prune_receipts`) and the write is tried once more: every row is
-//!   checked against the library first, so a repeat adds nothing.
+//!   retry in a batch returns the first write. A checkpoint can retire this batch's finished
+//!   receipts because a fresh import checks each row against the library first.
 //! - **Batches.** The host is asked to save its state (`Host::checkpoint`) after every
 //!   `Options::batch` books, so a long import that stops keeps what it wrote.
 use super::{sources, Parsed, SourceBook};
@@ -17,7 +16,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const BOOKS: &str = "reading.books";
-const LEDGER_FULL: &str = "request ledger is full";
 
 /// A refused or failed call, as the host reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +35,6 @@ pub trait Host {
         input: Value,
         request: Option<&str>,
     ) -> Result<CallResult, HostError>;
-    /// Forget finished request receipts to free the ledger, and save that.
-    fn prune_receipts(&mut self) -> Result<(), HostError>;
     /// Save what has been written so far.
     fn checkpoint(&mut self) -> Result<(), HostError> {
         Ok(())
@@ -166,14 +162,7 @@ fn write(
     request: &str,
 ) -> Result<String, HostError> {
     let tool = format!("{BOOKS}__{kind}");
-    let result = match host.call(&tool, input.clone(), Some(request)) {
-        Err(e) if e.detail.contains(LEDGER_FULL) || e.reason.contains(LEDGER_FULL) => {
-            host.prune_receipts()?;
-            host.call(&tool, input, Some(request))?
-        }
-        other => other?,
-    };
-    match result {
+    match host.call(&tool, input, Some(request))? {
         CallResult::Written { operation, .. } => Ok(operation),
         _ => Err(HostError {
             reason: "notWritten".into(),
@@ -317,19 +306,15 @@ pub fn apply(host: &mut dyn Host, parsed: &Parsed, options: &Options) -> Result<
         let mut plan_expect: Option<String> = None;
         let new = found.is_none();
         if new {
-            let mut add =
-                json!({"id": b.id, "title": b.title, "creator": b.creator, "source": b.source});
-            if let Some(i) = &b.isbn {
-                add["isbn"] = json!(i);
-            }
-            if let Some(p) = &b.plan {
-                add["source_plan"] =
-                    json!({"status": p.status, "started": p.started, "finished": p.finished});
-            }
             if dry_run {
                 c.added += 1;
             } else {
-                match write(host, "addBook", add, &format!("import:{}:add", b.id)) {
+                match write(
+                    host,
+                    "addBook",
+                    b.add_book(),
+                    &format!("import:{}:add", b.id),
+                ) {
                     Ok(op) => {
                         wrote = true;
                         c.added += 1;
@@ -370,14 +355,15 @@ pub fn apply(host: &mut dyn Host, parsed: &Parsed, options: &Options) -> Result<
         }
         if let Some(h) = &b.holding {
             if new || found.is_some_and(|e| !e.has_holding) {
-                let mut cmd = json!({"id": b.id, "ownership": h.ownership});
-                if let Some(f) = h.format {
-                    cmd["format"] = json!(f);
-                }
                 if dry_run {
                     c.holdings += 1;
                 } else {
-                    match write(host, "setHolding", cmd, &format!("import:{}:holding", b.id)) {
+                    match write(
+                        host,
+                        "setHolding",
+                        h.set_holding(&b.id),
+                        &format!("import:{}:holding", b.id),
+                    ) {
                         Ok(_) => {
                             wrote = true;
                             c.holdings += 1;

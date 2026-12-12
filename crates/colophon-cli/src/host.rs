@@ -11,9 +11,9 @@ use crate::transport::{home_result, retry_after, HttpRequest, Transport};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
-    CallResult, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
+    CallResult, Changes, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
-use colophon_core::v05::engine::exchange::{Fault, Step};
+use colophon_core::v05::engine::exchange::{Fault, Method, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
@@ -231,20 +231,8 @@ impl Session {
         let mut engine = Engine::open(replica.clone(), listing, me, options, saved.as_ref(), now)?;
         if member.controller {
             unlock_own_slot(&mut engine, &identity)?;
-        } else {
-            let steps = engine.begin_unlock_epochs();
-            if steps.is_empty() {
-                engine.load()?;
-            } else {
-                let mut answers = Vec::with_capacity(steps.len());
-                for s in steps {
-                    let shared = identity.agree(&s.peer).map_err(|_| {
-                        CliError::local("a share could not be opened with this key")
-                    })?;
-                    answers.push(EpochSecret { step: s, shared });
-                }
-                engine.finish_unlock_epochs(answers)?;
-            }
+        } else if unlock_member_epochs(&mut engine, &identity)?.is_none() {
+            engine.load()?;
         }
         engine.advance(now)?;
         // The ledger is restored after the records are loaded, so a reservation whose record
@@ -301,13 +289,16 @@ impl Session {
     /// write or proposal is reserved and the ledger committed, then signed, then its record
     /// stored in the replica and the ledger committed again, all under the member's lock;
     /// publishing it to the home is the caller's next sync.
+    /// An authenticated chat pairing can only suggest changes. Its request IDs
+    /// are independent of other pairings and of the member's own commands.
     pub fn call(
         &mut self,
         tool: &str,
         input: Value,
         request_id: Option<&str>,
+        pairing: Option<&str>,
     ) -> CliResult<CallResult> {
-        self.call_steps(tool, input, request_id, &mut |_| Ok(()))
+        self.call_steps(tool, input, request_id, pairing, &mut |_| Ok(()))
     }
 
     /// [`Session::call`], stopping at `at` as a crash there would: for tests of what a restart
@@ -320,7 +311,7 @@ impl Session {
         request_id: Option<&str>,
         at: Interrupt,
     ) -> CliResult<CallResult> {
-        self.call_steps(tool, input, request_id, &mut |step| match (at, step) {
+        self.call_steps(tool, input, request_id, None, &mut |step| match (at, step) {
             (Interrupt::AfterReserve, CallStep::Reserved) => {
                 Err(CliError::local("interrupted after the reservation"))
             }
@@ -339,10 +330,15 @@ impl Session {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
+        pairing: Option<&str>,
         at: &mut dyn FnMut(CallStep) -> CliResult<()>,
     ) -> CliResult<CallResult> {
         let seed = fresh()?;
-        let pending = match self.engine.begin_tool_call(tool, input, request_id, seed)? {
+        let call = match pairing {
+            Some(id) => self.engine.begin_tool_proposal(tool, input, request_id, id, seed)?,
+            None => self.engine.begin_tool_call(tool, input, request_id, seed)?,
+        };
+        let pending = match call {
             Outcome::Failure { reason, detail, .. } => {
                 return Err(CliError::refused(&reason, &detail))
             }
@@ -393,15 +389,14 @@ impl Session {
     }
 
     fn act_stored(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
-        let signatures = sign_steps(&self.identity, action.steps())?;
-        let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        let mut stores = written.stores;
-        for w in self.engine.record_due()? {
-            self.replica.store(&w.stores)?;
-            stores.extend(w.stores);
-        }
+        let stores = self.stage_action(action)?;
+        self.replica.store(&stores)?;
         Ok(stores)
+    }
+
+    pub(crate) fn commit_actions(&mut self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
+        self.replica.store(stores)?;
+        self.persist()
     }
 
     /// Like [`Session::act`], with signatures another device gave for the steps this key does
@@ -437,29 +432,28 @@ impl Session {
                     .ok_or_else(|| CliError::local("a signature from another key is missing"))
             })
             .collect::<CliResult<Vec<_>>>()?;
-        let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        let mut stores = written.stores;
-        for w in self.engine.record_due()? {
-            self.replica.store(&w.stores)?;
-            stores.extend(w.stores);
-        }
-        self.persist()?;
+        let stores = self.finish_action(action, signatures)?;
+        self.commit_actions(&stores)?;
         Ok(stores)
     }
 
-    /// Sign and record an amendment under the law currently in force.
-    pub(crate) fn adopt(
+    /// Prepare signed stores in this session without making a partial change durable.
+    /// Drop the session on any failure before committing the batch.
+    pub(crate) fn stage_action(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        self.finish_action(action, signatures)
+    }
+
+    fn finish_action(
         &mut self,
-        evidence: colophon_core::v05::account::LawEvidence,
-    ) -> CliResult<()> {
-        let signature = SignatureResult {
-            signature: self.sign_raw(&evidence.statement_bytes()),
-            assertion: None,
-        };
-        let action = self.engine.account().begin_law(evidence, vec![signature])?;
-        self.act(action)?;
-        Ok(())
+        action: PendingAction,
+        signatures: Vec<SignatureResult>,
+    ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let mut stores = self.engine.finish_write(action, signatures)?.stores;
+        for written in self.engine.record_due()? {
+            stores.extend(written.stores);
+        }
+        Ok(stores)
     }
 
     pub(crate) fn publish_imports(
@@ -531,8 +525,7 @@ impl Session {
         self.identity.sign(bytes).to_vec()
     }
 
-    /// Sign an action whose result is an envelope for someone else (a member-link proof), not a
-    /// write to this account: the envelope's bytes.
+    /// Sign and persist an action that returns an envelope, such as a proof or service call.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
@@ -594,13 +587,7 @@ impl Session {
             fresh()?,
             target,
         )?;
-        let signatures = sign_steps(&self.identity, action.steps())?;
-        let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        self.persist()?;
-        written
-            .artifact
-            .ok_or_else(|| CliError::local("the call returned no envelope"))
+        self.sign_artifact(action)
     }
 
     /// Settle reservations whose records the replica now holds, and release those whose
@@ -658,6 +645,16 @@ impl Session {
             }
         }
         Err(CliError::refused("unavailable", &format!("cannot read blob {namespace}/{digest}")))
+    }
+
+    /// A stopped replica can still serve local reads, but cannot confirm publication.
+    /// A warning about one deferred entry does not stop the rest of the exchange.
+    pub(crate) fn sync_active(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let synced = self.sync(env)?;
+        if let Some(detail) = &synced.stopped {
+            return Err(CliError::refused("newerFormat", detail));
+        }
+        Ok(synced)
     }
 
     /// Sync a step that must finish before a multi-library operation can continue.
@@ -718,12 +715,18 @@ impl Session {
         }
         let mut outcome = Ok(());
         'homes: for home in &homes {
-            for _ in 0..MAX_PASSES {
+            for n in 1..=MAX_PASSES {
                 let pass = self.pass(env, home, &mut out);
                 if self.engine.stopped().is_some() {
                     break 'homes;
                 }
                 match pass {
+                    Ok(true) if n == MAX_PASSES => {
+                        // Partial progress is useful for reads, but cannot confirm an
+                        // absent request or a complete final sync before signing.
+                        out.faults
+                            .push("the home is still changing. Sync again".into());
+                    }
                     Ok(true) => continue,
                     Ok(false) => break,
                     Err(e) => {
@@ -736,10 +739,17 @@ impl Session {
         if self.engine.stopped().is_some() {
             out.stopped = self.engine.status().detail;
         }
-        if outcome.is_ok() && out.stopped.is_none() {
-            // A feed left for the next sync may hold one of our records: release nothing then.
-            let complete = !out.faults.iter().any(|f| f.starts_with("more of"));
-            self.settle_after_sync(complete);
+        // A local omission during ingestion, push or conflict resolution cannot
+        // confirm publication or prove that a pending request is absent.
+        if out.failure.is_none() && self.engine.stats().skipped_reads != 0 {
+            out.failure = Some(CliError::refused(
+                "unavailable",
+                "sync needs a complete local read. Reopen the library and try again",
+            ));
+        }
+        if outcome.is_ok() && out.stopped.is_none() && out.failure.is_none() {
+            // A partial feed or a race cannot establish that a reserved record is absent.
+            self.settle_after_sync(out.faults.is_empty());
             self.state.last_sync_ms = Some(env.now());
             self.state.backoff_until_ms = None;
         }
@@ -799,6 +809,7 @@ impl Session {
                             return Err(e);
                         }
                     };
+                    moved |= r.method != Method::Get && (200..300).contains(&answer.status);
                     let wait = matches!(answer.status, 429 | 503)
                         .then(|| retry_after(&answer).unwrap_or(5));
                     let refusal = home_result(&answer);
@@ -806,7 +817,7 @@ impl Session {
                         self.abort(home);
                         return Err(error);
                     }
-                    let report = match self.engine.exchange_answer(home, r.ticket, answer) {
+                    let mut report = match self.engine.exchange_answer(home, r.ticket, answer) {
                         Ok(rep) => rep,
                         Err(e) => {
                             self.abort(home);
@@ -818,12 +829,25 @@ impl Session {
                         out.stored += report.store.len();
                         moved = true;
                     }
-                    if !report.changes.is_empty() {
-                        moved = true;
-                        for ns in report.changes.namespaces.keys() {
-                            if !out.changed.contains(ns) {
-                                out.changed.push(ns.clone());
-                            }
+                    // A change of authority can rotate a namespace key. Open this member's
+                    // new shares before the exchange moves on to records and blobs.
+                    let authority = &report.changes.authority;
+                    if (authority.seq.0 != authority.seq.1 || authority.reorganized)
+                        && self.engine.stopped().is_none()
+                    {
+                        if let Some(opened) = unlock_member_epochs(&mut self.engine, &self.identity)
+                            .inspect_err(|_| self.abort(home))?
+                        {
+                            report.changes.namespaces.extend(opened.namespaces);
+                        }
+                    }
+                    // A repeated head or an unchanged (n, n) sequence is not progress.
+                    moved |= authority.seq.0 != authority.seq.1
+                        || authority.reorganized
+                        || !report.changes.namespaces.is_empty();
+                    for ns in report.changes.namespaces.keys() {
+                        if !out.changed.contains(ns) {
+                            out.changed.push(ns.clone());
                         }
                     }
                     for f in &report.faults {
@@ -885,6 +909,26 @@ impl Session {
         self.engine.exchange_provide_call(home, ticket, &call)?;
         Ok(())
     }
+}
+
+/// Answer only the verified shares the engine offers this member. A successful unlock
+/// also loads the records. With no shares, the initial open still needs to load them.
+fn unlock_member_epochs(
+    engine: &mut Engine<Replica>,
+    identity: &SoftwareIdentity,
+) -> CliResult<Option<Changes>> {
+    let steps = engine.begin_unlock_epochs();
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    let mut answers = Vec::with_capacity(steps.len());
+    for step in steps {
+        let shared = identity
+            .agree(&step.peer)
+            .map_err(|_| CliError::local("a share could not be opened with this key"))?;
+        answers.push(EpochSecret { step, shared });
+    }
+    Ok(Some(engine.finish_unlock_epochs(answers)?))
 }
 
 /// Open the account through the slot that names this controller alone (§7.2), with its own

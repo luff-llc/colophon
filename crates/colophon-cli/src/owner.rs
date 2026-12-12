@@ -12,12 +12,11 @@
 //! the request envelope, no padding). The phone's "Give an App or Agent Access" and `approve` read
 //! that line; the requester's next command reads the history and is admitted by itself.
 //!
-//! Keys are software keys in mode-0600 files. Ported from `examples/rehearsal_owner.rs`, which
-//! stays as the rehearsal tool for test homes.
+//! Software keys are stored in mode-0600 files.
 use crate::args::{default_kinds, Ask};
-use crate::commands::Reply;
+use crate::commands::{ok, publish_write, Reply};
 use crate::dir::{hex, list_members, lock, MemberDir, Replica};
-use crate::error::{CliError, CliResult};
+use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, identity_of, sign_steps, Env, Session};
 use crate::state::{KeyFile, MemberFile};
 use crate::transport::{home_result, HttpRequest};
@@ -26,13 +25,12 @@ use base64::Engine as _;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     finish_request, prepare_request, request_info, Account, Change, CreateParams, CreateProgress,
-    Creation, Identity, LibraryExpiry, RevokeKeep,
+    Creation, Identity, LibraryExpiry,
 };
 use colophon_core::v05::encoding::{decode_base64, digest, strict_parse};
 use colophon_core::v05::engine::exchange::Method;
 use colophon_core::v05::engine::paths::pending_path;
 use colophon_core::v05::ids::AccountId;
-use colophon_core::v05::join::{check_history_size, history_page_path, parse_history_page};
 use colophon_core::v05::member_link::{verify_at_home, MemberLink};
 use colophon_core::v05::names;
 use colophon_core::v05::pairing::{scanned_request, FailureLimiter};
@@ -51,18 +49,6 @@ pub const DEVICE: &str = "device";
 /// The latest end `--expires` can give: 9999-12-31T23:59:59Z.
 const LAST_MS: i64 = 253_402_300_799_000;
 
-fn usage(s: impl Into<String>) -> CliError {
-    CliError::Usage(s.into())
-}
-
-fn ok(value: Value, text: String) -> Reply {
-    Reply {
-        value,
-        text: Some(text),
-        exit: 0,
-    }
-}
-
 /// Whether an owner command may change the library (and so takes the owner's run lock).
 fn changes_library(name: &str, rest: &[String]) -> bool {
     let first = rest.first().map(String::as_str);
@@ -71,7 +57,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         | "write" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
         "members" => first == Some("link"),
         "home" => first != Some("list"),
-        "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact")),
+        "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
         "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
         _ => false,
     }
@@ -79,8 +65,8 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
 
 /// The answer to a preview: `--yes` goes ahead; otherwise the person is asked on the terminal,
 /// and with no terminal nothing happens, so a script never applies what it printed unasked.
-fn agree(env: &mut Env, o: &Opts, question: &str, refused: &str) -> CliResult<()> {
-    if o.has("--yes") || o.has("-y") {
+pub(crate) fn agree(env: &mut Env, yes: bool, question: &str, refused: &str) -> CliResult<()> {
+    if yes {
         return Ok(());
     }
     match env.confirm.as_mut() {
@@ -92,8 +78,7 @@ fn agree(env: &mut Env, o: &Opts, question: &str, refused: &str) -> CliResult<()
             }
         }
         None => Err(usage(
-            "nothing changed: there is no terminal to ask on. Pass --yes to go ahead, or \
-             --dry-run to only see what it would do",
+            "nothing changed: there is no terminal to ask on. Pass --yes to go ahead",
         )),
     }
 }
@@ -162,32 +147,32 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
         "read" => read_namespace(env, wanted, rest),
-        "law"
-            if matches!(
-                rest.first().map(String::as_str),
-                Some("adopt" | "propose" | "cancel" | "enact")
-            ) =>
-        {
-            let (owner, _) = dirs(env, wanted)?;
-            let mut s = Session::open(env, owner)?;
-            s.sync(env)?;
-            crate::law::write(env, s, rest)
+        "law" if changes_library(name, rest) => {
+            let (owner, device) = dirs(env, wanted)?;
+            let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
+            let s = Session::open(env, owner)?;
+            crate::law::write(env, s, device, &o.positionals, o.yes())
         }
         "law" => {
-            let s = acting(env, wanted)?;
+            // A preview must not publish pending edits before the owner decides.
+            let s = if matches!(rest.first().map(String::as_str), Some("try" | "preview")) {
+                // Prefer the replica that would sign, unless --as selects another.
+                let member = if wanted.is_none()
+                    && list_members(&env.root)?.iter().any(|m| m.name == OWNER)
+                {
+                    Some(OWNER)
+                } else {
+                    wanted
+                };
+                Session::open_snapshot(env, crate::dir::select_member(&env.root, member)?)?
+            } else {
+                acting(env, wanted)?
+            };
             crate::law::run(env, s, rest)
         }
         "lookup" if !crate::lookup::needs_library(rest) => crate::lookup::books(env, rest),
         "lookup" | "import" => {
-            // The owner's device when this directory holds a library's key; otherwise the one
-            // member here, within its own access.
-            let s = if list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
-                device_session(env, wanted)?
-            } else {
-                let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
-                s.sync(env)?;
-                s
-            };
+            let s = acting(env, wanted)?;
             if name == "lookup" {
                 return match rest.first().map(String::as_str) {
                     Some("covers") => crate::lookup::covers(env, s, rest),
@@ -242,6 +227,9 @@ impl Opts {
     }
     fn has(&self, k: &str) -> bool {
         self.flags.iter().any(|f| f == k)
+    }
+    fn yes(&self) -> bool {
+        self.has("--yes") || self.has("-y")
     }
     fn list(&self, k: &str) -> CliResult<Option<Vec<String>>> {
         self.get(k).map(namespaces).transpose()
@@ -1002,18 +990,24 @@ pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value)
     let pairing = scanned_request(account.id(), request, permit)
         .map_err(|e| CliError::refused("outOfScope", &format!("the request: {e:?}")))?;
     let me = owner.id().to_string();
-    let action = if terms["import"] == true {
-        account.begin_grant_transition(
+    if terms["import"] == true {
+        let action = account.begin_grant_transition(
             &Change::grant(request, terms),
             &[me],
             TransitionRule::Control,
             pairing,
-        )?
+        )?;
+        owner.act(action)?;
+        Ok(())
     } else {
-        account.begin_approve(request, terms, &[me], fresh()?, pairing)?
-    };
-    owner.act(action)?;
-    Ok(())
+        // A member comes in by a change of law: one entry carries the grant that says the key
+        // belongs, its request, its terms and the epochs sealed to it. The scan above checked
+        // the request is for this library.
+        drop(pairing);
+        let args = json!({"request": STANDARD.encode(request), "terms": terms});
+        let evidence = account.begin_act("member.add", &args, vec![], &[me], Some(fresh()?))?;
+        owner.adopt(evidence)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1270,10 +1264,9 @@ pub fn approval_terms(
         };
         let level = ["read", "propose", "write"][allowed as usize];
         let mut r = json!({"namespace": ns, "access": level});
-        if allowed > 0 {
-            if let Some(k) = e.get("kinds") {
-                r["kinds"] = k.clone();
-            }
+        // §9.2 requires the signed kind restriction even when narrowing to read.
+        if let Some(kinds) = e.get("kinds") {
+            r["kinds"] = kinds.clone();
         }
         records.push(r);
     }
@@ -1437,7 +1430,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, &o, "Let it in? [y/N] ", "not let in")?;
+    agree(env, o.yes(), "Let it in? [y/N] ", "not let in")?;
     approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
     Ok(ok(
@@ -1599,15 +1592,13 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
                     .is_some_and(|g| g.namespaces.iter().any(|n| n == name))
             });
         if !held {
-            let me = owner.id().to_string();
             let records = [json!({"namespace": name, "access": "write"})];
-            let action =
-                owner
-                    .engine
-                    .account()
-                    .begin_widen(&old.member, &records, &[me], fresh()?)?;
-            owner.act(action)?;
-            owner.sync(env)?;
+            crate::law::do_act(
+                env,
+                &mut owner,
+                "member.access",
+                &json!({"member": old.member, "records": records}),
+            )?;
         }
         drop(owner);
         {
@@ -1679,7 +1670,7 @@ fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             Err(denial) => return Err(CliError::refused(&denial.reason, &denial.detail)),
         };
     s.act(action)?;
-    let published = match s.sync(env) {
+    let published = match s.sync_active(env) {
         Ok(_) => true,
         Err(e) => {
             env.say(&format!(
@@ -1721,33 +1712,15 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
     };
     s.act(action)?;
-    // Written on this machine either way; a refused or failed publication exits as `call` does.
-    let (published, sync, exit) = match s.sync(env) {
-        Ok(_) => (true, Value::Null, 0),
-        Err(e) => {
-            env.say(&format!(
-                "written on this machine, not yet published: {}",
-                e.detail()
-            ));
-            (false, e.to_json(), e.exit_code())
-        }
+    let value = json!({"ok": true, "namespace": ns, "kind": kind});
+    let mut reply = publish_write(env, &mut s, value);
+    let suffix = if reply.value["published"] == true {
+        ""
+    } else {
+        " (not yet published)"
     };
-    let mut value = json!({"ok": true, "namespace": ns, "kind": kind, "published": published});
-    if !published {
-        value["sync"] = sync;
-    }
-    Ok(Reply {
-        value,
-        text: Some(format!(
-            "Wrote {kind} in {ns}{}.",
-            if published {
-                ""
-            } else {
-                " (not yet published)"
-            }
-        )),
-        exit,
-    })
+    reply.text = Some(format!("Wrote {kind} in {ns}{suffix}."));
+    Ok(reply)
 }
 
 fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -1961,7 +1934,7 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         .map(|m| {
             let state = if m.member.revoked_at.is_some() {
                 "removed".to_string()
-            } else if m.expires_ms.is_some_and(|e| e <= now) {
+            } else if m.expires_ms.is_some_and(|e| e < now) {
                 "ended".to_string()
             } else if let Some(e) = m.expires_ms {
                 format!("until {}", format_date(e))
@@ -2146,27 +2119,15 @@ fn verify_link_at_home(env: &mut Env, proof: &Value) -> CliResult<MemberLink> {
             )),
         }
     };
-    let mut entries: Vec<Vec<u8>> = Vec::new();
-    let mut bytes = 0usize;
+    let mut history = crate::join::HistoryPages::default();
     loop {
-        let page = parse_history_page(&get(env, &history_page_path(entries.len() as u64))?)?;
-        if page.more && page.entries.is_empty() {
-            return Err(CliError::refused(
-                "unavailable",
-                "the person's history page moved nothing",
-            ));
-        }
-        for e in page.entries {
-            bytes = bytes.saturating_add(e.len());
-            entries.push(e);
-        }
-        check_history_size(entries.len(), bytes)?;
-        if !page.more {
+        let body = get(env, &history.path())?;
+        if !history.append(&body)? {
             break;
         }
     }
     let head = get(env, "/head")?;
-    Ok(verify_at_home(proof, &head, entries, env.now())?)
+    Ok(verify_at_home(proof, &head, history.objects, env.now())?)
 }
 
 /// The person a member is linked to, checked again against their history now: `None` when the
@@ -2225,18 +2186,28 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     };
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
-    s.sync(env)?;
+    s.sync_required(env)?;
     let m = member_with_access(&s, target)?;
     if m.member.id == s.id() {
         return Err(usage("this is the library's own key"));
     }
-    let me = s.id().to_string();
-    let action =
-        s.engine
-            .account()
-            .begin_revoke(&m.member.id, &RevokeKeep::Everything, &[me], fresh()?)?;
-    s.act(action)?;
-    s.sync(env)?;
+    // Removing a member is a change of law: its key leaves every rule and grant, and the
+    // namespaces it read get a new key. What it wrote before stays.
+    let done = crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
+    if let Some(id) = done.proposal {
+        return Ok(ok(
+            json!({"ok": true, "held": true, "label": m.member.label, "proposal": id}),
+            format!(
+                "Access for {} has not ended. After the delay, run `colophon law enact {id}`.",
+                m.member.label
+            ),
+        ));
+    }
+    let members = s.engine.members();
+    let current = members.iter().rev().find(|row| row.member.id == m.member.id);
+    if current.is_none_or(|row| row.member.revoked_at.is_none()) {
+        return Err(CliError::refused("unavailable", "the member removal is unconfirmed"));
+    }
     Ok(ok(
         json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),
         format!("Removed \"{}\": its access has ended.", m.member.label),
@@ -2314,16 +2285,16 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, &o, "Give it this? [y/N] ", "nothing changed")?;
+    agree(env, o.yes(), "Give it this? [y/N] ", "nothing changed")?;
     let me = s.id().to_string();
     if !records.is_empty() {
-        let action = s.engine.account().begin_widen(
-            &m.member.id,
-            &records,
-            std::slice::from_ref(&me),
-            fresh()?,
+        // More access for a member already in is a change of law that carries its new terms.
+        crate::law::do_act(
+            env,
+            &mut s,
+            "member.access",
+            &json!({"member": m.member.id, "records": records}),
         )?;
-        s.act(action)?;
     }
     // No end asked of a member that already has none: nothing to renew.
     let renew = end_ms.filter(|at| !(*at == LAST_MS && m.expires_ms.is_none()));
@@ -2496,10 +2467,38 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     }
     agree(
         env,
-        &o,
+        o.yes(),
         "Make it a key of this library? [y/N] ",
         "nothing changed",
     )?;
+    // Under a law the library installed, a key is added by a change of law that carries its
+    // descriptor. The law's own delay, if it has one, holds the change.
+    if s.engine.account().law_installed() {
+        let standing = match () {
+            _ if roles.iter().any(|r| r == "control") => "owner",
+            _ if roles.iter().any(|r| r == "approve") => "approve",
+            _ => "use",
+        };
+        let done = crate::law::do_act(
+            env,
+            &mut s,
+            "device.add",
+            &json!({"key": controller, "standing": standing}),
+        )?;
+        if let Some(proposal) = done.proposal {
+            let mut reply = key_waiting(&label, &id, None);
+            reply.value["proposal"] = json!(proposal);
+            reply.text = Some(format!("{label} is waiting to become a key. After the delay, run `colophon law enact {proposal}`."));
+            return Ok(reply);
+        }
+        return Ok(ok(
+            json!({"ok": true, "key": id, "label": label, "waiting": false}),
+            format!(
+                "\"{label}\" is a key of this library. Run this command again to let it open the \
+                 library on its own."
+            ),
+        ));
+    }
     let change = Change::add_controllers(vec![controller]);
     let action = s.engine.account().begin_transition(
         &change,
@@ -2595,17 +2594,16 @@ fn key_waiting(label: &str, id: &str, due_ms: Option<i64>) -> Reply {
 // ---------------------------------------------------------------------------------------------
 // proposals, accept and decline (as this machine's device)
 
-fn device_session(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
+fn open_device(env: &Env, wanted: Option<&str>) -> CliResult<Session> {
     let (_, device) = dirs(env, wanted)?;
-    let mut s = Session::open(env, device)?;
-    s.sync(env)?;
-    Ok(s)
+    Session::open(env, device)
 }
 
 fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--namespace"], &[])?;
     no_more(&o.positionals)?;
-    let s = device_session(env, wanted)?;
+    let mut s = open_device(env, wanted)?;
+    s.sync(env)?;
     let spaces = match o.get("--namespace") {
         Some(n) => vec![n.to_string()],
         None => s.member.namespaces.clone(),
@@ -2616,16 +2614,7 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
     }
     let lines: Vec<String> = all
         .iter()
-        .map(|p| {
-            let v = serde_json::to_value(p).unwrap_or(Value::Null);
-            format!(
-                "{}  {}  {}  {}",
-                v["id"].as_str().unwrap_or("?"),
-                v["namespace"].as_str().unwrap_or("?"),
-                v["kind"].as_str().unwrap_or("?"),
-                v["state"].as_str().unwrap_or("?"),
-            )
-        })
+        .map(|p| format!("{}  {}  {}  {}", p.id, p.namespace, p.kind, p.state))
         .collect();
     let value = serde_json::to_value(&all).map_err(|e| CliError::local(e.to_string()))?;
     let text = if lines.is_empty() {
@@ -2642,23 +2631,69 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
         .get("--namespace")
         .ok_or_else(|| usage("name the proposals' --namespace"))?
         .to_string();
-    if o.positionals.is_empty() || o.positionals.len() > 64 {
+    let ids = &o.positionals;
+    if !(1..=64).contains(&ids.len()) {
         return Err(usage("name 1 to 64 proposals"));
     }
-    let mut s = device_session(env, wanted)?;
-    let action = s
-        .engine
-        .account()
-        .begin_resolution(&ns, accept, &o.positionals, fresh()?)?;
-    s.act(action)?;
-    s.sync(env)?;
+    if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
+        return Err(usage("proposals must be distinct"));
+    }
     let word = if accept { "accepted" } else { "declined" };
+    // The first valid decision in fold order wins. A later signature can be
+    // stored as evidence without changing the proposal's standing.
+    let pending = |s: &Session| -> CliResult<Vec<String>> {
+        let rows = s.engine.account().proposals(&ns);
+        let mut remaining = Vec::new();
+        for id in ids {
+            let Some(row) = rows.iter().find(|p| &p.id == id) else {
+                return Err(CliError::refused(
+                    "unavailable",
+                    "a named proposal is not held",
+                ));
+            };
+            if row.state == "pending" {
+                remaining.push(id.clone());
+            } else if row.state != word {
+                return Err(CliError::refused(
+                    "conflict",
+                    &format!("proposal {id} is {}", row.state),
+                ));
+            }
+        }
+        Ok(remaining)
+    };
+    let mut s = open_device(env, wanted)?;
+    s.sync_required(env)?;
+    let remaining = pending(&s)?;
+    if !remaining.is_empty() {
+        let action = s
+            .engine
+            .account()
+            .begin_resolution(&ns, accept, &remaining, fresh()?)?;
+        s.act(action)?;
+        if let Err(error) = s.sync_required(env) {
+            // A later sync determines which decision won. Do not report
+            // the requested outcome as final, or invite a second signature.
+            return Ok(Reply {
+                value: json!({"ok": false, "namespace": ns, "proposals": remaining,
+                    "written": true, "published": null, "sync": error.to_json()}),
+                text: Some(format!("Decision saved on this device. Sync to confirm it. {}", error.detail())),
+                exit: error.exit_code(),
+            });
+        }
+        if !pending(&s)?.is_empty() {
+            return Err(CliError::refused(
+                "unavailable",
+                "a proposal is still pending",
+            ));
+        }
+    }
     Ok(ok(
-        json!({"ok": true, "namespace": ns, "proposals": o.positionals, "resolution": word}),
+        json!({"ok": true, "namespace": ns, "proposals": ids, "resolution": word}),
         format!(
             "{} {} proposal(s) in {ns}.",
             if accept { "Accepted" } else { "Declined" },
-            o.positionals.len()
+            ids.len()
         ),
     ))
 }

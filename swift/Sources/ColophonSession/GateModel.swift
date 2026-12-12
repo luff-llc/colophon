@@ -55,11 +55,13 @@ public struct NoticeCard: Equatable, Identifiable, Sendable {
 public enum GateModel {
     // MARK: Scene
 
-    public static func sceneStep(_ scene: GateScene, phase: SessionPhase, policy: BackgroundLock) -> GateSceneStep {
+    /// `staysOpen` is the session's (`ColophonSession.staysOpen`): a session whose namespaces the library granted an
+    /// app for everyday use is not locked when the scene leaves the foreground.
+    public static func sceneStep(_ scene: GateScene, phase: SessionPhase, policy: BackgroundLock, staysOpen: Bool = false) -> GateSceneStep {
         switch scene {
         case .active: return phase == .locked ? .unlock : .refresh
         case .inactive, .background:
-            guard case .after(let delay) = policy, phase != .locked else { return .nothing }
+            guard case .after(let delay) = policy, phase != .locked, !staysOpen else { return .nothing }
             return .lock(after: delay)
         }
     }

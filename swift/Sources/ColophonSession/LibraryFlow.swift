@@ -174,12 +174,14 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
 public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
-    /// The parts of the library it reads, and the parts it also changes, as a person names them.
     public var reads: [String]
     public var changes: [String]
+    /// The parts where changes need the person's approval.
+    public var suggests: [String]
     public var ends: Date?
-    public init(id: String, name: String, reads: [String], changes: [String], ends: Date?) {
-        self.id = id; self.name = name; self.reads = reads; self.changes = changes; self.ends = ends
+    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
+        self.id = id; self.name = name; self.reads = reads; self.changes = changes
+        self.suggests = suggests; self.ends = ends
     }
 }
 
@@ -233,6 +235,10 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     public var from: String
     public var kind: String
     public var line: String?
+    // Bind the decision to the exact app and registration shown, even if another
+    // proposal for the same name arrives before the person answers.
+    var registrationID: String?
+    var destination: LibraryApp?
     public init(id: String, namespace: String, from: String, kind: String, line: String?) {
         self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
     }
@@ -298,9 +304,12 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Registration creates the credential. A second, challenge-bound assertion proves possession
     /// and supplies the PRF output for its unlock slot.
     func addPasskey() async
+    /// Whether the device can open another library using a passkey.
+    var canSignInWithPasskey: Bool { get }
     /// Asks for a passkey of an existing library and lets this device in with it.
     func signInWithPasskey() async
-    /// `signInWithPasskey()` at a home the app's service does not know (see the default below).
+    /// Use this HTTPS home or full library address instead of looking up a home.
+    /// The passkey still identifies the library. The home supplies its history.
     func signInWithPasskey(home: String) async
     /// Adds a hardware security key as a key of the library.
     func addSecurityKey(named name: String) async
@@ -370,10 +379,6 @@ public extension LibraryFlow {
     /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
     /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
     func useLibrary(address: String) async {}
-    /// `signInWithPasskey()` for a library whose home the app's service does not know (a home the person runs): `home`
-    /// is that home's address (`https://host`) or the library's whole address (`<library ID> <home address>`). The
-    /// passkey still names the library; the home only says where to read its history.
-    func signInWithPasskey(home: String) async { await signInWithPasskey() }
     /// Finds the library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and asks
     /// to join it, as `useLibrary(address:)` does.
     func findHostedLibrary(setupCode: String?) async {}

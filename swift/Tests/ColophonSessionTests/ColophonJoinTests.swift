@@ -107,8 +107,8 @@ import ColophonKeys
     }
 
     @Test(.timeLimit(.minutes(10))) func joinAtTheInviteHead() async throws {
-        let relay = RelayHome(base: base, port: RelayHome.freePort())
-        let other = RelayHome(base: otherBase, port: RelayHome.freePort())
+        let relay = RelayHome(base: base)
+        let other = RelayHome(base: otherBase)
         defer { relay.stop(); other.stop() }
         let passkey = TestPasskey()
         let owner = makeOwner(relay, base, passkey: passkey)

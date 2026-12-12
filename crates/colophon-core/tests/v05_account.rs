@@ -4724,7 +4724,7 @@ fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
     law.levels
         .insert("notes.read".into(), colophon_law::Level::Use);
 
-    // A passkey can't give law evidence yet, and is refused before anything is signed.
+    // A passkey needs a verified assertion. A bare signature cannot stand in for it.
     let passkey = f
         .account
         .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.p.clone()])
@@ -4778,6 +4778,48 @@ fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
     let next = f.account.begin_law(old.clone(), law_signatures(&f.host, &old)).unwrap();
     run(&mut f.account, &f.host, next);
     assert!(f.account.begin_law(old, sigs).is_err());
+
+    // The passkey knows the old seed through both its own slot and a combined slot.
+    let args = json!({"key": f.p});
+    let ends = f.account.act_ends_reading("key.remove", &args).unwrap();
+    assert_eq!(ends, ["notes"]);
+    let signers = std::slice::from_ref(&f.d);
+    let evidence = f
+        .account
+        .begin_act("key.remove", &args, vec![], signers, None)
+        .unwrap();
+    let proofs = law_signatures(&f.host, &evidence);
+    let removal = f.account.begin_law(evidence, proofs).unwrap();
+    run(&mut f.account, &f.host, removal);
+    assert!(!f.account.controllers().iter().any(|c| c.id == f.p));
+    assert!(f
+        .account
+        .slots()
+        .unwrap()
+        .iter()
+        .all(|s| s.controllers.iter().all(|(id, _)| id != &f.p)));
+    assert!(f.account.notices(0, &BTreeSet::new(), &[]).vault_retiring);
+    assert!(f
+        .account
+        .begin_rekey(&ends, signers, f.host.fresh())
+        .is_err());
+    let rotate = f
+        .account
+        .begin_rotate_vault(&f.d, f.host.fresh(), None, f.host.fresh())
+        .unwrap();
+    run(&mut f.account, &f.host, rotate);
+    let rekey = f
+        .account
+        .begin_rekey(&ends, signers, f.host.fresh())
+        .unwrap();
+    run(&mut f.account, &f.host, rekey);
+    assert_eq!(f.account.latest_epoch("notes"), 2);
+    // The kit alone cannot rotate under this law.
+    let last = json!({"key": f.d});
+    assert!(f
+        .account
+        .begin_act("device.remove", &last, vec![], signers, None)
+        .is_err());
 }
 
 struct CombineFixture {

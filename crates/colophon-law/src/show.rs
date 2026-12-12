@@ -23,18 +23,32 @@ pub fn validator_text(v: &Validator, n: &dyn Names) -> String {
         Validator::Key(k) => n.key(k),
         Validator::Account(a, Level::Use) => n.account(a),
         Validator::Account(a, l) => format!("{} at {}", n.account(a), l.name()),
-        Validator::Both(x, y) => format!("both({}, {})", validator_text(x, n), validator_text(y, n)),
-        Validator::Either(x, y) => format!("either({}, {})", validator_text(x, n), validator_text(y, n)),
+        Validator::Both(x, y) => {
+            format!("both({}, {})", validator_text(x, n), validator_text(y, n))
+        }
+        Validator::Either(x, y) => {
+            format!("either({}, {})", validator_text(x, n), validator_text(y, n))
+        }
         Validator::Anyone => "anyone".into(),
         Validator::Nobody => "nobody".into(),
-        Validator::AtLeast(k, vs) => format!("at least {k} of ({})", vs.iter().map(|v| validator_text(v, n)).collect::<Vec<_>>().join(", ")),
+        Validator::AtLeast(k, vs) => format!(
+            "at least {k} of ({})",
+            vs.iter()
+                .map(|v| validator_text(v, n))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
 /// A Mermaid node id from any name: only letters and digits survive, plus a short digest so
 /// two names never share a node.
 fn node_id(prefix: &str, name: &str) -> String {
-    let clean: String = name.chars().filter(char::is_ascii_alphanumeric).take(24).collect();
+    let clean: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(24)
+        .collect();
     let d = crate::evidence::digest(name.as_bytes());
     format!("{prefix}_{clean}_{}", &d[..6])
 }
@@ -53,22 +67,35 @@ impl Mermaid<'_> {
     /// Draw `v` flowing into node `into` with `label`. Returns nothing; adds lines.
     fn flow(&mut self, v: &Validator, into: &str, label: &str) {
         let arrow = |from: String, label: &str| {
-            if label.is_empty() { format!("  {from} --> {into}") } else { format!("  {from} -- \"{}\" --> {into}", esc(label)) }
+            if label.is_empty() {
+                format!("  {from} --> {into}")
+            } else {
+                format!("  {from} -- \"{}\" --> {into}", esc(label))
+            }
         };
         match v {
             Validator::Key(k) => {
                 let id = node_id("k", k);
-                self.out.push(format!("  {id}([\"{}\"])", esc(&self.names.key(k))));
+                self.out
+                    .push(format!("  {id}([\"{}\"])", esc(&self.names.key(k))));
                 self.out.push(arrow(id, label));
             }
             Validator::Account(a, l) => {
-                let lab = if *l == Level::Use || label == l.name() { label.to_owned() } else { format!("{label}, as its {}", l.name()) };
+                let lab = if *l == Level::Use || label == l.name() {
+                    label.to_owned()
+                } else {
+                    format!("{label}, as its {}", l.name())
+                };
                 self.out.push(arrow(node_id("a", a), lab.trim()));
             }
             Validator::Both(x, y) | Validator::Either(x, y) => {
                 self.junctions += 1;
                 let j = format!("j{}", self.junctions);
-                let word = if matches!(v, Validator::Both(..)) { "both" } else { "either" };
+                let word = if matches!(v, Validator::Both(..)) {
+                    "both"
+                } else {
+                    "either"
+                };
                 self.out.push(format!("  {j}{{{{\"{word}\"}}}}"));
                 self.out.push(arrow(j.clone(), label));
                 self.flow(x, &j, "");
@@ -76,14 +103,17 @@ impl Mermaid<'_> {
             }
             Validator::Anyone => {
                 self.junctions += 1;
-                self.out.push(format!("  any{}((\"anyone\"))", self.junctions));
-                self.out.push(arrow(format!("any{}", self.junctions), label));
+                self.out
+                    .push(format!("  any{}((\"anyone\"))", self.junctions));
+                self.out
+                    .push(arrow(format!("any{}", self.junctions), label));
             }
             Validator::Nobody => {}
             Validator::AtLeast(k, vs) => {
                 self.junctions += 1;
                 let j = format!("j{}", self.junctions);
-                self.out.push(format!("  {j}{{{{\"at least {k} of {}\"}}}}", vs.len()));
+                self.out
+                    .push(format!("  {j}{{{{\"at least {k} of {}\"}}}}", vs.len()));
                 self.out.push(arrow(j.clone(), label));
                 for v in vs {
                     self.flow(v, &j, "");
@@ -95,9 +125,14 @@ impl Mermaid<'_> {
 
 /// The whole world as a Mermaid flowchart. Accounts are boxes, keys are pills.
 pub fn mermaid(w: &World, n: &dyn Names) -> String {
-    let mut m = Mermaid { out: vec!["flowchart TB".into()], junctions: 0, names: n };
+    let mut m = Mermaid {
+        out: vec!["flowchart TB".into()],
+        junctions: 0,
+        names: n,
+    };
     for a in w.accounts.keys() {
-        m.out.push(format!("  {}[\"{}\"]", node_id("a", a), esc(&n.account(a))));
+        m.out
+            .push(format!("  {}[\"{}\"]", node_id("a", a), esc(&n.account(a))));
     }
     for (a, law) in &w.accounts {
         let into = node_id("a", a);
@@ -114,11 +149,17 @@ pub fn mermaid(w: &World, n: &dyn Names) -> String {
             m.flow(v, &into, &levels.join(", "));
         }
         for g in &law.grants {
-            let label = format!("grant: {}{}", g.acts.join(", "), if g.pass_on { " (may pass on)" } else { "" });
+            let label = format!(
+                "grant: {}{}",
+                g.acts.join(", "),
+                if g.pass_on { " (may pass on)" } else { "" }
+            );
             m.flow(&g.holder, &into, &label);
         }
     }
     let mut seen = std::collections::BTreeSet::new();
-    m.out.retain(|l| !l.trim_start().starts_with("k_") || l.contains("-->") || seen.insert(l.clone()));
+    m.out.retain(|l| {
+        !l.trim_start().starts_with("k_") || l.contains("-->") || seen.insert(l.clone())
+    });
     m.out.join("\n")
 }

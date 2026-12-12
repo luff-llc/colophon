@@ -33,6 +33,8 @@ for prefix in ['project', 'target']:
         settings = 'SWIFT_VERSION = 6.0; SWIFT_STRICT_CONCURRENCY = complete; CLANG_ENABLE_MODULES = YES;'
         if prefix == 'target':
             settings += ' PRODUCT_BUNDLE_IDENTIFIER = org.luff.ColophonSample; PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity"; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator"; SDKROOT = auto; MACOSX_DEPLOYMENT_TARGET = 14.0; IPHONEOS_DEPLOYMENT_TARGET = 17.0; TARGETED_DEVICE_FAMILY = "1,2"; CODE_SIGN_STYLE = Automatic;'
+            info = root / 'Info.plist' if standalone else 'Info.plist'
+            settings += f' INFOPLIST_FILE = "{info}";'
         if mode == 'Debug': settings += ' SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;'
         obj(prefix+mode, f'isa = XCBuildConfiguration; buildSettings = {{ {settings} }}; name = {mode};')
 obj('project', f'isa = PBXProject; attributes = {{ LastUpgradeCheck = 2700; }}; buildConfigurationList = {i("projectConfigs")}; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = {i("main")}; packageReferences = ({i("package")}); productRefGroup = {i("products")}; projectDirPath = ""; projectRoot = ""; targets = ({i("target")});')

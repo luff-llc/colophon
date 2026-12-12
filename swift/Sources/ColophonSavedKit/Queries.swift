@@ -261,7 +261,7 @@ public struct SourcesQuery: SavedDomainQuery, PagedDomainQuery {
 }
 
 public struct PositionQuery: SavedDomainQuery, PagedDomainQuery {
-    public static let name = "position"
+    public static let name = "getPosition"
     public typealias Value = PositionValue?
     public var cursor: String?
     public var item: String

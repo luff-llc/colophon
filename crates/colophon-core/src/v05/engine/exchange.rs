@@ -1246,6 +1246,22 @@ impl<S: RecordSource> Engine<S> {
         }
     }
 
+    /// Reread immutable local bytes under the same limit as ingestion. A provider
+    /// changing its answer during exchange cannot authorize a final sync.
+    fn exchange_record(&mut self, path: &str) -> Option<(Vec<u8>, [u8; 32])> {
+        let cap = match paths::classify(path)? {
+            paths::Kind::Op { .. } => super::MAX_RECORD,
+            _ => super::MAX_OBJECT,
+        };
+        let bytes = super::read_source(&self.source, &mut self.stats, path, cap).ok()?;
+        let digest = super::sha(&bytes);
+        if self.ix.have.get(path).is_some_and(|h| h.sha != digest) {
+            self.stats.skipped_reads += 1;
+            return None;
+        }
+        Some((bytes, digest))
+    }
+
     fn plan_push(&mut self, home: &str, endpoint: &str, blobs: bool) -> Result<()> {
         let remote = self.home_mut(home).remote.clone();
         let prefix = if blobs { None } else { self.refused_authority_prefix(home) };
@@ -1262,20 +1278,19 @@ impl<S: RecordSource> Engine<S> {
             if !self.can_push_path(endpoint, &http_path) {
                 continue;
             }
-            let bytes = if blobs {
+            let (bytes, digest) = if blobs {
                 match self.source.read_blob(&p) {
-                    Ok(crate::blobs::BlobRead::Available(b)) => b,
+                    Ok(crate::blobs::BlobRead::Available(b)) if b.len() <= super::MAX_RECORD => {
+                        (b, None)
+                    }
                     _ => continue,
                 }
             } else {
-                match self.source.read(&p) {
-                    Ok(b) => b,
-                    Err(_) => continue,
-                }
+                let Some((bytes, digest)) = self.exchange_record(&p) else {
+                    continue;
+                };
+                (bytes, Some(digest))
             };
-            if bytes.len() > super::MAX_RECORD {
-                continue;
-            }
             // Only what the engine judged a valid object of this account is sent: an admitted
             // or held record (not junk), evidence whose signature verifies, a chunk an
             // admitted manifest names. A same-body twin that does not verify is never pushed.
@@ -1291,14 +1306,12 @@ impl<S: RecordSource> Engine<S> {
             if !ok || (!blobs && self.record_waits_for_authority(home, &bytes, prefix.as_ref())) {
                 continue;
             }
-            let sha = super::hex(&super::sha(&bytes));
-            let tag = if blobs {
-                Tag::PutBlob { path: p.clone() }
-            } else {
-                Tag::PutRecord {
+            let tag = match digest {
+                Some(sha) => Tag::PutRecord {
                     path: p.clone(),
-                    sha,
-                }
+                    sha: super::hex(&sha),
+                },
+                None => Tag::PutBlob { path: p.clone() },
             };
             self.enqueue(
                 home,
@@ -1981,9 +1994,8 @@ impl<S: RecordSource> Engine<S> {
             }
             if self.ix.listing.contains(&path)
                 && self
-                    .source
-                    .read(&path)
-                    .is_ok_and(|b| super::sha(&b) == digest)
+                    .exchange_record(&path)
+                    .is_some_and(|(_, sha)| sha == digest)
             {
                 let version = self.version_of(&path);
                 self.ix.unread.remove(&path);
@@ -3048,18 +3060,29 @@ impl<S: RecordSource> Engine<S> {
         // A difference from what is held at the path is reported (0.3 §8.4 step 3): another
         // body is a conflict (we keep ours); the same body under another envelope is one object.
         if self.ix.have.contains_key(path) {
-            let held = self.source.read(path).ok();
+            // Unavailable is not junk. Leave the index and remote digest intact
+            // so the next pass retries without overwriting a local operation.
+            let local = self.exchange_record(path).and_then(|(bytes, _)| {
+                let Some(verdict) = self.account.verdict_of(path, &bytes) else {
+                    self.stats.skipped_reads += 1;
+                    return None;
+                };
+                Some((bytes, verdict))
+            });
+            let Some((held, verdict)) = local else {
+                report.faults.push(Fault::More {
+                    home: home.into(),
+                    feed: "records".into(),
+                });
+                return Ok(());
+            };
             let body_of = |b: &[u8]| {
                 crate::v05::records::OperationHeader::parse(b)
                     .ok()
                     .map(|(h, _)| h.digest())
             };
-            let local_is_record = held
-                .as_ref()
-                .and_then(|b| self.account.verdict_of(path, b))
-                .is_some_and(|c| !super::is_not_a_record(&c));
-            if local_is_record {
-                if body_of(body) != held.as_deref().and_then(body_of) {
+            if !super::is_not_a_record(&verdict) {
+                if body_of(body) != body_of(&held) {
                     report.faults.push(Fault::Conflict {
                         home: home.into(),
                         path: path.into(),

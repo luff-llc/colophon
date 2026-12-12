@@ -191,6 +191,11 @@ a fetched history only when it verifies `ok`, is the account's, holds the head a
 head and grants the member of `request`, which must be `member` (the reading key), from exactly that request; `admitted` false when it names no such member) and
 `account_current_webauthn_controller(entries, id, now_ms)`. The SDKs wrap them as `ColophonJoin`.
 
+Advance `after` by the number of authority entries only. Pass each page’s `entries`
+and `receipts` together to the verifier. Both count against the download limits.
+Save all returned files, including the verified home receipts. A fresh reader
+needs the signed recording time to check when a delayed change took effect.
+
 Reading the history with a passkey before admission (0.5.7, spec §13.4 "A device with a passkey"):
 `account_passkey_points(body, rp, authenticator_data, client_data, signature, key_id)` (the signing points a WebAuthn
 get over `body` could have been made by, after §4.3 steps 1 to 3 for `rp`; exactly the one with `key_id` when given),
@@ -528,7 +533,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `Changes` | `authority_from_seq: u64`, `authority_to_seq: u64`, `entries: list<EntryChange>`, `members_added: list<String>`, `members_revoked: list<String>`, `controllers_added: list<String>`, `controllers_removed: list<String>`, `vault_changed: bool`, `policy_changed: bool`, `reorganized: bool`, `namespaces: list<NamespaceRevision>`, `pending_added: list<String>`, `pending_gone: list<String>`, `pending_now: list<String>`, `heads_accepted: list<String>`, `heads_refused: list<RefusedHead>`, `foreign: u64`, `status: optional<Status>` | What a call changed in the account. |
 | `Written` | `stores: list<Store>`, `changes: Changes`, `artifact: optional<bytes>` | What a finished action produced: store these bytes at these paths, in order. `artifact` is the envelope of a link or a call (§12), which is not stored: for the host to use. |
 | `Controller` | `id: String`, `label: String`, `roles: list<ControllerRole>`, `roles_raw: list<String>`, `key: KeyDescriptorView`, `form: SignForm`, `verification: bool`, `holder: optional<String>`, `has_slot: bool`, `provisional: bool`, `suspended: bool`, `added_seq: u64`, `added_by: list<String>` | A controller of the verified keyring; `added_by` the controllers that signed the entry that added it (empty for the genesis or a recording entry), for the removal follow-up (§17.5). |
-| `AccountGrant` | `namespaces: list<String>`, `access: list<AccessKind>`, `expires: optional<String>`, `write_budget: optional<u64>`, `import: bool` | What a grant allows. |
+| `AccountGrant` | `namespaces: list<String>`, `declared_writable: list<String>`, `readable: list<String>`, `writable: list<String>`, `proposal_only: list<String>`, `expires: optional<String>`, `write_budget: optional<u64>`, `import: bool` | `namespaces` and `declared_writable` describe the signed terms before any later restriction. Show current access from `readable`, `writable` and `proposal_only`. The last lists namespaces where the member can suggest changes but cannot write directly. Individual tools can still require approval in a writable namespace. |
 | `AccountMember` | `id: String`, `label: String`, `kind: AccountMemberKind`, `kind_raw: optional<String>`, `grant: optional<AccountGrant>`, `since: u64`, `revoked_at: optional<u64>`, `writes: u64`, `expires_ms: optional<i64>`, `provisional: bool`, `home: bool`, `session: u64`, `granted_by: list<String>` | A member with its standing; `granted_by` the controllers that signed its grant (empty for a recording entry), for the removal follow-up (§17.5). |
 | `Standing` | `kind: StandingKind`, `controller: optional<Controller>`, `member: optional<AccountMember>`, `unknown_id: optional<String>` | What this session is. Exactly one of `controller`, `member`, `unknown_id` is set, by `kind`. |
 | `Home` | `id: String`, `label: String`, `status: HomeStatus`, `status_raw: optional<String>`, `endpoints: list<String>`, `primary: bool` | A home the account names. |

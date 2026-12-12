@@ -19,14 +19,20 @@ struct DeviceAuthorityCopy: Codable, Sendable, Equatable {
         try Dictionary(uniqueKeysWithValues: entries.filter { contains($0.path) }.map { ($0.path, try medium.read($0.path)) })
     }
 
+    private static func objects(_ prefix: String, in files: [String: Data]) -> [ByteString] {
+        files.filter { $0.key.hasPrefix(prefix) }.sorted { $0.key < $1.key }.map { ByteString(bytes: $0.value) }
+    }
+
+    /// The core selects the receipts that record changes of law on this branch.
+    static func history(_ files: [String: Data]) -> (entries: [ByteString], receipts: [ByteString]) {
+        (objects("authority/", in: files), objects("receipts/", in: files))
+    }
+
     static func verify(_ files: [String: Data], now: Date) throws -> HistoryReport? {
-        func objects(_ prefix: String) -> [ByteString] {
-            files.sorted { $0.key < $1.key }.filter { $0.key.hasPrefix(prefix) }.map { ByteString(bytes: $0.value) }
-        }
-        let entries = objects("authority/")
+        let (entries, receipts) = history(files)
         guard !entries.isEmpty else { return nil }
-        let pending = objects("transitions/") + objects("vetoes/") + objects("receipts/")
-        return try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: pending, heads: objects("heads/")),
+        let pending = objects("transitions/", in: files) + objects("vetoes/", in: files) + receipts
+        return try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: pending, heads: objects("heads/", in: files)),
                                         nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded()))
     }
 

@@ -1,77 +1,143 @@
-# A new Apple app on Colophon 0.5
+# A new Apple app on your own home
 
-You need Xcode 26 with the iOS and visionOS SDKs, Swift 6.2, and a built framework (`bash scripts/build-apple.sh`, see
-[native-bindings.md](native-bindings.md)). The SDK supports iOS 17, macOS 14 and visionOS 26.
+Save one link on one iPhone, read it on another, then restart both apps and find it again.
+The [sample](../examples/ColophonSample/) uses a self-hosted Colophon home and two independent
+device keys. The owner approves each device from a computer. No LUFF account or service is needed.
 
 ## 1. Add the package
 
-Depend on `ColophonSDK` and the products your app uses, such as `ColophonSession`, `ColophonKeys`
-and a domain kit (`ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit` or `ColophonNotesKit`).
+Have a reachable [self-hosted home](self-hosting/docker.md) with trusted HTTPS on the default
+port and provisioning enabled. Both phones and the owner’s computer must reach the same origin.
+A loopback address points back to each device. Use the [CLI](cli.md) and an Apple framework from
+the same Colophon revision. See [native bindings](native-bindings.md) for the local framework build.
 
-## 2. One session per process
+In a terminal on the owner’s computer, run these lines one at a time. At the prompt enter the
+home’s HTTPS origin without a path. For a token-gated home, supply `COLOPHON_PROVISION_TOKEN`
+to the owner’s `create` process only. Keep it out of Xcode, the app and the repository.
 
-Give every app from the publisher the same Keychain access group in its `keychain-access-groups` entitlement,
-for example `$(AppIdentifierPrefix)works.luff.device`. List the app’s private group first if it uses the default
-group for any private keys. Pass the expanded shared group to the SDK. Each app supplies its own records folder and
-private state directory.
-
-```swift
-let app = DeviceApp(deviceLabel: "My iPhone", namespaces: ["reading.saved"],
-    deviceNamespaces: ["reading.saved", "reading.books"], libraryNamespaces: ["reading.saved", "reading.books"],
-    records: .folder(recordsURL), privateContainer: privateURL,
-    keychain: DeviceKeychain(accessGroup: publisherAccessGroup))
-
-switch try await ColophonDevice.open(app) {
-case .opened(let session): showLibrary(session)
-case .waiting(let request): showRequest(request.request)
-case .noAccount: showCreateOrJoin()
-}
+```sh
+printf 'Home origin > '
+read -r origin
+owner=$(mktemp -d "$HOME/colophon-sample.XXXXXX")
+colophon --dir "$owner" create --home "$origin" --namespaces reading.saved
 ```
 
-Use `ColophonDevice.create` with a provisioned `HomeConfiguration`, the owner provider and any recovery controllers.
-Use `ColophonDevice.join` with the account ID and home URL. After a controller approves the signed request, call
-`open` again. Keep the returned session for the process. When creating a library, use a `SecureEnclaveOwnerKey` or
-a passkey owner with the authority-ceremony origin, the bare `rp` origin and the app's platform origin in
-`authorityOrigins` (spec §18).
+Keep the owner directory private and retain the terminal for approval. Copy the **address for
+another device** printed by `create`, including both the library ID and the HTTPS home.
 
-### Provisioning a home
+Open [ColophonSample.xcodeproj](../examples/ColophonSample/ColophonSample.xcodeproj) in Xcode.
+Choose your signing team and a unique bundle identifier. Add a user-defined target build setting
+`COLOPHON_SAMPLE_HOME` containing the same HTTPS origin for both configurations. Run the app on
+two signed physical iPhones. The project uses the local Swift package and targets iOS 17 or later.
 
-A `HomeConfiguration` is the app's description of one home:
+For an empty app target, add the checkout as a local package, link `ColophonSavedKit` and use
+the sample’s two Swift files as your app and view. Merge the two entries in
+[Info.plist](../examples/ColophonSample/Info.plist) into the target’s Info settings.
+Xcode expands `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)` to the app’s own Keychain
+group. The sample needs neither a shared app group nor a shared publisher Keychain group.
+An unsigned build can check compilation, but lacks the signing prefix needed to open the
+device Keychain. It shows the configuration screen and cannot complete the two-phone test.
 
-```swift
-HomeConfiguration(
-    endpoint: URL(string: "https://relay.toolsperson.com/v1/libraries/<slot>/")!,   // https only
-    label: "Toolsperson",
-    request: { account in try await homeService.memberRequest(for: account) },     // the home's signed §9.1 request
-    deliveryRoutes: [DeliveryRoute(kind: .push, address: pushToken, reaches: "this iPhone"),
-                     DeliveryRoute(kind: .email, address: email, reaches: "mail")],
-    registerRoutes: { account, routes in try await homeService.register(routes, for: account) })
+The SDK requires a default home and relying party before opening the local library.
+`COLOPHON_SAMPLE_HOME` supplies those settings. Only the SDK parses the pasted library address.
+Check its home against the owner’s origin before requesting access.
+
+## Development signing and a first run
+
+Use an isolated sample bundle ID. Confirm both phones are paired, unlocked, have a passcode
+and have Developer Mode enabled. Check that this ID does not already contain someone’s library.
+Do not remove a personal install to make room.
+
+A search for the exact bundle can return no matches when Xcode used a development wildcard.
+Start with the installed profiles. On a private terminal, inspect the matching profile and
+check its team, expiration, development entitlement, bundle match and provisioned devices.
+Keep the output private. It includes device identifiers. Set `profile` to the path from
+the local list, `team` to the matching development team ID and `bundle` to the isolated
+sample identifier. A wildcard can match even if a search for the exact bundle returns nothing.
+
+```sh
+asc profiles local list --output table
+asc profiles inspect --path "$profile" --entitlements --output table
 ```
 
-The app obtains the slot endpoint from its home service before the person creates the account and keeps the endpoint in its
-own configuration. `request` is called once, at creation, with the new account's
-ID, because a home's member request names the account; the session appoints the home in the same step. A home the account
-already names needs only `endpoint` (and `transport` in tests). `deliveryRoutes` are the two ways the home can reach the person
-about a pending change, for a home that offers notices; delivering notices is not part of 0.5 (spec §17.5), and two routes
-are a 0.6 rule. `registerRoutes` is the app's call to the home's registration, since 0.5 gives notices no wire format. The relay does not implement notices yet: leave `registerRoutes` nil and the
-gate shows that the home cannot send notices (`session.duties.routes`). `allowsLoopbackHTTP: true` is for tests against a home on
-this machine only.
+If Xcode rejects a managed profile for manual signing, clear the profile override. Keep the
+team and isolated bundle ID explicit, and let automatic development signing select the existing
+profile. For a local check set `derived` to your build directory and `origin` to the same
+bare HTTPS origin as the owner’s library. Run from the checkout root.
 
-## 3. Write and read
-
-```swift
-let observed = session.observedRevision                       // when the person BEGINS the action
-let receipt = try await session.perform(try .saveLink(url: url, title: title), observed: observed)   // .saved(operationID:)
-let page = try await saved.load(ItemsQuery(limit: 50)).get()
+```sh
+set -eu
+xcodebuild -project examples/ColophonSample/ColophonSample.xcodeproj \
+  -scheme ColophonSample -configuration Debug -destination 'generic/platform=iOS' \
+  -derivedDataPath "$derived" CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
+  PROVISIONING_PROFILE_SPECIFIER= PRODUCT_BUNDLE_IDENTIFIER="$bundle" \
+  COLOPHON_SAMPLE_HOME="$origin" build
+app="$derived/Build/Products/Debug-iphoneos/ColophonSample.app"
+codesign --verify --deep --strict "$app"
+asc profiles inspect --path "$app/embedded.mobileprovision" --output table
+test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$bundle"
+test "$(plutil -extract ColophonHome raw "$app/Info.plist")" = "$origin"
+plutil -extract ColophonAccessGroup raw "$app/Info.plist"
 ```
 
-Views key `task(id:)` on `session.observedRevision` and read `saved.cached(_:)` in `body`. A stale `observed` throws
-`SessionError.staleRevision` and signs nothing. Blobs: `putBlob`, `blobAvailability`, `blobData`, `blobFile` (all file work runs
-off the main actor; pass `progress:` to show it).
+Confirm the embedded profile matches the eligible development team and devices. The access
+group must have a nonempty signing prefix followed by a dot and the exact bundle ID. A valid
+signature alone can still lead to **Configure Colophon Sample** when the home setting is empty.
+Fix the setting and rebuild before installing. These commands do not request portal updates.
+If no eligible profile exists, resolve the missing device, team or profile under the owner’s
+signing authority before proceeding.
 
-**Shelves.** A saved item's "archived" shelf is SavedKit's `released` retention value: there is no `archived` retention. Archive
-with `retention: .released` (`CaptureRetention.released`), list the shelf with `SavedViewFilterRetention.released`; the counts'
-`archived` field counts the live items whose retention is `released`.
+A successful installation followed by a passcode prompt means the phone still needs to be
+unlocked. Open the app on the device, keep an empty shelf, and continue with the private
+approval in section 2. Record build, installation, launch and two-way delivery separately.
+
+## 2. Join the same library on both phones
+
+[ColophonSampleApp.swift](../examples/ColophonSample/ColophonSampleApp.swift) creates one
+`DeviceLibraryFlow` for all windows. The device key stays in the Keychain and records live in
+Application Support. The sample requests only `reading.saved`. Keep the same signing identity
+and bundle ID on restart.
+
+Open the sample on phone A. On a new device, `start()` creates an empty local library.
+Paste the owner’s address in **Library** and tap **Request Access**. The sample offers this action
+only after it can read the local shelf and it is empty. The SDK’s `useLibrary(address:)` sets
+the local library aside and prepares a signed request.
+
+Use **Share Request** to transfer this phone’s entire request to the owner over a channel where
+the owner can identify the sender. At the terminal run the lines individually, pasting the request
+when prompted.
+
+```sh
+printf 'Device request > '
+read -r request
+colophon --dir "$owner" approve "$request" --write reading.saved
+```
+
+Review the requesting device, its key and the proposed access before confirming. Device names
+are self-reported. Tap **Check Again** on the phone and compare the library address with the
+owner’s address. The phone can read and write saved links. The computer retains approval authority.
+
+Repeat these steps on B **before saving anything**. Use the same address, available through
+**Share Library Address** on A. Share and approve B’s own request. Never copy a key or reuse
+A’s request. Check that both shelves are open and empty.
+
+## 3. Save on A and watch B
+
+Keep both phones in the foreground. On A, enter a URL and a distinctive title, then tap **Save link**. Look for that title and URL under
+**Saved items**. [SampleView.swift](../examples/ColophonSample/SampleView.swift) captures the
+observed revision at the tap, performs the command and requests an exchange with the home
+on the sending phone. Time delivery to B as described in section 5.
+
+```swift
+let observed = session.observedRevision
+let command = try DomainCommand.saveLink(url: url, title: title)
+let receipt = try await session.perform(command, observed: observed)
+```
+
+A stale revision signs nothing. A queued write still needs a retry. Even a saved receipt describes
+local durability. Check the other phone for delivery. The sample uses `SavedStore` and
+`ItemsQuery(limit: 100)` to load the newest saved items, including items without a URL.
+It reloads when the namespace revision changes.
 
 ## 4. The gate and what it shows
 
@@ -92,7 +158,7 @@ struct ShelfGate: View {
         Group {
             switch LibraryFlowScreen.decide(flow.state, words: words, canAskAnotherDevice: flow.canAskAnotherDevice) {
             case .welcome:
-                Text("Welcome to Shelf")
+                ProgressView("Opening your library…")
             case .content:
                 Text("Your reading list")
             case .waiting(let request):
@@ -115,14 +181,33 @@ struct ShelfGate: View {
 Render the request code in the waiting screen. In `choose`, confirm set-aside and leave actions
 before calling `action.perform(on: flow)`.
 
-## 5. A second device
+## 5. Check delivery without a manual refresh
 
-On the new device, call `LibraryFlow.askAnotherDevice()` to prepare a request code. On a device that
-already has the library, read the code with `LibraryFlow.read(code:)` and ask the user before calling
-`allow(_:)`. A device with a passkey can call `signInWithPasskey()`. See [session.md](session.md).
+1. Keep both apps open on **Saved items**. Time the interval from **Save link** on A to the
+   exact title and URL appearing on B. Leave the receiver untouched.
+2. Save a different link on B. Measure delivery to A in the same way.
+3. Put B in the background, save a fresh link on A, then bring B back. Measure from resume to
+   delivery. Repeat with the roles reversed. The receiver may need time to reconnect.
+4. Quit and reopen both apps. Check that every saved link remains on both shelves without a
+   new approval.
+
+If a link is missing, record which direction failed and how long you waited. Try **Sync Now**
+only after recording the failure. Record whether that recovered the link separately.
+
+The address is a locator. Access comes from the owner’s approval. In an app that already controls
+the library, the owner can instead inspect `await flow.read(code:)`, review the device and access,
+and explicitly call `await flow.allow(_:)`. The two sample phones are members. Neither can approve
+the other. `DeviceLibraryFlow.canAskAnotherDevice` is false, so this path uses an address and
+`useLibrary(address:)`. See [session.md](session.md) for the other SDK flows.
 
 ## 6. Tests
 
-`MemoryMedium`, `MemoryDeviceSecrets` and `SoftwareKeys` run the whole session in a unit test with no Keychain and no network. The
-repository's tests also use a software passkey and an in-process home (`swift/Tests/ColophonSessionTests/SimHome.swift`, a stand-in
-for the relay-as-a-home package) to run two sessions through creation, approval, sync, blobs, a veto and a seed transfer.
+For the timed run, start with an empty app project and a working home outside LUFF. Aim for
+a first synchronized write in about 15 minutes. Record total setup time separately from the
+delivery times. Include the SDK revision, app build, device models and OS versions, test
+titles, resume and relaunch results, and any manual retries. Keep device identifiers,
+owner files, setup codes and request lines private.
+
+[DeviceLibraryFlowTests.swift](../swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift)
+checks address-based admission and approval with an in-process home. The signed two-phone journey
+above is the acceptance check for this sample.

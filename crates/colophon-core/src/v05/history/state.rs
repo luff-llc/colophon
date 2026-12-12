@@ -35,6 +35,16 @@ impl From<Failure> for Outcome {
 }
 type Step<T> = std::result::Result<T, Outcome>;
 
+/// A law closed this writing permission with a signed list, or opened it again (None).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct WriteChange {
+    pub(super) seq: u64,
+    pub(super) issued_ms: i64,
+    pub(super) namespace: String,
+    pub(super) proposal: bool,
+    pub(super) digests: Option<Vec<String>>,
+}
+
 /// A member (§9) and, for a home, its status.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MemberRecord {
@@ -50,6 +60,8 @@ pub struct MemberRecord {
     pub renewals: Vec<(u64, i64)>,
     /// The previous record entry for each namespace changed by a widen, in authority order.
     record_widens: Vec<(u64, String, Option<crate::v05::terms::RecordsEntry>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) writing: Vec<WriteChange>,
     /// Seqs of `endSessions`.
     pub end_sessions: Vec<u64>,
     /// Revocation seq.
@@ -65,6 +77,29 @@ pub struct MemberRecord {
     pub home: HomeStatus,
 }
 impl MemberRecord {
+    /// Give the member more record access from entry `seq` on: each entry replaces the one for
+    /// its namespace or adds it, and `sealed` are the epochs the entry sealed to the member.
+    pub(super) fn widen(
+        &mut self,
+        seq: u64,
+        entries: Vec<crate::v05::terms::RecordsEntry>,
+        sealed: BTreeSet<(String, u64)>,
+    ) {
+        self.sealed.extend(sealed);
+        let mut records = self.terms.records().unwrap_or_default().to_vec();
+        for entry in entries {
+            let namespace = entry.namespace.clone();
+            let previous = if let Some(prior) = records.iter_mut().find(|r| r.namespace == namespace)
+            {
+                Some(std::mem::replace(prior, entry))
+            } else {
+                records.push(entry);
+                None
+            };
+            self.record_widens.push((seq, namespace, previous));
+        }
+        self.terms.replace_records(records);
+    }
     /// The record grant in force at the authority sequence cited by a record.
     pub(crate) fn record_entry_at(
         &self,
@@ -176,12 +211,12 @@ impl Suspension {
     }
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct CtrlMeta {
-    added_seq: u64,
+pub(super) struct CtrlMeta {
+    pub(super) added_seq: u64,
     /// The charged signer of the immediate `keyring` entry that added it.
-    planter: Option<String>,
+    pub(super) planter: Option<String>,
     /// The activation that added it, while not final.
-    provisional: Option<u64>,
+    pub(super) provisional: Option<u64>,
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct RateItem {
@@ -264,10 +299,10 @@ pub struct State {
     keyring_at: Vec<Arc<BTreeSet<String>>>,
     delay_at: Vec<u64>,
     pub(crate) policies: Vec<(u64, Policy)>,
-    meta: BTreeMap<String, CtrlMeta>,
+    pub(super) meta: BTreeMap<String, CtrlMeta>,
     /// Every controller ever present, with the seqs it was present at.
     pub(crate) ever: BTreeMap<String, Vec<(u64, Option<Controller>)>>,
-    namespaces: Vec<String>,
+    pub(super) namespaces: Vec<String>,
     /// The kind documents of each namespace a `namespace.add` declared with them.
     #[serde(default, with = "kinds_by_namespace")]
     kinds: BTreeMap<String, Arc<Kinds>>,
@@ -282,7 +317,7 @@ pub struct State {
     /// Changes in the authority of each member linked to this account's controller.
     #[serde(default)]
     controller_members: BTreeMap<String, Vec<(u64, bool)>>,
-    epochs: BTreeMap<String, u64>,
+    pub(super) epochs: BTreeMap<String, u64>,
     pub(crate) members: Vec<MemberRecord>,
     pub(crate) recorded: BTreeSet<String>,
     pub(crate) activations: Vec<Activation>,
@@ -392,9 +427,10 @@ pub(crate) const LAYOUT_5: u64 = 2;
 
 impl State {
     pub(crate) fn combined_frozen(&self) -> bool {
-        if self.combined_into.is_none() {
-            return false;
-        }
+        self.combined_into.is_some() && self.frozen_law()
+    }
+
+    fn frozen_law(&self) -> bool {
         let mut frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
         frozen.revision = self.law_revision();
         self.law_in_force() == &frozen
@@ -442,6 +478,41 @@ impl State {
         self.test_copy_expiry().is_some()
             && self.law_in_force().amend_delay == 0
             && self.check_combined_signers(&[id.to_owned()], now_ms).is_ok()
+    }
+
+    /// Check a member's wider record access (a `widen`, or the `access` of a change of law):
+    /// the member's index and the epochs the shares seal to it. With `complete`, every
+    /// existing epoch of each newly readable namespace must be sealed; without, the member
+    /// is owed what is missing (a change that waited out a delay may miss later epochs).
+    pub(super) fn widened(
+        &self,
+        issued: i64,
+        w: &Widen,
+        complete: bool,
+    ) -> Result<(usize, BTreeSet<(String, u64)>)> {
+        let (index, m) = self
+            .members
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.request.member_id() == w.member)
+            .ok_or_else(|| malformed("widen of an unknown member"))?;
+        let added = m.check_widen(issued, &self.namespaces, &w.records)?;
+        let mut seen = BTreeSet::new();
+        for share in &w.shares {
+            crate::v05::require(
+                added.contains(&share.namespace.as_str())
+                    && self.epochs.get(&share.namespace).is_some_and(|last| share.epoch <= *last)
+                    && share.recipients.len() == 1 && share.recipients.contains(&w.member)
+                    && seen.insert((share.namespace.clone(), share.epoch)),
+                "widen: shares must seal existing epochs of newly readable namespaces once, only to the member",
+            )?;
+        }
+        let expected: u64 = added.iter().map(|ns| self.epochs.get(*ns).copied().unwrap_or(0)).sum();
+        crate::v05::require(
+            !complete || seen.len() as u64 == expected,
+            "widen: missing historical shares",
+        )?;
+        Ok((index, seen))
     }
 
     pub(super) fn check_checkpoint_shape(&self) -> Result<()> {
@@ -505,6 +576,28 @@ impl State {
     /// True while the vault is retiring (§8.3).
     pub fn vault_retiring(&self) -> bool {
         self.retiring.is_some()
+    }
+    /// As for a transition without a replacement vault, stop sealing epochs to a seed
+    /// the departing controller may already have opened. Keep an earlier retirement anchor.
+    pub(super) fn retire_law_slots(&mut self, before: &State, removed: &BTreeSet<String>) {
+        // A terminal freeze admits no future writes and has no signer left to rotate.
+        // Keep its historical slots so the source can reopen and retry publication.
+        if removed.is_empty() || self.frozen_law() {
+            return;
+        }
+        let slots = &mut self.keyring.slots;
+        let count = slots.len();
+        slots.retain(|slot| {
+            !Keyring::slot_ids(slot)
+                .iter()
+                .any(|id| removed.contains(id))
+        });
+        if slots.len() != count {
+            self.keyring.raw["slots"] = Value::Array(slots.clone());
+            self.retiring.get_or_insert_with(|| Retiring {
+                current_at_anchor: before.keyring.controllers.keys().cloned().collect(),
+            });
+        }
     }
     /// Declared namespaces: the genesis's and those added since, sorted.
     pub fn namespaces(&self) -> &[String] {
@@ -760,11 +853,16 @@ impl State {
     }
     /// Homes current in this state: final home members not finally revoked, not excused.
     /// A home whose revocation is pending stays current (§8.7).
+    ///
+    /// Once the law names its places (`home.add`), they bind: an appointed home the law does
+    /// not name carries nothing for this library.
     pub fn current_homes(&self) -> Vec<&MemberRecord> {
+        let places = colophon_law::modules::places::homes(self.law_in_force());
         self.members
             .iter()
             .filter(|m| {
-                m.home != HomeStatus::NotHome
+                (places.is_empty() || places.contains(&m.request.member_id()))
+                    && m.home != HomeStatus::NotHome
                     && m.provisional.is_none()
                     && m.revoked_seq.is_none()
                     && !self.excused.contains(&m.request.member_id())
@@ -778,7 +876,17 @@ impl State {
             .find(|m| m.request.member_id() == id)
             .map(|m| m.request.signing.clone())
     }
+    /// The home that orders this library's changes and stamps their receipts.
+    pub fn main_home(&self) -> Option<String> {
+        self.primary_home()
+    }
     pub(super) fn primary_home(&self) -> Option<String> {
+        // The home the law gives the ordering of changes (`home.main`), while it is current.
+        if let Some(main) = colophon_law::modules::places::main_home(self.law_in_force()) {
+            if self.current_homes().iter().any(|m| m.request.member_id() == main) {
+                return Some(main);
+            }
+        }
         if let Some(p) = self.keyring.policy.primary_home() {
             return Some(p.to_string());
         }
@@ -2346,6 +2454,17 @@ fn previous_vault_shape(v: &Value, unknown: &mut crate::v05::Unknown) -> Result<
 /// A grant's keys are judged by [`crate::v05::members::check_granted`] against the same set.
 fn check_keyring_keys(s: &State, k: &Keyring) -> Result<()> {
     use crate::v05::members::{check_principals, Principal, Usage};
+    if s.adopted() && k.slots != s.keyring.slots {
+        let mut named = s.controller_ids();
+        named.extend(colophon_law::law_keys(s.law_in_force()));
+        crate::v05::require(
+            k.slots
+                .iter()
+                .flat_map(Keyring::slot_ids)
+                .all(|id| named.contains(&id)),
+            "a vault slot names a key outside the law",
+        )?;
+    }
     let mut uses = Vec::new();
     for c in k.controllers.values() {
         uses.push((
@@ -2451,14 +2570,15 @@ pub(crate) fn transition_members(
     Ok((members, unknown))
 }
 
-fn member_record(request: Request, terms: Terms, seq: u64, home: bool) -> MemberRecord {
+pub(super) fn member_record(request: Request, terms: Terms, seq: u64, home: bool) -> MemberRecord {
     MemberRecord {
         expires_ms: terms.expires_ms(),
         request,
         terms,
         granted_seq: seq,
         renewals: Vec::new(),
-                record_widens: Vec::new(),
+        record_widens: Vec::new(),
+        writing: Vec::new(),
         end_sessions: Vec::new(),
         revoked_seq: None,
         provisional: Some(seq),
@@ -3479,24 +3599,7 @@ impl ImmediateChange<'_> {
                     }
                 }
             }
-            Self::Widen(index, widen, sealed) => {
-                let m = &mut n.members[index];
-                m.sealed.extend(sealed);
-                let mut records = m.terms.records().unwrap_or_default().to_vec();
-                for entry in widen.records {
-                    let namespace = entry.namespace.clone();
-                    let previous = if let Some(prior) =
-                        records.iter_mut().find(|r| r.namespace == namespace)
-                    {
-                        Some(std::mem::replace(prior, entry))
-                    } else {
-                        records.push(entry);
-                        None
-                    };
-                    m.record_widens.push((seq, namespace, previous));
-                }
-                m.terms.replace_records(records);
-            }
+            Self::Widen(index, widen, sealed) => n.members[index].widen(seq, widen.records, sealed),
             Self::Revoke(index, revoke) => {
                 n.members[index].revoked_seq = Some(seq);
                 for ep in &revoke.epochs {
@@ -3697,25 +3800,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             super::prescan("widen", v).check()?;
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let w = Widen::parse(fields)?;
-            let (index, m) = s
-                .members
-                .iter()
-                .enumerate()
-                .find(|(_, m)| m.request.member_id() == w.member)
-                .ok_or_else(|| malformed("widen of an unknown member"))?;
-            let added = m.check_widen(e.issued, &s.namespaces, &w.records)?;
-            let mut seen = BTreeSet::new();
-            for share in &w.shares {
-                crate::v05::require(
-                    added.contains(&share.namespace.as_str())
-                        && s.epochs.get(&share.namespace).is_some_and(|last| share.epoch <= *last)
-                        && share.recipients.len() == 1 && share.recipients.contains(&w.member)
-                        && seen.insert((share.namespace.clone(), share.epoch)),
-                    "widen: shares must seal existing epochs of newly readable namespaces once, only to the member",
-                )?;
-            }
-            let expected: u64 = added.iter().map(|ns| s.epochs.get(*ns).copied().unwrap_or(0)).sum();
-            crate::v05::require(seen.len() as u64 == expected, "widen: missing historical shares")?;
+            let (index, seen) = s.widened(e.issued, &w, true)?;
             (ImmediateChange::Widen(index, w, seen), check_rate(s, e, false)?)
         }
         "revoke" => {

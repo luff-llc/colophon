@@ -762,17 +762,34 @@ impl RecordAuthority {
                     member_links.entry(link.member).or_default().push(*seq);
                 }
             }
+            // A change of law that admits members carries each one's shares with it.
+            let admitted: Vec<Value> = if kind == Some("law") {
+                ["members", "access"]
+                    .into_iter()
+                    .filter_map(|field| v.get(field).and_then(Value::as_array))
+                    .flatten()
+                    .filter_map(|m| m.get("shares").and_then(Value::as_array))
+                    .flatten()
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
             for (field, introduces) in [("epochs", true), ("shares", false)] {
-                if !matches!(
+                let items = if !introduces && kind == Some("law") {
+                    admitted.as_slice()
+                } else if matches!(
                     (kind, introduces),
                     (
                         Some("rekey" | "revoke" | "namespace.add" | "namespace.add.v2"),
                         true
                     ) | (Some("grant" | "renew" | "widen"), false)
                 ) {
-                    continue;
-                }
-                let Some(items) = v.get(field).and_then(Value::as_array) else {
+                    match v.get(field).and_then(Value::as_array) {
+                        Some(items) => items.as_slice(),
+                        None => continue,
+                    }
+                } else {
                     continue;
                 };
                 for item in items {
@@ -801,7 +818,19 @@ impl RecordAuthority {
                     }
                 }
             }
-            if v.get("kind").and_then(Value::as_str) == Some("revoke") {
+            // A revoke names what is kept of the member's writing; so does each member a
+            // change of law ends (`removed`).
+            let ended: Vec<&Value> = match kind {
+                Some("revoke") => vec![v],
+                Some("law") => v
+                    .get("removed")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for v in ended {
                 let member = v
                     .get("member")
                     .and_then(Value::as_str);
@@ -977,7 +1006,15 @@ impl RecordAuthority {
                 continue;
             }
             let id = m.request.member_id();
+            let now = self.state.last_issued_ms();
             for entry in m.terms.records().unwrap_or_default() {
+                // A key the law keeps out of a namespace is owed nothing there.
+                if !self
+                    .state
+                    .law_allows_records_at(&id, &entry.namespace, Access::Read, now)
+                {
+                    continue;
+                }
                 for e in 1..=self.latest_epoch(&entry.namespace) {
                     if !self.sealed_to(&entry.namespace, e).contains(&id) {
                         out.push(OwedShare {
@@ -1027,6 +1064,9 @@ impl RecordAuthority {
                 .is_some_and(|r| r.iter().any(|e| e.namespace == namespace));
             if reads
                 && self.state.member_granted_at(&id, false, at_ms)
+                && self
+                    .state
+                    .law_allows_records_at(&id, namespace, Access::Read, at_ms)
                 && m.revoked_seq.is_none()
                 && m.provisional.is_none()
                 && m.expires_ms.is_none_or(|e| at_ms <= e)
@@ -1240,6 +1280,8 @@ pub struct Judged {
     pub previous: Option<String>,
     /// The header carries a live stamp (a retained copy of a replaceable revision).
     pub live: bool,
+    /// The time on the signed header, for checking the final grant interval.
+    pub(crate) created_ms: i64,
     /// The authority the header cites.
     pub authority: u64,
     /// The epoch the header cites.
@@ -1263,6 +1305,7 @@ impl Judged {
             reserved: false,
             previous: None,
             live: false,
+            created_ms: 0,
             authority: 0,
             epoch: 0,
             nonce: Vec::new(),
@@ -1649,6 +1692,7 @@ fn judge_candidate(
         reserved: false,
         previous: hd.previous.clone(),
         live: hd.live.is_some(),
+        created_ms: hd.created.1,
         authority: hd.authority,
         epoch: hd.epoch,
         nonce: hd.nonce.clone(),
@@ -1665,6 +1709,33 @@ fn judge_candidate(
         && !auth
             .state()
             .member_granted_at(&hd.author, false, hd.created.1)
+    {
+        j.outcome = Outcome::Refused("notGranted");
+        return j;
+    }
+    let needed = match hd.level {
+        Level::Write => Access::Write,
+        Level::Propose => Access::Propose,
+    };
+    // Earlier cutoffs still apply across later grants and revocations. Deny a
+    // late edit before it can advance a clock or consume a write reservation.
+    let interval = auth.state().retained_write(
+        &hd.author,
+        &hd.namespace,
+        hd.level == Level::Propose,
+        hd.authority,
+        hd.created.1,
+        &c.digest,
+    );
+    // A revoked author still has to pass the separate signed revocation below.
+    // For a continuing member the law checked at the cited interval applies.
+    // Its current membership was checked above in both open and closed intervals.
+    if interval == Some(false)
+        || (member.revoked_seq.is_none()
+            && interval.is_none()
+            && !auth
+                .state()
+                .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1))
     {
         j.outcome = Outcome::Refused("notGranted");
         return j;

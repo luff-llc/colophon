@@ -105,6 +105,61 @@ fn a_higher_generation_replaces_a_lower_one_replays_do_not() {
         o => panic!("{o:?}"),
     };
     assert_eq!(ep["row"]["seconds"], 20.0);
+
+    // Closing the writer's interval preserves the last approved position as
+    // an immutable operation, even after the mutable slot disappears.
+    let owner = s.f.d.clone();
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+    let args = json!({"keys": [id], "nonce": "player", "scope": {(LISTEN): "read"}});
+    let plan = ctl.account().act_preview("app.add", &args).unwrap();
+    let evidence = ctl
+        .account()
+        .begin_act("app.add", &args, vec![], std::slice::from_ref(&owner), None)
+        .unwrap()
+        .approve_final_sync(plan.value["endsWriting"].as_array().unwrap())
+        .unwrap();
+    let sig = colophon_core::v05::write::SignatureResult {
+        signature: s.host.ids[&owner]
+            .sign(&evidence.statement_bytes())
+            .to_vec(),
+        assertion: None,
+    };
+    let change = ctl.account().begin_law(evidence, vec![sig]).unwrap();
+    let stored = engine_finish(&mut ctl, &s.host, &s.src, change);
+    let (slot, bytes) = second.stores.last().unwrap();
+    assert!(stored
+        .stores
+        .iter()
+        .any(|(p, b)| p.starts_with("ops/") && b == bytes));
+    // A relay still serving either generation has a verifiable slot, never
+    // a second current position. A higher generation can replace it later.
+    let mut reader = s.engine(&id);
+    assert!(reader.account().live_heads().is_empty());
+    assert!(reader
+        .live_verdicts()
+        .iter()
+        .any(|(p, v)| p == slot && *v == LiveVerdict::Retained));
+    reader
+        .apply_live(vec![HeldRecord {
+            path: slot.clone(),
+            bytes: first.stores.last().unwrap().1.clone(),
+        }])
+        .unwrap();
+    assert!(reader.account().live_heads().is_empty());
+    assert!(reader
+        .live_verdicts()
+        .iter()
+        .any(|(p, v)| p == slot && *v == LiveVerdict::Superseded));
+    s.src.remove(slot);
+    let reopened = s.engine(&id);
+    assert!(reopened.account().live_heads().is_empty());
+    let Outcome::Success { value, .. } = reopened
+        .query(LISTEN, "episode", json!({"id": "e1"}))
+        .unwrap()
+    else {
+        panic!("missing approved position");
+    };
+    assert_eq!(value["value"]["row"]["seconds"], 20.0);
 }
 
 #[test]
@@ -739,15 +794,40 @@ fn an_immutable_action_on_an_episode_retains_the_live_head_it_relies_on() {
     );
     let live = s.live(&mut e, position("e1", 10.0));
     let (slot_path, slot_bytes) = live.stores.last().unwrap().clone();
-    // A deliberate seek on the same episode is immutable and relies on the head: it is
-    // retained exactly, first.
-    let w = engine_write(
-        &mut e,
-        &mut s.host,
-        &s.src,
-        LISTEN,
-        "position",
+    // The verified slot disappears just before the tool tries to retain it.
+    s.src.remove(&slot_path);
+    let failed = e.begin_tool_call(
+        "listening.podcasts__position",
         json!({"id": "e1", "show": "show", "seconds": 50.0, "seek": true}),
+        Some("seek-e1"),
+        s.host.fresh(),
+    );
+    assert!(matches!(
+        failed,
+        Err(colophon_core::v05::Failure::Unavailable(detail)) if detail.contains(&slot_path)
+    ));
+    assert!(e.account().tool_ledger().is_empty(), "no stranded request");
+    s.src.put(&slot_path, slot_bytes.clone());
+
+    // Preparing a second seek must not displace the first seek's retained head.
+    let mut seek = |id: &str, seconds: f64| {
+        e.begin_write(
+            LISTEN,
+            "position",
+            json!({"id": id, "show": "show", "seconds": seconds, "seek": true}),
+            colophon_core::v05::records::Level::Write,
+            s.host.fresh(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let first = seek("e1", 50.0);
+    let stale = seek("e2", 5.0);
+    let w = engine_finish(&mut e, &s.host, &s.src, first);
+    let sigs = s.host.sign(stale.steps());
+    assert_eq!(
+        e.finish_write(stale, sigs).unwrap_err(),
+        colophon_core::v05::Failure::Refused(colophon_core::v05::Reason::Fork)
     );
     let (ops, bytes) = &w.stores[0];
     assert!(

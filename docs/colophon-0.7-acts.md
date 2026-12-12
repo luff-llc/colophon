@@ -54,13 +54,14 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | Code name | What the law change is | Undo | Words |
 | --- | --- | --- | --- |
 | `device.add` | Adds the device's key to the library's validators, and to the law of each app account on that device | yes, by `device.remove`; what it read stays read | "Let this device in" |
+| `member.add` | Admits a key that asked to join: one entry carries the grant that says the key belongs, its signed request, the terms it is given and the existing epochs sealed to it. `colophon approve` does this | yes, by `device.remove`; what it read stays read | "Let this app or agent in" |
+| `member.access` | Gives a member already in more to read, suggest or write: the entry carries its new record terms and the existing epochs of what it newly reads. `colophon access` does this | no: access is never lowered in place; remove the member and let it in again | "Let this app read your notes too" |
 | `device.remove` | Removes the key everywhere it speaks. Starts a new epoch for every namespace it could read | yes, by adding it again | "Remove this device" |
-| `passkey.add` | Adds a passkey as a key in the amend validator | yes | "Add a passkey" |
+| `passkey.add` | Adds a passkey as a key in the amend validator. Where it alone can change the rules it also opens the library on a new device | yes | "Add a passkey" |
 | `securityKey.add` | Adds a security key as a key in the amend validator | yes | "Add a security key" |
-| `key.remove` | Removes a passkey or security key. Warns (`lawFrozen`) if no key could then change the rules | yes | "Remove this key" |
+| `key.remove` | Removes a passkey or security key. Refuses to retire the vault without a surviving slot that can rotate it | yes | "Remove this key" |
 | `app.add` | Creates an app account owned by the library (its amend validator is the library), whose law names this device's key, and grants it record acts | yes, by `app.remove` | "Let Sepia use your books" |
 | `app.access` | Changes the record acts an app's grant lists | yes | "Change what Sepia can use" |
-| `app.default` | Moves the `<ns>.write` grant for a kind of data from one app account to another. The old app keeps `read` | yes | "Make Taupe your podcast app" |
 | `app.remove` | Drops the app account's grant. New epoch for what it could read | yes | "Remove Sepia's access" |
 | `agent.add` | An agent account, or a bare key, gets a grant with an expiry. Propose by default, write only when chosen | yes, by `agent.remove`; what it read stays read | "Let Claude suggest changes to your books until Friday" |
 | `agent.remove` | Drops the grant. New epoch | yes | "Remove Claude's access" |
@@ -68,8 +69,8 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | `exit.end` | Drops that grant | yes | "Stop ChatGPT's access" |
 | `machine.add` | Creates an account owned by the library whose law names only the machine's key, granted `machines.read` and `machines.write`. Not `device.add`, which would let it read every namespace | yes, by `machine.remove` | "Let your Mac mini report to your library" |
 | `machine.remove` | Drops that account's grant | yes, by adding it again | "Remove your Mac mini" |
-| `home.add` | Adds a place to the law's places (see "Not in the model yet") | yes | "Add a home" |
-| `home.main` | Makes a home the one that orders changes and stamps receipts | yes | "Use this home first" |
+| `home.add` | Grants the home's key `home.carry`: it may hold and pass on the library's sealed data. A grant, so it needs nothing new in the model | yes | "Add a home" |
+| `home.main` | Moves `home.order` to this home: the one that orders changes and stamps receipts. One home holds it | yes | "Use this home first" |
 | `home.remove` | Drops a home | yes, by adding it again | "Remove this home" |
 | `recovery.set` | Sets the recovery validator and its delay | yes | "Set up recovery" |
 | `delay.set` | Sets the amend delay and the veto validator | yes | "Make changes wait …" |
@@ -97,8 +98,48 @@ enacts a held change. The bindings are `law_statement` and `begin_law` / `begin_
 `ActionKind.Law`); the views are `law_show_json`, `law_graph_json`, `law_check_json` and
 `law_preview_json`, drawn by the core so the CLI and the apps show the same words. In the CLI:
 `colophon law adopt|propose <file>`, `law cancel`, `law enact <proposal>`. Each named act above
-is a preset that builds the new law and calls this path. A passkey or security key can't sign
-law evidence yet (raw P-256 only): asked on galley issue 178.
+is a preset that builds the new law and calls this path. Device keys sign the statement
+directly. A passkey supplies a user-verified WebAuthn assertion over the statement challenge.
+The core checks that evidence before it builds the entry for the second signature.
+
+### Removing a member
+
+A named act preview sets `endsMembership` when the proposed law drops a current
+member. The same account rule chooses whose last records the owner signs. Check
+this field even when `endsWriting` is empty. That list covers people and apps
+who *stay* in the library with less access.
+
+A hosted removal must first collect the departing member’s published work.
+An owner who is one update behind could otherwise sign an incomplete history.
+Swift, Kotlin and JavaScript finish a quiet exchange with each home against
+the same local records before signing. Swift’s library screen also waits for
+publication. If the home stops responding, check the local member list and
+sync again before retrying removal. Other clients can publish a signed
+removal on their next exchange. Work still offline on another device is excluded.
+
+For a law with a delay, propose the change explicitly and check the proposal
+before enactment. The immediate Remove action refuses to promise that access
+has ended during this waiting period. With the low-level Swift `revoke` call,
+the default leaves a signed change for the next exchange. Pass `publish: true`
+to wait for the homes. If publication is uncertain, refresh and sync the signed
+change before deciding whether any further action is needed.
+
+### Removing a key with a vault slot
+
+Check the held status first. A proposal leaves the current slots and access in force.
+For an immediate removal, the signed history drops every slot that used the departing
+key, including combined slots. Older signatures still need the original key descriptor.
+The remaining owner rotates the vault and starts fresh epochs for all declared namespaces.
+An epoch change by itself would still seal the new keys to the old vault.
+
+Swift and Kotlin collect the law change, all surviving slots and new epochs on a temporary
+owner engine before one local save. Cancelling a required passkey prompt discards that work.
+The CLI can rotate sealed slots. It refuses a rotation that needs a surviving passkey and
+prepares all entries before its first filesystem write. Each CLI file is atomic individually.
+The terminal freeze at the end of a combine permits no new content. It preserves the source
+slots so the owner can reopen and retry a failed publication without rotating an unused vault.
+If publication fails, sync and inspect the recorded law and the member before retrying.
+A successful local save alone does not confirm the home accepted the change.
 
 ## Account acts (no change of law)
 
@@ -116,18 +157,35 @@ law evidence yet (raw P-256 only): asked on galley issue 178.
 | `machine.offer` | On the machine's own account: grants `machines.jobs.propose` to an account in another library, with an expiry. Jobs live in their own namespace, so the grant needs no input condition | yes, by `machine.withdraw` | "Let Dana run builds on your Mac mini until …" |
 | `machine.withdraw` | Drops that grant | yes | "Stop Dana's builds" |
 
-## What this asks of the model
+## How this is built
 
-1. **Places.** `home.add`, `home.main` and `home.remove` need places in the law, or a stated
-   binding like the read-key one ("places and encryption" is listed as not modelled). Until
-   then, the core keeps the home list where 0.6 keeps it and treats these three as amend-level
-   acts with no grant.
-2. **App accounts owned by the library.** Is an app account whose amend validator is
-   `{"account": <library>, "level": "amend"}` and whose `use` validator names device keys the
-   intended shape of "an app is an account whose own law names the device keys it runs on"?
-3. **Default level of the law acts.** All amend. Should `exit.allow` and `export` be marked
-   irreversible so the drafting tool's friction applies, and is "irreversible" a field the model
-   wants on acts?
+Each act is a pure function from the law in force to the next law, in the `colophon-law` crate
+(`src/modules/`, one file per module of a law: validators, grants, guards, recovery, actors,
+places). `modules::named::build` reaches every act by its one name with one JSON object of
+arguments, and refuses an argument the act does not define. The CLI, the bindings and agent
+tools all call it, so the same act builds the same law everywhere:
+
+    colophon law acts
+    colophon law try app.add '{"keys": ["<key id>"], "nonce": "sepia", "scope": {"books": "write"}}'
+    colophon law do  app.add '{"keys": ["<key id>"], "nonce": "sepia", "scope": {"books": "write"}}'
+
+Decisions the build settled:
+
+1. **Places are grants.** A home holds `home.carry`; one home also holds `home.order`. The
+   model needed no change.
+2. **An app or a machine is an account the library owns.** Its amend rule is the library and
+   its use rule names the device keys it runs on. Its law lives in the library's own history
+   and ends when the library's law stops naming it. A key such an account runs on reads and
+   writes only what the library granted the account. Separation between two apps that share
+   one device key is not cryptographic.
+3. **The default app is not law.** Which app opens a kind of data is a `default` record in the
+   `library` namespace. Changing it changes nobody's access.
+4. **Passkeys and security keys change the law.** They sign the statement and the entry as
+   assertions, with user verification.
+5. **Irreversible acts are a table** (`exit.allow`, `export`, `rekey`, `recover`,
+   `change.enact`), not a field of the model.
+6. **Removing a reader starts a new key.** `colophon law try` names the namespaces; the new
+   epoch is sealed only to those the law still lets read.
 
 ## What it asks of each SDK
 

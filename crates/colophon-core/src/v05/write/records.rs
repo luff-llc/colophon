@@ -270,6 +270,59 @@ pub fn prepare_add_namespaces(
     Ok((batch, keys))
 }
 
+/// The member a grant or a `member.add` change of law admits, checked against the account as
+/// it stands: its request, the terms it is given, and every historical epoch of the granted
+/// namespaces sealed to its agreement key. `seed` of `None` seals nothing (a draft to sign a
+/// statement over); the member is then owed those epochs.
+pub fn admitted_member(
+    objects: &Objects,
+    now_ms: i64,
+    request: &[u8],
+    terms: Value,
+    keys: &EpochKeys,
+    seed: Option<[u8; 32]>,
+) -> Result<(String, bool, Value)> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let req = Request::parse(request, true)?;
+    require(
+        &req.account == auth.account(),
+        "the request names another account",
+    )?;
+    req.unknown.check()?;
+    require(
+        auth.member(&req.member_id()).is_none(),
+        "the member key is already in the account",
+    )?;
+    let parsed = Terms::parse(terms.clone(), TermsKind::Member)?;
+    parsed.unknown().check()?;
+    require(
+        parsed.covered_by(&req.terms),
+        "the granted terms are not covered by the request",
+    )?;
+    for entry in parsed.records().unwrap_or_default() {
+        require(
+            auth.namespaces().contains(&entry.namespace),
+            "a granted namespace the account does not declare",
+        )?;
+    }
+    let mut wanted = BTreeSet::new();
+    for entry in parsed.records().unwrap_or_default() {
+        for e in 1..=auth.latest_epoch(&entry.namespace) {
+            wanted.insert((entry.namespace.clone(), e));
+        }
+    }
+    let shares = match seed {
+        Some(seed) => shares_for(&auth, keys, &req.member_id(), &req.agreement, &wanted, seed)?,
+        None => Vec::new(),
+    };
+    Ok((
+        req.member_id(),
+        parsed.depth() > 0,
+        json!({"request": crate::v05::encoding::encode_base64(request), "terms": terms, "shares": shares}),
+    ))
+}
+
 /// `grant` (§9.2): `shares` seal every historical epoch of every granted namespace to the
 /// member's agreement key, taken from the verified request. `keys` must hold each of those
 /// epoch keys (opened with [`RecordAuthority::open_epoch`] or made by this account's builders).
@@ -389,6 +442,12 @@ pub fn prepare_renew_shares(
         .ok_or_else(|| malformed("the member does not exist"))?;
     let mut wanted = BTreeSet::new();
     for entry in m.terms.records().unwrap_or_default() {
+        if !auth
+            .state()
+            .law_allows_records_at(member, &entry.namespace, Access::Read, now_ms)
+        {
+            continue;
+        }
         for e in 1..=auth.latest_epoch(&entry.namespace) {
             if !auth.sealed_to(&entry.namespace, e).contains(member) {
                 wanted.insert((entry.namespace.clone(), e));
@@ -409,6 +468,45 @@ pub fn prepare_renew_shares(
         issued_ms,
         signers,
     )
+}
+
+/// The wider record access a `member.access` change of law gives a member already in:
+/// `{"member", "records", "shares"}`, with every existing epoch of the newly readable
+/// namespaces sealed to it when `seed` is given. Entries the member already holds as asked
+/// are left out; nothing left is no change.
+pub fn widened_member(
+    objects: &Objects,
+    now_ms: i64,
+    member: &str,
+    records: &[Value],
+    keys: &EpochKeys,
+    seed: Option<[u8; 32]>,
+) -> Result<Value> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+    let all = crate::v05::members::Widen::parse_records(json!(records))?;
+    let (parsed, records): (Vec<_>, Vec<Value>) = all
+        .into_iter()
+        .zip(records.iter().cloned())
+        .filter(|(entry, _)| {
+            m.record_entry_at(&entry.namespace, u64::MAX).is_none_or(|prior| {
+                entry.access != prior.access || entry.kinds != prior.kinds
+            })
+        })
+        .unzip();
+    if parsed.is_empty() {
+        return Err(malformed("member.access: no change"));
+    }
+    let added = m.check_widen(now_ms, auth.namespaces(), &parsed)?;
+    let wanted = added.into_iter().flat_map(|ns| {
+        (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch))
+    }).collect();
+    let shares = match seed {
+        Some(seed) => shares_for(&auth, keys, member, &m.request.agreement, &wanted, seed)?,
+        None => Vec::new(),
+    };
+    Ok(json!({"member": member, "records": records, "shares": shares}))
 }
 
 /// Prepare a controller-signed widen and seal every epoch of newly readable namespaces.
@@ -534,6 +632,52 @@ fn check_kept_fits(n: usize) -> Result<()> {
             bounds::AUTHORITY_BODY
         ),
     )
+}
+
+/// What a change of law that ends `member`'s membership keeps of what it wrote: everything
+/// this device holds from it, as a keep-everything `revoke` names it (§9.5). The entry
+/// carries it as `{"member", "kept", "heads"}`.
+pub fn removed_member(
+    objects: &Objects,
+    held: &[HeldRecord],
+    now_ms: i64,
+    member: &str,
+) -> Result<Value> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let headers: Vec<_> = verified_headers(&auth, held)
+        .into_iter()
+        .filter(|h| h.author == member)
+        .collect();
+    let mut namespaces: BTreeSet<&str> = BTreeSet::new();
+    for h in &headers {
+        namespaces.insert(&h.namespace);
+    }
+    let mut heads = Vec::new();
+    for ns in namespaces {
+        let tips = chain_heads(&headers, member, ns);
+        require(
+            tips.len() <= 16,
+            "more than 16 maximal heads in a namespace: revoke the member, choosing what to keep",
+        )?;
+        heads.extend(tips.into_iter().map(|digest| (ns.to_string(), digest)));
+    }
+    let (reached, _) = revocation_reach(&headers, member, &[], &heads);
+    let mut kept: Vec<String> = headers
+        .iter()
+        .filter(|h| h.live && !reached.contains(&h.digest))
+        .map(|h| h.digest.clone())
+        .collect();
+    kept.sort();
+    kept.dedup();
+    check_kept_fits(kept.len())?;
+    heads.sort();
+    heads.dedup();
+    let heads: Vec<Value> = heads
+        .into_iter()
+        .map(|(namespace, digest)| json!({"namespace": namespace, "digest": digest}))
+        .collect();
+    Ok(json!({"member": member, "kept": kept, "heads": heads}))
 }
 
 /// `revoke` (§9.5): the member's readable namespaces get a new epoch sealed without it, and
@@ -693,6 +837,8 @@ pub struct OperationSpec<'a> {
 #[derive(Debug)]
 pub struct PreparedOperation {
     step: SigningStep,
+    /// The exact author-chain predecessor in the prepared header.
+    pub(crate) previous: Option<String>,
     auth: RecordAuthority,
     held: Vec<HeldRecord>,
     /// A fast write: the author's signing key, for the one signature check at finish.
@@ -756,7 +902,16 @@ pub fn prepare_operation(
     let member = auth
         .member(spec.author)
         .ok_or(Failure::Refused(Reason::NotGranted))?;
-    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+    let needed = match spec.level {
+        Level::Write => Access::Write,
+        Level::Propose => Access::Propose,
+    };
+    if member.revoked_seq.is_none()
+        && !(auth.state().member_granted_at(spec.author, false, now_ms)
+            && auth
+                .state()
+                .law_allows_records_at(spec.author, spec.namespace, needed, now_ms))
+    {
         return Err(Failure::Refused(Reason::NotGranted));
     }
     let signing = member.request.signing.clone();
@@ -884,6 +1039,7 @@ pub fn prepare_operation(
     );
     Ok(PreparedOperation {
         step,
+        previous,
         auth,
         held: held.to_vec(),
         fast: None,
@@ -962,7 +1118,16 @@ pub(crate) fn prepare_operation_fast_claimed(
             ms
         }
     };
-    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+    let needed = match spec.level {
+        Level::Write => Access::Write,
+        Level::Propose => Access::Propose,
+    };
+    if member.revoked_seq.is_none()
+        && !(auth.state().member_granted_at(spec.author, false, now_ms)
+            && auth
+                .state()
+                .law_allows_records_at(spec.author, spec.namespace, needed, now_ms))
+    {
         return Err(Failure::Refused(Reason::NotGranted));
     }
     let signing = member.request.signing.clone();
@@ -1112,6 +1277,7 @@ pub(crate) fn prepare_operation_fast_claimed(
     );
     Ok(PreparedOperation {
         step,
+        previous,
         auth,
         held: Vec::new(),
         fast: Some(member_signing),
@@ -1133,6 +1299,10 @@ fn seal_operation(key: &EpochKey, nonce: &[u8; 12], plain: &[u8], aad: &[u8]) ->
 }
 
 impl PreparedOperation {
+    pub(crate) fn chain(&self) -> (String, String) {
+        (self.step.signer().to_owned(), self.key.namespace().to_owned())
+    }
+
     /// The signing step: the header body, the author as signer.
     pub fn step(&self) -> &SigningStep {
         &self.step

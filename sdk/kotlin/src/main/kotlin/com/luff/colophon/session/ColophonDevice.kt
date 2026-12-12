@@ -171,7 +171,8 @@ object ColophonDevice {
             }
         } else {
             val id = note.passkey ?: throw SessionError.OwnerRequired()
-            val entries = app.medium.listing().map { it.path }.filter { it.startsWith("authority/") }.sorted().map { ByteString(app.medium.read(it)) }
+            val entries = app.medium.listing().map { it.path }.filter { it.startsWith("authority/") || it.startsWith("receipts/") }
+                .sorted().map { ByteString(app.medium.read(it)) }
             if (entries.isEmpty()) throw SessionError.NotReady()
             val found = accountCurrentWebauthnController(entries, id, app.now())?.let { OwnerPasskey.of(it) } ?: throw SessionError.OwnerRequired()
             val opened = restore(app, app.configuration(note, owner(found)), note)

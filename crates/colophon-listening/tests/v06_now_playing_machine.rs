@@ -799,9 +799,18 @@ fn not_entitled_read_only_or_unjoinable_plays_locally_at_once() {
         let id = r.request();
         assert_eq!(local_reason(r.outcome(id)), Some(reason));
         assert!(r.named("ask").is_empty() && r.named("take").is_empty());
+        assert!(!r.m.state().writes_passive_progress);
+        r.m.stream(false, r.now);
+        assert!(!r.m.state().writes_passive_progress);
+        r.m.open_failed(OpenFailure::CouldNotJoin("offline".into()), r.now);
+        assert!(!r.m.state().writes_passive_progress);
     }
+    let mut denied = NowPlaying::new(ME, &fast(), Options::new("Denied"), [1; 16]).unwrap();
+    denied.open_failed(OpenFailure::NotEntitled, 0);
+    assert!(!denied.state().writes_passive_progress);
     let mut m = NowPlaying::new(ME, &fast(), Options::new("Kitchen iPad"), [1; 16]).unwrap();
     let e = m.open_failed(OpenFailure::CouldNotJoin("store".into()), 0);
+    assert!(m.state().writes_passive_progress);
     assert!(e.iter().any(|e| matches!(e, Effect::AvailabilityChanged { .. })));
     let (_, e) = m.request_playback(0);
     assert!(matches!(&e[0], Effect::Resolved { outcome: Outcome::PlayLocally { reason: Unavailable::CouldNotJoin { .. }, .. }, .. }));

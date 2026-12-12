@@ -205,7 +205,7 @@ fn with_resume_hint(
     run: impl FnOnce(&mut Env) -> CliResult<Reply>,
 ) -> CliResult<Reply> {
     run(env).map_err(|error| {
-        copy_error(error, |detail| {
+        error.with_detail(|detail| {
             format!(
                 "{detail}. Resume with `colophon copy --resume {}` using the same directory.",
                 device.account,
@@ -224,24 +224,11 @@ fn synced_plan(env: &mut Env, source: &mut Session) -> CliResult<CopyPlan> {
 }
 
 fn source_error(error: CliError) -> CliError {
-    copy_error(error, |detail| format!("Source library: {detail}"))
+    error.with_detail(|detail| format!("Source library: {detail}"))
 }
 
 fn destination_error(error: CliError) -> CliError {
-    copy_error(error, |detail| format!("Copy library: {detail}"))
-}
-
-fn copy_error(mut error: CliError, describe: impl FnOnce(&str) -> String) -> CliError {
-    let detail = match &mut error {
-        CliError::HeadAhead => return CliError::refused(error.reason(), &describe(error.detail())),
-        CliError::Usage(detail)
-        | CliError::Local(detail)
-        | CliError::Refused { detail, .. }
-        | CliError::Standing { detail, .. }
-        | CliError::Transport { detail, .. } => detail,
-    };
-    *detail = describe(detail);
-    error
+    error.with_detail(|detail| format!("Copy library: {detail}"))
 }
 
 fn finish_copy(
