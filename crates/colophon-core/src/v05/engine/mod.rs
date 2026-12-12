@@ -141,7 +141,7 @@ pub enum OpenMode {
 pub struct EngineStats {
     /// Objects read from the source.
     pub records_read: u64,
-    /// Ingestion reads the source failed or the engine refused for size, since open.
+    /// Local reads that failed, exceeded a bound or changed during exchange, since open.
     pub skipped_reads: u64,
     /// Signatures verified by the account's judgement (cumulative).
     pub signatures_verified: u64,

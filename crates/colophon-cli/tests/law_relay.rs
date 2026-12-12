@@ -21,7 +21,7 @@ fn invoke(root: &Path, port: u16, argv: &[&str]) -> CliResult<commands::Reply> {
 }
 
 fn run(root: &Path, port: u16, argv: &[&str]) -> Value {
-    let r = invoke(root, port, argv).unwrap();
+    let r = invoke(root, port, argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
     assert_eq!(r.exit, 0, "{argv:?}: {}", r.value);
     r.value
 }
@@ -243,6 +243,20 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
         before,
         "no sync before approval"
     );
+    // Approval cannot stand in for a read of every local edit. Leave the
+    // withheld bytes untouched and put an unreadable file at the listed path.
+    let unreadable = member.path.join("replica").join(&path);
+    std::fs::File::create_new(&unreadable)
+        .unwrap()
+        .set_len(colophon_core::v05::engine::MAX_RECORD as u64 + 1)
+        .unwrap();
+    let incomplete = invoke(&owner, p, &["law", "do", "app.access", &narrow, "--yes"]).unwrap_err();
+    assert_eq!(incomplete.reason(), "unavailable", "{incomplete}");
+    assert!(
+        incomplete.detail().contains("complete local read"),
+        "{incomplete}"
+    );
+    std::fs::remove_file(unreadable).unwrap();
     run(&owner, p, &["law", "do", "app.access", &narrow, "--yes"]);
     assert_eq!(&notebooks(&owner), accepted);
     let denied = write("blocked").unwrap_err();

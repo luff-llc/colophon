@@ -13,7 +13,7 @@ use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     CallResult, Changes, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
-use colophon_core::v05::engine::exchange::{Fault, Step};
+use colophon_core::v05::engine::exchange::{Fault, Method, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
@@ -801,6 +801,7 @@ impl Session {
                             return Err(e);
                         }
                     };
+                    moved |= r.method != Method::Get && (200..300).contains(&answer.status);
                     let wait = matches!(answer.status, 429 | 503)
                         .then(|| retry_after(&answer).unwrap_or(5));
                     let refusal = home_result(&answer);
@@ -832,12 +833,13 @@ impl Session {
                             report.changes.namespaces.extend(opened.namespaces);
                         }
                     }
-                    if !report.changes.is_empty() {
-                        moved = true;
-                        for ns in report.changes.namespaces.keys() {
-                            if !out.changed.contains(ns) {
-                                out.changed.push(ns.clone());
-                            }
+                    // A repeated head or an unchanged (n, n) sequence is not progress.
+                    moved |= authority.seq.0 != authority.seq.1
+                        || authority.reorganized
+                        || !report.changes.namespaces.is_empty();
+                    for ns in report.changes.namespaces.keys() {
+                        if !out.changed.contains(ns) {
+                            out.changed.push(ns.clone());
                         }
                     }
                     for f in &report.faults {
