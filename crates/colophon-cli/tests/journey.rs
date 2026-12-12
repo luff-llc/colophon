@@ -735,10 +735,9 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
         .ok(&["--as", "helper", "read", NS])
         .to_string()
         .contains("second"));
-    assert!(rig
-        .ok(&["--as", "helper", "call", "books"])
-        .to_string()
-        .contains("second"));
+    let books = rig.ok(&["--as", "helper", "call", "books"]).to_string();
+    assert!(books.contains("second"));
+    assert!(books.contains("Pending"), "the local write must survive the stop");
     assert_eq!(rig.ok(&["--as", "helper", "inbox"])["ok"], true);
     let refused = rig
         .cli(&[
@@ -806,6 +805,14 @@ fn an_interrupted_call_resumes_from_the_ledger() {
         ])
         .unwrap_err();
     assert_eq!((busy.exit_code(), busy.reason()), (2, "inFlight"));
+    // A failed exchange cannot establish absence or advance the last good sync.
+    let last_sync = rig.session("worker").state.last_sync_ms;
+    rig.later(SEC);
+    let failed = Box::new(Fixed(500, vec![], "{}"));
+    let failure = rig.run_with(failed, &["--as", "worker", "sync"]).unwrap_err();
+    assert_eq!((failure.exit_code(), failure.reason()), (4, "transport"));
+    assert_eq!(entry("r-a").unwrap()["state"], "inFlight");
+    assert_eq!(rig.session("worker").state.last_sync_ms, last_sync);
     // With a sync: the record is absent after syncing this member's own records, so the
     // reservation is released and the call is made once.
     rig.later(5 * SEC);

@@ -729,10 +729,9 @@ impl Session {
         if self.engine.stopped().is_some() {
             out.stopped = self.engine.status().detail;
         }
-        if outcome.is_ok() && out.stopped.is_none() {
-            // A feed left for the next sync may hold one of our records: release nothing then.
-            let complete = !out.faults.iter().any(|f| f.starts_with("more of"));
-            self.settle_after_sync(complete);
+        if outcome.is_ok() && out.stopped.is_none() && out.failure.is_none() {
+            // A partial feed or a race cannot establish that a reserved record is absent.
+            self.settle_after_sync(out.faults.is_empty());
             self.state.last_sync_ms = Some(env.now());
             self.state.backoff_until_ms = None;
         }
