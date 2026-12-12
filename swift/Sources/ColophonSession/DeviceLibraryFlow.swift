@@ -797,6 +797,13 @@ public struct ExistingLibrary: Sendable {
         } catch { Self.trace(error); throw KeyProviderError.map(error) }
         return try KeyDescriptor(registration: registration, relyingParty: relyingParty)
     }
+    public var canSignInWithPasskey: Bool {
+        guard allowsDeviceLibraryActions else { return false }
+        guard let session else { return true }
+        // Only a local library can be set aside for the one the passkey opens.
+        return home == nil && session.homes.isEmpty && session.hasUsableContent
+    }
+
     public func signInWithPasskey() async { await signInWithPasskey(typedHome: nil) }
 
     public func signInWithPasskey(home: String) async {
@@ -809,11 +816,8 @@ public struct ExistingLibrary: Sendable {
     }
 
     private func signInWithPasskey(typedHome: String?) async {
-        guard allowsDeviceLibraryActions, !isWorking else { return }
-        // An open library can be exchanged for the passkey's only while it lives on this device alone: what it holds
-        // is set aside, never merged and never deleted.
+        guard canSignInWithPasskey, !isWorking else { return }
         let replacing = session
-        if let replacing { guard home == nil, replacing.homes.isEmpty, replacing.hasUsableContent else { return } }
         let previous = state
         isWorking = true
         notice = nil

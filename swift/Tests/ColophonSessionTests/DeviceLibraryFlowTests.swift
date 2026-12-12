@@ -592,7 +592,11 @@ import ColophonKeys
         let nextCeremonies = FlowPasskey(passkey: passkey, handle: await ceremonies.handle)
         let nextApp = fixture.app("New", items: MemoryKeychainItems(), transport: hosted)
         let next = fixture.flow(nextApp, named: "New", ceremonies: nextCeremonies)
-        await next.signInWithPasskey()
+        let entry: any LibraryFlow = next
+        #expect(entry.canSignInWithPasskey)
+        await entry.signInWithPasskey(home: address.absoluteString)
+        #expect(next.home?.address == address)
+        #expect(!entry.canSignInWithPasskey)
         #expect(next.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
         #expect(next.session?.libraryID == account)
         #expect(next.session?.memberID != session.memberID)
@@ -935,6 +939,7 @@ import ColophonKeys
         let screenFlow: any LibraryFlow = flow
         let offered = screenFlow.canUseAnotherLibrary
         #expect(offered)
+        #expect(!screenFlow.canSignInWithPasskey)
         await session.lock()
     }
 

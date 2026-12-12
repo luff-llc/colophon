@@ -27,6 +27,7 @@ import Observation
     public var isOffline = false
     public var passkeyNudgeDue = false
     public internal(set) var canAskAnotherDevice = true
+    public internal(set) var canSignInWithPasskey = true
     public internal(set) var unsentItemsIfLeft: Int?
     public private(set) var keys: [LibraryKey]
     public private(set) var devices: [LibraryDevice]

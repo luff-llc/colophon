@@ -65,9 +65,19 @@ The setup code only lets a device ask this home for a place. It authorizes nothi
 - **Remove** revokes the home, signed with the device and the passkey, so a home that is gone is
   not needed to agree.
 
+## Open a library at your own home
+
+In a build with the shared address screen, choose **Use a Library You Already Have**.
+Enter your home’s HTTPS address or the full library address and choose
+**Use Passkey at This Home**. Use the existing library passkey. The app reads
+the library history from that home without asking a directory where to find it.
+The home address does not change which passkey can open the library.
+
+For approval by an existing device, paste the full library address and choose
+**Ask to Join**. This route remains available when an empty library already has
+a home and cannot be set aside through the passkey action.
+
 ## What is not built yet
 
-- A new device signing in with the passkey assumes LUFF's home. A library whose only reachable
-  home is your own needs its address typed on that device (planned).
 - Homes forward history to each other, not data; each device carries data to every home. A home
   added later fills up as devices sync.
