@@ -1455,7 +1455,8 @@ fn exchange_retries_missing_bytes_and_only_replaces_verified_junk() {
     src.put(&path, b"{}".to_vec());
     let mut other = member_engine(&w.s.f, &w.host, &src, &w.phone_id, NOW + 2_000);
     src.remove(&path);
-    sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000);
+    let faults = sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000);
+    assert!(faults.iter().any(|f| matches!(f, Fault::More { feed, .. } if feed == "records")));
     assert!(src.get(&path).is_none());
     assert!(other.stats().skipped_reads > 0);
     assert!(other.check_final_sync_reads().is_err());

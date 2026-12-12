@@ -739,6 +739,14 @@ impl Session {
         if self.engine.stopped().is_some() {
             out.stopped = self.engine.status().detail;
         }
+        // A local omission during ingestion, push or conflict resolution cannot
+        // confirm publication or prove that a pending request is absent.
+        if out.failure.is_none() && self.engine.stats().skipped_reads != 0 {
+            out.failure = Some(CliError::refused(
+                "unavailable",
+                "sync needs a complete local read. Reopen the library and try again",
+            ));
+        }
         if outcome.is_ok() && out.stopped.is_none() && out.failure.is_none() {
             // A partial feed or a race cannot establish that a reserved record is absent.
             self.settle_after_sync(out.faults.is_empty());

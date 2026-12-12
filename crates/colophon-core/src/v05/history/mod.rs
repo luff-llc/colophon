@@ -1758,6 +1758,9 @@ mod tests {
         assert_eq!(cp.stopped(), None);
         let resumed = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
         let late = verify_history(&all, &resumed, NOW);
+        let accepted = resumed.checkpoint.as_ref().unwrap().state.as_ref().unwrap().history();
+        assert!(!late.branch.starts_with(accepted));
+        late.check_home_replay(accepted).unwrap();
         let full = verify_history(&all, &Persisted::default(), NOW);
         assert_eq!(summary(&late), summary(&full));
         assert_eq!(full.code(), "ok");

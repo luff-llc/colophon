@@ -3062,16 +3062,24 @@ impl<S: RecordSource> Engine<S> {
         if self.ix.have.contains_key(path) {
             // Unavailable is not junk. Leave the index and remote digest intact
             // so the next pass retries without overwriting a local operation.
-            let Some((held, _)) = self.exchange_record(path) else {
+            let local = self.exchange_record(path).and_then(|(bytes, _)| {
+                let Some(verdict) = self.account.verdict_of(path, &bytes) else {
+                    self.stats.skipped_reads += 1;
+                    return None;
+                };
+                Some((bytes, verdict))
+            });
+            let Some((held, verdict)) = local else {
+                report.faults.push(Fault::More {
+                    home: home.into(),
+                    feed: "records".into(),
+                });
                 return Ok(());
             };
             let body_of = |b: &[u8]| {
                 crate::v05::records::OperationHeader::parse(b)
                     .ok()
                     .map(|(h, _)| h.digest())
-            };
-            let Some(verdict) = self.account.verdict_of(path, &held) else {
-                return Ok(());
             };
             if !super::is_not_a_record(&verdict) {
                 if body_of(body) != body_of(&held) {
