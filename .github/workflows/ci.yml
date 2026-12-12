@@ -147,7 +147,9 @@ jobs:
       - name: Swift package tests (with relay journeys)
         run: |
           set -o pipefail
-          bash scripts/test-swift.sh 2>&1 | tee "$RUNNER_TEMP/swift.log"
+          # The relay journeys share MainActor and measure wall-clock delivery.
+          # Keep the live and fallback deadlines while avoiding competing test suites.
+          bash scripts/test-swift.sh --no-parallel 2>&1 | tee "$RUNNER_TEMP/swift.log"
       - name: Swift 6 build for the iOS Simulator
         run: |
           set -o pipefail
