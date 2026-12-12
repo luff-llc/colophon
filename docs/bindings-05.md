@@ -191,6 +191,11 @@ a fetched history only when it verifies `ok`, is the account's, holds the head a
 head and grants the member of `request`, which must be `member` (the reading key), from exactly that request; `admitted` false when it names no such member) and
 `account_current_webauthn_controller(entries, id, now_ms)`. The SDKs wrap them as `ColophonJoin`.
 
+Advance `after` by the number of authority entries only. Pass each page’s `entries`
+and `receipts` together to the verifier. Both count against the download limits.
+Save all returned files, including the verified home receipts. A fresh reader
+needs the signed recording time to check when a delayed change took effect.
+
 Reading the history with a passkey before admission (0.5.7, spec §13.4 "A device with a passkey"):
 `account_passkey_points(body, rp, authenticator_data, client_data, signature, key_id)` (the signing points a WebAuthn
 get over `body` could have been made by, after §4.3 steps 1 to 3 for `rp`; exactly the one with `key_id` when given),

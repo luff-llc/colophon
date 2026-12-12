@@ -2300,7 +2300,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() and 0xFFFF) != 989) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_account_history_page() and 0xFFFF) != 41750) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_history_page() and 0xFFFF) != 58681) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_history_page_path() and 0xFFFF) != 51785) {
@@ -16749,10 +16749,12 @@ public object FfiConverterTypeHeader: FfiConverterRustBuffer<Header> {
 
 
 /**
- * One page of a home's history: entries as canonical bytes, and whether more follow.
+ * Advance by entries only. Include both arrays in the bounded history for verification.
  */
 data class HistoryPage (
     val `entries`: List<ByteString>
+    , 
+    val `receipts`: List<ByteString>
     , 
     val `more`: kotlin.Boolean
     
@@ -16772,17 +16774,20 @@ public object FfiConverterTypeHistoryPage: FfiConverterRustBuffer<HistoryPage> {
     override fun read(buf: ByteBuffer): HistoryPage {
         return HistoryPage(
             FfiConverterSequenceTypeByteString.read(buf),
+            FfiConverterSequenceTypeByteString.read(buf),
             FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: HistoryPage) = (
             FfiConverterSequenceTypeByteString.allocationSize(value.`entries`) +
+            FfiConverterSequenceTypeByteString.allocationSize(value.`receipts`) +
             FfiConverterBoolean.allocationSize(value.`more`)
     )
 
     override fun write(value: HistoryPage, buf: ByteBuffer) {
             FfiConverterSequenceTypeByteString.write(value.`entries`, buf)
+            FfiConverterSequenceTypeByteString.write(value.`receipts`, buf)
             FfiConverterBoolean.write(value.`more`, buf)
     }
 }
@@ -25544,7 +25549,7 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
-         * One page of `GET {base}/authority`: its entries as canonical bytes (at most 64) and
+         * One page of `GET {base}/authority`: up to 64 entries, their recording receipts and
          * whether more follow. `malformed` for anything else.
          */
     @Throws(AccountException::class) fun `accountHistoryPage`(`body`: kotlin.ByteArray): HistoryPage {

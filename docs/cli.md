@@ -123,8 +123,9 @@ permissions change during sync, review the change again.
 The owner signs the set of records received by that point. The last approved
 playback position is saved with the change so losing its replaceable copy
 doesn’t lose the position. A delayed proposal fixes the set when signed. The
-receipt gives the proposal ID for `law enact <proposal>` after the delay. If
-the proposal ends writing, `law enact` asks to sync this device again
+receipt gives the proposal ID for `law enact <proposal>` after the delay.
+Enactment first syncs the owner replica to find the recorded proposal. If
+the signed proposal ends writing, the CLI asks to sync this device again
 (`--yes` for scripts). Pause playback first. A new playback position or other
 new work in the affected permissions requires cancelling, syncing and proposing
 again. Edits still offline elsewhere stay excluded even if access returns.

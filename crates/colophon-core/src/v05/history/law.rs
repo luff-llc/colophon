@@ -1059,24 +1059,20 @@ impl State {
         }
     }
 
-    /// Reuse the signed draft and its owned accounts when planning an enactment.
-    pub(crate) fn proposed_law(&self, id: &str) -> Result<(Box<Law>, BTreeMap<String, Law>)> {
+    /// The read and write effects at enactment come from the same signed proposal.
+    pub(crate) fn proposed_law(&self, id: &str) -> Result<(Box<Law>, Carried)> {
         let entry = self.waiting_proposal(id)?;
         let (_, mut fields) = self.law_fields(&entry)?;
         let file::Reading::Law(law) = file::open_law_value(&fields.value("law")?) else {
             return Err(malformed("unreadable proposed law"));
         };
-        Ok((law, self.owned_laws(fields.opt_value("accounts")?, true)?))
-    }
-
-    /// The already-verified proposal fixes its approved set before the delay.
-    pub(crate) fn proposed_writing(&self, id: &str) -> Result<Option<Vec<Value>>> {
-        let mut waiting = self.waiting_proposal(id)?;
-        match waiting.env.value.get_mut("retained").map(Value::take) {
-            Some(Value::Array(rows)) => Ok(Some(rows)),
-            None => Ok(None),
-            _ => Err(malformed("invalid writing snapshot in proposal")),
-        }
+        let accounts = self.owned_laws(fields.opt_value("accounts")?, true)?;
+        let retained = match fields.opt_value("retained")? {
+            Some(Value::Array(rows)) => rows,
+            None => Vec::new(),
+            _ => return Err(malformed("invalid writing snapshot in proposal")),
+        };
+        Ok((law, Carried { accounts, retained, ..Carried::default() }))
     }
 
     fn waiting_proposal(&self, id: &str) -> Result<Entry> {

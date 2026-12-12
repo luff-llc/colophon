@@ -10486,16 +10486,18 @@ public func FfiConverterTypeHeader_lower(_ value: Header) -> RustBuffer {
 
 
 /**
- * One page of a home's history: entries as canonical bytes, and whether more follow.
+ * Advance by entries only. Include both arrays in the bounded history for verification.
  */
 public struct HistoryPage: Equatable, Hashable {
     public let entries: [ByteString]
+    public let receipts: [ByteString]
     public let more: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(entries: [ByteString], more: Bool) {
+    public init(entries: [ByteString], receipts: [ByteString], more: Bool) {
         self.entries = entries
+        self.receipts = receipts
         self.more = more
     }
 
@@ -10516,12 +10518,14 @@ public struct FfiConverterTypeHistoryPage: FfiConverterRustBuffer {
         return
             try HistoryPage(
                 entries: FfiConverterSequenceTypeByteString.read(from: &buf), 
+                receipts: FfiConverterSequenceTypeByteString.read(from: &buf), 
                 more: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: HistoryPage, into buf: inout [UInt8]) {
         FfiConverterSequenceTypeByteString.write(value.entries, into: &buf)
+        FfiConverterSequenceTypeByteString.write(value.receipts, into: &buf)
         FfiConverterBool.write(value.more, into: &buf)
     }
 }
@@ -22076,7 +22080,7 @@ public func accountCurrentWebauthnController(entries: [ByteString], id: String, 
 })
 }
 /**
- * One page of `GET {base}/authority`: its entries as canonical bytes (at most 64) and
+ * One page of `GET {base}/authority`: up to 64 entries, their recording receipts and
  * whether more follow. `malformed` for anything else.
  */
 public func accountHistoryPage(body: Data)throws  -> HistoryPage  {
@@ -22600,7 +22604,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() != 989) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_account_history_page() != 41750) {
+    if (uniffi_colophon_ffi_checksum_func_account_history_page() != 58681) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_history_page_path() != 51785) {

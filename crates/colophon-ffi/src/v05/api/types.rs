@@ -857,9 +857,10 @@ record! {
     }
 }
 record! {
-    /// One page of a home's history: entries as canonical bytes, and whether more follow.
+    /// Advance by entries only. Include both arrays in the bounded history for verification.
     pub struct HistoryPage {
         pub entries: Vec<ByteString>,
+        pub receipts: Vec<ByteString>,
         pub more: bool,
     }
 }

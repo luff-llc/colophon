@@ -23,6 +23,30 @@ const base = (text: string): string => text.endsWith('/') ? text.slice(0, -1) : 
 const trimSlashes = (text: string): string => text.replace(/^\/+|\/+$/g, '');
 const keepEverything = (): glue.RevokeKeep => new glue.RevokeKeep(glue.KeepMode.Everything, [], []);
 
+/** Receipt envelopes count toward the download budget, never the page cursor. */
+class HistoryPages {
+  private after = 0;
+  private bytes = 0;
+  private readonly objects: Uint8Array[] = [];
+
+  path(): string { return glue.account_history_page_path(BigInt(this.after)); }
+
+  append(body: Uint8Array): boolean {
+    type Envelope = { bytes: Uint8Array };
+    const page = plain<{ entries: Envelope[]; receipts: Envelope[]; more: boolean }>(glue.account_history_page(body));
+    if (page.more && !page.entries.length) throw makeFault('Malformed', 'malformed', 'The history page made no progress.');
+    for (const entry of [...page.entries, ...page.receipts]) {
+      this.bytes += entry.bytes.length;
+      if (this.objects.length >= 2 ** 18 || this.bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', 'The history exceeds the download bounds.');
+      this.objects.push(entry.bytes);
+    }
+    this.after += page.entries.length;
+    return !page.more;
+  }
+
+  envelopes(): glue.ByteString[] { return this.objects.map(bytes => new glue.ByteString(bytes)); }
+}
+
 /** One operation at a time, in arrival order, across awaits. */
 class Gate {
   private tail: Promise<void> = Promise.resolve();
@@ -580,21 +604,16 @@ export class SessionWorker {
         return this.snapshot({ kind: 'waitingForApproval' });
       };
       retry: for (let attempt = 1; ; attempt++) {
-        const entries: Uint8Array[] = [];
-        let bytes = 0;
+        const history = new HistoryPages();
         for (;;) {
-          const answer = await read(glue.account_history_page_path(BigInt(entries.length)));
+          const answer = await read(history.path());
           if (answer.status === 403 && homeRefusal(answer)?.code === 'refused:revoked') return pending();
-          const page = plain<{ entries: { bytes: Uint8Array }[]; more: boolean }>(glue.account_history_page(check(answer)));
-          if (page.more && page.entries.length === 0) throw makeFault('Malformed', 'malformed', 'The history page made no progress.');
-          for (const entry of page.entries) { entries.push(entry.bytes); bytes += entry.bytes.length; }
-          if (entries.length > 2 ** 18 || bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', 'The history exceeds the download bounds.');
-          if (page.more) continue;
+          if (!history.append(check(answer))) continue;
           let result: { admitted: boolean; stores: Store[] };
           try {
             const head = check(await get('/head'));
             result = plain(glue.account_verify_at_head(account, 1n, account, member, request, endpoint, head,
-              entries.map(entry => new glue.ByteString(entry)), BigInt(this.nowMs)));
+              history.envelopes(), BigInt(this.nowMs)));
           } catch (error) {
             if (attempt < 3 && isAccountFault(error) && ['unavailable', 'refused:rollback'].includes(error.code)) continue retry;
             throw error;
@@ -1140,19 +1159,12 @@ export class SessionWorker {
       if (answer.status !== 200) throw makeFault('Unavailable', homeRefusal(answer)?.code ?? 'unavailable', `Person's home returned HTTP ${answer.status}.`);
       return answer.body;
     };
-    const entries: Uint8Array[] = [];
-    let bytes = 0;
+    const history = new HistoryPages();
     for (;;) {
-      const page = plain<{ entries: { bytes: Uint8Array }[]; more: boolean }>(
-        glue.account_history_page(await get(glue.account_history_page_path(BigInt(entries.length)))),
-      );
-      if (page.more && !page.entries.length) throw makeFault('Malformed', 'malformed', "The person's history page made no progress.");
-      for (const entry of page.entries) { entries.push(entry.bytes); bytes += entry.bytes.length; }
-      if (entries.length > 2 ** 18 || bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', "The person's history exceeds the download bounds.");
-      if (!page.more) break;
+      if (history.append(await get(history.path()))) break;
     }
     const head = await get('/head');
-    glue.account_verify_member_link(proof, head, entries.map(bytes => new glue.ByteString(bytes)), BigInt(this.nowMs));
+    glue.account_verify_member_link(proof, head, history.envelopes(), BigInt(this.nowMs));
   }
 
   /** Every declared namespace with its kind documents, from the verified history (`namespaces_json`). */

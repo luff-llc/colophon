@@ -31,7 +31,6 @@ use colophon_core::v05::encoding::{decode_base64, digest, strict_parse};
 use colophon_core::v05::engine::exchange::Method;
 use colophon_core::v05::engine::paths::pending_path;
 use colophon_core::v05::ids::AccountId;
-use colophon_core::v05::join::{check_history_size, history_page_path, parse_history_page};
 use colophon_core::v05::member_link::{verify_at_home, MemberLink};
 use colophon_core::v05::names;
 use colophon_core::v05::pairing::{scanned_request, FailureLimiter};
@@ -2128,27 +2127,15 @@ fn verify_link_at_home(env: &mut Env, proof: &Value) -> CliResult<MemberLink> {
             )),
         }
     };
-    let mut entries: Vec<Vec<u8>> = Vec::new();
-    let mut bytes = 0usize;
+    let mut history = crate::join::HistoryPages::default();
     loop {
-        let page = parse_history_page(&get(env, &history_page_path(entries.len() as u64))?)?;
-        if page.more && page.entries.is_empty() {
-            return Err(CliError::refused(
-                "unavailable",
-                "the person's history page moved nothing",
-            ));
-        }
-        for e in page.entries {
-            bytes = bytes.saturating_add(e.len());
-            entries.push(e);
-        }
-        check_history_size(entries.len(), bytes)?;
-        if !page.more {
+        let body = get(env, &history.path())?;
+        if !history.append(&body)? {
             break;
         }
     }
     let head = get(env, "/head")?;
-    Ok(verify_at_home(proof, &head, entries, env.now())?)
+    Ok(verify_at_home(proof, &head, history.objects, env.now())?)
 }
 
 /// The person a member is linked to, checked again against their history now: `None` when the

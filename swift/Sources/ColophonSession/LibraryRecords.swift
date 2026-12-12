@@ -32,13 +32,13 @@ struct LibraryRecords: Sendable {
     @concurrent static func passkeyCredentials(_ location: StorageLocation, rp: String, now: Date) async -> [Data] {
         guard let medium = try? location.resolve(), let listing = try? medium.listing(),
               let files = try? DeviceAuthorityCopy.files(in: medium, entries: listing) else { return [] }
-        let authority = files.filter { $0.key.hasPrefix("authority/") }.sorted { $0.key < $1.key }
-        let entries = authority.map { ByteString(bytes: $0.value) }
+        let (authority, receipts) = DeviceAuthorityCopy.history(files)
+        let entries = authority + receipts
         // The entries only suggest which key IDs to ask about; whether each is a current controller, and its
         // credential, comes from the verified history.
         var ids: [String] = []
-        for (_, envelope) in authority {
-            for signing in webAuthnSignings(in: body(envelope), rp: rp) {
+        for entry in authority {
+            for signing in webAuthnSignings(in: body(entry.bytes), rp: rp) {
                 let id = SHA256.hash(data: signing).prefix(16).map { String(format: "%02x", $0) }.joined()
                 if !ids.contains(id) { ids.append(id) }
             }

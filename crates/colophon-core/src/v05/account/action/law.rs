@@ -405,10 +405,10 @@ impl Account {
 
     /// Namespaces to rekey on enactment and whether to check for new writing first.
     pub fn proposal_effects(&self, id: &str) -> Result<(Vec<String>, bool)> {
-        let (law, owned) = self.d.auth.state().proposed_law(id)?;
+        let (law, effects) = self.d.auth.state().proposed_law(id)?;
         Ok((
-            self.ended_readers(&law, &owned),
-            !self.writing_scopes(&law, &owned).is_empty(),
+            self.ended_readers(&law, &effects.accounts),
+            !effects.retained.is_empty(),
         ))
     }
 
@@ -509,7 +509,8 @@ impl Account {
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
         let st = self.d.auth.state();
-        if let Some(rows) = st.proposed_writing(proposal)? {
+        let rows = st.proposed_law(proposal)?.1.retained;
+        if !rows.is_empty() {
             let scopes = rows
                 .iter()
                 .map(|row| {

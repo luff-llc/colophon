@@ -16,7 +16,7 @@ public enum JoinHistory: Sendable, Equatable {
 /// seq, ends at a fresh head signed by a current home serving at the base, and grants this member from its exact request.
 /// Nothing in it reaches the host before then: it has no public initialiser.
 public struct AdmittedHistory: Sendable, Equatable {
-    /// The files to store (`authority/<seq, eight digits>.json`) before the session is opened.
+    /// The authority entries and their law receipts to store before the session is opened.
     public let files: [String: Data]
     let request: Data
     init(files: [String: Data], request: Data) { self.files = files; self.request = request }
@@ -25,9 +25,9 @@ public struct AdmittedHistory: Sendable, Equatable {
     /// removed, provisional, suspended or raw controller, or one the keyring does not hold. `KeyDescriptor(passkey:)`
     /// (ColophonKeys) turns it into a descriptor a passkey provider takes.
     public func ownerDescriptor(keyID: String, now: Date = Date()) throws -> OwnerPasskey? {
-        let entries = files.filter { $0.key.hasPrefix("authority/") }.sorted { $0.key < $1.key }.map { ByteString(bytes: $0.value) }
+        let (authority, receipts) = DeviceAuthorityCopy.history(files)
         do {
-            let view = try accountCurrentWebauthnController(entries: entries, id: keyID, nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded()))
+            let view = try accountCurrentWebauthnController(entries: authority + receipts, id: keyID, nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded()))
             return view.flatMap { OwnerPasskey(view: $0) }
         } catch { throw ColophonError.wrap(error) }
     }
@@ -38,7 +38,7 @@ public struct AdmittedHistory: Sendable, Equatable {
 /// fresh head signed by a current home serving at the base, and names the passkey that read it as a current WebAuthn
 /// controller. It has no public initialiser.
 public struct PasskeyHistory: Sendable {
-    /// The files to store (`authority/<seq, eight digits>.json`) before a session is opened.
+    /// The authority entries and their law receipts to store before a session is opened.
     public let files: [String: Data]
     /// The passkey that read the history, as the history names it: restore it as the owner controller
     /// (`KeyDescriptor(passkey:)` in ColophonKeys).
@@ -83,7 +83,7 @@ public struct ColophonJoin: Sendable {
     public static let attempts = 3
     /// Spec §2.4's portability floor for envelopes: the most entry bytes a joining device holds.
     public static let maxHistoryBytes = 256 * 1024 * 1024
-    /// 4,096 pages of 64 entries.
+    /// The total number of authority entries and receipts a joining device accepts.
     public static let maxEntries = 1 << 18
 
     /// The joining device's bounds, checked while paging (the core checks them again): the bytes so far plus this page's
@@ -214,17 +214,42 @@ public struct ColophonJoin: Sendable {
         return nil
     }
 
+    /// Receipts count toward both bounds, but only authority entries advance the home's cursor.
+    private struct HistoryPages {
+        private(set) var objects: [ByteString] = []
+        private(set) var more = true
+        private var after: UInt64 = 0
+        private var pages = 0
+        private var bytes = 0
+
+        mutating func nextPath() throws -> String {
+            guard pages < ColophonJoin.maxPages else { throw JoinError.rejected(code: "malformed", detail: "the history has too many pages") }
+            pages += 1
+            return accountHistoryPagePath(after: after)
+        }
+
+        mutating func append(_ body: Data) throws {
+            let page: HistoryPage
+            do { page = try accountHistoryPage(body: body) } catch {
+                let e = ColophonError.wrap(error)
+                throw JoinError.rejected(code: (e as? ColophonError)?.code ?? "malformed", detail: (e as? ColophonError)?.detail ?? "")
+            }
+            if page.more && page.entries.isEmpty { throw JoinError.rejected(code: "malformed", detail: "a history page made no progress") }
+            let batch = page.entries + page.receipts
+            bytes = try ColophonJoin.bounded(bytes: bytes, count: objects.count, page: batch,
+                                             maxBytes: ColophonJoin.maxHistoryBytes, maxEntries: ColophonJoin.maxEntries)
+            objects += batch
+            after += UInt64(page.entries.count)
+            more = page.more
+        }
+    }
+
     /// Every page of the history, or nil when the home refuses the read as from a non-member.
     private func readHistory() async throws -> [ByteString]? {
         let signing = try await keys.publicKeys().signing
-        var entries: [ByteString] = []
-        var after: UInt64 = 0
-        var pages = 0
-        var bytes = 0
-        while true {
-            pages += 1
-            if pages > Self.maxPages { throw JoinError.rejected(code: "malformed", detail: "the history has too many pages") }
-            let path = accountHistoryPagePath(after: after)
+        var history = HistoryPages()
+        while history.more {
+            let path = try history.nextPath()
             let call: HistoryReadCall
             do {
                 let created = try accountFormatDate(ms: nowMs)
@@ -238,17 +263,9 @@ public struct ColophonJoin: Sendable {
             let answer = try await get(path, authorization: call.authorization)
             if answer.status == 403, HomeRefusal.result(of: answer.body) == Self.waitingCode { return nil }
             guard answer.status == 200 else { throw refused(answer) }
-            let page: HistoryPage
-            do { page = try accountHistoryPage(body: answer.body) } catch {
-                let e = ColophonError.wrap(error)
-                throw JoinError.rejected(code: (e as? ColophonError)?.code ?? "malformed", detail: (e as? ColophonError)?.detail ?? "")
-            }
-            if page.more && page.entries.isEmpty { throw JoinError.rejected(code: "malformed", detail: "a history page made no progress") }
-            bytes = try Self.bounded(bytes: bytes, count: entries.count, page: page.entries, maxBytes: Self.maxHistoryBytes, maxEntries: Self.maxEntries)
-            entries += page.entries
-            after += UInt64(page.entries.count)
-            if !page.more { return entries }
+            try history.append(answer.body)
         }
+        return history.objects
     }
 
     /// A recovery (Colophon 0.5.7): a device that knows only the account ID and its home's base reads the history at the
@@ -429,14 +446,9 @@ public struct ColophonJoin: Sendable {
     private func passkeyPages(_ passkey: any PasskeyAuthenticator, credential: Data, candidates: [Data]) async throws -> (Data, [ByteString]) {
         guard var point = candidates.first else { throw JoinError.rejected(code: "badSignature", detail: "no candidate point") }
         var known = candidates.count == 1
-        var entries: [ByteString] = []
-        var after: UInt64 = 0
-        var pages = 0
-        var bytes = 0
-        while true {
-            pages += 1
-            if pages > Self.maxPages { throw JoinError.rejected(code: "malformed", detail: "the history has too many pages") }
-            let path = accountHistoryPagePath(after: after)
+        var history = HistoryPages()
+        while history.more {
+            let path = try history.nextPath()
             var call: HistoryReadCall?
             while call == nil {
                 let prepared: AccountHistoryRead
@@ -470,17 +482,9 @@ public struct ColophonJoin: Sendable {
             guard let call else { continue }
             let answer = try await get(path, authorization: call.authorization)
             guard answer.status == 200 else { throw refused(answer) }
-            let page: HistoryPage
-            do { page = try accountHistoryPage(body: answer.body) } catch {
-                let e = ColophonError.wrap(error)
-                throw JoinError.rejected(code: (e as? ColophonError)?.code ?? "malformed", detail: (e as? ColophonError)?.detail ?? "")
-            }
-            if page.more && page.entries.isEmpty { throw JoinError.rejected(code: "malformed", detail: "a history page made no progress") }
-            bytes = try Self.bounded(bytes: bytes, count: entries.count, page: page.entries, maxBytes: Self.maxHistoryBytes, maxEntries: Self.maxEntries)
-            entries += page.entries
-            after += UInt64(page.entries.count)
-            if !page.more { return (point, entries) }
+            try history.append(answer.body)
         }
+        return (point, history.objects)
     }
 
     private static func base64url(_ data: Data) -> String {

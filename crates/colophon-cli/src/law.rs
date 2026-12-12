@@ -87,6 +87,8 @@ impl Session {
         self.install_law(action, binding)
     }
 
+    /// Internal member admission and combine steps handle their own shares.
+    /// Only an interactive law change may close a continuing writer's grant.
     pub(crate) fn adopt(&mut self, evidence: LawEvidence) -> CliResult<()> {
         self.sign_and_install(evidence, None, None)
     }

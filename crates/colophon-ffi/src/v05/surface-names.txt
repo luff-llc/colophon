@@ -781,6 +781,7 @@ record:Header
 record:HistoryPage
 record:HistoryPage.entries
 record:HistoryPage.more
+record:HistoryPage.receipts
 record:HistoryReadCall
 record:HistoryReadCall.authorization
 record:HistoryReadCall.envelope

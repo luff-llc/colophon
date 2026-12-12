@@ -284,6 +284,9 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     };
     check_late();
 
+    // Reuse this read-only draft for the proposal and cancellation below.
+    let readonly = tmp.join("readonly.json");
+    std::fs::write(&readonly, run(&owner, p, &["law", "show"])["law"].to_string()).unwrap();
     let widen = json!({"account": app, "scope": {"notes": "write"}});
     run(&owner, p, &["law", "do", "app.access", &widen.to_string()]);
     check_late();
@@ -293,6 +296,29 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     assert_eq!(rows.len(), 4, "{restored}");
     assert!(rows.iter().any(|row| row["id"] == "later"), "{restored}");
     assert!(rows.iter().all(|row| row["id"] != "late"), "{restored}");
+
+    // The proposal fixes the approved work. A decline must leave local work
+    // offline, and consent must discover a later edit before enactment.
+    let propose = || {
+        let held = run(&owner, p, &["law", "propose", readonly.to_str().unwrap(), "--yes"]);
+        held["proposal"].as_str().unwrap().to_owned()
+    };
+    let proposal = propose();
+    offline("during");
+    let declined = invoke(&owner, p, &["law", "enact", &proposal]).unwrap_err();
+    assert_eq!((declined.exit_code(), declined.reason()), (1, "usage"));
+    assert_eq!(notebooks(&reader), restored);
+    let changed = invoke(&owner, p, &["law", "enact", &proposal, "--yes"]).unwrap_err();
+    assert!(changed.detail().contains("writing changed"), "{changed}");
+    run(&owner, p, &["law", "cancel"]);
+    let proposal = propose();
+    run(&owner, p, &["law", "enact", &proposal, "--yes"]);
+    let restored = notebooks(&reader);
+    let rows = restored.as_array().unwrap();
+    assert_eq!(rows.len(), 5, "{restored}");
+    assert!(rows.iter().any(|row| row["id"] == "during"));
+    assert!(rows.iter().all(|row| row["id"] != "late"));
+    assert_eq!(write("after").unwrap_err().reason(), "notGranted");
 
     // Revocation still has its own kept set. It must not admit the late record.
     let remove = json!({"account": app}).to_string();
