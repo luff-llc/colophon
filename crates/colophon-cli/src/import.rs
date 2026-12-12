@@ -23,6 +23,7 @@ pub(crate) struct CliHost<'a> {
     last: Option<CliError>,
     writable: HashSet<String>,
     before_import: Option<HashSet<String>>,
+    ledger_full: bool,
 }
 
 impl<'a> CliHost<'a> {
@@ -40,6 +41,7 @@ impl<'a> CliHost<'a> {
             writable,
             last: None,
             before_import: None,
+            ledger_full: false,
         }
     }
 
@@ -99,8 +101,10 @@ impl Host for CliHost<'_> {
             if ledger.len() == MAX_LEDGER_ENTRIES
                 && !ledger.iter().any(|entry| entry.request_id == id)
             {
-                self.checkpoint()?;
-                if self.session.state.ledger.len() == MAX_LEDGER_ENTRIES {
+                if !self.ledger_full {
+                    self.checkpoint()?;
+                }
+                if self.ledger_full {
                     return Err(self.keep(CliError::refused(
                         "unavailable",
                         "the ledger is full. Sync unfinished requests or wait for receipts to expire",
@@ -119,7 +123,9 @@ impl Host for CliHost<'_> {
                 .engine
                 .prune_tool_receipts_where(|id, _| !prior.contains(id));
         }
-        self.session.persist().map_err(|e| self.keep(e))
+        self.session.persist().map_err(|e| self.keep(e))?;
+        self.ledger_full = self.session.state.ledger.len() == MAX_LEDGER_ENTRIES;
+        Ok(())
     }
 }
 

@@ -2683,7 +2683,7 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
             // the requested outcome as final, or invite a second signature.
             return Ok(Reply {
                 value: json!({"ok": false, "namespace": ns, "proposals": remaining,
-                    "written": true, "published": false, "sync": error.to_json()}),
+                    "written": true, "published": null, "sync": error.to_json()}),
                 text: Some(format!("Decision saved on this device. Sync to confirm it. {}", error.detail())),
                 exit: error.exit_code(),
             });
