@@ -51,7 +51,9 @@ Do not remove a personal install to make room.
 A search for the exact bundle can return no matches when Xcode used a development wildcard.
 Start with the installed profiles. On a private terminal, inspect the matching profile and
 check its team, expiration, development entitlement, bundle match and provisioned devices.
-Keep the output private. It includes device identifiers.
+Keep the output private. It includes device identifiers. Set `profile` to the path from
+the local list, `team` to the matching development team ID and `bundle` to the isolated
+sample identifier. A wildcard can match even if a search for the exact bundle returns nothing.
 
 ```sh
 asc profiles local list --output table
@@ -64,10 +66,12 @@ profile. For a local check set `derived` to your build directory and `origin` to
 bare HTTPS origin as the owner’s library. Run from the checkout root.
 
 ```sh
+set -eu
 xcodebuild -project examples/ColophonSample/ColophonSample.xcodeproj \
   -scheme ColophonSample -configuration Debug -destination 'generic/platform=iOS' \
   -derivedDataPath "$derived" CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
-  PRODUCT_BUNDLE_IDENTIFIER="$bundle" COLOPHON_SAMPLE_HOME="$origin" build
+  PROVISIONING_PROFILE_SPECIFIER= PRODUCT_BUNDLE_IDENTIFIER="$bundle" \
+  COLOPHON_SAMPLE_HOME="$origin" build
 app="$derived/Build/Products/Debug-iphoneos/ColophonSample.app"
 codesign --verify --deep --strict "$app"
 asc profiles inspect --path "$app/embedded.mobileprovision" --output table

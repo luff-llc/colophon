@@ -5,10 +5,16 @@ const [kind, path] = process.argv.slice(2);
 try {
   let count = 0;
   if (kind === "swift") {
-    const log = await readFile(path, "utf8");
-    const summaries = [...log.matchAll(/Test run with (\d+) tests?(?: in \d+ suites?)? passed/g)];
+    const log = Bun.stripANSI(await readFile(path, "utf8"));
     if (/Test run with \d+ tests?(?: in \d+ suites?)? failed/.test(log)) throw new Error("Swift tests failed");
-    count = Number(summaries.at(-1)?.[1] ?? 0);
+    // Swift Testing includes skipped tests in each bundle's total. Count completed tests across bundles.
+    const runs = [...log.matchAll(/^✔ Test run with (\d+) tests?(?: in \d+ suites?)? passed/gm)];
+    const reported = runs.reduce((n, run) => n + Number(run[1]), 0);
+    const skipped = log.match(/^➜ Test .+ skipped\b/gm)?.length ?? 0;
+    count = log.match(/^✔ Test (?!run with ).+ passed after /gm)?.length ?? 0;
+    if (count + skipped !== reported || (log.match(/^◇ Test run started\./gm)?.length ?? 0) > runs.length)
+      throw new Error("Incomplete Swift test results");
+    if (skipped) console.error("Swift skipped " + skipped + (skipped === 1 ? " test." : " tests."));
   } else if (kind === "bun") {
     const log = await readFile(path, "utf8");
     if (!/\b0 fail\b/.test(log)) throw new Error("Bun tests failed or have no summary");

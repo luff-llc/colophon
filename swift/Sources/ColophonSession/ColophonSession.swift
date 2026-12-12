@@ -880,7 +880,7 @@ import Observation
         guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return false }
         // With no library there is nothing to exchange. A pass here would refresh to `noLibrary` and erase what a failed
         // `create()` just published (its `failed` phase and error), which an app would see as a missing error.
-        guard libraryID != nil else { return false }
+        guard libraryID != nil, phase != .locked else { return false }
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
         if phase.isStopped { syncState = .disabled; return true }
         defer {

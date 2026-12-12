@@ -80,10 +80,12 @@ import ColophonSession
         host.close()
         // The phase changes before detach. A refused leave waits for the actual end.
         await eventually("the host closes") { await host.state == .closed }
-        await clock.advance(1_000)
         let ended = OneShot<Void>()
         Task { _ = try? await host.leave(); ended.resolve(()) }
-        await eventually("the host ends") { ended.value != nil }
+        await eventually("the host ends") {
+            await clock.advance(1_000)
+            return ended.value != nil
+        }
     }
 
     @Test func anAttachThatNeverReturnsFailsTheOpenWithinTheBound() async throws {
