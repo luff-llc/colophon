@@ -35,6 +35,16 @@ impl From<Failure> for Outcome {
 }
 type Step<T> = std::result::Result<T, Outcome>;
 
+/// A law closed this writing permission with a signed list, or opened it again (None).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct WriteChange {
+    pub(super) seq: u64,
+    pub(super) issued_ms: i64,
+    pub(super) namespace: String,
+    pub(super) proposal: bool,
+    pub(super) digests: Option<Vec<String>>,
+}
+
 /// A member (§9) and, for a home, its status.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MemberRecord {
@@ -50,6 +60,8 @@ pub struct MemberRecord {
     pub renewals: Vec<(u64, i64)>,
     /// The previous record entry for each namespace changed by a widen, in authority order.
     record_widens: Vec<(u64, String, Option<crate::v05::terms::RecordsEntry>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) writing: Vec<WriteChange>,
     /// Seqs of `endSessions`.
     pub end_sessions: Vec<u64>,
     /// Revocation seq.
@@ -2565,7 +2577,8 @@ pub(super) fn member_record(request: Request, terms: Terms, seq: u64, home: bool
         terms,
         granted_seq: seq,
         renewals: Vec::new(),
-                record_widens: Vec::new(),
+        record_widens: Vec::new(),
+        writing: Vec::new(),
         end_sessions: Vec::new(),
         revoked_seq: None,
         provisional: Some(seq),

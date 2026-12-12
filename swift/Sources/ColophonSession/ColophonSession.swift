@@ -451,12 +451,20 @@ import Observation
         await restore()
         return try await worker.previewAct(act, arguments: arguments)
     }
-    /// Does one named act of the library's law, signed by the library's own key on this device.
-    public func performAct(_ act: String, arguments: Data) async throws {
+    /// When an app loses writing access, show the owner the supplied preview and ask to sync
+    /// one last time. Edits still offline elsewhere will be excluded. Without approval the act stops.
+    public func performAct(_ act: String, arguments: Data,
+                           confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
         await restore()
-        let lease = context
-        do { let snapshot = try await worker.performAct(act, arguments: arguments); if lease == context { apply(snapshot) } }
-        catch { if lease == context { handleCommandError(error) }; throw error }
+        let lease = context, generation = lockGeneration
+        do {
+            let snapshot = try await worker.performAct(act, arguments: arguments, confirmFinalSync: confirmFinalSync)
+            guard canPublish(lease, generation) else { throw SessionError.destinationChanged }
+            apply(snapshot)
+        } catch {
+            if canPublish(lease, generation) { handleCommandError(error) }
+            throw error
+        }
     }
     public func revoke(memberID: String) async throws {
         await restore()

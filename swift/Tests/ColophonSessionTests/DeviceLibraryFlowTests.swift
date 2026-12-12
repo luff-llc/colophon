@@ -591,10 +591,16 @@ import ColophonKeys
 
         let nextCeremonies = FlowPasskey(passkey: passkey, handle: await ceremonies.handle)
         let nextApp = fixture.app("New", items: MemoryKeychainItems(), transport: hosted)
-        let next = fixture.flow(nextApp, named: "New", ceremonies: nextCeremonies)
+        let settings = LibraryFlowSettings(appName: "New", defaultHomeBase: try #require(URL(string: "https://elsewhere.example/")),
+                                           defaultHomeLabel: "Other", relyingParty: "example.org", now: nextApp.now,
+                                           locate: { _ in
+                                               Issue.record("A typed home must not consult the directory")
+                                               return nil
+                                           })
+        let next = DeviceLibraryFlow(app: nextApp, settings: settings, ceremonies: nextCeremonies)
         let entry: any LibraryFlow = next
         #expect(entry.canSignInWithPasskey)
-        await entry.signInWithPasskey()
+        await entry.signInWithPasskey(home: address.absoluteString)
         #expect(next.home?.address == address)
         #expect(!entry.canSignInWithPasskey)
         #expect(next.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
@@ -605,20 +611,12 @@ import ColophonKeys
         // A device that made its own library at first launch exchanges it for the passkey's. Its own is set aside, kept.
         let laterCeremonies = FlowPasskey(passkey: passkey, handle: nil)
         let laterApp = fixture.app("Later", folder: true, items: MemoryKeychainItems(), transport: hosted)
-        let settings = LibraryFlowSettings(appName: "Later", defaultHomeBase: try #require(URL(string: "https://elsewhere.example/")),
-                                           defaultHomeLabel: "Other", relyingParty: "example.org", now: laterApp.now,
-                                           locate: { _ in
-                                               Issue.record("A typed home must not consult the directory")
-                                               return nil
-                                           })
-        let later = DeviceLibraryFlow(app: laterApp, settings: settings, ceremonies: laterCeremonies)
+        let later = fixture.flow(laterApp, named: "Later", ceremonies: laterCeremonies)
         await later.start()
         #expect(later.state == .open(.created))
         let own = try #require(later.session?.libraryID)
         await laterCeremonies.arrive(await ceremonies.handle)
-        let screen: any LibraryFlow = later
-        #expect(screen.canSignInWithPasskey)
-        await screen.signInWithPasskey(home: address.absoluteString)
+        await later.signInWithPasskey()
         #expect(later.home?.address == address)
         #expect(later.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
         #expect(later.session?.libraryID == account && own != account)

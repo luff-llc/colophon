@@ -1231,9 +1231,7 @@ actor SessionWorker {
     }
 
     private static func checkCombineExchange(_ result: ExchangeResult) throws {
-        guard result.faults.isEmpty, result.issues.isEmpty, !result.failed, !result.stopped,
-              !result.homeUnavailable, !result.unauthorized
-        else { throw CombineFailure.homeRequired }
+        guard result.clean else { throw CombineFailure.homeRequired }
     }
 
     private func makeCombineImporter(key: any AsyncKeyProvider, spaces: [String], account: String) async throws -> SessionWorker {
@@ -1374,13 +1372,14 @@ actor SessionWorker {
         await engine?.lock()
         engine = nil
     }
-    private func withOwner<T: Sendable>(_ body: (ColophonEngine, KeyCustody, String) async throws -> T) async throws -> T {
+    private func withOwner<T: Sendable>(source: MediumSource? = nil,
+                                       _ body: (ColophonEngine, KeyCustody, String) async throws -> T) async throws -> T {
         guard let account = accountID else { throw SessionError.notReady }
         let custody = try await ownerCustody()
         let ownerID = try await KeyCustody.keyID(of: ownerController)
         let entries = try storage().listing()
         let key = try configuration.deviceSecrets.key(for: account)
-        let owner = try await ColophonEngine.open(label: "org.luff.colophon.owner", source: MediumSource(try storage()), listing: listed(entries),
+        let owner = try await ColophonEngine.open(label: "org.luff.colophon.owner", source: source ?? MediumSource(storage()), listing: listed(entries),
             identity: AccountIdentity(kind: .controller, id: ownerID), account: account, namespaces: [],
             saved: nil, deviceKey: key, nowMs: nowMs)
         do {
@@ -1445,19 +1444,21 @@ actor SessionWorker {
     }
     /// One named act of the library's law (`device.add`, `app.add`, `agent.add`, `home.main` …) with its arguments, as
     /// the JSON the core takes for a preview (`{"act", "args"}`) or a change (`{"operation": "do", "act", "args"}`).
-    private static func actJSON(_ act: String, arguments: Data, change: Bool) throws -> String {
+    private static func actJSON(_ act: String, arguments: Data, change: Bool, approved: [[String: String]] = []) throws -> String {
         let args = try JSONSerialization.jsonObject(with: arguments)
         var object: [String: Any] = ["act": act, "args": args]
         if change { object["operation"] = "do" }
+        if !approved.isEmpty { object["approvedFinalSync"] = approved }
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
     }
-    /// What follows a named act, from its preview: whether the law holds it, and the namespaces a reader leaves.
+    /// The delay, namespaces that need a new key and permissions that need a final sync.
     private struct ActPlan: Decodable, Sendable {
         let held: Bool
         let endsReading: [String]
+        let endsWriting: [[String: String]]
     }
     /// What a named act would newly allow and refuse for every key, what doing it needs, and its warnings, in the words
-    /// the core gives (`{"changes", "adoptionNeeds", "warnings", "text"}`). Nothing is signed or changed.
+    /// the core gives. `endsWriting` lists each affected member, namespace and level.
     func previewAct(_ act: String, arguments: Data) async throws -> Data {
         guard let engine else { throw SessionError.notReady }
         let draft = try Self.actJSON(act, arguments: arguments, change: false)
@@ -1492,9 +1493,19 @@ actor SessionWorker {
     }
     /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds.
     private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String,
-                        addingSlot: (controller: String, label: String)? = nil, requireImmediate: Bool = false) async throws {
-        let change = try Self.actJSON(act, arguments: arguments, change: true)
+                        addingSlot: (controller: String, label: String)? = nil, requireImmediate: Bool = false,
+                        approved: [[String: String]] = []) async throws {
         let plan = try await actPlan(act, arguments: arguments, on: owner, requireImmediate: requireImmediate)
+        guard plan.endsWriting == approved else { throw SessionError.staleRevision }
+        let change = try Self.actJSON(act, arguments: arguments, change: true, approved: approved)
+        func signingInputs() throws -> Set<MediumEntry> {
+            try combineRecordListing().union(storage().listing(prefix: "authority/"))
+        }
+        let records = approved.isEmpty ? nil : try signingInputs()
+        func checkBeforeStoring() throws {
+            try Task.checkCancellation()
+            if let records, try signingInputs() != records { throw SessionError.staleRevision }
+        }
         let removing = !plan.held && (act == "device.remove" || act == "key.remove")
         if removing, try await owner.run({ try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []).vaultRetiring }) {
             throw SessionError.invalidCommand
@@ -1506,7 +1517,7 @@ actor SessionWorker {
             try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [proof], entropy: $0) }
         }
         guard !plan.held else {
-            try Task.checkCancellation()
+            try checkBeforeStoring()
             return try await persist(written, on: owner)
         }
         var stores = written.stores
@@ -1539,16 +1550,85 @@ actor SessionWorker {
             }
             stores += rekeyed.stores
         }
-        try Task.checkCancellation()
+        try checkBeforeStoring()
         try await persist(stores, on: owner)
     }
-    func performAct(_ act: String, arguments: Data) async throws -> SessionSnapshot {
-        try await gated {
+    private struct FinalSync: Sendable {
+        let device: ColophonEngine
+        let head: AuthorityHead
+        let home: String
+        let preview: Data
+        let scopes: [[String: String]]
+    }
+
+    func performAct(_ act: String, arguments: Data,
+                    confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws -> SessionSnapshot {
+        let review = try await gated { () -> FinalSync? in
+            guard !combining, !locked else { throw SessionError.notReady }
             if engine == nil { _ = try await reconcile() }
-            try await withOwner { owner, custody, ownerID in
-                try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
+            let device = try await requireOpenEngine()
+            let preview = try await previewAct(act, arguments: arguments)
+            let scopes = try JSONDecoder().decode(ActPlan.self, from: preview).endsWriting
+            guard !scopes.isEmpty else { return nil }
+            let head = try await verifiedHead(device, requireComplete: true)
+            let homes = try await device.run { try $0.exchangeHomes() }
+            guard phaseIsReady, homes.count == 1, let home = homes.first, home.status == .home,
+                  transport(for: home)?.isAllowed == true, notBefore[home.id].map({ $0 <= now }) ?? true else {
+                throw SessionError.invalidCommand("A final sync needs one available home here. Use the Colophon CLI to review other configurations.")
             }
-            return try await reconcile()
+            return FinalSync(device: device, head: head, home: home.id, preview: preview, scopes: scopes)
+        }
+        guard let review else {
+            return try await gated {
+                guard !combining, !locked else { throw SessionError.notReady }
+                try await withOwner { owner, custody, ownerID in
+                    try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
+                }
+                return try await reconcile()
+            }
+        }
+        guard let confirmFinalSync else {
+            throw SessionError.invalidCommand("Ask the owner to approve a final sync before reducing access.")
+        }
+        guard try await confirmFinalSync(review.preview) else { throw CancellationError() }
+        return try await withClosingLibrary {
+            try await self.finishAct(act, arguments: arguments, review: review)
+        }
+    }
+
+    // The owner reads the entire shared medium, including this device's offline writes.
+    // Exchange takes the gate for individual steps. Only the final check and signing share a gate.
+    private func finishAct(_ act: String, arguments: Data, review: FinalSync) async throws -> SessionSnapshot {
+        guard engine === review.device, try await verifiedHead(review.device) == review.head else { throw SessionError.staleRevision }
+        let source = MediumSource(try storage())
+        return try await withOwner(source: source) { owner, custody, ownerID in
+            guard try await verifiedHead(owner) == review.head, engine === review.device, exchanges == 0 else {
+                throw SessionError.staleRevision
+            }
+            finalSyncOwner = owner
+            defer { finalSyncOwner = nil }
+            let signer = CombineSigningSession(engine: owner, custody: custody, keyID: ownerID)
+            let pulled = try await exchange(signingAs: signer)
+            guard pulled.clean, pulled.settledHome == review.home else {
+                throw SessionError.invalidCommand("The final sync did not finish. Sync this library and try again.")
+            }
+            let signed = try await gated {
+                guard engine === review.device, try await verifiedHead(review.device) == review.head,
+                      try await verifiedHead(owner, requireComplete: true) == review.head, source.unconfirmedReads == 0
+                else { throw SessionError.staleRevision }
+                try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID, approved: review.scopes)
+                return try await verifiedHead(owner)
+            }
+            do {
+                let pushed = try await exchange(signingAs: signer)
+                guard pushed.clean, pushed.settledHome == review.home else { throw SessionError.publicationUncertain }
+                return try await gated {
+                    let snapshot = try await reconcile()
+                    guard let engine, try await verifiedHead(engine) == signed, try await verifiedHead(owner) == signed
+                    else { throw SessionError.publicationUncertain }
+                    return snapshot
+                }
+            } catch { throw SessionError.publicationUncertain }
         }
     }
     /// Removes a member: a change of law (`device.remove`). Its key leaves every rule and grant, and the namespaces
@@ -2441,19 +2521,30 @@ actor SessionWorker {
         guard let engine else { throw SessionError.notReady }
         return Data(try await engine.run { try $0.viewJson(namespace: namespace) }.utf8)
     }
-    /// Reads the already-open verifier under the worker gate without reconciling or opening storage.
-    func acceptedAuthorityHead() async throws -> (account: String, sequence: UInt64, digest: String) {
-        try await gated {
-            guard !locked, let engine, let account = accountID else { throw SessionError.notReady }
-            guard !reorganizedAuthority.contains(account) else { throw SessionError.staleRevision }
-            return try await engine.run {
-                let status = try $0.status()
-                guard status.kind == .ok, !status.rollback, status.stopped == nil else { throw SessionError.staleRevision }
-                let sequence = try $0.headSeq()
-                let digest = try $0.headDigest()
-                guard sequence > 0, !digest.isEmpty else { throw SessionError.notReady }
-                return (account, sequence, digest)
+    typealias AuthorityHead = (account: String, sequence: UInt64, digest: String)
+
+    private func verifiedHead(_ engine: ColophonEngine, requireComplete: Bool = false) async throws -> AuthorityHead {
+        guard !locked, let account = accountID, engine.account == account else { throw SessionError.notReady }
+        guard !reorganizedAuthority.contains(account) else { throw SessionError.staleRevision }
+        return try await engine.run {
+            let status = try $0.status()
+            guard status.kind == .ok, !status.rollback, status.stopped == nil else { throw SessionError.staleRevision }
+            if requireComplete {
+                guard try $0.stats().unreadPaths == 0, try $0.missingCovered().isEmpty, try $0.sourceFaults().isEmpty
+                else { throw SessionError.notReady }
             }
+            let sequence = try $0.headSeq()
+            let digest = try $0.headDigest()
+            guard sequence > 0, !digest.isEmpty else { throw SessionError.notReady }
+            return (account, sequence, digest)
+        }
+    }
+
+    /// Reads the already-open verifier under the worker gate without reconciling or opening storage.
+    func acceptedAuthorityHead() async throws -> AuthorityHead {
+        try await gated {
+            guard let engine else { throw SessionError.notReady }
+            return try await verifiedHead(engine)
         }
     }
 
@@ -2510,6 +2601,7 @@ actor SessionWorker {
     private var deferredHint = false
     /// Exchanges in flight (a test may run two at once).
     private var exchanges = 0
+    private var finalSyncOwner: ColophonEngine?
     /// Tests: refreshes that ran a full reconcile, and those answered from the mark.
     private(set) var markedReconciles = 0
     private(set) var coalescedRefreshes = 0
@@ -2598,6 +2690,9 @@ actor SessionWorker {
     }
 
     struct ExchangeResult: Sendable {
+        var clean: Bool { faults.isEmpty && issues.isEmpty && !failed && !stopped && !homeUnavailable && !unauthorized }
+        /// A pass that reached Done without further work. Used only for single-home changes.
+        var settledHome: String?
         var passes = 0; var faults: [HomeFault] = []; var issues: [HomeIssue] = []; var changed = false; var unauthorized = false
         /// A pass that did not finish (the engine still waited after its one recovery): the exchange failed.
         var failed = false
@@ -2618,6 +2713,7 @@ actor SessionWorker {
     func setNextStepOverride(_ override: (@Sendable (String) -> ExchangeStep?)?) { nextStepOverride = override }
 
     func exchange(nowMsOverride: Int64? = nil, signingAs owner: CombineSigningSession? = nil) async throws -> ExchangeResult {
+        if let finalSyncOwner, owner?.engine !== finalSyncOwner { throw SessionError.notReady }
         exchanges += 1
         defer { exchanges -= 1 }
         // Each home starts from the folder as it is now. The engine is refreshed from it before the first home, and
@@ -2709,7 +2805,9 @@ actor SessionWorker {
                 if let ready = prefetched { prefetched = nil; step = try ready.get() }
                 else { step = try await gated { try await nextStep() } }
                 switch step.kind {
-                case .done: break loop
+                case .done:
+                    if !progress { result.settledHome = home.id }
+                    break loop
                 // This loop answers every request it is given, so an outstanding one belongs to a pass that was interrupted
                 // (a cancelled caller): abandon it and run the pass again, once.
                 // A second `Waiting` after that recovery means the pass cannot finish: a failed exchange, never "done".

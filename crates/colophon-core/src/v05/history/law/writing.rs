@@ -1,0 +1,168 @@
+//! A member may keep reading after its permission to write or propose has ended.
+//! Each loss closes one interval with the exact headers the owner approved.
+
+use super::{state::WriteChange, Access, Law, Obj, State};
+use crate::v05::{
+    encoding::is_digest, malformed, require, write::records::MAX_KEPT_DIGESTS, Result,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+// Member, namespace, proposal. Writes sort before proposals.
+type Scope = (String, String, bool);
+
+impl State {
+    /// The permissions that need an approved snapshot, in signed row order.
+    pub fn writing_lost(
+        &self,
+        law: &Law,
+        founded: &BTreeMap<String, Law>,
+        at_ms: i64,
+    ) -> Vec<(String, String, bool)> {
+        self.writing_changes(&self.preview_law(law, founded), at_ms)
+            .into_iter()
+            .filter_map(|(scope, (_, opens))| (!opens).then_some(scope))
+            .collect()
+    }
+
+    /// Compare effective permissions across all accounts the key runs. Terms are an
+    /// independent ceiling. Widening them has its own history at the cited sequence.
+    fn writing_changes(&self, next: &Self, at_ms: i64) -> BTreeMap<Scope, (usize, bool)> {
+        let mut changes = BTreeMap::new();
+        for (index, member) in self.members.iter().enumerate() {
+            if member.revoked_seq.is_some() || member.home != super::state::HomeStatus::NotHome {
+                continue;
+            }
+            let id = member.request.member_id();
+            // A member whose grant ends uses the separate removal rule.
+            if !next.law_in_force().grants.iter().any(|g| g.id == id) {
+                continue;
+            }
+            let was = self.member_has_law_grant_at(&id, false, at_ms);
+            let is = next.member_has_law_grant_at(&id, false, at_ms);
+            for entry in member.terms.records().unwrap_or_default() {
+                let ns = &entry.namespace;
+                for need in [Access::Write, Access::Propose] {
+                    if entry.access < need {
+                        continue;
+                    }
+                    let before = was && self.law_allows_records_at(&id, ns, need, at_ms);
+                    let after = is && next.law_allows_records_at(&id, ns, need, at_ms);
+                    if before != after {
+                        changes.insert(
+                            (id.clone(), ns.clone(), need == Access::Propose),
+                            (index, after),
+                        );
+                    }
+                }
+            }
+        }
+        changes
+    }
+
+    pub(super) fn check_writing(
+        &self,
+        next: &Self,
+        at_ms: i64,
+        seq: u64,
+        retained: Option<Value>,
+    ) -> Result<Vec<(usize, WriteChange)>> {
+        let mut items = match retained {
+            None => Vec::new(),
+            Some(Value::Array(rows)) if !rows.is_empty() => rows,
+            _ => return Err(malformed("expected a nonempty retained list")),
+        }
+        .into_iter();
+        let mut remaining = MAX_KEPT_DIGESTS;
+        let mut changes = Vec::new();
+        for ((id, namespace, proposal), (index, opens)) in self.writing_changes(next, at_ms) {
+            let digests = if opens {
+                None
+            } else {
+                let item = items
+                    .next()
+                    .ok_or_else(|| malformed("missing retained permission"))?;
+                let mut row = Obj::new(item, "retained[]")?;
+                let level = if proposal { "propose" } else { "write" };
+                require(
+                    row.key_id("member")? == id
+                        && row.string("namespace")? == namespace
+                        && row.string("level")? == level,
+                    "retained must name exactly the lost permissions in order",
+                )?;
+                let values = row.array("digests")?;
+                row.finish_closed()?;
+                require(values.len() <= remaining, "too many retained digests")?;
+                remaining -= values.len();
+                let mut digests = Vec::with_capacity(values.len());
+                for value in values {
+                    let Value::String(digest) = value else {
+                        return Err(malformed("expected a retained digest"));
+                    };
+                    require(
+                        is_digest(&digest) && digests.last().is_none_or(|last| last < &digest),
+                        "retained digests must be sorted and distinct SHA-256 digests",
+                    )?;
+                    digests.push(digest);
+                }
+                Some(digests)
+            };
+            changes.push((
+                index,
+                WriteChange {
+                    seq,
+                    issued_ms: at_ms,
+                    namespace,
+                    proposal,
+                    digests,
+                },
+            ));
+        }
+        require(items.next().is_none(), "unexpected retained permission")?;
+        Ok(changes)
+    }
+
+    /// The first boundary after a record's cited sequence decides its interval. A
+    /// reopening follows a denied interval. Only a still-open interval uses today's law.
+    pub(crate) fn retained_write(
+        &self,
+        id: &str,
+        ns: &str,
+        proposal: bool,
+        seq: u64,
+        created_ms: i64,
+        digest: &str,
+    ) -> Option<bool> {
+        let member = self.members.iter().find(|m| m.request.member_id() == id)?;
+        let need = if proposal {
+            Access::Propose
+        } else {
+            Access::Write
+        };
+        let mut closed = false;
+        for change in &member.writing {
+            if change.namespace != ns || change.proposal != proposal {
+                continue;
+            }
+            if change.seq > seq {
+                // Only the verifier can create a close, and only after checking
+                // membership AND the old law at issue time. A prior reopen is
+                // required after any denial. Also require the original terms at
+                // the cited sequence and an exact signed header no later than
+                // the checked grant. Revocation has its own additional kept set.
+                return Some(
+                    !closed
+                        && created_ms <= change.issued_ms
+                        && member
+                            .record_entry_at(ns, seq)
+                            .is_some_and(|entry| entry.access >= need)
+                        && change.digests.as_ref().is_some_and(|digests| {
+                            digests.binary_search_by(|d| d.as_str().cmp(digest)).is_ok()
+                        }),
+                );
+            }
+            closed = change.digests.is_some();
+        }
+        closed.then_some(false)
+    }
+}

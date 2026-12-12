@@ -12,13 +12,16 @@
 mod relay_support;
 use relay_support::{env, start, strs, ORIGIN, TOKEN};
 
-use colophon_cli::args;
+use colophon_cli::{args, commands, dir, error::CliResult};
 use serde_json::{json, Value};
 use std::path::Path;
 
+fn invoke(root: &Path, port: u16, argv: &[&str]) -> CliResult<commands::Reply> {
+    commands::run(&mut env(root, port), &args::parse(&strs(argv)).unwrap())
+}
+
 fn run(root: &Path, port: u16, argv: &[&str]) -> Value {
-    let r = colophon_cli::commands::run(&mut env(root, port), &args::parse(&strs(argv)).unwrap())
-        .unwrap();
+    let r = invoke(root, port, argv).unwrap();
     assert_eq!(r.exit, 0, "{argv:?}: {}", r.value);
     r.value
 }
@@ -32,7 +35,7 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     let p = relay.port;
     let owner = tmp.join("owner");
     std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
-    run(
+    let library = run(
         &owner,
         p,
         &[
@@ -134,22 +137,28 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
         .as_str()
         .unwrap()
         .to_owned();
-    let write = |expect: i32| {
-        let argv = strs(&["write", "notes", "note", r#"{"text": "from the app"}"#]);
-        let r = colophon_cli::commands::run(&mut env(&owner, p), &args::parse(&argv).unwrap());
-        let exit = r.as_ref().map_or_else(|e| e.exit_code(), |r| r.exit);
-        assert_eq!(exit, expect, "write notes");
+    let notebook = |id: &str| json!({"id": id, "title": id}).to_string();
+    let write = |id: &str| {
+        let payload = notebook(id);
+        invoke(&owner, p, &["write", "notes", "createNotebook", &payload])
     };
-    write(0);
+    let notebooks = |root: &Path| {
+        run(root, p, &["read", "notes", "notebooks"])["value"]["value"]["rows"].clone()
+    };
+    assert_eq!(write("device").unwrap().value["published"], true);
     let add = json!({"keys": [device], "nonce": "notes-app", "scope": {"notes": "write"}});
     let tried = run(&owner, p, &["law", "try", "app.add", &add.to_string()]);
     assert!(tried["changes"].to_string().contains("notes.write"), "{tried}");
-    let added = run(&owner, p, &["law", "do", "app.add", &add.to_string()]);
+    let added = run(
+        &owner,
+        p,
+        &["law", "do", "app.add", &add.to_string(), "--yes"],
+    );
     // The device read every namespace before; as this app it reads notes only, so the
     // others get a new key.
     assert_eq!(added["rekeyed"], json!(true), "{added}");
     assert!(!added["endsReading"].to_string().contains("\"notes\""), "{added}");
-    write(0);
+    assert_eq!(write("app").unwrap().value["published"], true);
     let shown = run(&owner, p, &["law", "show"]);
     let app = shown["law"]["grants"]
         .as_array()
@@ -158,11 +167,115 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
         .find_map(|g| g["id"].as_str().and_then(|id| id.strip_prefix("app:")))
         .unwrap()
         .to_owned();
-    let narrow = json!({"account": app, "scope": {"notes": "read"}});
-    run(&owner, p, &["law", "do", "app.access", &narrow.to_string()]);
-    write(2);
+    let narrow = json!({"account": app, "scope": {"notes": "read"}}).to_string();
+    let offline = |id: &str| {
+        let payload = notebook(id);
+        let command = [
+            "call",
+            "notes__createNotebook",
+            "--input",
+            &payload,
+            "--no-sync",
+        ];
+        let result = run(&owner, p, &command);
+        assert_eq!(result["result"]["effect"], "written", "{result}");
+        result["result"]["operation"].as_str().unwrap().to_owned()
+    };
+    offline("last");
+    let page = run(&owner, p, &["query", "notes__notebooks", "--no-sync"]);
+    let accepted = &page["result"]["value"]["value"]["rows"];
+    let rows = accepted.as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{accepted}");
+    for id in ["device", "app", "last"] {
+        assert!(
+            rows.iter().any(|row| {
+                row["id"] == id && row["title"] == id && row["revision"].is_string()
+            }),
+            "{accepted}"
+        );
+    }
+
+    // Only the first offline edit reaches the final sync. Deliver the other signed
+    // record directly to a new reader later, with its original authority intact.
+    let late = offline("late");
+    let suffix = format!("-{late}.json");
+    let member = dir::select_member(&owner, None).unwrap();
+    let path = dir::Replica::open(&member)
+        .unwrap()
+        .listing()
+        .unwrap()
+        .into_iter()
+        .find(|path| path.starts_with("ops/") && path.ends_with(&suffix))
+        .unwrap();
+    let withheld = tmp.join("withheld.json");
+    std::fs::rename(member.path.join("replica").join(&path), &withheld).unwrap();
+    let before = run(&owner, p, &["status"]);
+    let preview = run(&owner, p, &["law", "try", "app.access", &narrow]);
+    assert!(!preview["endsWriting"].as_array().unwrap().is_empty());
+    let declined = invoke(&owner, p, &["law", "do", "app.access", &narrow]).unwrap_err();
+    assert_eq!((declined.exit_code(), declined.reason()), (1, "usage"));
+    assert!(declined.detail().contains("--yes"), "{declined}");
+    assert_eq!(
+        run(&owner, p, &["status"]),
+        before,
+        "no sync before approval"
+    );
+    run(&owner, p, &["law", "do", "app.access", &narrow, "--yes"]);
+    assert_eq!(&notebooks(&owner), accepted);
+    let denied = write("blocked").unwrap_err();
+    assert_eq!((denied.exit_code(), denied.reason()), (2, "notGranted"));
+    assert_eq!(&notebooks(&owner), accepted);
+
+    let reader = tmp.join("reader");
+    let request = run(
+        &reader,
+        p,
+        &[
+            "request",
+            "--account",
+            library["account"].as_str().unwrap(),
+            "--home",
+            library["home"].as_str().unwrap(),
+            "--role",
+            "device",
+            "--label",
+            "Reader",
+            "--read",
+            "notes",
+        ],
+    );
+    let line = request["request"].as_str().unwrap();
+    run(&owner, p, &["approve", line, "--read", "notes", "--yes"]);
+    assert_eq!(&notebooks(&reader), accepted);
+    let replica = dir::Replica::open(&dir::select_member(&reader, None).unwrap()).unwrap();
+    replica
+        .store(&[(path, std::fs::read(withheld).unwrap())])
+        .unwrap();
+    let check_late = || {
+        let view = run(&reader, p, &["read", "notes"]);
+        assert_eq!(
+            view["value"]["refused"],
+            json!([{"id": late, "author": device, "reason": "notGranted"}])
+        );
+        assert_eq!(&notebooks(&reader), accepted);
+    };
+    check_late();
+
     let widen = json!({"account": app, "scope": {"notes": "write"}});
     run(&owner, p, &["law", "do", "app.access", &widen.to_string()]);
-    write(0);
+    check_late();
+    assert_eq!(write("later").unwrap().value["published"], true);
+    let restored = notebooks(&reader);
+    let rows = restored.as_array().unwrap();
+    assert_eq!(rows.len(), 4, "{restored}");
+    assert!(rows.iter().any(|row| row["id"] == "later"), "{restored}");
+    assert!(rows.iter().all(|row| row["id"] != "late"), "{restored}");
+
+    // Revocation still has its own kept set. It must not admit the late record.
+    let remove = json!({"account": app}).to_string();
+    run(&owner, p, &["law", "do", "app.remove", &remove]);
+    assert_eq!(notebooks(&reader), restored);
+    assert!(write("revoked").is_err());
+    drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);
 }

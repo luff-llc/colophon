@@ -153,6 +153,26 @@ import ColophonSession
             if !gone { try? await Task.sleep(for: .milliseconds(150)) }
         }
         #expect(gone, "the home recorded the veto and the first device no longer shows the change: \(describe(first))")
+        if history == .members && homeCount == 1 {
+            // This device becomes a reader. Its last edit must reach the other device
+            // only after the owner agrees to the final exchange.
+            let member = try #require(first.session.memberID)
+            let args = Data(#"{"keys":["\#(member)"],"nonce":"reader","scope":{"reading.saved":"read"}}"#.utf8)
+            try await first.session.perform(try .saveLink(id: "last", url: URL(string: "https://example.org/last")!, title: "Last"), observed: first.session.observedRevision)
+            await #expect(throws: CancellationError.self) {
+                try await first.session.performAct("app.add", arguments: args) { _ in false }
+            }
+            try #require(await settle(second))
+            #expect(try await items(second) == 3)
+            try await first.session.performAct("app.add", arguments: args) { preview in
+                let plan = try JSONSerialization.jsonObject(with: preview) as? [String: Any]
+                let losses = try #require(plan?["endsWriting"] as? [[String: String]])
+                return losses.contains { $0["member"] == member && $0["namespace"] == "reading.saved" && $0["level"] == "write" }
+            }
+            try #require(await settle(second))
+            #expect(try await items(second) == 4)
+            #expect(try await items(first) == 4)
+        }
         for device in [first, second, third] { device.session.stopSync() }
     }
 

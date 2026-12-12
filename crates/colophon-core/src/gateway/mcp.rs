@@ -188,11 +188,6 @@ impl<S: Surface> Server<S> {
         }
     }
 
-    /// The surface, to adjust between messages (the relay sets what a pairing may call).
-    pub fn surface_mut(&mut self) -> &mut S {
-        &mut self.surface
-    }
-
     /// Answer one message at once; none for a notification, a response, or a blank message.
     pub fn handle(&mut self, bytes: &[u8]) -> Option<Value> {
         match self.begin(bytes) {

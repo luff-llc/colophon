@@ -14,7 +14,7 @@ use crate::v05::{malformed, require, Result};
 use colophon_law::modules::{grants, named};
 use colophon_law::{evidence, file, model, Law};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a law entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,9 +53,32 @@ pub struct LawEvidence {
     issued_ms: i64,
     revision: u64,
     carried: authority::Carried,
+    approved: bool,
 }
 
 impl LawEvidence {
+    /// Confirm the exact permissions shown to the owner before the final exchange.
+    /// A host that never requested this approval cannot silently close a writing interval.
+    pub fn approve_final_sync(mut self, approved: &[Value]) -> Result<Self> {
+        require(
+            self.carried.retained.len() == approved.len()
+                && self
+                    .carried
+                    .retained
+                    .iter()
+                    .zip(approved)
+                    .all(|(row, scope)| {
+                        scope.as_object().is_some_and(|fields| fields.len() == 3)
+                            && ["member", "namespace", "level"]
+                                .iter()
+                                .all(|key| row[*key] == scope[*key])
+                    }),
+            "the writing permissions changed during sync: preview the change again",
+        )?;
+        self.approved = true;
+        Ok(self)
+    }
+
     /// The exact bytes every signer signs, in [`Self::signers`] order: a raw key directly
     /// (`r ‖ s`), a passkey or security key as an assertion whose challenge is
     /// [`Self::challenge`], with user verification.
@@ -99,6 +122,16 @@ impl Account {
         keys: Vec<Value>,
         signers: &[String],
     ) -> Result<LawEvidence> {
+        self.law_evidence(change, keys, signers, authority::Carried::default())
+    }
+
+    fn law_evidence(
+        &self,
+        change: LawChange,
+        keys: Vec<Value>,
+        signers: &[String],
+        mut carried: authority::Carried,
+    ) -> Result<LawEvidence> {
         self.require_writable()?;
         require(!signers.is_empty(), "a law entry needs a signer")?;
         let mut unique = signers.to_vec();
@@ -116,15 +149,90 @@ impl Account {
                 authority::act_statement(st, name)
             }
         };
+        let issued_ms = self.now_ms.max(st.last_issued_ms());
+        if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
+            &change
+        {
+            let scopes = self.writing_scopes(law, &carried.accounts);
+            if !scopes.is_empty() {
+                carried.retained = self.final_writes(scopes)?;
+            }
+        }
         Ok(LawEvidence {
             change,
             statement,
             keys,
             signers: signers.to_vec(),
-            issued_ms: self.now_ms.max(st.last_issued_ms()),
+            issued_ms,
             revision: st.law_revision(),
-            carried: authority::Carried::default(),
+            approved: carried.retained.is_empty(),
+            carried,
         })
+    }
+
+    /// Take only durable records admitted by the verified local fold after the final
+    /// exchange. Refusals and reservations are not evidence. Earlier intervals already
+    /// have their own signed lists and must not grow on a later narrowing.
+    fn final_writes(&self, scopes: Vec<(String, String, bool)>) -> Result<Vec<Value>> {
+        let mut rows = BTreeMap::new();
+        for (id, ns, proposal) in &scopes {
+            require(
+                self.scope.as_ref().is_none_or(|scope| scope.contains(ns))
+                    && self.may_read(ns)
+                    && self.is_namespace_open(ns),
+                "the owner must sync and open every affected namespace first",
+            )?;
+            rows.insert((id.as_str(), ns.as_str(), *proposal), BTreeSet::new());
+        }
+        let mut remaining = crate::v05::write::records::MAX_KEPT_DIGESTS;
+        let issued_ms = self.now_ms.max(self.d.auth.state().last_issued_ms());
+        for r in &self.d.judgement.records {
+            let (Some(id), Some(ns), Some(level), Some(digest)) = (
+                r.author.as_deref(),
+                r.namespace.as_deref(),
+                r.level,
+                r.digest.as_deref(),
+            ) else {
+                continue; // malformed, unsigned or unreadable header
+            };
+            let proposal = level == Level::Propose;
+            let Some(digests) = rows.get_mut(&(id, ns, proposal)) else {
+                continue;
+            };
+            match r.outcome {
+                Outcome::Admitted => {}
+                Outcome::Refused(_) | Outcome::Invalid(_) => continue,
+                Outcome::Held(_) | Outcome::NewerFormat => {
+                    return Err(malformed(
+                        "resolve pending records before reducing writing access",
+                    ));
+                }
+            }
+            require(
+                r.created_ms <= issued_ms,
+                "a record is dated after this sync: check the device clock and retry",
+            )?;
+            if self
+                .d
+                .auth
+                .state()
+                .retained_write(id, ns, proposal, r.authority, r.created_ms, digest)
+                .is_none()
+                && digests.insert(digest)
+            {
+                remaining = remaining
+                    .checked_sub(1)
+                    .ok_or_else(|| malformed("too many records for one change of access"))?;
+            }
+        }
+        Ok(rows
+            .into_iter()
+            .map(|((id, ns, proposal), digests)| {
+                let mut scope = Self::writing_scope(id, ns, proposal);
+                scope["digests"] = json!(digests);
+                scope
+            })
+            .collect())
     }
 
     /// Start one named act (`device.add`, `app.add`, `home.main` …) with its arguments: the
@@ -156,9 +264,8 @@ impl Account {
         } else {
             LawChange::Amend(built.law)
         };
-        let mut evidence = self.begin_law_evidence(change, keys, signers)?;
         carried.accounts = built.created;
-        evidence.carried = carried;
+        let mut evidence = self.law_evidence(change, keys, signers, carried)?;
         // A member the act ends keeps what this device holds of its writing.
         for member in st.members_ended(&evidence_law(&evidence.change)) {
             evidence.carried.removed.push(crate::v05::write::records::removed_member(
@@ -274,6 +381,10 @@ impl Account {
     ) -> Result<PendingAction> {
         self.require_writable()?;
         let st = self.d.auth.state();
+        require(
+            evidence_for.approved,
+            "approve a final sync before narrowing writing access",
+        )?;
         require(
             st.law_revision() == evidence_for.revision,
             "the law changed since the statement was made: start again",

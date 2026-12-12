@@ -284,11 +284,20 @@ fn law_evidence(
     seed: Option<[u8; 32]>,
 ) -> R<colophon_core::v05::account::LawEvidence> {
     let v = auth_json(change_json, "the law change")?;
-    if v["operation"].as_str() == Some("do") {
+    let evidence = if v["operation"].as_str() == Some("do") {
         let act = v["act"].as_str().ok_or_else(|| AccountError::bad("a named act names its act"))?;
-        return Ok(account.begin_act(act, &v["args"], keys, signers, seed)?);
-    }
-    Ok(account.begin_law_evidence(law_change(change_json)?, keys, signers)?)
+        account.begin_act(act, &v["args"], keys, signers, seed)?
+    } else {
+        account.begin_law_evidence(law_change(change_json)?, keys, signers)?
+    };
+    // The statement and the entry both pass through here. Never ask a key to
+    // sign a loss that the host did not confirm before the final exchange.
+    let approved = match v.get("approvedFinalSync") {
+        None => &[][..],
+        Some(Value::Array(scopes)) => scopes.as_slice(),
+        Some(_) => return Err(AccountError::bad("approvedFinalSync must list the approved permissions")),
+    };
+    Ok(evidence.approve_final_sync(approved)?)
 }
 /// A draft law to check or preview: a law file, or `{"act": name, "args": {…}}` for the law a
 /// named act would leave in force.

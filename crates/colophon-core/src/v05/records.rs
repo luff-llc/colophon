@@ -1280,6 +1280,8 @@ pub struct Judged {
     pub previous: Option<String>,
     /// The header carries a live stamp (a retained copy of a replaceable revision).
     pub live: bool,
+    /// The time on the signed header, for checking the final grant interval.
+    pub(crate) created_ms: i64,
     /// The authority the header cites.
     pub authority: u64,
     /// The epoch the header cites.
@@ -1303,6 +1305,7 @@ impl Judged {
             reserved: false,
             previous: None,
             live: false,
+            created_ms: 0,
             authority: 0,
             epoch: 0,
             nonce: Vec::new(),
@@ -1689,6 +1692,7 @@ fn judge_candidate(
         reserved: false,
         previous: hd.previous.clone(),
         live: hd.live.is_some(),
+        created_ms: hd.created.1,
         authority: hd.authority,
         epoch: hd.epoch,
         nonce: hd.nonce.clone(),
@@ -1713,10 +1717,25 @@ fn judge_candidate(
         Level::Write => Access::Write,
         Level::Propose => Access::Propose,
     };
-    if member.revoked_seq.is_none()
-        && !auth
-            .state()
-            .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
+    // Earlier cutoffs still apply across later grants and revocations. Deny a
+    // late edit before it can advance a clock or consume a write reservation.
+    let interval = auth.state().retained_write(
+        &hd.author,
+        &hd.namespace,
+        hd.level == Level::Propose,
+        hd.authority,
+        hd.created.1,
+        &c.digest,
+    );
+    // A revoked author still has to pass the separate signed revocation below.
+    // For a continuing member the law checked at the cited interval applies.
+    // Its current membership was checked above in both open and closed intervals.
+    if interval == Some(false)
+        || (member.revoked_seq.is_none()
+            && interval.is_none()
+            && !auth
+                .state()
+                .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1))
     {
         j.outcome = Outcome::Refused("notGranted");
         return j;

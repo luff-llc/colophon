@@ -27,7 +27,6 @@
 //!   once, as that record.
 use super::ids::AccountId;
 use super::records::{EpochKeys, HeldRecord, Judgement, Level, OperationHeader, Outcome};
-use super::signature::RawEnvelope;
 use super::terms::Access;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -138,21 +137,13 @@ fn judge_one(
     let vk = super::records::verified_key(&h.bytes, &member.request.signing);
     let known = cache.as_ref().is_some_and(|c| c.sig_known(&vk));
     if !skip_signature && !known {
-        if RawEnvelope::parse(
-            &h.bytes,
-            super::encoding::bounds::OPERATION_HEADER_BODY,
-            false,
-        )
-        .and_then(|e| OperationHeader::verify(&e, &member.request.signing))
-        .is_err()
-        {
+        if OperationHeader::verify(&env, &member.request.signing).is_err() {
             return Err(bad("bad signature"));
         }
         if let Some(c) = cache.as_mut() {
             c.mark_sig(vk);
         }
     }
-    let _ = env;
     let entry = member.record_entry_at(&hd.namespace, hd.authority);
     let Some(_) = entry.filter(|e| e.access >= Access::Write) else {
         return Err(LiveVerdict::Refused("notGranted"));
@@ -172,6 +163,22 @@ fn judge_one(
     if member.revoked_seq.is_some() {
         return Err(LiveVerdict::Refused("revoked"));
     }
+    // Retention covers durable copies only. Restoring access must not revive
+    // an old replaceable slot, even if that body also survived under ops/.
+    let body = hd.digest();
+    if state
+        .retained_write(
+            &hd.author,
+            &hd.namespace,
+            false,
+            hd.authority,
+            hd.created.1,
+            &body,
+        )
+        .is_some()
+    {
+        return Err(LiveVerdict::Refused("notGranted"));
+    }
     if super::records::live_caveated_at(member, &hd.namespace, hd.authority) {
         return Err(LiveVerdict::Refused(super::Reason::CaveatedLive.as_str()));
     }
@@ -184,7 +191,6 @@ fn judge_one(
     let Some(key) = keys.get(account, &hd.namespace, hd.epoch) else {
         return Err(LiveVerdict::Quarantined("unavailable"));
     };
-    let body = hd.digest();
     let opened = match cache.as_ref().and_then(|c| c.opened_get(&body)) {
         Some(o) => o,
         None => {
@@ -214,7 +220,7 @@ fn judge_one(
     }
     Ok(LiveHead {
         path: h.path.clone(),
-        digest: hd.digest(),
+        digest: body,
         author: hd.author.clone(),
         namespace: hd.namespace.clone(),
         slot: stamp.slot,

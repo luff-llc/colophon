@@ -121,14 +121,17 @@ commands:
                       a draft law file (\"-\" reads standard input): its warnings, or what
                       it would newly allow and refuse for every key this library knows.
                       Nothing is signed or changed
-  law acts | law try <act> <json> | law do <act> <json>
+  law acts | law try <act> <json> | law do <act> <json> [--yes]
                       the named acts (device.add, app.add, agent.add, home.main …): list
                       them, see what one would change, or do it. <json> is the act's
                       arguments as one object. Removing a reader starts a new key
-  law adopt <file> | law propose <file> | law cancel | law enact <proposal>
-                      change the rules, at once or after the delay; cancel changes that
-                      are waiting; enact one whose delay has passed. Signed by this
-                      device's key
+  law adopt <file> [--yes] | law propose <file> [--yes]
+                      adopt a change now or propose it for later. If a change removes
+                      permission to write or propose, law do, adopt and propose ask
+                      before a final sync (--yes for scripts). Sync other devices first
+  law cancel | law enact <proposal>
+                      cancel waiting changes or enact an already signed proposal
+                      after its delay
   mcp                 serve this member's tools over MCP on standard input and output
                       (tools/list, tools/call); standard output carries only the protocol
   mcp --relay <origin> [--namespaces a,b]

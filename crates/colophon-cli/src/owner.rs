@@ -66,8 +66,8 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
 
 /// The answer to a preview: `--yes` goes ahead; otherwise the person is asked on the terminal,
 /// and with no terminal nothing happens, so a script never applies what it printed unasked.
-fn agree(env: &mut Env, o: &Opts, question: &str, refused: &str) -> CliResult<()> {
-    if o.has("--yes") || o.has("-y") {
+pub(crate) fn agree(env: &mut Env, yes: bool, question: &str, refused: &str) -> CliResult<()> {
+    if yes {
         return Ok(());
     }
     match env.confirm.as_mut() {
@@ -79,8 +79,7 @@ fn agree(env: &mut Env, o: &Opts, question: &str, refused: &str) -> CliResult<()
             }
         }
         None => Err(usage(
-            "nothing changed: there is no terminal to ask on. Pass --yes to go ahead, or \
-             --dry-run to only see what it would do",
+            "nothing changed: there is no terminal to ask on. Pass --yes to go ahead",
         )),
     }
 }
@@ -149,19 +148,27 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
         "read" => read_namespace(env, wanted, rest),
-        "law"
-            if matches!(
-                rest.first().map(String::as_str),
-                Some("adopt" | "propose" | "cancel" | "enact" | "do")
-            ) =>
-        {
-            let (owner, _) = dirs(env, wanted)?;
-            let mut s = Session::open(env, owner)?;
-            s.sync_required(env)?;
-            crate::law::write(env, s, rest)
+        "law" if changes_library(name, rest) => {
+            let (owner, device) = dirs(env, wanted)?;
+            let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
+            let s = Session::open(env, owner)?;
+            crate::law::write(env, s, device, &o.positionals, o.yes())
         }
         "law" => {
-            let s = acting(env, wanted)?;
+            // A preview must not publish pending edits before the owner decides.
+            let s = if matches!(rest.first().map(String::as_str), Some("try" | "preview")) {
+                // Prefer the replica that would sign, unless --as selects another.
+                let member = if wanted.is_none()
+                    && list_members(&env.root)?.iter().any(|m| m.name == OWNER)
+                {
+                    Some(OWNER)
+                } else {
+                    wanted
+                };
+                Session::open_snapshot(env, crate::dir::select_member(&env.root, member)?)?
+            } else {
+                acting(env, wanted)?
+            };
             crate::law::run(env, s, rest)
         }
         "lookup" if !crate::lookup::needs_library(rest) => crate::lookup::books(env, rest),
@@ -229,6 +236,9 @@ impl Opts {
     }
     fn has(&self, k: &str) -> bool {
         self.flags.iter().any(|f| f == k)
+    }
+    fn yes(&self) -> bool {
+        self.has("--yes") || self.has("-y")
     }
     fn list(&self, k: &str) -> CliResult<Option<Vec<String>>> {
         self.get(k).map(namespaces).transpose()
@@ -1429,7 +1439,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, &o, "Let it in? [y/N] ", "not let in")?;
+    agree(env, o.yes(), "Let it in? [y/N] ", "not let in")?;
     approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
     Ok(ok(
@@ -2293,7 +2303,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, &o, "Give it this? [y/N] ", "nothing changed")?;
+    agree(env, o.yes(), "Give it this? [y/N] ", "nothing changed")?;
     let me = s.id().to_string();
     if !records.is_empty() {
         // More access for a member already in is a change of law that carries its new terms.
@@ -2475,7 +2485,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     }
     agree(
         env,
-        &o,
+        o.yes(),
         "Make it a key of this library? [y/N] ",
         "nothing changed",
     )?;

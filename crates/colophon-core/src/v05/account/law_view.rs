@@ -87,13 +87,37 @@ impl Account {
         Ok(check(&after, &me, &n))
     }
 
+    pub(super) fn writing_scopes(
+        &self,
+        law: &Law,
+        founded: &BTreeMap<String, Law>,
+    ) -> Vec<(String, String, bool)> {
+        let st = self.d.auth.state();
+        st.writing_lost(law, founded, self.now_ms.max(st.last_issued_ms()))
+    }
+
+    pub(super) fn writing_scope(id: &str, ns: &str, proposal: bool) -> Value {
+        json!({"member": id, "namespace": ns, "level": if proposal { "propose" } else { "write" }})
+    }
+
+    fn ends_writing(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Value {
+        Value::Array(
+            self.writing_scopes(law, founded)
+                .into_iter()
+                .map(|(id, ns, proposal)| Self::writing_scope(&id, &ns, proposal))
+                .collect(),
+        )
+    }
+
     /// What a draft would newly allow and refuse for every key, what adopting it needs, and its
     /// warnings: `{"changes", "adoptionNeeds", "warnings"}`.
     pub fn law_preview(&self, draft: &Law) -> crate::v05::Result<LawView> {
         let (me, world, law, n) = self.law_parts()?;
         let mut after = world.clone();
         after.accounts.insert(me.clone(), draft.clone());
-        Ok(preview(&world, &after, &law, draft, &me, &n))
+        let mut view = preview(&world, &after, &law, draft, &me, &n);
+        view.value["endsWriting"] = self.ends_writing(draft, &BTreeMap::new());
+        Ok(view)
     }
 
     /// [`Self::law_preview`] for one named act with its arguments, the accounts it founds
@@ -104,11 +128,13 @@ impl Account {
         let built = colophon_law::modules::named::build(&law, &me, act, &module_args)
             .map_err(|refused| crate::v05::malformed(refused.0))?;
         let mut after = world.clone();
+        let writing = self.ends_writing(&built.law, &built.created);
         after.accounts.extend(built.created);
         after.accounts.insert(me.clone(), built.law.clone());
         let mut view = preview(&world, &after, &law, &built.law, &me, &n);
         // The namespaces a reader leaves: the host starts a new key there once the act is in.
         // Whether the law holds the act for its delay: nothing follows it until it is enacted.
+        view.value["endsWriting"] = writing;
         view.value["held"] = json!(law.amend_delay > 0);
         view.value["endsReading"] = json!(self.act_ends_reading(act, args)?);
         Ok(view)

@@ -18,6 +18,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod writing;
+
 /// Only the law entry uses this authority version.
 pub const PROTOCOL: &str = "colophon/authority/6";
 
@@ -119,6 +121,8 @@ pub struct Carried {
     pub access: Vec<Value>,
     /// For each member the change ends, what is kept of what it wrote.
     pub removed: Vec<Value>,
+    /// For each writing permission lost by a continuing member, its approved digests.
+    pub retained: Vec<Value>,
 }
 
 /// [`signed_body`] for a change that also founds or replaces the laws of accounts this
@@ -157,6 +161,7 @@ pub fn signed_body_with(
         ("members", &carried.members),
         ("access", &carried.access),
         ("removed", &carried.removed),
+        ("retained", &carried.retained),
     ] {
         if !items.is_empty() {
             fields[name] = json!(items);
@@ -835,6 +840,43 @@ impl State {
         )
     }
 
+    // Preview the same account and grant changes that installation makes, including
+    // keys shared by an account being removed and one that stays.
+    fn preview_law(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Self {
+        let mut next = self.clone();
+        next.constitution.law = LawFile(self.law_in_force().install(law));
+        next.constitution.directory = Some(self.signer_directory().clone());
+        next.install_owned(founded);
+        next
+    }
+
+    fn install_owned(&mut self, founded: &BTreeMap<String, Law>) -> BTreeSet<String> {
+        let named = named_accounts(self.law_in_force());
+        let owned = &mut self.constitution.owned;
+        for (id, law) in founded {
+            let law = owned
+                .get(id)
+                .map_or_else(|| law.clone(), |old| old.0.install(law));
+            owned.insert(id.clone(), LawFile(law));
+        }
+        // Removing an app ends membership only for keys that run no remaining account.
+        let mut ended: BTreeSet<String> = owned
+            .iter()
+            .filter(|(id, _)| !named.contains(*id))
+            .flat_map(|(_, law)| law.0.use_.keys())
+            .collect();
+        owned.retain(|id, _| named.contains(id));
+        for key in owned.values().flat_map(|law| law.0.use_.keys()) {
+            ended.remove(&key);
+        }
+        self.constitution
+            .law
+            .0
+            .grants
+            .retain(|g| !ended.contains(&g.id));
+        ended
+    }
+
     /// The namespaces in which someone stops reading if the law and its accounts are installed.
     pub fn readers_lost(
         &self,
@@ -842,16 +884,7 @@ impl State {
         founded: &BTreeMap<String, Law>,
         at_ms: i64,
     ) -> BTreeSet<String> {
-        let mut next = self.clone();
-        let named = named_accounts(law);
-        next.constitution.law = LawFile(self.law_in_force().install(law));
-        for (id, founded) in founded {
-            next.constitution
-                .owned
-                .insert(id.clone(), LawFile(founded.clone()));
-        }
-        next.constitution.owned.retain(|id, _| named.contains(id));
-        next.constitution.directory = Some(self.signer_directory().clone());
+        let next = self.preview_law(law, founded);
         let removed = self.removed_controllers(law);
         if self
             .keyring
@@ -1225,6 +1258,11 @@ impl State {
         let founded = self.owned_laws(fields.opt_value("accounts")?, law.is_some())?;
         let admitted = self.admitted_members(fields.opt_value("members")?, entry, law.is_some())?;
         let removed = removed_members(fields.opt_value("removed")?, law.is_some())?;
+        let retained = fields.opt_value("retained")?;
+        require(
+            retained.is_none() || law.is_some(),
+            "only a change of law retains writing",
+        )?;
         let access = fields.opt_value("access")?;
         require(access.is_none() || law.is_some(), "only a change of law widens access")?;
         fields.finish_closed()?;
@@ -1311,6 +1349,8 @@ impl State {
                     ))
                 })?;
                 if proposal.needs_law_recording() && !enact {
+                    let preview = self.preview_law(&law, &founded);
+                    self.check_writing(&preview, proposal.issued, entry.seq, retained)?;
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut next = self.clone();
                     next.prepared = prepared;
@@ -1430,37 +1470,14 @@ impl State {
             proposals: BTreeMap::new(),
             proposal_homes: BTreeMap::new(),
             directory: Some(directory),
-            owned: BTreeMap::new(),
+            owned: std::mem::take(&mut next.constitution.owned),
         };
-        // An owned account lasts while the law names it: removing the app removes its law.
-        let named = named_accounts(next.law_in_force());
-        let mut owned = self.constitution.owned.clone();
-        for (id, law) in founded {
-            let law = owned.get(&id).map_or(law.clone(), |old| old.0.install(&law));
-            owned.insert(id, LawFile(law));
-        }
-        // The keys of an account that is gone lose their membership with it, so removing an
-        // app ends what its keys could do, not only what the app was granted.
-        let gone: BTreeSet<String> = owned
-            .iter()
-            .filter(|(id, _)| !named.contains(*id))
-            .flat_map(|(_, law)| law.0.use_.keys())
-            .collect();
-        owned.retain(|id, _| named.contains(id));
-        let still_run: BTreeSet<String> =
-            owned.values().flat_map(|law| law.0.use_.keys()).collect();
-        let ended: Vec<&String> = gone.difference(&still_run).collect();
-        next.constitution
-            .law
-            .0
-            .grants
-            .retain(|g| !ended.contains(&&g.id));
+        let ended = next.install_owned(&founded);
         for m in &mut next.members {
-            if ended.contains(&&m.request.member_id()) && m.end_sessions.last() != Some(&entry.seq) {
+            if ended.contains(&m.request.member_id()) && m.end_sessions.last() != Some(&entry.seq) {
                 m.end_sessions.push(entry.seq);
             }
         }
-        next.constitution.owned = owned;
         next.retire_law_slots(self, &self.removed_controllers(next.law_in_force()));
         // A member whose grant the change ends is revoked here: it is refused from this entry
         // on, and what it wrote before is kept as the entry says (`removed`).
@@ -1478,6 +1495,11 @@ impl State {
             removed.iter().all(|id| ended_members.contains(id)),
             "removed names a member the change does not end",
         )?;
+        // The voters signed the proposal's snapshot. Its boundary is the installation,
+        // so a waiting or cancelled proposal never changes record admission.
+        for (index, change) in self.check_writing(&next, proposal.issued, entry.seq, retained)? {
+            next.members[index].writing.push(change);
+        }
         // A key the change admits is a member from here on: the law's grant says it belongs,
         // its request and terms say who it is and what it may read and write.
         for member in admitted {

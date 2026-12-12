@@ -107,6 +107,24 @@ With namespace flags, approval caps access per namespace. With neither flag it
 allows the requested records at up to read or write. `members` shows the SDK’s
 aggregate record access.
 
+## Before reducing an app’s access
+
+Use `law try <act> <json>` or `law preview <file>` to inspect the last verified local
+copy without sending pending edits. In JSON, `endsWriting` lists the member,
+namespace and permission (`write` or `propose`) each continuing member would lose.
+
+Sync any other devices whose offline work should be kept. Then run `law do`,
+`law adopt` or `law propose`. When permissions in that list would end, the CLI
+asks before syncing this device and then the owner. In a script, pass `--yes`
+only after reviewing the change. Without approval the command exits with
+`usage` (1) before contacting a home. A failed final sync stops signing. If the
+permissions change during sync, review the change again.
+
+The owner signs the set of records received by that point. A delayed proposal
+fixes the set when signed. Enacting it later cannot add more records. Offline
+edits missing from the set stay excluded even if the app gets permission again.
+The CLI cannot fetch work directly from a disconnected device.
+
 ## Watching and the call allowance
 
 A home keeps a row for every signed call for about two hours and gives each member
