@@ -385,7 +385,7 @@ impl CombineHost for LocalCombine<'_> {
     }
 
     fn freeze(&mut self, evidence: LawEvidence) -> CliResult<()> {
-        self.from.adopt(evidence)
+        self.from.adopt(evidence).map(drop)
     }
 
     fn publish_source(&mut self) -> CliResult<()> {

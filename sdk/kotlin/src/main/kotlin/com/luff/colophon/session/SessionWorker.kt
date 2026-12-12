@@ -723,22 +723,45 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val change = actJson(act, argsJson, true)
         withOwner { owner, custody, ownerId ->
             val plan = Json.parse(owner.run { it.lawPreviewJson(actJson(act, argsJson, false)) }) as? Map<*, *>
-            val held = plan?.get("held") == true
-            val ends = (plan?.get("endsReading") as? List<*>)?.filterIsInstance<String>() ?: listOf()
+                ?: throw SessionError.InvalidCommand()
+            val held = plan["held"] as? Boolean ?: throw SessionError.InvalidCommand()
+            val ends = (plan["endsReading"] as? List<*>)?.map { it as? String ?: throw SessionError.InvalidCommand() }
+                ?: throw SessionError.InvalidCommand()
+            val removing = !held && (act == "device.remove" || act == "key.remove")
+            suspend fun retiring() = owner.run { it.notices(0uL, emptyList(), emptyList()).vaultRetiring }
+            if (removing && retiring()) throw SessionError.InvalidCommand()
             val statement = owner.run { it.lawStatement(change, listOf(), listOf(ownerId)) }
-            val proof = Signature(custody.provider(ownerId).sign(statement), null, null)
-            owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginLaw(change, listOf(), listOf(ownerId), listOf(proof), it) } }
-            // A law with a delay holds the act: nothing follows until it is enacted.
-            if (held) return@withOwner
-            // The read binding, both ways: a key the act lets read is sealed the keys it is owed, and the
-            // namespaces a reader left get a new key, so it cannot open what is written next.
-            val owed = owner.run { it.owedShares() }.filter { !it.provisional }.map { it.member }.toSortedSet()
-            for (member in owed) {
-                owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginRenewShares(member, listOf(ownerId), it) } }
+            val challenge = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(statement))
+            val proof = custody.sign(statement, ownerId, custody.provider(ownerId).form, challenge)
+            // Stage on the temporary owner so a cancelled prompt leaves the original library intact.
+            val stores = owner.execute(custody) { e ->
+                withEntropy(32) { e.beginLaw(change, listOf(), listOf(ownerId), listOf(proof), it) }
+            }.stores.toMutableList()
+            if (!held) {
+                if (removing && retiring()) {
+                    // The default plans omit PRF slots. Preserve combined slots as one plan each.
+                    val plans = owner.run { it.slots() }.map { slot ->
+                        SlotPlan(slot.controllers.map { it.id }, slot.label)
+                    }
+                    if (plans.isEmpty()) throw SessionError.InvalidCommand()
+                    stores += owner.execute(custody) { e ->
+                        withEntropy(64) { e.beginRotateVault(ownerId, true, plans, it) }
+                    }.stores
+                }
+                val owed = owner.run { it.owedShares() }.filter { !it.provisional }.map { it.member }.toSortedSet()
+                for (member in owed) {
+                    stores += owner.execute(custody) { e ->
+                        withEntropy(32) { e.beginRenewShares(member, listOf(ownerId), it) }
+                    }.stores
+                }
+                if (ends.isNotEmpty()) {
+                    stores += owner.execute(custody) { e ->
+                        withEntropy(32) { e.beginRekey(ends, listOf(ownerId), it) }
+                    }.stores
+                }
             }
-            if (ends.isNotEmpty()) {
-                owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginRekey(ends, listOf(ownerId), it) } }
-            }
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) { persist(stores, owner) }
         }
         reconcile()
     }

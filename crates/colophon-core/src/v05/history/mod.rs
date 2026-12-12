@@ -153,7 +153,8 @@ pub struct Persisted {
 /// 13: module projections use namespace-tagged local engine checkpoints.
 /// 14: the constitution holds the laws of the accounts the library owns (its apps and
 /// machines). An earlier build would drop them, so its checkpoints are folded again.
-const CHECKPOINT_VERSION: u32 = 14;
+/// 15: replay law changes to retire vault slots belonging to removed controllers.
+const CHECKPOINT_VERSION: u32 = 15;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {

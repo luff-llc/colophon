@@ -157,7 +157,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         {
             let (owner, _) = dirs(env, wanted)?;
             let mut s = Session::open(env, owner)?;
-            s.sync(env)?;
+            s.sync_required(env)?;
             crate::law::write(env, s, rest)
         }
         "law" => {
@@ -1005,7 +1005,7 @@ pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value)
         drop(pairing);
         let args = json!({"request": STANDARD.encode(request), "terms": terms});
         let evidence = account.begin_act("member.add", &args, vec![], &[me], Some(fresh()?))?;
-        owner.adopt(evidence)
+        owner.adopt(evidence).map(drop)
     }
 }
 
@@ -2197,14 +2197,23 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     };
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
-    s.sync(env)?;
+    s.sync_required(env)?;
     let m = member_with_access(&s, target)?;
     if m.member.id == s.id() {
         return Err(usage("this is the library's own key"));
     }
     // Removing a member is a change of law: its key leaves every rule and grant, and the
     // namespaces it read get a new key. What it wrote before stays.
-    crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
+    let done = crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
+    if done.held {
+        return Ok(ok(
+            json!({"ok": true, "held": true, "label": m.member.label}),
+            format!("Removal of {} is waiting out the law's delay. Access has not ended.", m.member.label),
+        ));
+    }
+    if !s.engine.members().iter().any(|row| row.member.id == m.member.id && row.member.revoked_at.is_some()) {
+        return Err(CliError::refused("unavailable", "the member still has access"));
+    }
     Ok(ok(
         json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),
         format!("Removed \"{}\": its access has ended.", m.member.label),

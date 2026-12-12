@@ -1203,18 +1203,21 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
+    /// Rotating the vault needs the credentials for every retained WebAuthn slot.
+    private func retainedPasskeys(in session: ColophonSession, excluding ids: Set<String>) throws -> [any AsyncKeyProvider] {
+        try session.libraryKeys.compactMap { controller in
+            guard !ids.contains(controller.id), controller.form == .webauthn, controller.hasSlot else { return nil }
+            return webAuthnProvider(try KeyDescriptor(view: controller.key))
+        }
+    }
+
     private func finishReplacement(_ id: String, with key: any AsyncKeyProvider, descriptor: KeyDescriptor,
                                    in session: ColophonSession, account: String) async throws {
         let replacementID = try accountKeyId(signing: descriptor.signing)
         guard session.libraryOwnerSlots.contains(Set([replacementID])) else { throw SessionError.notReady }
         guard session.libraryKeys.contains(where: { $0.id == id }) else { return }
 
-        // Rotating the vault needs the credentials for every retained WebAuthn slot.
-        let keys = try session.libraryKeys.compactMap { controller -> (any AsyncKeyProvider)? in
-            guard controller.id != id, controller.id != replacementID,
-                  controller.form == .webauthn, controller.hasSlot else { return nil }
-            return webAuthnProvider(try KeyDescriptor(view: controller.key))
-        }
+        let keys = try retainedPasskeys(in: session, excluding: [id, replacementID])
         if let stored = try app.keychain.account()?.ownerPasskey,
            try accountKeyId(signing: KeyDescriptor(stored: stored).signing) == id {
             let replacement = try descriptor.stored
@@ -1229,7 +1232,8 @@ public struct ExistingLibrary: Sendable {
     public func removeKey(_ id: String) async {
         await manage { session in
             guard keys.contains(where: { $0.id == id && !$0.isLastOwner }) else { throw SessionError.invalidCommand }
-            try await session.removeLibraryKey(id)
+            let retained = try retainedPasskeys(in: session, excluding: [id])
+            try await session.removeLibraryKey(id, keeping: retained)
             if session.hasConfiguredHomes { await session.syncNow() }
         }
     }

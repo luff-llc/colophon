@@ -564,6 +564,26 @@ impl State {
     pub fn vault_retiring(&self) -> bool {
         self.retiring.is_some()
     }
+    /// As for a transition without a replacement vault, stop sealing epochs to a seed
+    /// the departing controller may already have opened. Keep an earlier retirement anchor.
+    pub(super) fn retire_law_slots(&mut self, before: &State, removed: &BTreeSet<String>) {
+        if removed.is_empty() {
+            return;
+        }
+        let slots = &mut self.keyring.slots;
+        let count = slots.len();
+        slots.retain(|slot| {
+            !Keyring::slot_ids(slot)
+                .iter()
+                .any(|id| removed.contains(id))
+        });
+        if slots.len() != count {
+            self.keyring.raw["slots"] = Value::Array(slots.clone());
+            self.retiring.get_or_insert_with(|| Retiring {
+                current_at_anchor: before.keyring.controllers.keys().cloned().collect(),
+            });
+        }
+    }
     /// Declared namespaces: the genesis's and those added since, sorted.
     pub fn namespaces(&self) -> &[String] {
         &self.namespaces
@@ -2419,6 +2439,17 @@ fn previous_vault_shape(v: &Value, unknown: &mut crate::v05::Unknown) -> Result<
 /// A grant's keys are judged by [`crate::v05::members::check_granted`] against the same set.
 fn check_keyring_keys(s: &State, k: &Keyring) -> Result<()> {
     use crate::v05::members::{check_principals, Principal, Usage};
+    if s.adopted() && k.slots != s.keyring.slots {
+        let mut named = s.controller_ids();
+        named.extend(colophon_law::law_keys(s.law_in_force()));
+        crate::v05::require(
+            k.slots
+                .iter()
+                .flat_map(Keyring::slot_ids)
+                .all(|id| named.contains(&id)),
+            "a vault slot names a key outside the law",
+        )?;
+    }
     let mut uses = Vec::new();
     for c in k.controllers.values() {
         uses.push((

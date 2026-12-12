@@ -59,7 +59,7 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | `device.remove` | Removes the key everywhere it speaks. Starts a new epoch for every namespace it could read | yes, by adding it again | "Remove this device" |
 | `passkey.add` | Adds a passkey as a key in the amend validator. Where it alone can change the rules it also opens the library on a new device | yes | "Add a passkey" |
 | `securityKey.add` | Adds a security key as a key in the amend validator | yes | "Add a security key" |
-| `key.remove` | Removes a passkey or security key. Warns (`lawFrozen`) if no key could then change the rules | yes | "Remove this key" |
+| `key.remove` | Removes a passkey or security key. Refuses to retire the vault without a surviving slot that can rotate it | yes | "Remove this key" |
 | `app.add` | Creates an app account owned by the library (its amend validator is the library), whose law names this device's key, and grants it record acts | yes, by `app.remove` | "Let Sepia use your books" |
 | `app.access` | Changes the record acts an app's grant lists | yes | "Change what Sepia can use" |
 | `app.remove` | Drops the app account's grant. New epoch for what it could read | yes | "Remove Sepia's access" |
@@ -100,6 +100,21 @@ enacts a held change. The bindings are `law_statement` and `begin_law` / `begin_
 `colophon law adopt|propose <file>`, `law cancel`, `law enact <proposal>`. Each named act above
 is a preset that builds the new law and calls this path. A passkey or security key can't sign
 law evidence yet (raw P-256 only): asked on galley issue 178.
+
+### Removing a key with a vault slot
+
+Check the held status first. A proposal leaves the current slots and access in force.
+For an immediate removal, the signed history drops every slot that used the departing
+key, including combined slots. Older signatures still need the original key descriptor.
+The remaining owner rotates the vault and starts fresh epochs for all declared namespaces.
+An epoch change by itself would still seal the new keys to the old vault.
+
+Swift and Kotlin collect the law change, all surviving slots and new epochs on a temporary
+owner engine before one local save. Cancelling a required passkey prompt discards that work.
+The CLI can rotate sealed slots. It refuses a rotation that needs a surviving passkey and
+prepares all entries before its first filesystem write. Each CLI file is atomic individually.
+If publication fails, sync and inspect the recorded law and the member before retrying.
+A successful local save alone does not confirm the home accepted the change.
 
 ## Account acts (no change of law)
 

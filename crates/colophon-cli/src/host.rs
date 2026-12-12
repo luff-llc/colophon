@@ -390,13 +390,8 @@ impl Session {
         action: PendingAction,
         signatures: Vec<SignatureResult>,
     ) -> CliResult<Vec<(String, Vec<u8>)>> {
-        let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        let mut stores = written.stores;
-        for w in self.engine.record_due()? {
-            self.replica.store(&w.stores)?;
-            stores.extend(w.stores);
-        }
+        let stores = self.finish_action(action, signatures)?;
+        self.replica.store(&stores)?;
         Ok(stores)
     }
 
@@ -438,18 +433,65 @@ impl Session {
         Ok(stores)
     }
 
-    /// Sign and record an amendment under the law currently in force.
+    /// Sign and record an amendment. True if it also replaced the vault and all epochs.
     pub(crate) fn adopt(
         &mut self,
         evidence: colophon_core::v05::account::LawEvidence,
-    ) -> CliResult<()> {
+    ) -> CliResult<bool> {
         let signature = SignatureResult {
             signature: self.sign_raw(&evidence.statement_bytes()),
             assertion: None,
         };
         let action = self.engine.account().begin_law(evidence, vec![signature])?;
-        self.act(action)?;
-        Ok(())
+        self.install_law(action)
+    }
+
+    /// Stage the complete rotation before writing any of the removal. In particular,
+    /// never let a host without a passkey silently drop a surviving PRF slot.
+    pub(crate) fn install_law(&mut self, action: PendingAction) -> CliResult<bool> {
+        let already_retiring = self.engine.account().retiring_vault_namespaces().is_some();
+        let mut stores = self.stage_law_action(action)?;
+        let mut rotated = false;
+        if !already_retiring {
+            if let Some(namespaces) = self.engine.account().retiring_vault_namespaces() {
+                rotated = true;
+                let namespaces = namespaces.to_vec();
+                let me = self.id().to_owned();
+                let account = self.engine.account();
+                if account.slots()?.iter().any(|slot| slot.kind != "sealed") {
+                    return Err(CliError::refused(
+                        "unavailable",
+                        "use a device that can confirm the surviving passkey slots to remove this key",
+                    ));
+                }
+                let rotate = account.begin_rotate_vault(&me, fresh()?, None, fresh()?)?;
+                stores.extend(self.stage_law_action(rotate)?);
+                if !namespaces.is_empty() {
+                    let rekey = self.engine.account().begin_rekey(&namespaces, &[me], fresh()?)?;
+                    stores.extend(self.stage_law_action(rekey)?);
+                }
+            }
+        }
+        self.replica.store(&stores)?;
+        self.persist()?;
+        Ok(rotated)
+    }
+
+    fn stage_law_action(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        self.finish_action(action, signatures)
+    }
+
+    fn finish_action(
+        &mut self,
+        action: PendingAction,
+        signatures: Vec<SignatureResult>,
+    ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let mut stores = self.engine.finish_write(action, signatures)?.stores;
+        for written in self.engine.record_due()? {
+            stores.extend(written.stores);
+        }
+        Ok(stores)
     }
 
     pub(crate) fn publish_imports(

@@ -71,9 +71,15 @@ pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliRes
     let evidence =
         account.begin_act(act, args, vec![], std::slice::from_ref(&me), Some(crate::host::fresh()?))?;
     let held = matches!(evidence.change(), LawChange::Propose(_));
-    s.adopt(evidence)?;
-    s.sync(env)?;
+    let rotated = s.adopt(evidence)?;
     let revision = s.engine.account().law_revision();
+    let (seq, digest) = s.engine.account().head();
+    s.sync_required(env)?;
+    if s.engine.account().law_revision() != revision
+        || s.engine.account().branch_digests().get(seq as usize - 1) != Some(&digest)
+    {
+        return Err(CliError::refused("unavailable", "the law changed during sync, check it before retrying"));
+    }
     let mut done = Done { held, revision, ends, rekeyed: false, shared: Default::default() };
     if held {
         return Ok(done);
@@ -95,18 +101,19 @@ pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliRes
         s.act(action)?;
     }
     if !done.shared.is_empty() {
-        s.sync(env)?;
+        s.sync_required(env)?;
     }
-    if !done.ends.is_empty() {
+    // A controller removal already rotated the vault and every epoch in install_law.
+    if !rotated && !done.ends.is_empty() {
         let action = s.engine.account().begin_rekey(
             &done.ends,
             std::slice::from_ref(&me),
             crate::host::fresh()?,
         )?;
         s.act(action)?;
-        s.sync(env)?;
-        done.rekeyed = true;
+        s.sync_required(env)?;
     }
+    done.rekeyed = !done.ends.is_empty();
     Ok(done)
 }
 
@@ -155,9 +162,12 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
         [cmd] if cmd == "cancel" => (LawChange::Cancel, "cancel"),
         [cmd, proposal] if cmd == "enact" => {
             let action = account.begin_law_enact(proposal)?;
-            s.act(action)?;
-            s.sync(env)?;
+            s.install_law(action)?;
+            s.sync_required(env)?;
             let rev = s.engine.account().law_revision();
+            if rev <= before || s.engine.account().retiring_vault_namespaces().is_some() {
+                return Err(CliError::refused("unavailable", "the change or its vault rotation is still pending"));
+            }
             return Ok(ok(
                 json!({"ok": true, "revision": rev}),
                 format!("Enacted the held change. The law is at revision {rev}."),
@@ -167,7 +177,7 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
     };
     let evidence = account.begin_law_evidence(action, vec![], &[me])?;
     s.adopt(evidence)?;
-    s.sync(env)?;
+    s.sync_required(env)?;
     let rev = s.engine.account().law_revision();
     let text = match done {
         "adopt" => format!("Adopted the new law. It is at revision {rev} (was {before})."),

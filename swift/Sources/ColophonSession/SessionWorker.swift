@@ -1453,8 +1453,8 @@ actor SessionWorker {
     }
     /// What follows a named act, from its preview: whether the law holds it, and the namespaces a reader leaves.
     private struct ActPlan: Decodable, Sendable {
-        let held: Bool?
-        let endsReading: [String]?
+        let held: Bool
+        let endsReading: [String]
     }
     /// What a named act would newly allow and refuse for every key, what doing it needs, and its warnings, in the words
     /// the core gives (`{"changes", "adoptionNeeds", "warnings", "text"}`). Nothing is signed or changed.
@@ -1474,43 +1474,58 @@ actor SessionWorker {
         struct Shown: Decodable { let installed: Bool? }
         return try JSONDecoder().decode(Shown.self, from: Data(try await owner.run { try $0.lawShowJson() }.utf8)).installed == true
     }
-    /// One named act on an unlocked owner engine: statement, entry, then the read binding both ways.
+    /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds.
     private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String,
                         addingSlot: (controller: String, label: String)? = nil) async throws {
         let change = try Self.actJSON(act, arguments: arguments, change: true)
         let draft = try Self.actJSON(act, arguments: arguments, change: false)
         let plan = try JSONDecoder().decode(ActPlan.self, from: Data(try await owner.run { try $0.lawPreviewJson(draftJson: draft) }.utf8))
+        let removing = !plan.held && (act == "device.remove" || act == "key.remove")
+        if removing, try await owner.run({ try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []).vaultRetiring }) {
+            throw SessionError.invalidCommand
+        }
         let statement = try await owner.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [ownerID]) }
-        let proof = Signature(signature: try await custody.provider(for: ownerID).sign(body: statement), authenticatorData: nil, clientData: nil)
+        let proof = try await custody.sign(statement, by: ownerID, form: custody.provider(for: ownerID).form,
+                                           challenge: Self.base64url(Data(SHA256.hash(data: statement))))
         let written = try await owner.execute(custody: custody) { engine in
             try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [proof], entropy: $0) }
         }
-        if let addingSlot, plan.held != true {
-            // A law admits the passkey before the slot requests proof of possession.
-            // Keep both on the temporary owner engine until the person confirms.
+        guard !plan.held else {
+            try Task.checkCancellation()
+            return try await persist(written, on: owner)
+        }
+        var stores = written.stores
+        if let addingSlot {
             let slot = try await controllerSlot(addingSlot.controller, label: addingSlot.label, owner: owner,
                                                 custody: custody, ownerID: ownerID)
-            try await persist(written.stores + slot.stores, on: owner)
-        } else {
-            try await persist(written, on: owner)
+            stores += slot.stores
         }
-        // A law with a delay holds the act: nothing follows until it is enacted.
-        guard plan.held != true else { return }
-        // The read binding, both ways: a key the act lets read is sealed the keys it is owed, and the
-        // namespaces a reader left get a new key, so it cannot open what is written next.
+        if removing, try await owner.run({ try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []).vaultRetiring }) {
+            // The default rotation keeps sealed slots only. Preserve every surviving PRF and combined slot.
+            let plans = try await owner.run { try $0.slots() }.map { slot in
+                SlotPlan(controllers: slot.controllers.map(\.id), label: slot.label)
+            }
+            guard !plans.isEmpty else { throw SessionError.invalidCommand }
+            let rotated = try await owner.execute(custody: custody) { engine in
+                try withEntropy(64) { try engine.beginRotateVault(signer: ownerID, hasPlans: true, plans: plans, entropy: $0) }
+            }
+            stores += rotated.stores
+        }
         let owed = Set(try await owner.run { try $0.owedShares() }.filter { !$0.provisional }.map(\.member))
         for member in owed.sorted() {
             let shared = try await owner.execute(custody: custody) { engine in
                 try withEntropy(32) { try engine.beginRenewShares(member: member, signers: [ownerID], entropy: $0) }
             }
-            try await persist(shared, on: owner)
+            stores += shared.stores
         }
-        if let ends = plan.endsReading, !ends.isEmpty {
+        if !plan.endsReading.isEmpty {
             let rekeyed = try await owner.execute(custody: custody) { engine in
-                try withEntropy(32) { try engine.beginRekey(namespaces: ends, signers: [ownerID], entropy: $0) }
+                try withEntropy(32) { try engine.beginRekey(namespaces: plan.endsReading, signers: [ownerID], entropy: $0) }
             }
-            try await persist(rekeyed, on: owner)
+            stores += rekeyed.stores
         }
+        try Task.checkCancellation()
+        try await persist(stores, on: owner)
     }
     func performAct(_ act: String, arguments: Data) async throws -> SessionSnapshot {
         try await gated {
@@ -1599,8 +1614,12 @@ actor SessionWorker {
             }) { return try await reconcile() }
             let retained = try await KeyCustody(keys)
             try await withOwner { owner, custody, ownerID in
-                let signers = try await signers(owner, ownerID: ownerID, need: .control)
                 let rotationCustody = KeyCustody(providers: custody.providers.merging(retained.providers) { held, _ in held })
+                if try await lawInstalled(owner) {
+                    let args = try JSONSerialization.data(withJSONObject: ["key": id])
+                    return try await runAct("key.remove", arguments: args, owner: owner, custody: rotationCustody, ownerID: ownerID)
+                }
+                let signers = try await signers(owner, ownerID: ownerID, need: .control)
                 let written = try await owner.execute(custody: rotationCustody) { engine in
                     try withEntropy(64) {
                         try engine.beginRemoveController(remove: [id], keep: [], signers: signers,

@@ -148,6 +148,9 @@ impl Account {
         let args = &args;
         let built = named::build(st.law_in_force(), st.account().as_str(), act, args)
             .map_err(|refused| malformed(refused.0))?;
+        if matches!(act, "device.remove" | "key.remove") {
+            st.check_key_removal(&built.law, self.now_ms)?;
+        }
         let change = if st.law_in_force().amend_delay > 0 {
             LawChange::Propose(built.law)
         } else {

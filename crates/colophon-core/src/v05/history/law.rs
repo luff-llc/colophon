@@ -799,8 +799,43 @@ impl State {
             .collect()
     }
 
-    /// The namespaces in which some member stops reading if `law` (with the accounts it
-    /// founds) is installed: the read binding owes each a new key epoch.
+    /// Keep descriptors for signature verification and the keyring's thresholds. The law
+    /// decides who still speaks, and no slot may survive a key's removal from the law.
+    fn removed_controllers(&self, law: &Law) -> BTreeSet<String> {
+        let named: BTreeSet<_> = model::law_keys(law).into_iter().collect();
+        model::law_keys(self.law_in_force())
+            .into_iter()
+            .filter(|id| self.keyring.controllers.contains_key(id) && !named.contains(id))
+            .collect()
+    }
+
+    /// A named removal that retires the vault must leave a usable way to rotate it.
+    /// Drafting a custom law (including a deliberate freeze) remains a separate choice.
+    pub(crate) fn check_key_removal(&self, law: &Law, at_ms: i64) -> Result<()> {
+        let removed = self.removed_controllers(law);
+        let slots: Vec<_> = self.keyring.slots.iter().map(Keyring::slot_ids).collect();
+        if !slots.iter().flatten().any(|id| removed.contains(id)) {
+            return Ok(());
+        }
+        let mut next = self.clone();
+        next.constitution.law = LawFile(self.law_in_force().install(law));
+        next.constitution.directory = Some(self.signer_directory().clone());
+        require(
+            slots.iter().any(|ids| {
+                ids.iter().all(|id| {
+                    !removed.contains(id)
+                        && !next.suspended(id, at_ms)
+                        && next.controller_provisional(id).is_none()
+                }) && ids.iter().any(|id| {
+                    next.controller_in_law(id)
+                        && next.permits_at(std::slice::from_ref(id), "vault", at_ms)
+                })
+            }),
+            "add another owner with a vault slot who can rotate the vault before removing this key",
+        )
+    }
+
+    /// The namespaces in which someone stops reading if the law and its accounts are installed.
     pub fn readers_lost(
         &self,
         law: &Law,
@@ -816,6 +851,20 @@ impl State {
                 .insert(id.clone(), LawFile(founded.clone()));
         }
         next.constitution.owned.retain(|id, _| named.contains(id));
+        next.constitution.directory = Some(self.signer_directory().clone());
+        let removed = self.removed_controllers(law);
+        if self
+            .keyring
+            .slots
+            .iter()
+            .flat_map(Keyring::slot_ids)
+            .any(|id| removed.contains(&id))
+            || removed.iter().any(|id| {
+                self.controller_may_read(id, at_ms) && !next.controller_may_read(id, at_ms)
+            })
+        {
+            return self.namespaces().iter().cloned().collect();
+        }
         let reads = |state: &State, id: &str, namespace: &str| {
             state.member_has_law_grant_at(id, false, at_ms)
                 && state.law_allows_records_at(id, namespace, Access::Read, at_ms)
@@ -1412,6 +1461,7 @@ impl State {
             }
         }
         next.constitution.owned = owned;
+        next.retire_law_slots(self, &self.removed_controllers(next.law_in_force()));
         // A member whose grant the change ends is revoked here: it is refused from this entry
         // on, and what it wrote before is kept as the entry says (`removed`).
         let mut ended_members = BTreeSet::new();
