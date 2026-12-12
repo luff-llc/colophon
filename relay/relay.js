@@ -2,7 +2,8 @@
 // Uses built-in Node APIs; a home's stream uses Bun's built-in `ws` module, so a relay with home
 // slots runs on Bun only (startRelay refuses another runtime rather than serving no stream).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { constants as fsc, promises as fsp, writeSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { constants as fsc, promises as fsp, readFileSync, readlinkSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { appendLines, writeAll } from './files.js';
@@ -1688,6 +1689,63 @@ async function publishLock(file, bytes, replace = false) {
   } finally { await fsp.unlink(tmp).catch((e) => { if (e.code !== 'ENOENT') throw e; }); }
 }
 
+// Local startup probes only. Lock age is not evidence that a process has gone.
+const bootUUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function macValue(tool, args) {
+  return execFileSync(tool, args, {
+    env: { LC_ALL: 'C', TZ: 'UTC0' }, timeout: 1000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+}
+
+function processStart(pid) {
+  try {
+    let start;
+    if (process.platform === 'linux') {
+      // Field 22 counts ticks since boot. The parenthesized command may contain spaces and ')'.
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const end = stat.lastIndexOf(')');
+      if (end < 0 || !stat.startsWith(`${pid} (`)) return;
+      start = Number(stat.slice(end + 2).split(' ')[19]);
+    } else if (process.platform === 'darwin') {
+      const time = macValue('/bin/ps', ['-p', String(pid), '-o', 'lstart=']);
+      start = Date.parse(`${time} UTC`);
+    }
+    if (Number.isSafeInteger(start) && start > 0) return start;
+  } catch { /* A hidden process or unavailable probe cannot establish PID reuse. */ }
+}
+
+let localIdentity;
+function lockIdentity() {
+  if (localIdentity) return localIdentity;
+  const identity = { startTime: processStart(process.pid) };
+  try {
+    let boot;
+    if (process.platform === 'linux') {
+      boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      identity.pidNamespace = readlinkSync('/proc/self/ns/pid');
+    } else if (process.platform === 'darwin') {
+      boot = macValue('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']);
+    }
+    if (bootUUID.test(boot)) identity.bootId = boot.toLowerCase();
+  } catch { /* Retain PID-only exclusion where the kernel hides its identity. */ }
+  localIdentity = identity;
+  return identity;
+}
+
+function ownerGone(owner) {
+  const local = lockIdentity();
+  const comparable = local.bootId && typeof owner.bootId === 'string' && bootUUID.test(owner.bootId);
+  if (comparable && local.bootId !== owner.bootId.toLowerCase()) return true;
+  // PIDs in another container cannot be checked here. Its volume lease is separate.
+  if (owner.pidNamespace !== undefined && owner.pidNamespace !== local.pidNamespace) return false;
+  try { process.kill(owner.pid, 0); }
+  catch (e) { if (e.code === 'ESRCH') return true; if (e.code === 'EPERM') return false; throw e; }
+  if (!comparable || !Number.isSafeInteger(owner.startTime) || owner.startTime <= 0) return false;
+  if (process.platform === 'linux' && !owner.pidNamespace) return false;
+  const start = owner.pid === process.pid ? local.startTime : processStart(owner.pid);
+  return start !== undefined && start !== owner.startTime;
+}
+
 async function lockSnapshot(file) {
   let handle;
   try { handle = await fsp.open(file, fsc.O_RDONLY | fsc.O_NOFOLLOW); }
@@ -1698,11 +1756,8 @@ async function lockSnapshot(file) {
     const bytes = await handle.readFile('utf8');
     let owner;
     try { owner = JSON.parse(bytes); } catch { /* Legacy empty/torn lock. */ }
-    let stale = false;
-    if (Number.isSafeInteger(owner?.pid) && owner.pid > 0) {
-      try { process.kill(owner.pid, 0); }
-      catch (e) { if (e.code === 'ESRCH') stale = true; else if (e.code !== 'EPERM') throw e; }
-    } else stale = Date.now() - st.mtimeMs > 10_000;
+    const stale = Number.isSafeInteger(owner?.pid) && owner.pid > 0
+      ? ownerGone(owner) : Date.now() - st.mtimeMs > 10_000;
     return { st, bytes, stale };
   } finally { await handle.close(); }
 }
@@ -1714,7 +1769,7 @@ async function sameLock(file, snapshot) {
 
 async function lockDataDir(dataDir, previousLock = null) {
   const file = path.join(dataDir, '.relay.lock');
-  const owner = JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + '\n';
+  const owner = JSON.stringify({ pid: process.pid, at: new Date().toISOString(), ...lockIdentity() }) + '\n';
   try { await publishLock(file, owner); }
   catch (error) {
     if (error.code !== 'EEXIST') throw error;
@@ -1832,8 +1887,14 @@ async function enableStreams(server, relay) {
       const httpError = error instanceof HttpError;
       if (!httpError) console.error(error);
       const status = httpError ? error.status : 500;
-      const body = JSON.stringify(httpError ? (error.body ?? { error: error.message }) : { error: 'Internal relay error' });
-      const headers = Object.entries(httpError ? error.headers : {}).map(([name, value]) => `${name}: ${value}\r\n`).join('');
+      const answer = httpError ? (error.body ?? { error: error.message }) : { error: 'Internal relay error' };
+      const body = JSON.stringify(answer);
+      const fields = httpError ? { ...error.headers } : {};
+      // URLSession and the JDK expose only the status and headers of a refused upgrade.
+      if (['refused:ticket', 'refused:revoked', 'refused:window'].includes(answer.result)) {
+        fields['Colophon-Result'] = answer.result;
+      }
+      const headers = Object.entries(fields).map(([name, value]) => `${name}: ${value}\r\n`).join('');
       socket.end(`HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\n${headers}Connection: close\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
     });
   });

@@ -193,14 +193,18 @@ import ColophonSession
         try r.socket.handlers.refused(answer(403, ["result": "refused:revoked"]))
         await settle()
         #expect(await r.status()?.blocked == .accessEnded)
-        // What URLSession can report of a refused upgrade: the status and headers, no body. A 403 without its body is an
-        // unrecognised refusal: backed off, not blocked.
+        // URLSession exposes the status and headers, without the body.
         let s = try await Rig()
         s.host.start()
         await settle()
         try s.socket.handlers.refused(HttpAnswer(status: 403, headers: [], body: Data()))
         await settle()
         #expect(await s.status()?.kind == .backoff)
+        await s.clock.advance(await s.until() - s.clock.mono)
+        let revoked = Header(name: "colophon-result", value: "refused:revoked")
+        try s.socket.handlers.refused(HttpAnswer(status: 403, headers: [revoked], body: Data()))
+        await settle()
+        #expect(await s.status()?.blocked == .accessEnded)
         r.host.stop(); s.host.stop()
     }
 

@@ -206,21 +206,50 @@ test('dataDir is exclusive across processes and reusable after close; shutdown d
   await next.close();
 }));
 
-test('dead process lock is recovered and failed initialization releases its lock', async () => {
+test('dead process, reboot and PID reuse recover the lock, uncertain owners keep it', async () => {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), 'relay-lock-recovery-'));
   const module = JSON.stringify(path.resolve(import.meta.dir, '../relay.js'));
   const options = { dataDir, libraries: { test: { open: true } } };
   try {
     const child = Bun.spawn([process.execPath, '--eval', `import {createRelay} from ${module}; await createRelay(${JSON.stringify(options)}); process.exit(0);`], { stdout: 'pipe', stderr: 'pipe' });
     expect(await child.exited).toBe(0);
-    const previous = await fs.readFile(path.join(dataDir, '.relay.lock'), 'utf8');
+    const file = path.join(dataDir, '.relay.lock');
+    const previous = await fs.readFile(file, 'utf8');
     await expect(createRelay({ dataDir, libraries: { INVALID: { open: true } } })).rejects.toThrow('Invalid library');
-    expect(await fs.readFile(path.join(dataDir, '.relay.lock'), 'utf8')).toBe(previous);
+    expect(await fs.readFile(file, 'utf8')).toBe(previous);
     const recovered = await createRelay(options);
     await recovered.close();
     await expect(createRelay({ dataDir, libraries: { INVALID: { open: true } } })).rejects.toThrow('Invalid library');
     const next = await createRelay(options);
+    const owner = JSON.parse(await fs.readFile(file, 'utf8'));
     await next.close();
+
+    // Reuse our own live PID so that a PID-only check could never pass by accident.
+    const restart = async (record, stale) => {
+      const bytes = JSON.stringify(record);
+      await fs.writeFile(file, bytes);
+      if (!stale) {
+        await expect(createRelay(options)).rejects.toThrow('locked');
+        expect(await fs.readFile(file, 'utf8')).toBe(bytes);
+        return;
+      }
+      await fs.writeFile(`${file}.reclaim`, bytes);
+      const relay = await createRelay(options);
+      await relay.close();
+      expect(await fs.readdir(dataDir)).toEqual([]);
+    };
+    await restart({ pid: process.pid, at: new Date(0).toISOString() }, false);
+    await restart({ ...owner, bootId: 'unreadable', startTime: 1 }, false);
+    const bootId = owner.bootId
+      ? (owner.bootId[0] === '0' ? '1' : '0') + owner.bootId.slice(1)
+      : '12345678-1234-4321-8abc-123456789abc';
+    await restart({ ...owner, bootId }, Boolean(owner.bootId));
+    if (owner.bootId && owner.startTime) {
+      await restart({ ...owner, startTime: owner.startTime + 1 }, true);
+      if (owner.pidNamespace) {
+        await restart({ ...owner, startTime: 1, pidNamespace: 'pid:[1]' }, false);
+      }
+    }
   } finally { await fs.rm(dataDir, { recursive: true, force: true }); }
 });
 

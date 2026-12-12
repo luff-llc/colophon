@@ -273,9 +273,8 @@ relay running outside it.
 ## One container per volume
 
 A relay must never share its data directory. The relay's own lock (`records-dir/.relay.lock`)
-names a process ID, but containers do not share process IDs. After an unclean stop (`docker
-kill`, out of memory, power loss), the restarted relay would find its own PID in the stale lock
-and refuse to start, every time. The entry point therefore keeps a lock of its own,
+identifies a process within its PID namespace. A different container cannot tell whether
+that process is still running. The entry point therefore keeps a lock of its own,
 `/data/.container.lock`, and updates its timestamp every 5 seconds:
 
 - A second container started on the same volume exits at once (status 2), saying another

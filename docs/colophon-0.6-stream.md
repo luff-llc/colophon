@@ -96,6 +96,13 @@ committed history (the ticket may be up to 30 s old) and applies the connection 
 | 404 | Not a home slot |
 | 503 | Shutting down or released |
 
+For a refused upgrade with a `result` above, the home repeats that exact code in one
+`Colophon-Result` response header. A nonempty body takes precedence. When the body
+is empty, only a 403 with a single `Colophon-Result: refused:revoked` ends access. A
+missing, repeated or unrecognized result on a 403 leaves the client backing off.
+Browsers see the preceding ticket response. A 401 or 403 there stops reconnects before a
+socket opens.
+
 A principal is a controller, or a member with every link key under it.
 
 ## 2. Frames, home to client

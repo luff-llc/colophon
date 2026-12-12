@@ -256,8 +256,7 @@ import ColophonSession
         print("revocation: A's frame crossed the home and B dropped it (\(refusal.joined(separator: ","))); then the home ended A's stream (\(streamStatus.map { "\($0.kind)\($0.blocked.map { "/\($0)" } ?? "")" } ?? "-")); A reported stale, then entitled=\(entitled.map(String.init) ?? "-")")
     }
 
-    /// What `URLSessionWebSocketTask` shows of a refused upgrade, against the real home: the HTTP status (here 401 or
-    /// 403 for a ticket the home never issued), reported with `refused`, not as a bare transport failure.
+    /// The real home reports an unknown ticket through the headers URLSession exposes.
     @Test func aRefusedUpgradeIsReportedWithItsStatus() async throws {
         let (relay, a, b) = try await world()
         defer { a.close(); b.close(); relay.stop() }
@@ -265,11 +264,14 @@ import ColophonSession
         let seen = Log<String>()
         let socket = try URLSessionSocketFactory(allowingLoopback: true).factory(url, SocketHandlers(
             open: { seen.append("open") }, message: { _ in seen.append("message") },
-            refused: { answer in seen.append("refused \(answer.status)") }, closed: { code in seen.append("closed \(code.map(String.init) ?? "none")") }))
+            refused: { answer in
+                let result = answer.headers.first { $0.name == "colophon-result" }?.value
+                seen.append("refused \(answer.status) \(result ?? "missing")")
+            }, closed: { code in seen.append("closed \(code.map(String.init) ?? "none")") }))
         defer { socket.close(code: 1000) }
         try await a.when("the socket ends") { !seen.all.isEmpty }
         let first = try #require(seen.all.first)
         print("refused upgrade: URLSessionWebSocketTask reported '\(first)'")
-        #expect(first.hasPrefix("refused 4"), "\(seen.all)")
+        #expect(first == "refused 403 refused:ticket", "\(seen.all)")
     }
 }

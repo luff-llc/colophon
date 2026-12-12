@@ -316,9 +316,9 @@ additions this stage makes (`streamCall`, `transportOf`).
 ## 5. What the runtimes cannot report, and what was not run
 
 - A browser's `WebSocket` hides a refused upgrade's HTTP answer, so a 401, 403 or 429 is reported
-  as `on_closed(None)`, a transport failure: the stream backs off within the ticket budget and the
-  breaker instead of reading the refusal (a revoked member then learns it from its next pass, and
-  close 1008 still blocks a live stream). Bun's and Node's standard `WebSocket` hide it too; a
+  as `on_closed(None)`. The stream backs off within the ticket budget. A 401 or 403 from the
+  next ticket request stops reconnects before another socket opens. Bun's and Node's standard
+  `WebSocket` hide the upgrade answer too. A
   `SocketFactory` built on a client that exposes the answer can call `refused`.
 - A browser's `close` accepts only 1000 and 3000–4999, so the core's 1001 and 1002 are sent as 1000;
   the core is told the close it asked for.
@@ -390,9 +390,9 @@ loopback address when `allowingLoopback` is set) in its own ephemeral session, n
 URL, and reports `open`, every text message in order, and one end. Unlike a browser's `WebSocket`,
 `URLSessionWebSocketTask` keeps the HTTP response of a refused upgrade on the task: its status and headers
 reach the core through `on_refused` (the end-to-end suite shows a ticket the home never issued reported as
-`refused 403`). The body is not available, so the answer's body is empty: a 429 or 503 is read with its
-`Retry-After`, a 404 as unsupported, and a `403 refused:revoked` as an unrecognised refusal, which backs off
-within the ticket budget (close 1008 still ends a live stream). A failure without a response is
+`refused 403`). The body is unavailable. The core uses `Colophon-Result` to distinguish revoked
+access from a bad ticket, honors `Retry-After` for 429 or 503, and treats a 404 as unsupported.
+A failure without a response is
 `on_closed(None)`. `close(code:)` sends the code the step names (`CloseCode` is an open enumeration).
 
 ### 6a. The durable claim store
@@ -694,9 +694,8 @@ not a browser transport (a browser uses its own `WebSocket`).
 
 **JVM: `JdkWebSocketFactory`** (`java.net.http.WebSocket`, Java 11; the module targets 17). Fragments are joined and a
 message is bounded (64 KiB, the core's own bound). A refused upgrade is reported with its status and headers through
-`refused`; the JDK discards the refused answer's body, so a `403 {"result":"refused:revoked"}` reaches the core as a 403
-without a result, which backs off and mints again within the budget and the breaker rather than ending access at once
-(a revoked member still learns it from its next pass, and close 1008 still ends a live stream). A close code the JDK
+`refused`. The JDK discards the body. As on Swift, a 403 carrying `Colophon-Result: refused:revoked` ends
+access, and a bare 403 backs off. A close code the JDK
 will not send from a client (1002) is sent as 1000 and the core is told its own code. Closing a socket still opening
 drops the connection when the upgrade completes.
 
