@@ -2207,7 +2207,7 @@ impl<S: RecordSource> Engine<S> {
 
         let held = self.account.head().0;
         let mut slots = BTreeMap::new();
-        let mut other = BTreeSet::new();
+        let mut present = BTreeSet::new();
         for (i, bytes) in entries.iter().enumerate() {
             let Ok(e) = parse_entry(bytes) else { continue };
             if e.seq <= held {
@@ -2217,10 +2217,10 @@ impl<S: RecordSource> Engine<S> {
             // even on a page containing no recording, but never stage it.
             let slot = slots.entry((e.seq, e.previous)).or_insert_with(BTreeMap::new);
             if e.env.primary.is_none() && matches!(e.kind.as_str(), "activate" | "vetoed" | "final") {
-                slot.insert(e.env.digest, i);
-            } else {
-                other.insert(e.env.digest);
+                slot.insert(e.env.digest.clone(), i);
             }
+            // A fork page may contain several predecessors at one sequence.
+            present.insert(e.env.digest);
         }
         if slots.is_empty() {
             return None;
@@ -2231,14 +2231,14 @@ impl<S: RecordSource> Engine<S> {
         let ctx = HeadContext { account: st.account(), history: st.history(), homes: &homes, now_ms };
         let heads: Vec<_> = self.account.objects().heads.iter()
             .filter_map(|bytes| verify_head_ahead(bytes, ctx).ok())
-            .filter(|h| h.seq() > held && !other.contains(h.digest()))
+            .filter(|h| h.seq() > held)
             .collect();
         let staged = &mut self.exchange.recordings;
         for (position, offered) in slots {
             let seq = position.0;
             let claims: BTreeMap<_, _> = heads.iter().filter(|h| h.seq() == seq)
                 .map(|h| (h.digest(), h.by())).collect();
-            if claims.keys().all(|d| offered.contains_key(*d)) {
+            if claims.keys().all(|d| present.contains(*d)) {
                 continue;
             }
             if staged.position != position {
@@ -2246,7 +2246,7 @@ impl<S: RecordSource> Engine<S> {
                 staged.bodies.clear();
             }
             let missing = claims.iter().find_map(|(&d, &home)| {
-                (!offered.contains_key(d) && !staged.bodies.contains_key(d)).then_some(home)
+                (!present.contains(d) && !staged.bodies.contains_key(d)).then_some(home)
             });
             if let Some(claimant) = missing {
                 let home = claimant.to_owned();
@@ -2265,7 +2265,7 @@ impl<S: RecordSource> Engine<S> {
                 return Some(fault);
             }
             for (digest, bytes) in &staged.bodies {
-                if claims.contains_key(digest.as_str()) && !offered.contains_key(digest) {
+                if claims.contains_key(digest.as_str()) && !present.contains(digest) {
                     entries.push(bytes.clone());
                 }
             }
