@@ -531,12 +531,18 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         restore()
         // With no library there is nothing to exchange. A pass here would refresh to `NoLibrary` and erase what a failed
         // `create()` just published (its `Failed` phase and error), which an app would see as a missing error.
-        if (_state.value.libraryId == null) return false
+        if (_state.value.libraryId == null || phase == SessionPhase.Locked) return false
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
         if (phase.isStopped) { set { copy(syncState = HomeSyncState.Disabled) }; return true }
+        val previous = _state.value.syncState
         set { copy(syncState = HomeSyncState.Syncing) }
         return try {
             val result = worker.exchange()
+            // Locking can discard the engine after the phase check. Keep the last real exchange.
+            if (result == null || phase == SessionPhase.Locked) {
+                set { copy(syncState = previous) }
+                return false
+            }
             if (result.stopped) { set { copy(syncState = HomeSyncState.Disabled) }; refresh(true); return true }
             // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as this
             // device being stopped, which only its own verified history decides).

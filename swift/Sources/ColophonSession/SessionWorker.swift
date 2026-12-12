@@ -2239,7 +2239,9 @@ actor SessionWorker {
         guard !stores.isEmpty else { return }
         do { try storage().write(stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) }); noteOwnWrites(stores) }
         catch {
-            let outcome = readBack(stores)
+            // Busy is reported before staging. Reading back would wait on the same lock
+            // and turn a known refusal into an uncertain write.
+            let outcome: ReadBack = (error as? StorageError) == .busy ? .absent : readBack(stores)
             // Durable: the folder holds exactly these bytes, which the engine wrote.
             if outcome == .durable { noteOwnWrites(stores); return }
             await engine?.discard(); engine = nil
@@ -2594,7 +2596,7 @@ actor SessionWorker {
             return true
         }
         var result = ExchangeResult()
-        guard let engine = owner?.engine ?? engine else { return result }
+        guard let engine = owner?.engine ?? engine else { throw SessionError.notReady }
         let homes = try await engine.run { try $0.exchangeHomes() }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
         let awaitingApproval = (try? await engine.run { try $0.me() }.kind) == .unknown

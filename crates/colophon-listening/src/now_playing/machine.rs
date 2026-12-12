@@ -714,8 +714,12 @@ impl NowPlaying {
         } else {
             None
         };
+        // Offline playback does not restore write access. The stream can go down
+        // while the last cell view still tells us this member is read-only.
+        let may_write = self.failure != Some(Unavailable::NotEntitled)
+            && (!self.cell_open || (self.view.entitled && self.view.can_write));
         State {
-            writes_passive_progress: self.holds || availability != Availability::Available,
+            writes_passive_progress: may_write && (self.holds || availability != Availability::Available),
             availability,
             holder,
             is_holder: self.holds,

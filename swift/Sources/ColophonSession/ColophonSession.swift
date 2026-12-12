@@ -912,6 +912,9 @@ import Observation
             else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
             else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot) }
             return !result.unauthorized && !result.failed
+        } catch SessionError.notReady {
+            if canPublish(lease, generation) { syncState = stateBeforeExchange }
+            return false
         } catch is CancellationError {
             return false
         } catch let error as HomeTransportError {

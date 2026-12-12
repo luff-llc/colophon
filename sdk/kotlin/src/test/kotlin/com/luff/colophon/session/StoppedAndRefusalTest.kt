@@ -82,6 +82,10 @@ class StoppedAccountTest {
             // Lock and unlock: back to stopped.
             device.session.lock()
             assertEquals(SessionPhase.Locked, device.session.phase)
+            val locked = device.session.state.value
+            assertFalse(device.session.syncNow())
+            assertEquals(locked, device.session.state.value)
+            assertEquals(0, sent.get())
             device.session.unlock()
             assertTrue(device.session.phase.isStopped, device.describe())
             device.session.shutdown()

@@ -20,6 +20,18 @@ engine's; the session only chooses what to show and what to call next. The contr
 | `ColophonSession` | The session, the gate's source, blobs, the in-flight exchange loop, the owner operations. |
 | `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. |
 
+## Shared folders
+
+Each folder lock attempt waits up to one second. If the app or an extension still holds
+the lock, the medium throws `StorageError.busy`. Retry on a later refresh. A busy write did
+not start its batch. An unavailable write may already be recorded, so let the session
+reconcile it before repeating the command. The bound applies to lock acquisition only.
+
+Keep medium calls synchronous and short. The SDK holds an expiring process activity
+while locking and releases the lock before requesting an iCloud download. Finish work
+before suspension. Extensions should defer a busy operation to the next foreground
+refresh and leave the shared journal intact.
+
 ## Configuration
 
 Call from the main actor with the expanded Keychain access group named in each app's entitlement.

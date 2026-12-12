@@ -42,6 +42,51 @@ The SDK requires a default home and relying party before opening the local libra
 `COLOPHON_SAMPLE_HOME` supplies those settings. Only the SDK parses the pasted library address.
 Check its home against the owner’s origin before requesting access.
 
+## Development signing and a first run
+
+Use an isolated sample bundle ID. Confirm both phones are paired, unlocked, have a passcode
+and have Developer Mode enabled. Check that this ID does not already contain someone’s library.
+Do not remove a personal install to make room.
+
+A search for the exact bundle can return no matches when Xcode used a development wildcard.
+Start with the installed profiles. On a private terminal, inspect the matching profile and
+check its team, expiration, development entitlement, bundle match and provisioned devices.
+Keep the output private. It includes device identifiers.
+
+```sh
+asc profiles local list --output table
+asc profiles inspect --path "$profile" --entitlements --output table
+```
+
+If Xcode rejects a managed profile for manual signing, clear the profile override. Keep the
+team and isolated bundle ID explicit, and let automatic development signing select the existing
+profile. For a local check set `derived` to your build directory and `origin` to the same
+bare HTTPS origin as the owner’s library. Run from the checkout root.
+
+```sh
+xcodebuild -project examples/ColophonSample/ColophonSample.xcodeproj \
+  -scheme ColophonSample -configuration Debug -destination 'generic/platform=iOS' \
+  -derivedDataPath "$derived" CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
+  PRODUCT_BUNDLE_IDENTIFIER="$bundle" COLOPHON_SAMPLE_HOME="$origin" build
+app="$derived/Build/Products/Debug-iphoneos/ColophonSample.app"
+codesign --verify --deep --strict "$app"
+asc profiles inspect --path "$app/embedded.mobileprovision" --output table
+test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$bundle"
+test "$(plutil -extract ColophonHome raw "$app/Info.plist")" = "$origin"
+plutil -extract ColophonAccessGroup raw "$app/Info.plist"
+```
+
+Confirm the embedded profile matches the eligible development team and devices. The access
+group must have a nonempty signing prefix followed by a dot and the exact bundle ID. A valid
+signature alone can still lead to **Configure Colophon Sample** when the home setting is empty.
+Fix the setting and rebuild before installing. These commands do not request portal updates.
+If no eligible profile exists, resolve the missing device, team or profile under the owner’s
+signing authority before proceeding.
+
+A successful installation followed by a passcode prompt means the phone still needs to be
+unlocked. Open the app on the device, keep an empty shelf, and continue with the private
+approval in section 2. Record build, installation, launch and two-way delivery separately.
+
 ## 2. One session per process
 
 [ColophonSampleApp.swift](../examples/ColophonSample/ColophonSampleApp.swift) creates one

@@ -72,6 +72,11 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         // Lock and unlock: back to stopped.
         await device.session.lock()
         #expect(device.session.phase == .locked)
+        let last = device.session.lastSynced
+        #expect(await !device.session.syncNow())
+        #expect(device.session.lastSynced == last)
+        #expect(device.session.syncState == .disabled)
+        #expect(home.requestLog.isEmpty)
         await device.session.unlock()
         #expect(device.session.phase.isStopped, "\(device.session.phase)")
 

@@ -1103,10 +1103,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * One exchange with every home. The network calls run outside the gate; each engine step and the persistence of
      * its stores run inside it, so an unpersisted answer is never visible to a refresh. A home is held to [HomeLimits].
      */
-    suspend fun exchange(): ExchangeResult = onLane {
+    suspend fun exchange(): ExchangeResult? = onLane {
         gated { if (engine == null) reconcile() }
+        val engine = engine ?: return@onLane null
         val result = ExchangeResult()
-        val engine = engine ?: return@onLane result
         val homes = engine.run { it.exchangeHomes() }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
         val awaitingApproval = runCatching { engine.run { it.me() }.kind == StandingKind.UNKNOWN }.getOrDefault(false)
