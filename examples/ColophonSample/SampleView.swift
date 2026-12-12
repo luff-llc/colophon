@@ -12,7 +12,7 @@ struct SampleView: View {
     #endif
 
     private var words: LibraryFlowWords {
-        LibraryFlowWords(appName: "Colophon Sample", collection: "saved links", items: "links", device: device)
+        LibraryFlowWords(appName: "Colophon Sample", collection: "saved items", items: "items", device: device)
     }
 
     var body: some View {
@@ -93,17 +93,17 @@ struct SampleView: View {
 private struct SampleLinksView: View {
     let session: ColophonSession
     let flow: DeviceLibraryFlow
-    @State private var links: NamespaceStore<SavedLinksQuery, [SavedLink]>
+    @State private var links: SavedStore
     @State private var libraryAddress = ""
     @State private var address = ""
     @State private var title = ""
     @State private var saving = false
     @State private var error: String?
-    private let query = SavedLinksQuery()
+    private let query = ItemsQuery(limit: 100)
     init(session: ColophonSession, flow: DeviceLibraryFlow) {
         self.session = session
         self.flow = flow
-        _links = State(initialValue: NamespaceStore(savedLinksIn: session))
+        _links = State(initialValue: SavedStore(session: session))
     }
     var body: some View {
         NavigationStack {
@@ -124,7 +124,7 @@ private struct SampleLinksView: View {
                     Text(current).font(.caption.monospaced()).textSelection(.enabled)
                     ShareLink("Share Library Address", item: current)
                     Button("Sync Now") { Task { await sync() } }
-                } else if flow.canUseAnotherLibrary, links.cached(query)?.isEmpty == true {
+                } else if flow.canUseAnotherLibrary, links.cached(query)?.value?.total == 0 {
                     Text("Paste the library address from the owner. Joining sets aside this empty local library.")
                     TextField("Library ID and HTTPS home", text: $libraryAddress, axis: .vertical)
                     Button("Request Access") {
@@ -162,9 +162,9 @@ private struct SampleLinksView: View {
                 .disabled(address.isEmpty || title.isEmpty)
             }
             .disabled(saving || flow.isWorking || flow.libraryAddress == nil)
-            Section("Saved links") {
+            Section("Saved items") {
                 if links.state == .warming { ProgressView() }
-                ForEach(links.cached(query) ?? []) { link in SavedLinkRow(link: link) }
+                ForEach(links.cached(query)?.value?.rows ?? []) { link in SavedItemRow(link: link) }
             }
         }
     }
@@ -176,13 +176,22 @@ private struct SampleLinksView: View {
 
     private func warmLinks() async {
         guard session.hasUsableContent else { return }
-        do { try await links.load(query) }
+        do { _ = try await links.load(query).get() }
         catch SessionError.staleRevision { return } // The new revision starts its own load.
         catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }
 
-private struct SavedLinkRow: View {
-    let link: SavedLink
-    var body: some View { VStack(alignment: .leading) { Text(link.title ?? link.url); Text(link.url).font(.caption).foregroundStyle(.secondary) } }
+private struct SavedItemRow: View {
+    let link: ItemRow
+    var body: some View {
+        let title = link.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label = title.isEmpty ? (link.url ?? "Untitled item") : title
+        VStack(alignment: .leading) {
+            Text(label)
+            if let url = link.url, url != label {
+                Text(url).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
 }

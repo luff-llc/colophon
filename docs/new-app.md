@@ -71,7 +71,7 @@ owner’s address. The phone can read and write saved links. The computer retain
 ## 3. Write and read
 
 Enter a URL and a distinctive title, then tap **Save link**. Look for that title and URL under
-**Saved links**. [SampleView.swift](../examples/ColophonSample/SampleView.swift) captures the
+**Saved items**. [SampleView.swift](../examples/ColophonSample/SampleView.swift) captures the
 observed revision at the tap, performs the command and requests an exchange with the home.
 
 ```swift
@@ -81,8 +81,9 @@ let receipt = try await session.perform(command, observed: observed)
 ```
 
 A stale revision signs nothing. A queued write still needs a retry. Even a saved receipt describes
-local durability. Check the other phone for delivery. The sample loads up to 100 links with
-`NamespaceStore(savedLinksIn:)` and reloads when the namespace revision changes.
+local durability. Check the other phone for delivery. The sample uses `SavedStore` and
+`ItemsQuery(limit: 100)` to load the newest saved items, including items without a URL.
+It reloads when the namespace revision changes.
 
 ## 4. The gate and what it shows
 

@@ -1181,9 +1181,6 @@ import Observation
         let id = UUID(); caches[id] = callback; return id
     }
     func unregisterCache(_ id: UUID) { caches[id] = nil }
-    func projection(namespace: String) async throws -> Data {
-        try await query(namespace: namespace, name: "read", arguments: Data("{}".utf8))
-    }
     /// Persist acceleration state in the private cache, after durable publication.
     public func flushCheckpoint() async throws { checkpointTask?.cancel(); checkpointTask = nil; try await worker.saveCheckpoint() }
 }
