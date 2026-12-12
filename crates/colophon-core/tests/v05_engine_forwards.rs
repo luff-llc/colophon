@@ -56,6 +56,40 @@ fn lock_forgets_keys_and_the_device_key_and_leaves_the_history_readable() {
 }
 
 #[test]
+fn lock_does_not_verify_again_the_signatures_the_account_already_verified() {
+    // Every host locks an engine before it frees it (bindings 3b), so a lock that verifies
+    // every held signature again costs each process exit the whole history (Galley #14).
+    let (mut s, ids) = setup(NS, &[("Writer", 31, "write")]);
+    let id = ids[0].clone();
+    let src = device_source(&s);
+    let mut host = std::mem::replace(&mut s.f.host, Host::new());
+    let mut e = member_engine(&s.f, &host, &src, &id, s.f.account.now_ms());
+    for i in 0..4 {
+        engine_write(
+            &mut e,
+            &mut host,
+            &src,
+            NS,
+            "createNotebook",
+            json!({"id": format!("n{i}"), "title": format!("N{i}")}),
+        );
+    }
+    let fresh = member_engine(&s.f, &host, &src, &id, s.f.account.now_ms());
+    let mut e = fresh;
+    assert_eq!(count(&e), 4);
+    let before = e.stats().signatures_verified;
+    assert!(before >= 4, "the open verified the four records");
+    e.lock().unwrap();
+    assert_eq!(
+        e.account().work().last.signatures,
+        0,
+        "the keyless rebuild takes which signatures verified from the account's memory"
+    );
+    assert_eq!(e.stats().signatures_verified, before, "the count stays cumulative");
+    assert_eq!(count(&e), 0, "no key: nothing of the namespace is readable");
+}
+
+#[test]
 fn a_batched_refresh_reads_what_a_refresh_reads_and_asks_the_source_less() {
     let (mut s, ids) = setup(NS, &[("Writer", 31, "write")]);
     let id = ids[0].clone();
