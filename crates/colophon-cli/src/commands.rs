@@ -139,8 +139,13 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             if !no_sync {
                 s.sync(env)?;
             }
-            let tool = resolve_tool(&s, tool)?;
-            if *read_only && s.effect_of(&tool).is_some_and(|e| e != Effect::Read) {
+            let (tool, effect) = if tool.contains("__") {
+                let effect = if *read_only { s.effect_of(tool) } else { None };
+                (tool.clone(), effect)
+            } else {
+                resolve_short_tool(&s, tool)?
+            };
+            if *read_only && effect.is_some_and(|e| e != Effect::Read) {
                 return Err(CliError::Usage(format!(
                     "`{tool}` is not a read tool: use `colophon call`"
                 )));
@@ -262,26 +267,22 @@ pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) ->
     reply
 }
 
-/// A tool by its full name, or by its name alone when one listed tool has it.
-fn resolve_tool(s: &Session, tool: &str) -> CliResult<String> {
-    if tool.contains("__") {
-        return Ok(tool.to_string());
-    }
+/// Resolve a short name and its effect from the same member tool list.
+fn resolve_short_tool(s: &Session, tool: &str) -> CliResult<(String, Option<Effect>)> {
     let suffix = format!("__{tool}");
-    let found: Vec<String> = s
-        .tools()
-        .into_iter()
-        .map(|t| t.name)
-        .filter(|n| n.ends_with(&suffix))
-        .collect();
-    match found.as_slice() {
-        [one] => Ok(one.clone()),
-        [] => Ok(tool.to_string()),
-        _ => Err(CliError::Usage(format!(
-            "`{tool}` names several tools: {}",
-            found.join(", ")
-        ))),
-    }
+    let mut matches = s.tools().into_iter().filter(|t| t.name.ends_with(&suffix));
+    let Some(first) = matches.next() else {
+        return Ok((tool.to_string(), None));
+    };
+    let Some(second) = matches.next() else {
+        return Ok((first.name, first.effect));
+    };
+    let mut names = vec![first.name, second.name];
+    names.extend(matches.map(|t| t.name));
+    Err(CliError::Usage(format!(
+        "`{tool}` names several tools: {}",
+        names.join(", ")
+    )))
 }
 
 fn status(env: &Env) -> CliResult<Reply> {

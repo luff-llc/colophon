@@ -31,7 +31,7 @@ use crate::commands::call_tool;
 use crate::dir::select_member;
 use crate::error::CliResult;
 use crate::host::{Env, Session};
-use colophon_core::domain::Spec;
+use colophon_core::domain::{Effect, Spec};
 use colophon_core::v05::account::Account;
 use serde_json::Value;
 use std::io::{BufRead, Write};
@@ -70,13 +70,26 @@ impl Surface for MemberTools<'_> {
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
+        let effect = self.session.effect_of(tool);
+        self.call_with_effect(tool, effect, input, request_id)
+    }
+}
+
+impl MemberTools<'_> {
+    /// The pairing and the sync decision use the same lookup for this call.
+    pub(crate) fn call_with_effect(
+        &mut self,
+        tool: &str,
+        effect: Option<Effect>,
+        input: Value,
+        request_id: Option<&str>,
+    ) -> Called {
         // The member catalog includes tools from declared kinds. A built-in tool
         // outside the grant still reaches the dispatcher for an outOfScope reply.
-        let effect = self.session.effect_of(tool);
         if effect.is_none() && !Account::has_tool(&crate::modules(), tool) {
             return Called::Unknown;
         }
-        let read = effect == Some(colophon_core::domain::Effect::Read);
+        let read = effect == Some(Effect::Read);
         let now = self.env.now();
         let fresh = read && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
         if !fresh {
@@ -113,7 +126,7 @@ impl Surface for LocalTools<'_> {
         tools.push(Spec {
             name:"copy".into(), description:"Make a test copy of this member’s readable records.".into(),
             input_schema:serde_json::json!({"type":"object","required":["from"],"additionalProperties":false,"properties":{"from":{"type":"string"},"expires":{"type":"string"},"dry-run":{"type":"boolean"}}}),
-            effect:Some(colophon_core::domain::Effect::Write),
+            effect: Some(Effect::Write),
         });
         if !self.can_select_library() { return tools; }
         tools.push(Spec {
@@ -122,7 +135,7 @@ impl Surface for LocalTools<'_> {
             input_schema: serde_json::json!({"type":"object","required":["from","into"],
                 "additionalProperties":false,"properties":{"from":{"type":"string"},"into":{"type":"string"},
                 "keep-key":{"type":"array","items":{"type":"string"}},"dry-run":{"type":"boolean"}}}),
-            effect: Some(colophon_core::domain::Effect::Write),
+            effect: Some(Effect::Write),
         });
         tools
     }
@@ -250,7 +263,6 @@ pub fn run<S: Surface>(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use colophon_core::domain::Effect;
     use serde_json::json;
     use std::io::Cursor;
 

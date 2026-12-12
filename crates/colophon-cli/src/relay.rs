@@ -467,7 +467,7 @@ impl Surface for PairingTools<'_> {
         if !self.allowed(tool, effect) {
             return Called::refused("outOfScope", "this chat app may not call that tool");
         }
-        self.inner.call(tool, input, request_id)
+        self.inner.call_with_effect(tool, effect, input, request_id)
     }
 }
 
