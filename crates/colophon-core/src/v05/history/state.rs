@@ -1035,14 +1035,12 @@ impl NotCurrent {
     }
 }
 
-/// Kept separate from header parsing so a refused envelope can still be matched by body digest.
-pub(super) fn raw_body_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
-    let v: Value = serde_json::from_slice(bytes).ok()?;
-    crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, bounds::AUTHORITY_BODY).ok()
-}
-
+/// Seq of a raw entry, for reporting an entry whose header doesn't parse.
 pub(super) fn raw_body(bytes: &[u8]) -> Option<Value> {
-    serde_json::from_slice(&raw_body_bytes(bytes)?).ok()
+    let v: Value = serde_json::from_slice(bytes).ok()?;
+    let b = crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, bounds::AUTHORITY_BODY)
+        .ok()?;
+    serde_json::from_slice(&b).ok()
 }
 
 pub(crate) fn raw_seq(bytes: &[u8]) -> Option<u64> {

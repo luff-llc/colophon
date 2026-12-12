@@ -479,7 +479,7 @@ impl HomeState {
             });
         } else if let Some(cp) = &p.checkpoint {
             if let Some(saved) = &cp.state {
-                v.check_home_replay(saved.history(), &cp.objects)?;
+                v.check_home_replay(saved.history())?;
             }
         }
         Ok((p, v))

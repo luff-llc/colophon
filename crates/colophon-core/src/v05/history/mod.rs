@@ -475,7 +475,7 @@ impl Persisted {
         if !saved["state"].is_null() {
             let accepted: Vec<String> =
                 serde_json::from_value(saved["state"]["digests"].clone()).map_err(|_| unknown())?;
-            verdict.check_home_replay(&accepted, &objects)?;
+            verdict.check_home_replay(&accepted)?;
         }
         Ok(Self::from_verdict(
             merged_objects(&objects, &initial),
@@ -619,12 +619,9 @@ pub struct Verdict {
     pub(crate) required_version: Option<String>,
 }
 impl Verdict {
-    /// Refusing an extra envelope is normal. Refusing the previously accepted
-    /// body at the first divergence must not silently change the home's history.
-    fn check_home_replay(&self, accepted: &[String], objects: &Objects) -> crate::v05::Result<()> {
-        if self.stop.is_some() {
-            return Ok(());
-        }
+    /// Only the verifier's conflict resolution can replace an accepted entry.
+    /// A held or stopped suffix already has its own explicit outcome.
+    fn check_home_replay(&self, accepted: &[String]) -> crate::v05::Result<()> {
         let Some((index, lost)) = accepted
             .iter()
             .enumerate()
@@ -632,15 +629,13 @@ impl Verdict {
         else {
             return Ok(());
         };
-        use crate::v05::encoding::digest;
-        // A missing or unreadable envelope may have no body to match at all.
-        // A different provisional winner can be legitimate. Check its displaced body.
-        if index == self.branch.len()
-            || (!self.set_aside.is_empty()
-                && objects.entries.iter().any(|raw| {
-                    self.set_aside.contains_key(&digest(raw))
-                        && state::raw_body_bytes(raw).is_some_and(|body| digest(&body) == *lost)
-                }))
+        if self.branch.len() == index && self.stop.is_some() {
+            return Ok(());
+        }
+        if !self
+            .conflicts
+            .iter()
+            .any(|(seq, _, displaced)| *seq == index as u64 + 1 && displaced.contains(lost))
         {
             return Err(Failure::Unavailable(
                 "the home could not replay a previously accepted entry".into(),
@@ -1533,8 +1528,12 @@ mod tests {
         assert!(expected.insert(honest.public().signing));
         assert_eq!(accepted.prepared.points(), expected);
 
-        // Simulate a reader that cannot verify the accepted law anymore. Keep its
-        // exact body digest, but remove the signatures from the retained envelope.
+        // A separately valid replacement is not evidence that the original
+        // lost a verified conflict. Exercise both a different branch and a lost tail.
+        let alternate = admit(&SoftwareIdentity::from_seed(&[74; 32]).unwrap(), true, true);
+        alternate.result.unwrap();
+        let alternate = alternate.state.persisted().unwrap();
+        let other = alternate.objects().unwrap().entries.last().unwrap().clone();
         let mut stored = serde_json::to_value(&admission.state).unwrap();
         let mut saved = admission.state.persisted().unwrap();
         let cp = saved.checkpoint.as_mut().unwrap();
@@ -1547,6 +1546,7 @@ mod tests {
             unsigned,
             serde_json::to_vec(&malformed).unwrap(),
             b"{}".to_vec(),
+            other,
         ] {
             *cp.objects.entries.last_mut().unwrap() = rejected;
             for version in [CHECKPOINT_VERSION, CHECKPOINT_VERSION - 1] {
@@ -1602,9 +1602,7 @@ mod tests {
         assert!(!resumed);
         assert!(verdict.set_aside.contains_key(&digest(&envelope)));
         // This envelope was never accepted. The home can still use its saved branch.
-        verdict
-            .check_home_replay(initial.history(), &objects)
-            .unwrap();
+        verdict.check_home_replay(initial.history()).unwrap();
         assert!(verdict.state.is_some());
         assert!(verdict.stop.is_none());
     }
