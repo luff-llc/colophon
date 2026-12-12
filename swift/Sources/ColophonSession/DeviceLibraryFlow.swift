@@ -1578,7 +1578,8 @@ public struct ExistingLibrary: Sendable {
             let waiting = try await session.suggestions(in: suggestion.namespace)
             let current = await Self.review(waiting, session: session)
             guard current.contains(suggestion), self.session === session else { throw SessionError.destinationChanged }
-            if accept, suggestion.namespace == "library", suggestion.kind == "default", suggestion.destination == nil {
+            if accept, suggestion.namespace == "library", ["app", "default"].contains(suggestion.kind),
+               suggestion.destination == nil {
                 throw SessionError.notReady
             }
             let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
@@ -1598,9 +1599,22 @@ public struct ExistingLibrary: Sendable {
         for item in waiting {
             var row = LibrarySuggestion(id: item.id, namespace: item.namespace, from: names[item.proposer] ?? item.proposer,
                                         kind: item.kind, line: line(of: item.payload))
-            if item.namespace == "library", item.kind == "app",
-               let app = try? JSONDecoder().decode(LibraryApp.self, from: item.payload) {
-                row.line = "Register \(app.name) by \(app.publisher) to open records"
+            if item.namespace == "library", item.kind == "app" {
+                row.line = "The suggested app is unavailable."
+                if let app = try? JSONDecoder().decode(LibraryApp.self, from: item.payload),
+                   !app.name.isEmpty, !app.link.isEmpty, app.id == item.proposer {
+                    do {
+                        let existing = try await session.libraryApp(id: app.id)
+                        row.destination = existing ?? app
+                        if let existing, existing != app {
+                            row.line = "Change how \(existing.name) by \(existing.publisher) opens records to \(app.name) by \(app.publisher) at \(app.link)"
+                        } else {
+                            row.line = "Register \(app.name) by \(app.publisher) to open records"
+                        }
+                    } catch {
+                        // A failed lookup cannot be treated as a new registration.
+                    }
+                }
             }
             if item.namespace == "library", item.kind == "default",
                let target = try? JSONDecoder().decode([String: String].self, from: item.payload),

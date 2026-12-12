@@ -1094,6 +1094,16 @@ import ColophonKeys
         #expect(try await session.suggestions(in: "library").isEmpty)
         await player.refresh()
         #expect(try await player.defaultApp(for: podcasts) == choice)
+        // A new link for an app that is already selected is a routing change.
+        let replacement = LibraryApp(id: choice.id, name: choice.name, publisher: choice.publisher,
+                                     link: "bluebird2://record/{namespace}/{kind}/{id}?anchor={anchor}")
+        try await player.propose(.libraryApp(replacement), observed: player.observedRevision)
+        await session.refresh()
+        let change = try #require(await flow.suggestions().first)
+        #expect(change.line?.contains(replacement.link) == true)
+        await flow.decline(change)
+        #expect(flow.notice == nil)
+        #expect(try await session.defaultApp(for: podcasts) == choice)
         await player.lock()
         await session.lock()
     }

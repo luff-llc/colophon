@@ -2678,7 +2678,16 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
             .account()
             .begin_resolution(&ns, accept, &remaining, fresh()?)?;
         s.act(action)?;
-        s.sync_required(env)?;
+        if let Err(error) = s.sync_required(env) {
+            // A later sync determines which decision won. Do not report
+            // the requested outcome as final, or invite a second signature.
+            return Ok(Reply {
+                value: json!({"ok": false, "namespace": ns, "proposals": remaining,
+                    "written": true, "published": false, "sync": error.to_json()}),
+                text: Some(format!("Decision saved on this device. Sync to confirm it. {}", error.detail())),
+                exit: error.exit_code(),
+            });
+        }
         if !pending(&s)?.is_empty() {
             return Err(CliError::refused(
                 "unavailable",
