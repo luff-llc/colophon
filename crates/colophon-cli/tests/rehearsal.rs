@@ -539,7 +539,16 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
         .collect();
     assert_eq!(pending.len(), 1, "{listed}");
     let id = pending[0]["id"].as_str().unwrap().to_string();
-    rig.owner_ok(&["accept", "--namespace", "reading.books", &id]);
+    let accept = ["accept", "--namespace", "reading.books", &id];
+    assert_eq!(rig.owner_ok(&accept)["resolution"], "accepted");
+    let resolved = rig.home_ops();
+    assert_eq!(rig.owner_ok(&accept)["resolution"], "accepted");
+    let conflict = rig
+        .owner(&["decline", "--namespace", "reading.books", &id])
+        .unwrap_err();
+    assert_eq!(conflict.reason(), "conflict");
+    assert!(conflict.detail().contains("accepted"));
+    assert_eq!(rig.home_ops(), resolved);
     let books = rig.owner_ok(&["query", "reading.books__books"]);
     assert!(books.to_string().contains("Ulysses"), "{books}");
 }

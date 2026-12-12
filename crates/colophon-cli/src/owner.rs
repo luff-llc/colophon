@@ -174,13 +174,12 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "lookup" | "import" => {
             // The owner's device when this directory holds a library's key; otherwise the one
             // member here, within its own access.
-            let s = if list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
-                device_session(env, wanted)?
+            let mut s = if list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
+                open_device(env, wanted)?
             } else {
-                let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
-                s.sync(env)?;
-                s
+                crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?
             };
+            s.sync(env)?;
             if name == "lookup" {
                 return match rest.first().map(String::as_str) {
                     Some("covers") => crate::lookup::covers(env, s, rest),
@@ -2602,17 +2601,16 @@ fn key_waiting(label: &str, id: &str, due_ms: Option<i64>) -> Reply {
 // ---------------------------------------------------------------------------------------------
 // proposals, accept and decline (as this machine's device)
 
-fn device_session(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
+fn open_device(env: &Env, wanted: Option<&str>) -> CliResult<Session> {
     let (_, device) = dirs(env, wanted)?;
-    let mut s = Session::open(env, device)?;
-    s.sync(env)?;
-    Ok(s)
+    Session::open(env, device)
 }
 
 fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--namespace"], &[])?;
     no_more(&o.positionals)?;
-    let s = device_session(env, wanted)?;
+    let mut s = open_device(env, wanted)?;
+    s.sync(env)?;
     let spaces = match o.get("--namespace") {
         Some(n) => vec![n.to_string()],
         None => s.member.namespaces.clone(),
@@ -2623,16 +2621,7 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
     }
     let lines: Vec<String> = all
         .iter()
-        .map(|p| {
-            let v = serde_json::to_value(p).unwrap_or(Value::Null);
-            format!(
-                "{}  {}  {}  {}",
-                v["id"].as_str().unwrap_or("?"),
-                v["namespace"].as_str().unwrap_or("?"),
-                v["kind"].as_str().unwrap_or("?"),
-                v["state"].as_str().unwrap_or("?"),
-            )
-        })
+        .map(|p| format!("{}  {}  {}  {}", p.id, p.namespace, p.kind, p.state))
         .collect();
     let value = serde_json::to_value(&all).map_err(|e| CliError::local(e.to_string()))?;
     let text = if lines.is_empty() {
@@ -2649,23 +2638,60 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
         .get("--namespace")
         .ok_or_else(|| usage("name the proposals' --namespace"))?
         .to_string();
-    if o.positionals.is_empty() || o.positionals.len() > 64 {
+    let ids = &o.positionals;
+    if !(1..=64).contains(&ids.len()) {
         return Err(usage("name 1 to 64 proposals"));
     }
-    let mut s = device_session(env, wanted)?;
-    let action = s
-        .engine
-        .account()
-        .begin_resolution(&ns, accept, &o.positionals, fresh()?)?;
-    s.act(action)?;
-    s.sync(env)?;
+    if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
+        return Err(usage("proposals must be distinct"));
+    }
     let word = if accept { "accepted" } else { "declined" };
+    // The first valid decision in fold order wins. A later signature can be
+    // stored as evidence without changing the proposal's standing.
+    let pending = |s: &Session| -> CliResult<Vec<String>> {
+        let rows = s.engine.account().proposals(&ns);
+        let mut remaining = Vec::new();
+        for id in ids {
+            let Some(row) = rows.iter().find(|p| &p.id == id) else {
+                return Err(CliError::refused(
+                    "unavailable",
+                    "a named proposal is not held",
+                ));
+            };
+            if row.state == "pending" {
+                remaining.push(id.clone());
+            } else if row.state != word {
+                return Err(CliError::refused(
+                    "conflict",
+                    &format!("proposal {id} is {}", row.state),
+                ));
+            }
+        }
+        Ok(remaining)
+    };
+    let mut s = open_device(env, wanted)?;
+    s.sync_required(env)?;
+    let remaining = pending(&s)?;
+    if !remaining.is_empty() {
+        let action = s
+            .engine
+            .account()
+            .begin_resolution(&ns, accept, &remaining, fresh()?)?;
+        s.act(action)?;
+        s.sync_required(env)?;
+        if !pending(&s)?.is_empty() {
+            return Err(CliError::refused(
+                "unavailable",
+                "a proposal is still pending",
+            ));
+        }
+    }
     Ok(ok(
-        json!({"ok": true, "namespace": ns, "proposals": o.positionals, "resolution": word}),
+        json!({"ok": true, "namespace": ns, "proposals": ids, "resolution": word}),
         format!(
             "{} {} proposal(s) in {ns}.",
             if accept { "Accepted" } else { "Declined" },
-            o.positionals.len()
+            ids.len()
         ),
     ))
 }
