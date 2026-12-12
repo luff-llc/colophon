@@ -1,5 +1,5 @@
 // Concordance owns execution and assessment. Keep its original YAML next to
-// the self-claim, including on failure. This is never an independent review.
+// the self-claim, including failed steps. This is never an independent review.
 import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -25,10 +25,12 @@ for (const run of report) {
     if (step.error) console.error(`  step ${step.step}: ${step.error}`);
   }
 }
+if (required.size) throw Error("Missing required journey: " + [...required].join(", "));
 if (directory) {
   const check = Bun.YAML.parse(await Bun.file(recordFile).text());
   if (!/^interaction-chains\.[0-9]+$/.test(check.id) || check.claim !== "interaction-chains")
     throw Error("Expected a Concordance interaction check");
+  if (check.units.length !== report.length) throw Error("Concordance journey counts differ");
   const root = join(directory, check.id);
   mkdirSync(join(root, "checks"), { recursive: true, mode: 0o700 });
   mkdirSync(join(root, "claims"), { mode: 0o700 });
@@ -45,4 +47,3 @@ if (directory) {
   writeFileSync(join(root, "claims", id + ".yaml"), JSON.stringify(claim, null, 2) + "\n");
   console.log(`Local check: ${root}`);
 }
-if (required.size) throw Error("Missing required journey: " + [...required].join(", "));
