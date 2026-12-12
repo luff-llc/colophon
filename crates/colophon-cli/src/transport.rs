@@ -260,8 +260,7 @@ mod tests {
     #[test]
     fn a_home_that_does_not_speak_tls_is_not_trusted() {
         // A local listener answering in plain HTTP on an https URL: the handshake fails and
-        // nothing of its answer is taken. (A certificate the platform rejects needs a TLS
-        // server, which this crate has no dependency to stand up.)
+        // nothing of its answer is taken. scripts/test-cli.sh also checks an untrusted certificate.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {

@@ -34,6 +34,7 @@ cli="$work/colophon"
 cp "$target/debug/colophon" "$cli"
 # Leave a normal binary in the build directory.
 cargo build --locked -p colophon-cli
+bun scripts/test-cli-tls.ts "$target/debug/colophon" "$work"
 
 # The test-only transport connects https://home.test to this relay's actual port.
 # Each chain gets a fresh directory. Only the read-only CLI/MCP comparison uses

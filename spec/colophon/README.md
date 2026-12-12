@@ -1,7 +1,7 @@
 # Checking Colophon from the command line
 
 Run `scripts/test-cli.sh` at the repository root. Edition also runs it as part of
-`scripts/release-check.sh`. It needs Bun, Rust with the wasm32-unknown-unknown
+`scripts/release-check.sh`. It needs Bun, OpenSSL, Rust with the wasm32-unknown-unknown
 target, and Concordance with interaction chains and declared refusal codes.
 Concordance 0.3 lacks the runner. The reviewed source revision is
 `dbd64736c05c4cdcbbc0abd8bd1a45b3114bad22`. Select a local build with
@@ -12,7 +12,9 @@ executes all files under `chains/` through the compiled program. Each chain uses
 new member directories. The reference home runs on a free loopback port, accepts
 a freshly generated provisioning token and holds only the temporary libraries.
 The `test-hooks` binary sends requests for `https://home.test/` to that port.
-The normal build has no such mapping. The controls that approve, decide or revoke
+The normal build has no such mapping. It must reject a loopback server’s untrusted
+certificate with exit 4 before sending an HTTP request or saving a member.
+The controls that approve, decide or revoke
 make real changes. Run these journeys only with the disposable setup in the script.
 
 - **Replace a player.** Preview a restricted grant, prove a denied write has no
