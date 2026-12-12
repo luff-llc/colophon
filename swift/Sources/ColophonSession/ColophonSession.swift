@@ -938,7 +938,7 @@ import Observation
         do {
             let result = try await worker.exchange()
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
-            let offline = result.issues.contains { $0.problem.isUnavailable }
+            let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable }
             if result.unauthorized || result.failed || offline {
                 DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
@@ -946,7 +946,7 @@ import Observation
             if result.stopped { syncState = .disabled; await refresh(); return true }
             // A reachable home can supply new records even when the whole sync must retry.
             if result.unauthorized { syncState = .unauthorized }
-            else if result.failed { syncState = .error(reason: "a pass could not finish: the engine was still waiting") }
+            else if result.failed { syncState = .error(reason: "A home exchange could not finish.") }
             else if offline { syncState = .offline(reason: HomeWords.unavailable) }
             else { syncState = .idle; lastSynced = .now }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.

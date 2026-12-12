@@ -571,12 +571,7 @@ fn prune_heads(objects: &mut Objects, state: &crate::v05::history::State, now_ms
     // unknown fields, a current unexpired home's signature, the clock) with the held history
     // reaching it and agreeing with it. Fork evidence and heads ahead of the history are not
     // settled, so they are all kept.
-    let homes: Vec<(String, Vec<u8>)> = state
-        .current_homes()
-        .iter()
-        .filter(|m| m.expires_ms.is_none_or(|e| now_ms <= e))
-        .map(|m| (m.request.member_id(), m.request.signing.clone()))
-        .collect();
+    let homes = state.current_home_keys(now_ms);
     let ctx = crate::v05::heads::HeadContext {
         account: state.account(),
         history: state.history(),

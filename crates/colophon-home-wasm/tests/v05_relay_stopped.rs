@@ -712,14 +712,14 @@ fn a_home_witnesses_a_provisional_raise_and_records_the_vetoed_that_displaces_it
     assert!(r["receipts"].as_array().unwrap().is_empty());
     // One scheduler pass at the same protocol time records the vetoed that displaces the raise.
     relay.tick();
-    assert!(
-        json_get(&relay, "/authority").1["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| body(&canonical(e).unwrap())["kind"] == "vetoed"),
-        "the provisional raise displaced by vetoed"
-    );
+    let seq = support::entry_seq(&activation);
+    let page = json_get(&relay, &format!("/authority?after={}&limit=1", seq - 1)).1;
+    assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(body(&canonical(&page["entries"][0]).unwrap())["kind"], "vetoed");
+    assert_eq!(page["displaced"], json!([value(&activation)]));
+    assert_eq!(page["more"], false);
+    let next = json_get(&relay, &format!("/authority?after={seq}")).1;
+    assert!(next.get("displaced").is_none());
     relay.set_clock(DUE + 1);
     assert_eq!(
         relay.get("/head").0,

@@ -65,12 +65,12 @@ interface OwnerSweep { engine: ColophonEngine; custody: KeyCustody; id: string; 
 
 export interface ExchangeResult {
   passes: number; faults: HomeFault[]; issues: HomeIssue[]; changed: boolean; unauthorized: boolean;
-  /** A pass that did not finish (the engine still waited after its one recovery): the exchange failed. */
+  /** A pass could not finish because of a bound, routing failure or outstanding request. */
   failed: boolean;
   /** The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that
    *  brought the stop in ended there. Not a failure. */
   stopped?: boolean;
-  /** A home answered `503 {"result":"unavailable"}`: the home is not available. Retried with backoff; not about this device. */
+  /** A transport was offline, a home was unavailable or it asked us to retry later. */
   homeUnavailable?: boolean;
 }
 
@@ -863,7 +863,7 @@ export class SessionWorker {
       const device = this.requireEngine();
       if (!preview(device).endsMembership) return;
       const homes = plain<Home[]>(device.run(e => e.exchange_homes()));
-      if (homes.some(h => h.status !== glue.HomeStatus.Home || !this.transportFor(h)?.isAllowed || (this.notBefore.get(h.id) ?? 0) > this.nowMs)) {
+      if (homes.some(h => h.status !== glue.HomeStatus.Home || !this.transportFor(h)?.isAllowed || this.retryFor(h.id))) {
         throw new SessionError('notReady', { message: 'Sync with every home before removing a member.' });
       }
       return { device, head: this.removalHead(device), homes: new Set(homes.map(h => h.id)) };
@@ -1324,10 +1324,13 @@ export class SessionWorker {
    */
   /** Tests only: answers `exchange_next` for a home instead of the engine when it returns a step. */
   nextStepOverride?: (home: string) => ExchangeStep | undefined;
-  /** Per home, the clock time (ms) before which it is not contacted again (a `Retry-After` it sent with a result). */
-  private readonly notBefore = new Map<string, number>();
-  /** Per home, the refusal that came with its `Retry-After`, shown again while the home is not contacted. */
-  private readonly waitingIssue = new Map<string, HomeIssue>();
+  /** Keep the deadline and the reason for waiting together, including a declined signed call. */
+  private readonly retry = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
+  private retryFor(home: string) {
+    const entry = this.retry.get(home);
+    if (entry && this.nowMs >= entry.until) { this.retry.delete(home); return; }
+    return entry;
+  }
   private isStopped(engine: ColophonEngine): boolean {
     try { return plain<Status>(engine.run(e => e.status())).stopped !== undefined; } catch { return false; }
   }
@@ -1337,6 +1340,29 @@ export class SessionWorker {
     const signal = this.waiting(caller);
     await this.gated(async () => { if (!this.engine) await this.reconcile(signal); });
     const result: ExchangeResult = { passes: 0, faults: [], issues: [], changed: false, unauthorized: false, failed: false };
+    const record = (home: string, problem: HomeProblem) => {
+      switch (problem.kind) {
+        case 'offline': case 'tooSlow': case 'homeUnavailable':
+          result.homeUnavailable = true; break;
+        case 'stillWaiting': case 'tooManySteps': case 'responseTooLarge':
+        case 'redirected': case 'insecureEndpoint': case 'callNotBound':
+          result.failed = true; break;
+      }
+      if (!result.issues.some(i => i.home === home && JSON.stringify(i.problem) === JSON.stringify(problem))) result.issues.push({ home, problem });
+    };
+    const pause = (home: string, seconds: number, problem: HomeProblem, denied = false) => {
+      result.homeUnavailable = true;
+      this.retry.set(home, { until: this.nowMs + seconds * 1000, problem, denied });
+    };
+    const deferred = (home: string) => {
+      const entry = this.retryFor(home);
+      if (!entry) return;
+      result.homeUnavailable = true;
+      if (entry.denied) result.unauthorized = true;
+      return entry.problem;
+    };
+    // No HTTP reply. Only an anonymous peer head can be skipped this way, never an owner's final read.
+    const noPeerHead: HomeAnswer = { status: 0, headers: [], body: NOTHING };
     const engine = owner?.engine ?? this.engine;
     if (!engine) return result;
     const passLimit = Math.min(maxPasses ?? HomeLimits.passes, HomeLimits.passes);
@@ -1348,16 +1374,9 @@ export class SessionWorker {
       throwIfAborted(signal);
       const configured = this.transportFor(home);
       if (!configured) continue;
-      // The home asked for time (`Retry-After`): it is not contacted again before then.
-      // What it said stays shown until then.
-      const until = this.notBefore.get(home.id);
-      if (until !== undefined && this.nowMs < until) {
-        const said = this.waitingIssue.get(home.id);
-        if (said) { result.issues.push(said); if (said.problem.kind === 'homeUnavailable') result.homeUnavailable = true; }
-        continue;
-      }
-      this.waitingIssue.delete(home.id);
-      if (!configured.isAllowed) { result.issues.push({ home: home.id, problem: { kind: 'insecureEndpoint', url: configured.endpoint } }); continue; }
+      const waiting = deferred(home.id);
+      if (waiting) { record(home.id, waiting); continue; }
+      if (!configured.isAllowed) { record(home.id, { kind: 'insecureEndpoint', url: configured.endpoint }); continue; }
       // The pass starts from fresh local state.
       await this.gated(async () => {
         plain(engine.run(e => e.advance(BigInt(this.nowMs))));
@@ -1373,8 +1392,7 @@ export class SessionWorker {
       const tooSlow = (): HomeProblem => ({ kind: 'tooSlow', seconds: Math.round(this.exchangeTimeMs / 1000) });
       let stopped: HomeProblem | undefined;
       let finished = false;
-      // The pass was left for a `Retry-After`: the answer was not given to the engine, so its request is abandoned.
-      let abandon = false;
+      let destination = home.id;
       try {
         let progress = true; let passIndex = 0; let recovered = false;
         let followUp = false;
@@ -1384,6 +1402,7 @@ export class SessionWorker {
           progress = false; followUp = false; passIndex++;
           for (let steps = 1; ; steps++) {
             throwIfAborted(signal);
+            destination = home.id;
             if (steps > HomeLimits.stepsPerPass) { stopped = { kind: 'tooManySteps', steps: HomeLimits.stepsPerPass }; break homeLoop; }
             if (elapsed() > this.exchangeTimeMs) { stopped = tooSlow(); break homeLoop; }
             const step = await this.gated(async () => this.nextStepOverride?.(home.id) ?? plain<ExchangeStep>(engine.run(e => e.exchange_next(home.id))));
@@ -1416,9 +1435,16 @@ export class SessionWorker {
             if (!request.url.startsWith(base(configured.endpoint) + '/')) {
               const other = this.homes.find(h => request.url === base(h.endpoint) + '/head');
               const publicHead = request.method === glue.HttpMethod.Get && !request.headers.some(h => h.name.toLowerCase() === 'authorization');
-              if (!other || !other.isAllowed || !publicHead) { stopped = { kind: 'callNotBound', why: 'a request for another host than the configured home' }; break homeLoop; }
+              const peer = homes.find(h => h.endpoints.some(endpoint => request.url === base(endpoint) + '/head'));
+              if (!peer || peer.id === home.id || request.home !== home.id || !other?.isAllowed || !publicHead) {
+                stopped = { kind: 'callNotBound', why: 'a request for another host than the configured home' }; break homeLoop;
+              }
+              destination = peer.id;
               target = other;
             }
+            const optionalPeer = !owner && destination !== home.id;
+            const delayed = destination !== home.id ? deferred(destination) : undefined;
+            if (delayed && !optionalPeer) { stopped = delayed; break homeLoop; }
             // The exchange deadline covers the transport, whatever the transport does with its signal.
             const deadline = new AbortController();
             const timer = setTimeout(() => deadline.abort(), Math.max(1, this.exchangeTimeMs - elapsed()));
@@ -1426,16 +1452,22 @@ export class SessionWorker {
             const outgoing: HomeRequest = { method: methodName(request.method), url: request.url, headers: request.headers, body: request.body };
             let answer: HomeAnswer;
             try {
-              answer = await raceAbort(target.transport.send(outgoing, sending), sending);
+              if (delayed) { record(destination, delayed); answer = noPeerHead; }
+              else answer = await raceAbort(target.transport.send(outgoing, sending), sending);
             } catch (error) {
-              if (deadline.signal.aborted && !signal.aborted) { stopped = tooSlow(); break homeLoop; }
-              if (error instanceof HomeTransportError) {
-                if (error.reason === 'responseTooLarge') { stopped = { kind: 'responseTooLarge', limit: error.limit ?? 0 }; break homeLoop; }
-                if (error.reason === 'insecureEndpoint') { stopped = { kind: 'insecureEndpoint', url: request.url }; break homeLoop; }
-                if (error.reason === 'redirected') { stopped = { kind: 'redirected' }; break homeLoop; }
-                if (error.reason === 'timeout') { stopped = tooSlow(); break homeLoop; }
-              }
-              throw error;
+              throwIfAborted(signal);
+              if (deadline.signal.aborted) { stopped = tooSlow(); break homeLoop; }
+              if (!(error instanceof HomeTransportError)) throw error;
+              if (error.reason === 'responseTooLarge') { stopped = { kind: 'responseTooLarge', limit: error.limit ?? 0 }; break homeLoop; }
+              if (error.reason === 'insecureEndpoint') { stopped = { kind: 'insecureEndpoint', url: request.url }; break homeLoop; }
+              if (error.reason === 'redirected') { stopped = { kind: 'redirected' }; break homeLoop; }
+              let missing: HomeProblem;
+              if (error.reason === 'timeout') missing = tooSlow();
+              else if (!owner && homes.length > 1 && error.reason === 'offline') missing = { kind: 'offline' };
+              else throw error;
+              if (!optionalPeer) { stopped = missing; break homeLoop; }
+              record(destination, missing);
+              answer = noPeerHead;
             } finally { clearTimeout(timer); }
             const limit = HomeLimits.responseBytes(request.url);
             if (answer.body.length > limit) { stopped = { kind: 'responseTooLarge', limit }; break homeLoop; }
@@ -1443,40 +1475,32 @@ export class SessionWorker {
             // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated against the result
             // grammar and bounded (`homeRefusal`), never any other byte of the body. It is the home's word about one
             // request, not a verified state of the account.
-            let refusedCall: HomeProblem | undefined;
+            let pendingRefusal: HomeProblem | undefined;
+            // A peer head changes the destination, but the engine still labels the request with the pass owner.
             const refusal = request.home === home.id ? homeRefusal(answer) : undefined;
-            const authorityUpload = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority';
-            if (refusal && !(authorityUpload && (refusal.status === 422 || refusal.status === 403))) {
-              if (refusal.retryAfterSeconds !== undefined) this.notBefore.set(home.id, this.nowMs + refusal.retryAfterSeconds * 1000);
-              const retry = refusal.retryAfterSeconds !== undefined ? { retryAfterSeconds: refusal.retryAfterSeconds } : {};
-              if (refusal.status === 503 && refusal.code === 'unavailable') {
-                // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not available. The pass
-                // stops and the session retries with backoff; it says nothing about this device.
-                stopped = { kind: 'homeUnavailable', ...retry };
-                if (refusal.retryAfterSeconds !== undefined) this.waitingIssue.set(home.id, { home: home.id, problem: stopped });
-                result.homeUnavailable = true;
-                break homeLoop;
-              }
-              const code = refusal.code;
+            const authorityReply = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority' &&
+              (answer.status === 403 || answer.status === 422);
+            const wait = refusal?.retryAfterSeconds;
+            if (refusal && (!authorityReply || wait !== undefined)) {
+              const { code } = refusal;
+              const retry = wait === undefined ? {} : { retryAfterSeconds: wait };
+              let problem: HomeProblem | undefined;
               if (code !== undefined && code.startsWith('refused:')) {
-                // A device that asked to join and holds no grant for itself sees `refused:revoked` for its own call (0.5
-                // keeps that result; `refused:notGranted` is reserved): it is waiting for approval.
-                const problem: HomeProblem = code === 'refused:revoked' && awaitingApproval
+                problem = code === 'refused:revoked' && awaitingApproval
                   ? { kind: 'waitingForApproval' } : { kind: 'remoteCallRefused', code, ...retry };
-                const signed = request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon '));
-                if (answer.status === 401) {
-                  // The challenge for a call: the engine asks for one.
-                } else if (answer.status === 403 && signed && request.method !== glue.HttpMethod.Put) {
-                  // This device's signed call was refused: the engine is told, then the pass ends with the home's word.
-                  refusedCall = problem;
+              } else if ((refusal.status === 503 && code === 'unavailable') || wait !== undefined) {
+                problem = { kind: 'homeUnavailable', ...retry };
+              }
+              if (problem) {
+                // The core decides which authority uploads need an upgrade and which signed refusals deny this device.
+                if (authorityReply || (answer.status === 403 && request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon ')))) {
+                  pendingRefusal = problem;
                 } else {
-                  // Any other refusal refuses only that request (an unknown or reserved name included) and the pass goes
-                  // on, unless the home asked for time (`Retry-After`).
-                  const issue = { home: home.id, problem };
-                  if (!result.issues.some(i => i.home === home.id && JSON.stringify(i.problem) === JSON.stringify(problem))) result.issues.push(issue);
-                  if (refusal.retryAfterSeconds !== undefined) { this.waitingIssue.set(home.id, issue); abandon = true; break homeLoop; }
+                  if (wait !== undefined) pause(destination, wait, problem);
+                  if (!optionalPeer && (wait !== undefined || problem.kind === 'homeUnavailable')) { stopped = problem; break homeLoop; }
+                  if (wait !== undefined || answer.status !== 401) record(destination, problem);
                 }
-              } else if (refusal.retryAfterSeconds !== undefined) { abandon = true; break homeLoop; }
+              }
             }
             throwIfAborted(signal);
             // The answer and the persistence of its stores are one step: never abandoned half way.
@@ -1495,26 +1519,30 @@ export class SessionWorker {
               }
             }
             for (const fault of report.faults) {
+              if (answer === noPeerHead && fault.kind === glue.ExchangeFaultKind.Status && fault.status === 0) continue;
               if (fault.code === 'newerFormat' && fault.what === 'authority' && fault.why) {
-                const warning = fault.why;
-                if (!result.issues.some(i => i.home === home.id && i.problem.kind === 'authorityDeferred' && i.problem.warning === warning)) {
-                  result.issues.push({ home: home.id, problem: { kind: 'authorityDeferred', warning } });
-                }
+                if (authorityReply && answer.status === 422) pendingRefusal = undefined;
+                record(home.id, { kind: 'authorityDeferred', warning: fault.why });
                 continue;
               }
-              result.faults.push({ home: home.id, fault });
+              result.faults.push({ home: destination === home.id ? fault.home : destination, fault });
               if (fault.kind === glue.ExchangeFaultKind.Unauthorized) result.unauthorized = true;
               if (fault.kind === glue.ExchangeFaultKind.More) followUp = true;
             }
             if (report.store.length > 0 || report.changes.reorganized || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
               result.changed = true; progress = true; followUp = true;
             }
-            if (refusedCall) { stopped = refusedCall; result.unauthorized = true; break homeLoop; }
+            if (pendingRefusal) {
+              const denied = report.faults.some(f => f.kind === glue.ExchangeFaultKind.Unauthorized);
+              if (wait !== undefined) pause(destination, wait, pendingRefusal, denied);
+              if (denied || wait !== undefined) { stopped = pendingRefusal; break homeLoop; }
+              record(destination, pendingRefusal);
+            }
           }
           result.passes++;
           if (maxPasses !== undefined && followUp) progress = true;
         }
-        finished = stopped === undefined && !abandon;
+        finished = stopped === undefined;
         // Publish each capped home's result before a later home can throw or stop the exchange.
         if (maxPasses !== undefined && finished && followUp && passIndex === passLimit) reportMore?.();
       } catch (error) {
@@ -1527,10 +1555,7 @@ export class SessionWorker {
         if (!finished) await this.abortPass(engine, home.id);
       }
       if (result.stopped) break;
-      if (stopped) {
-        result.issues.push({ home: home.id, problem: stopped });
-        if (stopped.kind === 'stillWaiting') result.failed = true;
-      }
+      if (stopped) record(destination, stopped);
     }
     return result;
   }

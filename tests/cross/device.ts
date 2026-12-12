@@ -187,6 +187,8 @@ export class World {
       const child = Bun.spawn([process.execPath, join(repo, "relay/server.js"), "--config", config, ...(fixed ? ["--test-clock"] : [])], { cwd: repo,
         env: { ...process.env, COLOPHON_RELAY_PORT: new URL(home.local).port, COLOPHON_RELAY_DATA: join(this.root, `home-${n}`),
           COLOPHON_RELAY_HOME_SLOTS: `home=${account}@${home.base}`, COLOPHON_HOME_KEY_FILE: join(this.root, `key-${n}.json`),
+          // These disposable peers reach one another through the loopback resolve map above.
+          COLOPHON_PEER_ALLOW_PRIVATE: this.count > 1 ? "1" : "0",
           COLOPHON_RELAY_TICK_MS: fixed ? "0" : "50", COLOPHON_RELAY_OPEN: "", COLOPHON_RELAY_TOKENS: "",
           ...(fixed ? { COLOPHON_RELAY_CLOCK_FILE: this.clockFile } : {}) }, stdout: "pipe", stderr: "pipe", stdin: fixed && n === 0 ? "pipe" : "ignore" });
       if (fixed && n === 0) this.stdin = (child as unknown as { stdin: { write(text: string): number; flush(): unknown } }).stdin;

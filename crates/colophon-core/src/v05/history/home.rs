@@ -797,7 +797,7 @@ impl HeadGuard {
 /// Whether the entry `first` is displaced by `second` under §8.6 rule 1: walk both back to the
 /// seq where their branches first differ; the verdict decided that conflict for `second`'s side,
 /// and at least one of the two entries there is a recording entry.
-fn displaced_by_rule_1(
+pub(crate) fn displaced_by_rule_1(
     entries: &BTreeMap<String, super::Entry>,
     conflicts: &[(u64, String, Vec<String>)],
     first: &str,
@@ -1514,10 +1514,11 @@ fn admit_full(
 }
 
 /// The heads a home keeps (§13.3: "a home keeps only what the guard needs"; the verifier's
-/// share is the same): per home and `(seq, digest)` only the newest `issued`, and of those each
+/// share is the same): per home and `(seq, digest)` the newest `issued`, and of those each
 /// home's latest plus every head at a seq after the highest final activation (`settled`), where
 /// §8.6 can still ask which homes covered an entry or `final` can still need a witness. A head
-/// over an unchanged history therefore replaces the previous one instead of adding to it.
+/// on the unsettled branch also keeps its earliest signature. A refresh must not hide
+/// a regression by making a standing claim look newer than a competing one.
 fn kept_heads(
     heads: &[Vec<u8>],
     settled: u64,
@@ -1548,8 +1549,15 @@ fn kept_heads(
         .collect();
     let newer = |a: &Held, b: &Held| (a.issued, a.bytes) > (b.issued, b.bytes);
     let mut best: BTreeMap<(&str, u64, &str), &Held> = BTreeMap::new();
+    let mut earliest: BTreeMap<(&str, u64), &Held> = BTreeMap::new();
     let mut latest: BTreeMap<&str, &Held> = BTreeMap::new();
     for h in &parsed {
+        if h.seq > settled && branch.get(h.seq.saturating_sub(1) as usize) == Some(&h.digest) {
+            let first = earliest.entry((&h.by, h.seq)).or_insert(h);
+            if newer(first, h) {
+                *first = h;
+            }
+        }
         let slot = best.entry((&h.by, h.seq, &h.digest)).or_insert(h);
         if newer(h, slot) {
             *slot = h;
@@ -1563,6 +1571,11 @@ fn kept_heads(
         .into_values()
         .filter(|h| h.seq > settled || latest.get(h.by.as_str()).is_some_and(|l| std::ptr::eq(*l, *h)))
         .collect();
+    for h in earliest.into_values() {
+        if !kept.iter().any(|other| std::ptr::eq(*other, h)) {
+            kept.push(h);
+        }
+    }
     // Until a receipt is held, the first covering head can be the law's only
     // signed recording. Preserve it across refreshes of the same claim.
     for &(seq, issued) in recordings {

@@ -1786,7 +1786,24 @@ fn authority_page(req: &Value) -> R<Value> {
         let bytes = by_digest.get(d).ok_or("an entry on the branch is not held")?;
         entries.push(b64(bytes));
     }
-    let mut more = after + (entries.len() as u64) < history.len() as u64;
+    // The verified conflicts are in sequence, then digest order. Give readers the
+    // displaced §8.6 rule 1 recordings for this page only. These unsigned bodies
+    // are evidence, never extra steps in the history or its pagination.
+    let through = after + entries.len() as u64;
+    let displaced: Vec<_> = v.verdict.conflicts.iter()
+        .filter(|(seq, winner, _)| {
+            *seq > after && *seq <= through && history.get((*seq - 1) as usize) == Some(winner)
+        })
+        .flat_map(|(_, _, losers)| losers)
+        .filter_map(|digest| {
+            let bytes = by_digest.get(digest)?;
+            let env = AuthEnvelope::parse(bytes, bounds::AUTHORITY_BODY, bounds::AUTHORITY_BODY * 2, false).ok()?;
+            (env.primary.is_none() && matches!(env.value["kind"].as_str(), Some("activate" | "vetoed" | "final")))
+                .then(|| b64(bytes))
+        })
+        .take(64)
+        .collect();
+    let mut more = through < history.len() as u64;
     // At an unresolved fork the home serves the fork (§8.6: every verifier holding the same
     // objects reaches the same verdict): after the verified prefix, every candidate it holds
     // from the fork's seq on, in seq then digest order, never splitting one seq across pages.
@@ -1816,7 +1833,11 @@ fn authority_page(req: &Value) -> R<Value> {
         .objects()
         .map(|objects| page_receipts(&entries, &objects.pending))
         .unwrap_or_default();
-    Ok(json!({"entries": entries, "receipts": receipts, "more": more, "fork": v.fork}))
+    let mut page = json!({"entries": entries, "receipts": receipts, "more": more, "fork": v.fork});
+    if !displaced.is_empty() {
+        page["displaced"] = json!(displaced);
+    }
+    Ok(page)
 }
 
 fn pending_page(req: &Value) -> R<Value> {

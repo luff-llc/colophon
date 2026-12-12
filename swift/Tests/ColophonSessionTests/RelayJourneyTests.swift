@@ -15,7 +15,7 @@ import ColophonSession
 /// can fetch only the head) asks, is approved, learns its approval through the home and syncs; both write and read
 /// through `ColophonSavedKit`, with a required and an optional blob; a third device is approved then revoked, reads
 /// nothing new and is refused; a pending key change proposed on the first device is shown on the second (which holds
-/// a control key) and vetoed there. Under `members` and `public`, and with two homes at `headQuorum` 2.
+/// a control key) and vetoed there. Under `members` and `public`, and with two or three homes at `headQuorum` 2.
 @MainActor @Suite(.serialized) struct RelayJourneyTests {
     private static func base(_ n: Int) -> String { "https://home-\(n).test/v1/accounts/swift" }
 
@@ -57,7 +57,7 @@ import ColophonSession
         defer { transport.release.finish(); relays.forEach { $0.stop() } }
         let phoneOwner = SoftwareKeys()
         let first = Device(homes: configs, createWithoutHome: false, additional: [AdditionalController(provider: phoneOwner, label: "Phone owner key")],
-                           history: history, headQuorum: homeCount)
+                           history: history, headQuorum: min(homeCount, 2))
         await first.session.create()
         first.session.stopSync()
         try #require(first.session.phase == .ready, "\(describe(first))")
@@ -203,13 +203,23 @@ import ColophonSession
             #expect(try await items(first) == 5)
         }
         for device in [first, second, third] { device.session.stopSync() }
-        if homeCount == 2 {
+        if homeCount > 1 {
             // A public head requested during the survivor's pass still belongs to its peer.
             await first.session.drainSync()
             let last = first.session.lastSynced
+            if homeCount == 3 {
+                try await second.session.perform(try .saveLink(id: "survivor", url: URL(string: "https://example.org/survivor")!, title: "Survivor"),
+                                                  observed: second.session.observedRevision)
+                try #require(await settle(second), "\(describe(second))")
+            }
+            let before = try await items(first)
             relays[0].stop()
             #expect(await first.session.syncNow() == false)
             #expect(first.session.lastSynced == last)
+            if homeCount == 3 {
+                #expect(try await items(first) == before + 1, "two responding homes still deliver the new item: \(describe(first))")
+                #expect(!first.session.homeFaults.contains { $0.fault.status == 0 })
+            }
             #expect(first.session.homeIssues.map(\.home) == [relays[0].id], "\(describe(first))")
         }
     }
@@ -220,7 +230,7 @@ import ColophonSession
     @Test func twoDevicesAndARealHomeWithAPublicHistory() async throws {
         try await journey(history: .everyone, homeCount: 1)
     }
-    @Test func twoDevicesAndTwoRealHomesAtQuorumTwo() async throws {
-        try await journey(history: .members, homeCount: 2)
+    @Test(arguments: [2, 3]) func twoDevicesAndRealHomesAtQuorumTwo(homeCount: Int) async throws {
+        try await journey(history: .members, homeCount: homeCount)
     }
 }

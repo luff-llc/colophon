@@ -580,12 +580,21 @@ impl State {
     }
 }
 
+/// Untrusted candidates for one disputed slot. Only the ordinary history
+/// verifier can admit these, and only in a page with the same predecessor.
+#[derive(Default, Debug)]
+struct Recordings {
+    position: (u64, Option<String>),
+    bodies: BTreeMap<String, Vec<u8>>,
+}
+
 /// The engine's exchange memory.
 #[derive(Default, Debug)]
 pub struct State {
     homes: BTreeMap<String, Home>,
     next_ticket: u64,
     intake_skipped: bool,
+    recordings: Recordings,
     /// Homes that have receipted an object: object digest to home IDs. Local memory only.
     receipted: BTreeMap<String, BTreeSet<String>>,
 }
@@ -809,6 +818,9 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(Step::Done);
             }
             if phase == Phase::Head {
+                // A frozen pass can end without a response. Its planning
+                // warnings must not be attached to a later upload.
+                h.notes.clear();
                 h.ahead = None;
                 h.head_seq = None;
                 h.refreshed_for_call = false;
@@ -2187,6 +2199,80 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
+    // Each home may serve only its own displaced recording. Advancing
+    // over a missing signed claim would prevent the signer from asking
+    // the next home for proof. Admit the prefix and keep that slot open.
+    fn complete_recordings(&mut self, entries: &mut Vec<Vec<u8>>) -> Option<Fault> {
+        use crate::v05::heads::{verify_head_ahead, HeadContext};
+
+        let held = self.account.head().0;
+        let mut slots = BTreeMap::new();
+        let mut other = BTreeSet::new();
+        for (i, bytes) in entries.iter().enumerate() {
+            let Ok(e) = parse_entry(bytes) else { continue };
+            if e.seq <= held {
+                continue;
+            }
+            // A signed entry may displace a recording (§8.6). Check its slot
+            // even on a page containing no recording, but never stage it.
+            let slot = slots.entry((e.seq, e.previous)).or_insert_with(BTreeMap::new);
+            if e.env.primary.is_none() && matches!(e.kind.as_str(), "activate" | "vetoed" | "final") {
+                slot.insert(e.env.digest, i);
+            } else {
+                other.insert(e.env.digest);
+            }
+        }
+        if slots.is_empty() {
+            return None;
+        }
+        let st = self.account.record_authority().state();
+        let now_ms = self.account.now_ms();
+        let homes = st.current_home_keys(now_ms);
+        let ctx = HeadContext { account: st.account(), history: st.history(), homes: &homes, now_ms };
+        let heads: Vec<_> = self.account.objects().heads.iter()
+            .filter_map(|bytes| verify_head_ahead(bytes, ctx).ok())
+            .filter(|h| h.seq() > held && !other.contains(h.digest()))
+            .collect();
+        let staged = &mut self.exchange.recordings;
+        for (position, offered) in slots {
+            let seq = position.0;
+            let claims: BTreeMap<_, _> = heads.iter().filter(|h| h.seq() == seq)
+                .map(|h| (h.digest(), h.by())).collect();
+            if claims.keys().all(|d| offered.contains_key(*d)) {
+                continue;
+            }
+            if staged.position != position {
+                staged.position = position;
+                staged.bodies.clear();
+            }
+            let missing = claims.iter().find_map(|(&d, &home)| {
+                (!offered.contains_key(d) && !staged.bodies.contains_key(d)).then_some(home)
+            });
+            if let Some(claimant) = missing {
+                let home = claimant.to_owned();
+                let fault = if claims.len() > PAGE {
+                    Fault::NoProgress { home, feed: "authority recording limit".into() }
+                } else {
+                    staged.bodies.retain(|d, _| claims.contains_key(d.as_str()));
+                    for (digest, i) in offered {
+                        if claims.contains_key(digest.as_str()) {
+                            staged.bodies.entry(digest).or_insert_with(|| entries[i].clone());
+                        }
+                    }
+                    Fault::HeadAhead { home }
+                };
+                entries.retain(|b| parse_entry(b).is_ok_and(|e| e.seq < seq));
+                return Some(fault);
+            }
+            for (digest, bytes) in &staged.bodies {
+                if claims.contains_key(digest.as_str()) && !offered.contains_key(digest) {
+                    entries.push(bytes.clone());
+                }
+            }
+        }
+        None
+    }
+
     fn on_pull_authority(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
         let bad = |this: &mut Self, report: &mut Report, f: Fault| {
             report.faults.push(f);
@@ -2222,8 +2308,8 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
-        let (entries, receipts) = match (
-            envelopes(&v["entries"], PAGE),
+        let (mut entries, receipts) = match (
+            authority_entries(&v),
             receipt_envelopes(&v["receipts"]),
         ) {
             (Ok(e), Ok(r)) => (e, r),
@@ -2239,6 +2325,7 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
+        let missing = self.complete_recordings(&mut entries);
         let before = self.account.head();
         let held_before = self.account.objects().entries.len();
         let none_new = entries.is_empty();
@@ -2254,6 +2341,10 @@ impl<S: RecordSource> Engine<S> {
         )?;
         let promoted = report.store.split_off(stores_before);
         let after = self.account.head();
+        let staged = &mut self.exchange.recordings;
+        if !staged.bodies.is_empty() && staged.position.0 <= after.0 {
+            staged.bodies.clear();
+        }
         // Store what the verifier took (on its branch).
         let branch = self.account.branch_digests().to_vec();
         for e in &entries {
@@ -2281,6 +2372,12 @@ impl<S: RecordSource> Engine<S> {
             }
         }
         report.store.extend(promoted);
+        if let Some(fault) = missing {
+            // End this pass before writes or another page. Other homes can
+            // still supply the missing proof at the same verified cursor.
+            bad(self, report, fault);
+            return Ok(());
+        }
         let moved = after.0 > before.0;
         let more = v["more"].as_bool().unwrap_or(false);
         if (!none_new || more) && !moved && self.account.objects().entries.len() == held_before {
@@ -3442,6 +3539,33 @@ pub(super) fn verified_pending_path(env: &[u8]) -> Option<String> {
         _ => return None,
     };
     Some(paths::pending_path(veto, &pending.digest))
+}
+
+/// A signed head can name a recording displaced while this page was in flight.
+/// Judge the competing bytes with the same history verifier. Only its chosen
+/// branch advances the cursor or gets stored at numbered paths.
+fn authority_entries(page: &Value) -> std::result::Result<Vec<Vec<u8>>, String> {
+    let mut entries = envelopes(&page["entries"], PAGE)?;
+    if !page["displaced"].is_null() {
+        let mut digests = BTreeSet::new();
+        let mut positions = BTreeSet::new();
+        for e in entries.iter().filter_map(|b| parse_entry(b).ok()) {
+            digests.insert(e.env.digest);
+            positions.insert((e.seq, e.previous));
+        }
+        for bytes in envelopes(&page["displaced"], PAGE)? {
+            let e = parse_entry(&bytes).map_err(|_| "invalid displaced recording")?;
+            if e.env.primary.is_some()
+                || !matches!(e.kind.as_str(), "activate" | "vetoed" | "final")
+                || !positions.contains(&(e.seq, e.previous))
+                || !digests.insert(e.env.digest)
+            {
+                return Err("duplicate or unrelated displaced recording".into());
+            }
+            entries.push(bytes);
+        }
+    }
+    Ok(entries)
 }
 
 fn receipt_envelopes(value: &Value) -> std::result::Result<Vec<Vec<u8>>, String> {

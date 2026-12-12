@@ -11,7 +11,7 @@
  * pending change proposed on the first device is shown on the second (which holds a control key) and vetoed there.
  */
 import {
-  blobAvailability, blobData, glue, MemoryMedium, prefetchBlob, putBlob, SessionError, WebCryptoKeyProvider,
+  blobAvailability, blobData, glue, HomeTransportError, MemoryMedium, prefetchBlob, putBlob, SessionError, WebCryptoKeyProvider,
   type HistoryAccess, type HomeConfiguration,
 } from '../src/session/index.js';
 import { admitted, approveByCode, approveByScan, assert, Device, equal, note, RelayHome, sameBytes, sleep, type RelayHost } from './support.js';
@@ -171,6 +171,54 @@ export async function journey(host: RelayHost, history: HistoryAccess, homeCount
       if (!gone) await sleep(150);
     }
     assert(gone, () => `the home recorded the veto and the first device no longer shows the change: ${first.describe()}`);
+    if (homeCount === 2) {
+      // A deferred public head belongs to its peer even when the other home needs it for quorum.
+      const primary = first.session.homes[0]!.id;
+      const peer = first.session.homes[1]!.id;
+      const transportFor = (home: string) => creating[relays.findIndex(relay => relay.id === home)]?.transport;
+      const source = transportFor(primary), transport = transportFor(peer);
+      assert(source && transport, 'both homes have transports');
+      let attempts = 0, pulls = 0;
+      let pass: string | undefined;
+      let offline = true;
+      const send = source.send.bind(source);
+      source.send = (request, signal) => {
+        if (request.url.includes('/changes?')) pulls++;
+        return send(request, signal);
+      };
+      first.session.worker.nextStepOverride = home => { pass = home; return undefined; };
+      transport.send = async request => {
+        if (offline) throw new HomeTransportError('offline', 'no peer connection');
+        equal(pass, primary, 'the first pass requested its peer head');
+        assert(request.url.endsWith('/head') && !request.headers.some(h => h.name.toLowerCase() === 'authorization'), 'the peer request is public');
+        attempts++;
+        return { status: 429, headers: [{ name: 'Retry-After', value: '60' }], body: new Uint8Array() };
+      };
+      const last = first.session.state.lastSyncedMs;
+      for (const mode of ['offline', '429', 'deferred']) {
+        offline = mode === 'offline';
+        const before = pulls;
+        equal(await first.session.syncNow(), false, 'one home is unavailable');
+        assert(pulls > before, () => mode + ': the reachable home must still answer the changes pull. ' + first.describe());
+        equal(first.session.homeIssues.length, 1, first.describe());
+        equal(first.session.homeIssues[0]!.home, peer, 'only the missing peer is unavailable');
+        equal(first.session.state.lastSyncedMs, last, 'the previous successful sync is preserved');
+        const statuses = first.session.homeFaults.filter(f => f.fault.kind === glue.ExchangeFaultKind.Status);
+        equal(statuses.length, mode === '429' ? 1 : 0, 'only real HTTP replies produce a status fault');
+        if (mode === '429') {
+          equal(statuses[0]!.home, peer, 'the fault belongs to the responding peer');
+          equal(statuses[0]!.fault.status, 429, 'the peer refusal reaches the core unchanged');
+        }
+        equal(attempts, offline ? 0 : 1, 'respect the deadline for both direct and peer requests');
+      }
+      const member = second.session.memberId;
+      assert(member, 'the second device still has a member ID');
+      let blocked = false;
+      try { await first.session.revoke(member); }
+      catch (error) { if (!(error instanceof SessionError && error.code === 'notReady')) throw error; blocked = true; }
+      assert(blocked, 'removal requires a completed exchange with every home');
+      equal(attempts, 1, 'the owner also respects the peer deadline');
+    }
   } finally {
     for (const device of devices) device.close();
   }

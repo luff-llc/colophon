@@ -708,18 +708,19 @@ describe('bounded sync', () => {
     }
   }, 60_000);
 
-  test('the limit is per home and a later transport failure keeps the earlier home’s more result', async () => {
+  test('the limit is per home and a transport failure keeps the other home’s more result', async () => {
     const tag = crypto.randomUUID().slice(0, 8);
     const first = await RelayHome.make(host, `https://first.test/v1/accounts/pass-limit-${tag}`);
     const second = await RelayHome.make(host, `https://second.test/v1/accounts/pass-limit-${tag}`);
     const pulls: string[] = [];
     let offline: string | undefined;
+    let reason: 'offline' | 'timeout' = 'offline';
     const homes = [first, second].map((relay, index, peers): HomeConfiguration => {
       const inner = relay.transport();
       return {
         endpoint: `${relay.base}/`,
         transport: { send: async (request, signal) => {
-          if (offline === relay.id) throw new HomeTransportError('offline', 'second home went offline');
+          if (offline === relay.id) throw new HomeTransportError(reason, 'one home did not respond');
           if (request.url.startsWith(`${relay.base}/changes?`) && request.headers.some(h => h.name.toLowerCase() === 'authorization')) {
             pulls.push(relay.id);
           }
@@ -728,7 +729,8 @@ describe('bounded sync', () => {
         request: async account => { await relay.start(account, peers.filter((_, i) => i !== index)); return relay.memberRequest(account); },
       };
     });
-    const device = await Device.make({ homes, history: 'members' });
+    const device = await Device.make({ homes, history: 'members', headQuorum: 1 });
+    let writer: Device | undefined;
     try {
       await device.session.create();
       device.session.stopSync();
@@ -740,14 +742,43 @@ describe('bounded sync', () => {
       expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: true });
       expect(pulls).toEqual(homeIds);
 
+      for (const missing of [...homeIds].reverse()) {
+        offline = undefined;
+        expect(await settle(device)).toBe(true);
+        const last = device.session.state.lastSyncedMs;
+        await note(device.session, `one-home-${missing}`);
+        offline = missing;
+        pulls.length = 0;
+        expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: false, more: true });
+        expect(pulls).toEqual(homeIds.filter(id => id !== missing));
+        expect(device.session.homeIssues).toEqual([{ home: missing, problem: { kind: 'offline' } }]);
+        expect(device.session.state.syncState.kind).toBe('offline');
+        expect(device.session.state.lastSyncedMs).toBe(last);
+      }
+
+      // A timeout on the first home still lets us publish a note fetched from the second.
+      offline = undefined;
+      writer = await Device.make({
+        medium: authorityOnly(device.medium as MemoryMedium),
+        homes: [first, second].map(relay => ({ endpoint: relay.base + '/', transport: relay.transport() })),
+      });
+      await writer.session.restore();
+      writer.session.stopSync();
+      await approveByScan(writer.session, device.session);
       expect(await settle(device)).toBe(true);
-      await note(device.session, 'first-home');
-      offline = homeIds[1];
-      pulls.length = 0;
-      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: false, more: true });
-      expect(pulls).toEqual(homeIds.slice(0, 1));
+      await untilApproved(writer);
+      await note(writer.session, 'through-the-other-home');
+      expect(await settle(writer)).toBe(true);
+      const before = await admitted(device.session);
+      const last = device.session.state.lastSyncedMs;
+      offline = homeIds[0];
+      reason = 'timeout';
+      expect(await device.session.syncNow()).toBe(false);
+      expect(device.session.homeIssues.map(i => [i.home, i.problem.kind])).toEqual([[offline, 'tooSlow']]);
       expect(device.session.state.syncState.kind).toBe('offline');
-    } finally { device.close(); }
+      expect(device.session.state.lastSyncedMs).toBe(last);
+      expect(await admitted(device.session)).toBe(before + 1);
+    } finally { writer?.close(); device.close(); }
   }, 60_000);
 
   test('a stopped exchange keeps more already reported by the worker', async () => {
@@ -860,10 +891,12 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
       mode.value = failure;
       const controller = new AbortController(); stop.push(controller);
       if (failure === 'hang') setTimeout(() => controller.abort(), 150);
-      const ok = await device.session.syncNow(controller.signal);
-      expect([failure, ok && device.session.homeIssues.length === 0]).toEqual([failure, false]);
+      const last = device.session.state.lastSyncedMs;
+      expect(await device.session.syncNow(controller.signal)).toBe(false);
+      expect(device.session.state.lastSyncedMs).toBe(last);
       if (failure === 'hangDeaf') expect(device.session.homeIssues.map(i => i.problem.kind)).toEqual(['tooSlow']);
-      if (failure === 'offline') expect(device.session.state.syncState.kind).toBe('offline');
+      if (failure === 'offline' || failure === 'hangDeaf') expect(device.session.state.syncState.kind).toBe('offline');
+      else expect(device.session.state.syncState.kind).toBe('idle');
       // The engine is not left waiting for an answer nobody will give: the very next step is a fresh request.
       expect([failure, waiting(device, home)]).toEqual([failure, false]);
       device.session.worker.engineForTests()!.run(e => e.exchange_abort(home)).free();

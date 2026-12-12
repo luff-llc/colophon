@@ -131,6 +131,7 @@ actor SessionWorker {
     private func deferred(_ home: String, in result: inout ExchangeResult) -> Bool {
         guard waiting(for: home), let entry = retry[home] else { return false }
         result.record(entry.issue)
+        result.deferred = true
         if entry.denied { result.unauthorized = true }
         return true
     }
@@ -2753,8 +2754,16 @@ actor SessionWorker {
         }
         var signingInputs: Set<MediumEntry>?
         var passes = 0; var faults: [HomeFault] = []; var issues: [HomeIssue] = []; var changed = false; var unauthorized = false
-        /// A pass that did not finish (the engine still waited after its one recovery): the exchange failed.
-        var failed = false
+        // A waiting-for-approval issue has no associated deadline. Keep its retry state separately.
+        var deferred = false
+        var failed: Bool {
+            issues.contains { issue in
+                switch issue.problem {
+                case .stillWaiting, .responseTooLarge, .tooManySteps, .insecureEndpoint, .callNotBound: true
+                default: false
+                }
+            }
+        }
         /// The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that
         /// brought the stop in ended there. Not a failure: the session shows the stopped phase and runs no sync loop.
         var stopped = false
@@ -2859,6 +2868,7 @@ actor SessionWorker {
             var progress = true
             var passIndex = 0
             var stopped: HomeProblem?
+            var problemHome = home.id
             var recovered = false
             // A request left unanswered (connection failure or Retry-After) must be abandoned.
             var abandon = false
@@ -2927,22 +2937,28 @@ actor SessionWorker {
                               let peer = homes.first(where: { $0.endpoints.contains { Self.base($0) + "/head" == request.url } }) {
                         target = other
                         destination = peer.id
-                        if deferred(peer.id, in: &result) { abandon = true; break homeLoop }
                     } else {
                         stopped = .callNotBound("a request for another host than the configured home"); break homeLoop
                     }
+                    // Only a public peer head may be missing. A zero status retires that ticket
+                    // without supplying a head. The engine still requires a verified quorum.
+                    problemHome = destination
+                    let optionalPeer = owner == nil && destination != home.id
                     let answer: HttpAnswer
-                    do { answer = try await target.transport.send(request) }
-                    catch HomeTransportError.offline where owner == nil && homes.count > 1 {
-                        // An ordinary sync can still exchange with other homes. An owner
-                        // gathering evidence to sign must stop on the first missing reply.
-                        try Task.checkCancellation()
-                        result.record(HomeIssue(home: destination, problem: .offline))
-                        abandon = true
-                        break homeLoop
+                    if destination != home.id && deferred(destination, in: &result) {
+                        guard optionalPeer else { abandon = true; break homeLoop }
+                        answer = HttpAnswer(status: 0, headers: [], body: Data())
+                    } else {
+                        do { answer = try await target.transport.send(request) }
+                        catch HomeTransportError.offline where owner == nil && homes.count > 1 {
+                            try Task.checkCancellation()
+                            result.record(HomeIssue(home: destination, problem: .offline))
+                            guard optionalPeer else { abandon = true; break homeLoop }
+                            answer = HttpAnswer(status: 0, headers: [], body: Data())
+                        }
+                        catch HomeTransportError.responseTooLarge(let limit) { stopped = .responseTooLarge(limit: limit); break homeLoop }
+                        catch HomeTransportError.insecureEndpoint(let url) { stopped = .insecureEndpoint(url); break homeLoop }
                     }
-                    catch HomeTransportError.responseTooLarge(let limit) { stopped = .responseTooLarge(limit: limit); break homeLoop }
-                    catch HomeTransportError.insecureEndpoint(let url) { stopped = .insecureEndpoint(url); break homeLoop }
                     // A transport the host supplied is held to the same bound.
                     let limit = HomeLimits.responseBytes(for: request.url)
                     guard answer.body.count <= limit else { stopped = .responseTooLarge(limit: limit); break homeLoop }
@@ -2950,38 +2966,36 @@ actor SessionWorker {
                     // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated against
                     // the result grammar and bounded (`HomeRefusal`), never any other byte of the body. It is the home's
                     // word about one request, not a verified state of the account.
-                    var refusedCall: HomeProblem?
-                    let authorityUpload = request.method == .post && request.url == homePrefix + "authority"
-                    if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body),
-                       !(authorityUpload && (refusal.status == 422 || refusal.status == 403)) {
+                    var pendingRefusal: (issue: HomeIssue, wait: Int?)?
+                    if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body) {
                         let wait = refusal.retryAfterSeconds
+                        let authority = request.method == .post && request.url == homePrefix + "authority"
+                            && (answer.status == 403 || answer.status == 422)
+                        let signed = answer.status == 403 && request.headers.contains {
+                            $0.name.lowercased() == "authorization" && $0.value.hasPrefix("Colophon ")
+                        }
+                        let problem: HomeProblem?
                         if let code = refusal.code, code.hasPrefix("refused:") {
-                            let problem: HomeProblem = code == "refused:revoked" && awaitingApproval
+                            problem = awaitingApproval && code == "refused:revoked"
                                 ? .waitingForApproval : .remoteCallRefused(code: code, retryAfterSeconds: wait)
+                        } else {
+                            problem = refusal.isHomeUnavailable || wait != nil ? .homeUnavailable(retryAfterSeconds: wait) : nil
+                        }
+                        if let problem {
                             let issue = HomeIssue(home: destination, problem: problem)
-                            let denied = answer.status == 403 && request.headers.contains {
-                                $0.name.lowercased() == "authorization" && $0.value.hasPrefix("Colophon ")
-                            }
-                            if let wait { pause(issue, seconds: wait, denied: denied || problem == .waitingForApproval) }
-                            if denied {
-                                // Deliver the signed call's refusal to the engine before ending the pass.
-                                refusedCall = problem
-                            } else if answer.status != 401 || wait != nil {
-                                // A 401 can ask for a call immediately only without a retry deadline.
-                                result.record(issue)
-                                if wait != nil {
-                                    if problem == .waitingForApproval { result.unauthorized = true }
-                                    abandon = true
-                                    break homeLoop
+                            if authority || signed {
+                                // The engine handles newer-format uploads and classifies signed refusals.
+                                if !authority || wait != nil { pendingRefusal = (issue, wait) }
+                            } else if wait != nil || refusal.isHomeUnavailable {
+                                if let wait {
+                                    pause(issue, seconds: wait)
+                                    result.deferred = true
                                 }
+                                result.record(issue)
+                                if !optionalPeer { abandon = true; break homeLoop }
+                            } else if answer.status != 401 {
+                                result.record(issue)
                             }
-                        } else if refusal.isHomeUnavailable || wait != nil {
-                            // A bare Retry-After also means we left the request unanswered.
-                            let issue = HomeIssue(home: destination, problem: .homeUnavailable(retryAfterSeconds: wait))
-                            result.record(issue)
-                            if let wait { pause(issue, seconds: wait) }
-                            abandon = true
-                            break homeLoop
                         }
                     }
                     let (report, next) = try await gated { () -> (Report, Result<ExchangeStep, any Error>?) in
@@ -2992,25 +3006,38 @@ actor SessionWorker {
                         }
                         try await persist(report, on: engine)
                         if owner != nil { try await persistDueWrites(engine) }
-                        // A refused call ends the pass: no next step is asked for. An error asking for it is raised where
-                        // the loop would have asked, after this answer is counted.
-                        guard refusedCall == nil else { return (report, nil) }
+                        // Resolve a signed refusal before asking for another step.
+                        guard pendingRefusal == nil else { return (report, nil) }
                         do { return (report, .success(try await nextStep())) } catch { return (report, .failure(error)) }
                     }
                     prefetched = next
                     for fault in report.faults {
+                        if optionalPeer && answer.status == 0 && fault.status == 0 { continue }
                         if fault.code == "newerFormat", fault.what == "authority", let warning = fault.why {
+                            pendingRefusal = nil
                             result.record(HomeIssue(home: home.id, problem: .authorityDeferred(warning: warning)))
                             continue
                         }
-                        result.faults.append(HomeFault(home: home.id, fault: fault))
+                        // Peer reads use the pass owner in the engine. A missing recording
+                        // instead names the home that signed the disputed head.
+                        let affected = destination == home.id ? fault.home : destination
+                        result.faults.append(HomeFault(home: affected, fault: fault))
                         if fault.kind == .unauthorized { result.unauthorized = true }
                     }
                     if !report.store.isEmpty || report.changes.reorganized
                         || report.changes.authorityToSeq != report.changes.authorityFromSeq || !report.changes.namespaces.isEmpty {
                         result.changed = true; progress = true; unpublished = true
                     }
-                    if let refusedCall { stopped = refusedCall; result.unauthorized = true; break homeLoop }
+                    problemHome = home.id
+                    if let (issue, wait) = pendingRefusal {
+                        let denied = report.faults.contains { $0.kind == .unauthorized }
+                        result.record(issue)
+                        if let wait {
+                            pause(issue, seconds: wait, denied: denied)
+                            result.deferred = true
+                        }
+                        if denied || wait != nil { abandon = true; break homeLoop }
+                    }
                 }
             }
             result.passes += 1
@@ -3025,8 +3052,7 @@ actor SessionWorker {
                 throw error
             }
             if let stopped {
-                result.issues.append(HomeIssue(home: home.id, problem: stopped))
-                if stopped == .stillWaiting { result.failed = true }
+                result.record(HomeIssue(home: problemHome, problem: stopped))
                 await abortPass(engine, home: home.id)
             } else if abandon {
                 await abortPass(engine, home: home.id)

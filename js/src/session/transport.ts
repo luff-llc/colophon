@@ -187,14 +187,15 @@ export type HomeProblem =
    * `refused:subscriptionLapsed`
    * included, is shown as received. It refuses only that request: an unverified remote claim, never a verified state of
    * the account (`refused:closed` is not evidence that anything was deleted; `refused:revoked` is not proof of
-   * revocation). A refused call (401/403) ends the pass; any other refusal lets it go on. `retryAfterSeconds` is the
+   * revocation). A signed denial ends the pass. A named PUT refusal affects only that write. `retryAfterSeconds` is the
    * home's `Retry-After`, honoured: the home is not contacted again before then.
    */
   | { kind: 'remoteCallRefused'; code: string; retryAfterSeconds?: number }
   /** The home needs an upgrade to take this authority entry. The rest of sync can continue. */
   | { kind: 'authorityDeferred'; warning: string }
-  /** The home answered `503 {"result":"unavailable"}`: the home is not available (a stopped home answers so, §13.6). It
-   *  says nothing about this device or the account; the exchange is retried with backoff. */
+  /** One transport failed during an ordinary multi-home sync. Other homes can still supply records. */
+  | { kind: 'offline' }
+  /** The home is unavailable or sent a retry deadline without a named refusal. */
   | { kind: 'homeUnavailable'; retryAfterSeconds?: number }
   /** This device asked to join and holds no grant for itself, and a home (or its own check) answered `refused:revoked`:
    *  in 0.5 that is the result for a member no grant names (`refused:notGranted` is reserved), so the device is waiting
@@ -203,7 +204,7 @@ export type HomeProblem =
 
 /** Words a host may show for a home's state. */
 export const HomeWords = {
-  /** `homeUnavailable`: the home answered `503 {"result":"unavailable"}`. */
+  /** A home could not be reached or asked the session to retry later. */
   unavailable: 'The home is not available right now. This app will try again.',
 } as const;
 

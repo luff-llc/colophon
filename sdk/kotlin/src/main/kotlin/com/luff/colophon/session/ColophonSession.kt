@@ -545,18 +545,18 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 return false
             }
             if (result.stopped) { set { copy(syncState = HomeSyncState.Disabled) }; refresh(true); return true }
-            // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as this
-            // device being stopped, which only its own verified history decides).
-            if (result.homeUnavailable && !result.changed) {
-                set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = HomeSyncState.Offline(HomeWords.UNAVAILABLE)) }
-                return false
+            // A surviving home may have supplied new records while another still needs a retry.
+            val status = when {
+                result.unauthorized -> HomeSyncState.Unauthorized
+                result.failed -> HomeSyncState.Error("A home exchange could not finish.")
+                result.unavailable -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
+                else -> HomeSyncState.Idle
             }
-            set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), lastSyncedMs = System.currentTimeMillis(),
-                syncState = if (result.unauthorized) HomeSyncState.Unauthorized
-                    else if (result.failed) HomeSyncState.Error("a pass could not finish: the engine was still waiting") else HomeSyncState.Idle) }
+            set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = status,
+                lastSyncedMs = if (status == HomeSyncState.Idle) System.currentTimeMillis() else lastSyncedMs) }
             if (result.changed || phase != SessionPhase.Ready) refresh(true)
             else try { apply(worker.currentSnapshot()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            !result.unauthorized && !result.failed
+            status == HomeSyncState.Idle
         } catch (e: CancellationException) { throw e
         } catch (e: HomeTransportException.Offline) { set { copy(syncState = HomeSyncState.Offline(e.reason)) }; false
         } catch (e: AccountException) {

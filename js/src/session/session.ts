@@ -540,17 +540,15 @@ export class ColophonSession {
     try {
       const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
-      // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as this
-      // device being stopped, which only its own verified history decides).
-      if (result.homeUnavailable && !result.changed) {
-        this.set({ homeFaults: result.faults, homeIssues: result.issues, syncState: { kind: 'offline', reason: HomeWords.unavailable } });
-        return { ok: false, more };
-      }
-      this.set({ homeFaults: result.faults, homeIssues: result.issues, lastSyncedMs: Date.now(),
-        syncState: result.unauthorized ? { kind: 'unauthorized' } : result.failed ? { kind: 'error', reason: 'a pass could not finish: the engine was still waiting' } : { kind: 'idle' } });
+      // Keep records received from a reachable home, but only date a successful exchange.
+      const ok = !result.unauthorized && !result.failed && !result.homeUnavailable;
+      this.set({ homeFaults: result.faults, homeIssues: result.issues, ...(ok ? { lastSyncedMs: Date.now() } : {}),
+        syncState: result.unauthorized ? { kind: 'unauthorized' }
+          : result.failed ? { kind: 'error', reason: 'A home exchange could not finish.' }
+          : result.homeUnavailable ? { kind: 'offline', reason: HomeWords.unavailable } : { kind: 'idle' } });
       if (result.changed || this.phase.kind !== 'ready') await this.refreshKeeping(true);
       else { try { this.apply(await this.worker.currentSnapshot()); } catch { /* the next refresh shows it */ } }
-      return { ok: !result.unauthorized && !result.failed, more };
+      return { ok, more };
     } catch (error) {
       if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return { ok: false, more }; }
       if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return { ok: false, more }; }

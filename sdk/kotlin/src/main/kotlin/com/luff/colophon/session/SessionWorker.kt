@@ -139,10 +139,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private var memberOpened = false
     private val journalFile = File(configuration.privateDirectory, "session.json")
     private val cache = SavedStateCache(configuration.privateDirectory)
-    /** Per home, the clock time (ms) before which it is not contacted again (a `Retry-After` it sent with a result). */
-    private val notBefore = HashMap<String, Long>()
-    /** Per home, the refusal that came with its `Retry-After`, shown again while the home is not contacted. */
-    private val waitingIssue = HashMap<String, HomeIssue>()
+    /** A Retry-After deadline always carries the issue to show while the home is deferred. */
+    private class Retry(val until: Long, val issue: HomeIssue, var denied: Boolean = false)
+    private val retry = HashMap<String, Retry>()
+    private fun pending(home: String) = retry[home]?.takeIf { nowMs < it.until }
+    private fun deferred(home: String, result: ExchangeResult): Boolean {
+        val entry = pending(home) ?: return false
+        result.issues.add(entry.issue)
+        result.unavailable = true
+        if (entry.denied) result.unauthorized = true
+        return true
+    }
     /** Homes [appointHomes] appointed while this session runs, beside the configuration's: the exchange reaches them at once. */
     private val appointedHomes = ArrayList<HomeConfiguration>()
     /** Every home this session may reach: the configuration's, then those appointed since it started. */
@@ -748,7 +755,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val change = actJson(act, argsJson, true)
         if (requireRemoval && (plan.held || !plan.endsMembership))
             throw SessionError.InvalidCommand("The library did not allow immediate member removal.")
-        if (plan.homes.any { it.status != HomeStatus.HOME || transportFor(it)?.isAllowed != true || (notBefore[it.id] ?: 0L) > nowMs })
+        if (plan.homes.any { it.status != HomeStatus.HOME || transportFor(it)?.isAllowed != true || pending(it.id) != null })
             throw SessionError.NotReady("Sync all homes before removing a member.")
         suspend fun sign(owner: ColophonEngine, custody: KeyCustody, ownerId: String, inputs: Set<MediumEntry>?) = gated {
             fun checkInputs() {
@@ -1171,7 +1178,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             var settled: Set<MediumEntry>? = null
             for (attempt in 1..HomeLimits.PASSES) {
                 val sweep = exchange(owner) ?: break
-                if (sweep.failed || sweep.stopped || sweep.unauthorized || sweep.homeUnavailable ||
+                if (sweep.failed || sweep.stopped || sweep.unauthorized ||
                     sweep.faults.isNotEmpty() || sweep.issues.isNotEmpty()) break
                 if (sweep.settledHomes != expected) continue
                 // A later home can supply a record the first home had not seen.
@@ -1189,14 +1196,13 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         return inputs
     }
 
-    class ExchangeResult(var passes: Int = 0, val faults: MutableList<HomeFault> = ArrayList(), val issues: MutableList<HomeIssue> = ArrayList(),
+    class ExchangeResult(var passes: Int = 0, val faults: MutableList<HomeFault> = ArrayList(), val issues: MutableSet<HomeIssue> = linkedSetOf(),
                          var changed: Boolean = false, var unauthorized: Boolean = false,
-                         /** A pass that did not finish (the engine still waited after its one recovery): the exchange failed. */
+                         /** A retry deadline also applies when the issue itself is WaitingForApproval. */
+                         var unavailable: Boolean = false,
                          var failed: Boolean = false,
                          /** The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that brought the stop in ended there. Not a failure. */
-                         var stopped: Boolean = false,
-                         /** A home answered `503 {"result":"unavailable"}`: the home is not available. Retried with backoff; not about this device. */
-                         var homeUnavailable: Boolean = false) {
+                         var stopped: Boolean = false) {
         val settledHomes = mutableSetOf<String>()
         var signingInputs: Set<MediumEntry>? = null
     }
@@ -1216,20 +1222,21 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if (owner != null && openEngine() !== owner.device) throw SessionError.StaleRevision()
         }
         val result = ExchangeResult()
+        // A missing public peer head consumes its own ticket, without inventing a response or adding a head.
+        // Status zero is local to this exchange. Keep the transport issue instead of exposing a synthetic HTTP fault.
+        val missingPeerHead = HttpAnswer(0u, emptyList(), ByteArray(0))
         val homes = engine.run { it.exchangeHomes() }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
         val awaitingApproval = runCatching { engine.run { it.me() }.kind == StandingKind.UNKNOWN }.getOrDefault(false)
         for (home in homes) {
             val configured = transportFor(home) ?: continue
-            // The home asked for time (`Retry-After`): it is not contacted again before then.
-            // What it said stays shown until then.
-            val until = notBefore[home.id]
-            if (until != null && nowMs < until) {
-                waitingIssue[home.id]?.let { said -> result.issues.add(said); if (said.problem is HomeProblem.HomeUnavailable) result.homeUnavailable = true }
+            if (deferred(home.id, result)) continue
+            retry.remove(home.id)
+            if (!configured.isAllowed) {
+                result.issues.add(HomeIssue(home.id, HomeProblem.InsecureEndpoint(configured.endpoint)))
+                result.failed = true
                 continue
             }
-            waitingIssue.remove(home.id)
-            if (!configured.isAllowed) { result.issues.add(HomeIssue(home.id, HomeProblem.InsecureEndpoint(configured.endpoint))); continue }
             // The pass starts from fresh local state.
             var passInputs = gated {
                 val at = nowMs
@@ -1247,8 +1254,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             var progress = true
             var passIndex = 0
             var stopped: HomeProblem? = null
+            var problemHome = home.id
             var recovered = false
-            // The pass was left for a `Retry-After`: the answer was not given to the engine, so its request is abandoned.
+            // The engine's request is still outstanding after a connection failure or Retry-After.
             var abandon = false
             try {
             // A pass can end before everything moved (the engine plans the next stage from what the home just said):
@@ -1291,16 +1299,39 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                             val request = step.request ?: break
                             // A request is for this home, except another home's public head (headQuorum above 1), which
                             // goes to the transport configured for the home its URL names, with no credential.
-                            val target: HomeConfiguration = if (request.url.startsWith(base(configured.endpoint) + "/")) configured else {
+                            val target: HomeConfiguration
+                            val destination: String
+                            if (request.url.startsWith(base(configured.endpoint) + "/")) {
+                                target = configured
+                                destination = home.id
+                            } else {
                                 val other = homeConfigurations.firstOrNull { request.url == base(it.endpoint) + "/head" }
-                                if (request.method == HttpMethod.GET && request.url.endsWith("/head") &&
-                                    request.headers.none { it.name.equals("authorization", ignoreCase = true) } && other != null && other.isAllowed) other
-                                else { stopped = HomeProblem.CallNotBound("a request for another host than the configured home"); break@homeLoop }
+                                val peer = homes.firstOrNull { h -> h.endpoints.any { base(it) + "/head" == request.url } }
+                                if (request.home != home.id || request.method != HttpMethod.GET || request.body.isNotEmpty() ||
+                                    request.headers.any { it.name.equals("authorization", ignoreCase = true) } ||
+                                    other == null || !other.isAllowed || peer == null || peer.id == home.id) {
+                                    stopped = HomeProblem.CallNotBound("a request for another host than the configured home")
+                                    break@homeLoop
+                                }
+                                target = other
+                                destination = peer.id
                             }
+                            val peerHead = destination != home.id
+                            val skip = peerHead && deferred(destination, result)
+                            if (skip && owner != null) { abandon = true; break@homeLoop }
+                            problemHome = destination
                             // The exchange deadline covers the transport: a home that does not answer in the time left ends the pass.
                             val left = exchangeTimeMs - (System.nanoTime() - started) / 1_000_000
-                            val sent: HttpAnswer? = try {
+                            val sent: HttpAnswer? = if (skip) missingPeerHead else try {
                                 withTimeoutOrNull(maxOf(1L, left)) { target.transport.send(request) }
+                            } catch (e: HomeTransportException.Offline) {
+                                currentCoroutineContext().ensureActive()
+                                // Only ordinary sync can continue without a home. A final owner read needs every reply.
+                                if (owner != null || homes.size == 1) throw e
+                                result.issues.add(HomeIssue(destination, HomeProblem.Offline))
+                                if (!peerHead) { abandon = true; break@homeLoop }
+                                result.unavailable = true
+                                missingPeerHead
                             } catch (e: HomeTransportException.ResponseTooLarge) { stopped = HomeProblem.ResponseTooLarge(e.limit); break@homeLoop
                             } catch (e: HomeTransportException.InsecureEndpoint) { stopped = HomeProblem.InsecureEndpoint(e.url); break@homeLoop }
                             val answer: HttpAnswer = sent ?: run { stopped = HomeProblem.TooSlow((exchangeTimeMs / 1000).toInt()); break@homeLoop }
@@ -1310,40 +1341,37 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                             // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated
                             // against the result grammar and bounded ([HomeRefusal]), never any other byte of the body. It is
                             // the home's word about one request, not a verified state of the account.
-                            var refusedCall: HomeProblem? = null
+                            val signed403 = answer.status == 403u && request.headers.any {
+                                it.name.equals("authorization", ignoreCase = true) && it.value.startsWith("Colophon ")
+                            }
+                            var delayed: Retry? = null
                             val refusal = if (request.home == home.id) HomeRefusal.of(answer.status.toInt(), answer.headers, answer.body) else null
-                            val authorityUpload = request.method == HttpMethod.POST && request.url == base(configured.endpoint) + "/authority"
-                            if (refusal != null && !(authorityUpload && (refusal.status == 422 || refusal.status == 403))) {
-                                refusal.retryAfterSeconds?.let { notBefore[home.id] = nowMs + it * 1000L }
-                                if (refusal.isHomeUnavailable) {
-                                    // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not
-                                    // available. The pass stops and the session retries with backoff.
-                                    stopped = HomeProblem.HomeUnavailable(refusal.retryAfterSeconds)
-                                    if (refusal.retryAfterSeconds != null) waitingIssue[home.id] = HomeIssue(home.id, stopped!!)
-                                    result.homeUnavailable = true
-                                    break@homeLoop
-                                }
+                            val authorityRefusal = request.method == HttpMethod.POST && request.url == base(configured.endpoint) + "/authority" &&
+                                (answer.status == 422u || answer.status == 403u)
+                            if (refusal != null && (!authorityRefusal || refusal.retryAfterSeconds != null)) {
+                                val wait = refusal.retryAfterSeconds
                                 val code = refusal.code
-                                if (code != null && code.startsWith("refused:")) {
-                                    // A device that asked to join and holds no grant for itself sees `refused:revoked` for its
-                                    // own call (0.5 keeps that result; `refused:notGranted` is reserved): waiting for approval.
-                                    val problem = if (code == "refused:revoked" && awaitingApproval) HomeProblem.WaitingForApproval
-                                        else HomeProblem.RemoteCallRefused(code, refusal.retryAfterSeconds)
-                                    val signed = request.headers.any { it.name.equals("authorization", ignoreCase = true) && it.value.startsWith("Colophon ") }
-                                    if (answer.status == 401u) {
-                                        // The challenge for a call: the engine asks for one.
-                                    } else if (answer.status == 403u && signed) {
-                                        // This device's signed call was refused: the engine is told, then the pass ends with the
-                                        // home's word, as for any refused call.
-                                        refusedCall = problem
-                                    } else {
-                                        // Any other refusal refuses only that request (an unknown or reserved name included) and
-                                        // the pass goes on, unless the home asked for time (`Retry-After`).
-                                        val issue = HomeIssue(home.id, problem)
-                                        if (issue !in result.issues) result.issues.add(issue)
-                                        if (refusal.retryAfterSeconds != null) { waitingIssue[home.id] = issue; abandon = true; break@homeLoop }
+                                val problem = when {
+                                    // Only an immediate 401 challenge can ask the engine for a call.
+                                    refusal.status == 401 && wait == null -> null
+                                    code == "refused:revoked" && awaitingApproval -> HomeProblem.WaitingForApproval
+                                    code != null && code.startsWith("refused:") -> HomeProblem.RemoteCallRefused(code, wait)
+                                    refusal.isHomeUnavailable || wait != null -> HomeProblem.HomeUnavailable(wait)
+                                    else -> null
+                                }
+                                if (problem != null) {
+                                    val issue = HomeIssue(destination, problem)
+                                    if (wait != null) delayed = Retry(nowMs + wait * 1000L, issue)
+                                    if (!authorityRefusal) {
+                                        result.issues.add(issue)
+                                        if (delayed != null) retry[destination] = delayed
+                                        if (!signed403 && (wait != null || refusal.isHomeUnavailable)) {
+                                            if (!peerHead || owner != null) { abandon = true; break@homeLoop }
+                                            // The engine can continue on the remaining heads. Keep the peer's actual reply.
+                                            result.unavailable = true
+                                        }
                                     }
-                                } else if (refusal.retryAfterSeconds != null) { abandon = true; break@homeLoop }
+                                }
                             }
                             // The answer and the persistence of its stores are one step: never abandoned half way.
                             val report: Report = gated {
@@ -1355,19 +1383,33 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 }
                             }
                             for (fault in report.faults) {
+                                if (answer === missingPeerHead && fault.status == 0u) continue
                                 val warning = fault.why
                                 if (fault.code == "newerFormat" && fault.what == "authority" && warning != null) {
-                                    val issue = HomeIssue(home.id, HomeProblem.AuthorityDeferred(warning))
-                                    if (issue !in result.issues) result.issues.add(issue)
+                                    // The core schedules this upload only. A different 403/422 still delays the home.
+                                    if (authorityRefusal && answer.status == 422u) delayed = null
+                                    result.issues.add(HomeIssue(fault.home, HomeProblem.AuthorityDeferred(warning)))
                                     continue
                                 }
-                                result.faults.add(HomeFault(home.id, fault))
+                                result.faults.add(HomeFault(if (peerHead) destination else fault.home, fault))
                                 if (fault.kind == ExchangeFaultKind.UNAUTHORIZED) result.unauthorized = true
                             }
                             if (report.store.isNotEmpty() || report.changes.reorganized || report.changes.authorityToSeq != report.changes.authorityFromSeq || report.changes.namespaces.isNotEmpty()) {
                                 result.changed = true; progress = true
                             }
-                            if (refusedCall != null) { stopped = refusedCall; result.unauthorized = true; break@homeLoop }
+                            if (authorityRefusal && delayed != null) {
+                                result.issues.add(delayed.issue)
+                                retry[destination] = delayed
+                                abandon = true
+                                break@homeLoop
+                            }
+                            // The engine distinguishes a denied signed call from a named PUT or batch refusal.
+                            if (signed403) {
+                                val denied = report.faults.any { it.kind == ExchangeFaultKind.UNAUTHORIZED }
+                                delayed?.denied = denied
+                                if (denied || delayed != null) { abandon = true; break@homeLoop }
+                            }
+                            problemHome = home.id
                         }
                     }
                 }
@@ -1386,10 +1428,16 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
             val problem = stopped
             if (problem != null) {
-                result.issues.add(HomeIssue(home.id, problem))
-                if (problem == HomeProblem.StillWaiting) result.failed = true
-                abortPass(engine, home.id)
-            } else if (abandon) abortPass(engine, home.id)
+                result.issues.add(HomeIssue(problemHome, problem))
+                when (problem) {
+                    is HomeProblem.TooSlow -> result.unavailable = true
+                    HomeProblem.StillWaiting, is HomeProblem.TooManySteps, is HomeProblem.CallNotBound,
+                    is HomeProblem.ResponseTooLarge, is HomeProblem.InsecureEndpoint -> result.failed = true
+                    else -> Unit
+                }
+            }
+            if (abandon && !result.unauthorized) result.unavailable = true
+            if (abandon || problem != null) abortPass(engine, home.id)
         }
         result
     }

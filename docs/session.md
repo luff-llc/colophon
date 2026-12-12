@@ -114,20 +114,24 @@ that arrive later are not admitted (the engine ignores them as well). The sessio
 state the moment it sees it, so a relaunch whose store has lost the raise is still stopped (see `docs/bindings-05.md`).
 The existing `updateRequired` remains for an account the engine cannot open at all.
 
-**A home's refusals.** A home's error answer is read for its `result` only, validated against the §1 grammar (a named
-result, or `refused:` and a reason of a lower-case letter then letters and digits, at most 48 characters) from a JSON body
-of at most 64 KiB; no other byte of the body is kept (`HomeRefusal`, JS `homeRefusal`). A `refused:<name>` the session does
-not know, the reserved `refused:overQuota`, `refused:noEntitlement`, `refused:closed`, `refused:notProvisioned` and
-`refused:subscriptionLapsed`
-included, is the existing home issue `remoteCallRefused`, now with the name as given and the home's `Retry-After`: it
-refuses only that request (the pass goes on), except a refusal of this device's signed call (403), which ends the pass as
-before; a 403 that names a refusal for a request that carried no call is not retried with a call. It is never a state of
-the account. A `Retry-After` (whole seconds, 1 to 86,400) is honoured, as session policy (0.5 specifies it only for 429 and a home that
-cannot sign a due head): the home is not
-contacted again before then, and its refusal stays shown meanwhile. `503 {"result":"unavailable"}`, which a stopped home
-answers (§13.6), is the issue `homeUnavailable`: the sync state is offline with "The home is not available right now"
-(`HomeWords`), the loop backs off, and the device is not stopped. The retry signal of a refusal body is deferred (§16 of
-the design), so `Retry-After` is the only signal honoured.
+**A home's refusals.** The session reads only a validated `result` from at most 64 KiB of JSON. A refusal has
+the prefix `refused:` and a reason of at most 48 characters beginning with a lower-case letter, followed by
+letters or digits. Unknown and reserved names appear as received in `remoteCallRefused`. A named 403 on a
+PUT or batch rejects that request alone. The engine distinguishes those refusals from a rejected signed
+read, which ends the pass.
+Only verified account history can revoke local access.
+
+**When to retry.** A 401 can request a signed call immediately unless the home supplies a valid `Retry-After`
+(1 through 86,400 whole seconds). During a delay the session preserves the reason and avoids contacting that
+home, including for a public head requested by a peer. An unsigned challenge with a delay leaves a joining
+device waiting for approval. A bare 429 with a delay, a 503 reporting `unavailable`, or a timed-out exchange
+leaves sync incomplete. Verified changes from other homes remain visible and the last successful sync time
+stays unchanged. The loop backs off and tries again.
+
+During ordinary sync an unavailable peer head contributes nothing to a quorum. Other homes can still
+exchange records when enough verified heads remain. An owner narrowing access needs a final exchange
+with every home. A home that requests a delay on an authority upload also pauses, except when it needs
+a newer format. In that case the engine defers only the upload and keeps independent reads and writes running.
 
 **Waiting for approval.** 0.5 keeps `refused:revoked` for a call by a member no grant names (`refused:notGranted` is
 reserved). A device that asked to join and holds no grant for itself (its standing is unknown) shows a home's or its own

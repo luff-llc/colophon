@@ -128,8 +128,8 @@ public enum HomeProblem: Error, Equatable, Sendable {
     /// `refused:subscriptionLapsed`
     /// included, is shown as received. It refuses only that request: an unverified remote claim, never a verified state of
     /// the account (`refused:closed` is not evidence that anything was deleted, and `refused:revoked` is not proof of
-    /// revocation; only verified authority records deny local reads or change custody). A refused call (401/403) ends the
-    /// pass; any other refusal lets it go on. `retryAfterSeconds` is the home's `Retry-After`, honoured: the home is not
+    /// revocation; only verified authority records deny local reads or change custody). A refused signed call ends the
+    /// pass. A named refusal on a PUT applies only to that record. `retryAfterSeconds` is the home's `Retry-After`, honoured: the home is not
     /// contacted again before then.
     case remoteCallRefused(code: String, retryAfterSeconds: Int? = nil)
     /// The home needs an upgrade to take this authority entry. The rest of sync continues.
@@ -146,7 +146,7 @@ public enum HomeProblem: Error, Equatable, Sendable {
 
     var isUnavailable: Bool {
         switch self {
-        case .offline, .homeUnavailable, .remoteCallRefused(_, .some): true
+        case .offline, .tooSlow, .homeUnavailable, .remoteCallRefused(_, .some): true
         default: false
         }
     }

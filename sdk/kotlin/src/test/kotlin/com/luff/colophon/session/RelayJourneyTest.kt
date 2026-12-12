@@ -1,11 +1,16 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.ExchangeFaultKind
+import com.luff.colophon.Header
+import com.luff.colophon.HttpAnswer
+import com.luff.colophon.HttpRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -25,13 +30,14 @@ import kotlin.test.fail
 class RelayJourneyTest {
     private fun base(n: Int) = "https://home-$n.test/v1/accounts/kotlin"
 
-    private fun homes(count: Int): Pair<List<RelayHome>, List<HomeConfiguration>> {
+    private fun homes(count: Int, answer: (HttpRequest) -> HttpAnswer?): Pair<List<RelayHome>, List<HomeConfiguration>> {
         val relays = (0 until count).map { RelayHome(base(it)) }
         val configs = relays.map { relay ->
+            val transport = relay.transport()
             HomeConfiguration("${relay.base}/", label = "Relay ${relay.base.take(14)}", request = { account ->
                 relay.start(account, relays.filter { it !== relay })
                 relay.memberRequest(account)
-            }, transport = relay.transport())
+            }, transport = HomeTransport { answer(it) ?: transport.send(it) })
         }
         return relays to configs
     }
@@ -68,7 +74,8 @@ class RelayJourneyTest {
     }
 
     private fun journey(history: HistoryAccess, homeCount: Int) = runBlocking<Unit> {
-        val (relays, configs) = homes(homeCount)
+        var answer: (HttpRequest) -> HttpAnswer? = { null }
+        val (relays, configs) = homes(homeCount) { answer(it) }
         val devices = ArrayList<Device>()
         try {
             val phoneOwner = SoftwareKeys()
@@ -173,6 +180,69 @@ class RelayJourneyTest {
                 delay(150)
             }
             assertTrue(gone, "the home recorded the veto and the first device no longer shows the change: ${first.describe()}")
+            if (homeCount == 2) {
+                val session = first.session
+                val order = session.worker.requireEngine().run { it.exchangeHomes() }.map { it.id }
+                val last = session.state.value.lastSyncedMs
+                val peer = relays.single { it.id == order.last() }
+                val head = "${peer.base}/head"
+                // A peer outage cannot prevent a read the core can still authorize using recently verified heads.
+                val before = admitted(session)
+                val revision = session.state.value.namespaceRevisions["notes"]
+                note(second.session, "partial")
+                assertTrue(settle(second), second.describe())
+                val offlinePasses = linkedSetOf<String>()
+                answer = { r ->
+                    if (r.url == head) {
+                        offlinePasses.add(r.home)
+                        throw HomeTransportException.Offline("connection lost")
+                    }
+                    null
+                }
+                assertFalse(session.syncNow())
+                assertEquals(order, offlinePasses.toList())
+                assertTrue(session.homeFaults.none { it.fault.status == 0u })
+                assertEquals(listOf(HomeIssue(peer.id, HomeProblem.Offline)), session.homeIssues)
+                assertEquals(last, session.state.value.lastSyncedMs)
+                assertTrue(session.state.value.namespaceRevisions["notes"] != revision)
+                assertEquals(before + 1, admitted(session))
+
+                // The peer now defers its public head during the first pass. Neither its own pass nor a retry may reach it.
+                val passes = mutableListOf<String>()
+                var continued = false
+                answer = { r ->
+                    if (r.url == head) {
+                        passes.add(r.home)
+                        HttpAnswer(429u, listOf(Header("Retry-After", "60")), ByteArray(0))
+                    } else {
+                        if (r.home == order.first() && !r.url.endsWith("/head")) continued = true
+                        null
+                    }
+                }
+                repeat(2) { attempt ->
+                    continued = false
+                    assertFalse(session.syncNow())
+                    assertTrue(continued, "the reachable home continued after the missing peer head")
+                    assertTrue(session.homeFaults.none { it.fault.status == 0u })
+                    assertEquals(attempt == 0, session.homeFaults.any { it.home == peer.id && it.fault.status == 429u })
+                    assertEquals(listOf(HomeIssue(peer.id, HomeProblem.HomeUnavailable(60))), session.homeIssues)
+                    assertEquals(last, session.state.value.lastSyncedMs)
+                }
+                val other = second.session
+                assertFailsWith<SessionError.NotReady> { session.revoke(other.memberId ?: fail("missing second member")) }
+                assertEquals(listOf(order.first()), passes)
+
+                // On the other device the first home actually goes away. Its peer still gets a pass at quorum two.
+                val reached = linkedSetOf<String>()
+                other.worker.nextStepOverride = { reached.add(it); null }
+                relays.single { it.id == order.first() }.stop()
+                val prior = other.state.value.lastSyncedMs
+                assertFalse(other.syncNow())
+                assertEquals(order, reached.toList())
+                assertEquals(listOf(HomeIssue(order.first(), HomeProblem.Offline)), other.homeIssues, second.describe())
+                assertEquals(HomeSyncState.Offline(HomeWords.UNAVAILABLE), other.state.value.syncState)
+                assertEquals(prior, other.state.value.lastSyncedMs)
+            }
         } finally {
             devices.forEach { it.close() }
             relays.forEach { it.stop() }

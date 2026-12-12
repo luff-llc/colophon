@@ -177,7 +177,8 @@ class RelayHome(val base: String,
     fun transport(refusals: Refusals? = null): HomeTransport {
         val inner = HttpHomeTransport(allowingLoopbackHttp = true)
         return HomeTransport { request ->
-            touch()
+            // Stopping the relay removes its clock file. Let the transport observe the closed port.
+            if (process != null) touch()
             check(request.url.startsWith(base)) { "a request for another host: ${request.url}" }
             val local = "http://127.0.0.1:$port/v1/libraries/home" + request.url.substring(base.length)
             val answer: HttpAnswer = inner.send(HttpRequest(request.ticket, request.home, request.method, local, request.headers, request.body))

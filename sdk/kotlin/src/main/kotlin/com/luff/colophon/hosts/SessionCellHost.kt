@@ -241,7 +241,9 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
     private val waits = LinkedHashSet<Wait>()
     private val admitted = LinkedHashSet<Held>()
     private val held = ArrayList<Held>()
-    private var carrierUp = false
+    // The endpoint starts linked and sends its first hello on join. After a link-down,
+    // the stream can be live again before this cell receives its subscription ack.
+    private var carrierUp: Boolean? = null
     private var attached = false
     private var stopPassListener: (() -> Unit)? = null
 
@@ -563,7 +565,9 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
                     // The reference loop's Send is fire and forget: the endpoint is never told. A frame the carrier
                     // refuses now is `Unsent(carrier)`, as in the JavaScript host; one it took and then could not
                     // carry is reported later as `Unsent(carrierLost)`.
-                    val sent = try { carrier.sendSession(frame) { enqueueReport(CellHostEvent.Unsent(kind, "carrierLost", frame)) } } catch (_: Exception) { false }
+                    val sent = carrierUp != false && try {
+                        carrier.sendSession(frame) { enqueueReport(CellHostEvent.Unsent(kind, "carrierLost", frame)) }
+                    } catch (_: Exception) { false }
                     emit(if (sent) CellHostEvent.Sent(kind, frame) else CellHostEvent.Unsent(kind, "carrier", frame))
                 }
                 SessionEffectKind.EVENT -> {
@@ -959,7 +963,8 @@ class SessionCellHost private constructor(options: CellHostOptions) : StreamCell
                 // An acknowledgement kept for the endpoint that was discarded is void: what waited behind it runs now.
                 if (pendingAck != null) deliverAck()
                 replayDeferred()
-                if (carrierUp) drive("linkUp", QueuedInput.LINK) { e, engine, c -> e.linkUp(engine, c) }
+                if (carrierUp == false) drive("linkDown", QueuedInput.LINK) { e, engine, c -> e.linkDown(engine, c) }
+                if (carrierUp == true) drive("linkUp", QueuedInput.LINK) { e, engine, c -> e.linkUp(engine, c) }
                 drainCommands()
             }
         }

@@ -870,6 +870,14 @@ impl State {
             })
             .collect()
     }
+    /// Current, unexpired signing keys for checking a head (§13.3).
+    pub(crate) fn current_home_keys(&self, now_ms: i64) -> Vec<(String, Vec<u8>)> {
+        self.current_homes()
+            .into_iter()
+            .filter(|m| m.expires_ms.is_none_or(|e| now_ms <= e))
+            .map(|m| (m.request.member_id(), m.request.signing.clone()))
+            .collect()
+    }
     pub(super) fn home_key(&self, id: &str) -> Option<Vec<u8>> {
         self.current_homes()
             .into_iter()

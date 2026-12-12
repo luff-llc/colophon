@@ -1180,7 +1180,10 @@ export class HomeSlot {
         let page;
         try { page = this.wasm.call({ op: 'authority_page', state: this.state, now: this.clock(), after: after(), limit: limit() }); }
         catch (error) { if (error instanceof ModuleError) throw new HttpError(503, 'The home cannot serve its history now'); throw error; }
-        send(res, 200, { entries: page.entries.map((e) => JSON.parse(unb64(e))), receipts: (page.receipts ?? []).map((r) => JSON.parse(unb64(r))), more: page.more });
+        const envelopes = (list) => list.map((e) => JSON.parse(unb64(e)));
+        const body = { entries: envelopes(page.entries), receipts: envelopes(page.receipts ?? []), more: page.more };
+        if (page.displaced) body.displaced = envelopes(page.displaced);
+        send(res, 200, body);
         return;
       }
       if (rest === undefined || rest === null) {

@@ -194,7 +194,7 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
     /// account ready; the rest of the pass goes on.
     @Test func unknownAndReservedRefusalsAreShownRawAndRefuseOnlyThatRequest() async throws {
         for (code, status) in [("refused:overQuota", UInt32(507)), ("refused:noEntitlement", 402), ("refused:closed", 410),
-                               ("refused:somethingNew", 409)] {
+                               ("refused:somethingNew", 409), ("refused:notGranted", 403)] {
             let home = SimHome()
             let device = device(home)
             await device.session.create()
@@ -208,6 +208,7 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
             _ = await device.session.syncNow()
             await device.session.drainSync()
             #expect(device.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: code) }, "\(code): \(device.session.homeIssues)")
+            #expect(device.session.syncState != .unauthorized, "a refused PUT applies only to that record")
             #expect(!device.session.homeIssues.description.contains("SECRET"), "the body is never echoed")
             #expect(device.session.phase == .ready, "\(code) is not a state of the account: \(device.session.phase)")
             #expect(home.requestLog.contains { $0.hasPrefix("GET /changes") || $0.hasPrefix("GET /records") || $0.hasPrefix("PUT /records/heads") }
@@ -254,6 +255,23 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(home.requestLog.count == sent, "not contacted again before the time it asked for")
     }
 
+    @Test(arguments: [403, 422] as [UInt32]) func authorityUploadHonoursRetryAfter(status: UInt32) async throws {
+        let home = SimHome()
+        let device = device(home)
+        home.answer = { request in
+            guard request.method == .post, request.url.hasSuffix("/authority") else { return nil }
+            return HttpAnswer(status: status, headers: [Header(name: "Retry-After", value: "120")], body: refusalBody("refused:window"))
+        }
+        await device.session.create()
+        device.session.stopSync()
+        #expect(await device.session.syncNow() == false)
+        try #require(home.requestLog.contains("ANSWERED " + home.base + "/authority"))
+        let sent = home.requestLog.count
+        #expect(await device.session.syncNow() == false)
+        #expect(home.requestLog.count == sent)
+        #expect(device.session.homeIssues.map(\.problem) == [.remoteCallRefused(code: "refused:window", retryAfterSeconds: 120)])
+    }
+
     /// `503 {"result":"unavailable"}`: the home is not available, retried with backoff; never the device being stopped.
     @Test func anUnavailableHomeIsNotAStoppedDevice() async throws {
         let home = SimHome()
@@ -290,10 +308,21 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(joining.session.homeIssues.contains { $0.problem == .waitingForApproval }, "\(joining.session.homeIssues)")
         #expect(!joining.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: "refused:revoked") })
         #expect(joining.session.phase == .waitingForApproval)
-        // The approved owner device, given the same answer, sees the home's refusal as received.
+        // The approved owner sees the same refusal as received.
         _ = await first.session.syncNow()
         #expect(first.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: "refused:revoked") }, "\(first.session.homeIssues)")
         #expect(first.session.phase == .ready)
+        // A delayed challenge carries no verdict about the joining member.
+        home.answer = { _ in HttpAnswer(status: 401, headers: [Header(name: "Retry-After", value: "120")],
+                                      body: refusalBody("refused:revoked")) }
+        let last = joining.session.lastSynced
+        for _ in 0..<2 {
+            #expect(await joining.session.syncNow() == false)
+            #expect(joining.session.phase == .waitingForApproval)
+            #expect(joining.session.homeIssues.map(\.problem) == [.waitingForApproval])
+            #expect(joining.session.syncState == .offline(reason: HomeWords.unavailable))
+            #expect(joining.session.lastSynced == last)
+        }
     }
 }
 
