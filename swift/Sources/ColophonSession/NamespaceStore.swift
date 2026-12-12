@@ -65,12 +65,18 @@ import Observation
         let loadGeneration = generation
         let lease = session.context
         let observed = currentRevision
+        // Every caller must still be entitled to the result when its own wait ends.
+        func checked(_ result: Result) throws -> Result {
+            guard !isClosed, generation == loadGeneration, session.context == lease, session.hasUsableContent,
+                  currentRevision == observed else { throw SessionError.staleRevision }
+            return result
+        }
         if let running = inFlight[query], running.revision == observed, running.generation == loadGeneration {
-            return try await running.task.value
+            return try checked(await running.task.value)
         }
         state = .warming
-        let loader = loader, evaluate = evaluate, session = session, namespace = namespace
-        let task = Task<Result, any Error> { @MainActor in
+        let loader = loader, evaluate = evaluate, namespace = namespace
+        let task = Task<Result, any Error> { @MainActor [session] in
             if let loader { return try await loader(query) }
             return try await Self.compute(query, data: await session.projection(namespace: namespace), evaluate: evaluate)
         }
@@ -78,9 +84,7 @@ import Observation
         reads += 1
         defer { if inFlight[query]?.generation == loadGeneration, inFlight[query]?.revision == observed { inFlight[query] = nil } }
         do {
-            let result = try await task.value
-            guard !isClosed, generation == loadGeneration, session.context == lease, session.hasUsableContent,
-                  currentRevision == observed else { throw SessionError.staleRevision }
+            let result = try checked(await task.value)
             store(query, Entry(result: result, revision: observed))
             revision = observed; state = .ready
             return result

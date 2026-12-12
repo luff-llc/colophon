@@ -104,9 +104,15 @@ private actor LoadGate {
         let closed = NamespaceStore<Int,Int>(session:h.session, namespace:"notes", load:{ _ in await closedGate.run() })
         let pending = Task { try await closed.load(0) }
         await closedGate.waitUntilStarted()
-        closed.close()
-        await closedGate.finish()
+        // Join the suspended read on this actor before the queued close invalidates both callers.
+        let closing = Task {
+            closed.close()
+            await closedGate.finish()
+        }
+        await #expect(throws: SessionError.staleRevision) { try await closed.load(0) }
+        await closing.value
         await #expect(throws: SessionError.staleRevision) { try await pending.value }
+        #expect(await closedGate.calls == 1)
         #expect(closed.cached(0) == nil)
         #expect(closed.state == .unavailable)
         await #expect(throws: SessionError.notReady) { try await closed.load(0) }
