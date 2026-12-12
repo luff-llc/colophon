@@ -1474,7 +1474,8 @@ actor SessionWorker {
         return try JSONDecoder().decode(Shown.self, from: Data(try await owner.run { try $0.lawShowJson() }.utf8)).installed == true
     }
     /// One named act on an unlocked owner engine: statement, entry, then the read binding both ways.
-    private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
+    private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String,
+                        addingSlot: (controller: String, label: String)? = nil) async throws {
         let change = try Self.actJSON(act, arguments: arguments, change: true)
         let draft = try Self.actJSON(act, arguments: arguments, change: false)
         let plan = try JSONDecoder().decode(ActPlan.self, from: Data(try await owner.run { try $0.lawPreviewJson(draftJson: draft) }.utf8))
@@ -1483,7 +1484,15 @@ actor SessionWorker {
         let written = try await owner.execute(custody: custody) { engine in
             try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [proof], entropy: $0) }
         }
-        try await persist(written, on: owner)
+        if let addingSlot, plan.held != true {
+            // A law admits the passkey before the slot requests proof of possession.
+            // Keep both on the temporary owner engine until the person confirms.
+            let slot = try await controllerSlot(addingSlot.controller, label: addingSlot.label, owner: owner,
+                                                custody: custody, ownerID: ownerID)
+            try await persist(written.stores + slot.stores, on: owner)
+        } else {
+            try await persist(written, on: owner)
+        }
         // A law with a delay holds the act: nothing follows until it is enacted.
         guard plan.held != true else { return }
         // The read binding, both ways: a key the act lets read is sealed the keys it is owed, and the
@@ -1787,8 +1796,9 @@ actor SessionWorker {
                         // Under a law the library installed, the key comes in by a change of law that carries it.
                         var arguments: [String: Any] = ["key": requested]
                         if adding.spec.key.form != .webauthn { arguments["standing"] = Self.standing(adding.spec.roles) }
-                        let act = adding.spec.key.form == .webauthn ? "passkey.add" : "device.add"
-                        try await runAct(act, arguments: try JSONSerialization.data(withJSONObject: arguments), owner: owner, custody: ownerCustody, ownerID: ownerID)
+                        let passkey = adding.spec.key.form == .webauthn
+                        try await runAct(passkey ? "passkey.add" : "device.add", arguments: try JSONSerialization.data(withJSONObject: arguments),
+                                         owner: owner, custody: custody, ownerID: ownerID, addingSlot: passkey ? (addedID, adding.spec.label) : nil)
                     } else {
                         add.append(requested)
                     }
@@ -1835,21 +1845,8 @@ actor SessionWorker {
                 // 5. Give the new controller a slot it can unlock alone.
                 if let adding, let addedID,
                    !(try await owner.run { try $0.slots() }).contains(where: { $0.controllers.map(\.id) == [addedID] }) {
-                    let entrySigner = try await owner.run { engine in
-                        guard try engine.policy().addThreshold == 1,
-                              let held = try engine.controllers().first(where: { $0.id == ownerID }),
-                              held.form == .raw, held.roles.contains(.control), !held.provisional, !held.suspended
-                        else { return addedID }
-                        return ownerID
-                    }
-                    let input = await possessionPRF?.input()
-                    let plan = SlotPlan(controllers: [addedID], label: adding.spec.label)
-                    let written = try await owner.execute(custody: custody) { engine in
-                        try withEntropy(32) {
-                            try engine.beginAddSlotWithSigners(entrySigners: [entrySigner], plan: plan,
-                                                              prfSalt: input?.salt, prfChallenge: input?.challenge, entropy: $0)
-                        }
-                    }
+                    let written = try await controllerSlot(addedID, label: adding.spec.label, owner: owner,
+                                                           custody: custody, ownerID: ownerID, possessionPRF: possessionPRF)
                     try await persist(written, on: owner)
                 }
                 try reached(.slotted)
@@ -1859,6 +1856,25 @@ actor SessionWorker {
             // 6. This session reaches the homes from now on (the exchange and the sync loop), without a relaunch.
             configureHomes(homes)
             return (outcome, try await reconcile())
+        }
+    }
+
+    private func controllerSlot(_ controller: String, label: String, owner: ColophonEngine, custody: KeyCustody,
+                                ownerID: String, possessionPRF: TransitionPossessionPRF? = nil) async throws -> Written {
+        let entrySigner = try await owner.run { engine in
+            guard try engine.policy().addThreshold == 1,
+                  let held = try engine.controllers().first(where: { $0.id == ownerID }),
+                  held.form == .raw, held.roles.contains(.control), !held.provisional, !held.suspended
+            else { return controller }
+            return ownerID
+        }
+        let input = await possessionPRF?.input()
+        let plan = SlotPlan(controllers: [controller], label: label)
+        return try await owner.execute(custody: custody) { engine in
+            try withEntropy(32) {
+                try engine.beginAddSlotWithSigners(entrySigners: [entrySigner], plan: plan,
+                                                   prfSalt: input?.salt, prfChallenge: input?.challenge, entropy: $0)
+            }
         }
     }
 
