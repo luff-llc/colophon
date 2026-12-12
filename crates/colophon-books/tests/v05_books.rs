@@ -921,23 +921,89 @@ fn sized(id: &str, size: usize, unit: char, unit_len: usize) -> Value {
 
 #[test]
 fn an_input_at_the_byte_bound_becomes_a_record_that_fits() {
-    let (mut f, mut a) = books_member("agent", books_terms("write", None));
-    // Plain bytes and escaped ones (each U+0001 encodes as six bytes): the bound is on the
-    // encoding the plaintext carries.
-    for (id, unit, len) in [("p1", 'x', 1), ("p2", '\u{1}', 6)] {
+    use colophon_core::domain::{AdmittedOperation, ModuleState, Spec};
+    use colophon_core::model::Outcome;
+
+    // No built-in operation fills both 128-byte fields. Reuse the books projection:
+    // admission is visible in the namespace view even for kinds the projection ignores.
+    struct Wide;
+    impl DomainModule for Wide {
+        fn namespace(&self) -> &'static str {
+            std::str::from_utf8(&[b'n'; 128]).unwrap()
+        }
+        fn display_name(&self) -> &'static str {
+            "Wide"
+        }
+        fn write_phrase(&self, _: &str) -> Option<&'static str> {
+            None
+        }
+        fn contribution_names(&self, _: &str) -> (&'static str, &'static str) {
+            ("item", "items")
+        }
+        fn operations(&self) -> Vec<Spec> {
+            vec![Spec {
+                name: "k".repeat(128),
+                description: String::new(),
+                input_schema: json!({"type":"object"}),
+                effect: None,
+            }]
+        }
+        fn queries(&self) -> Vec<Spec> {
+            vec![]
+        }
+        fn new_state(&self) -> Box<dyn ModuleState> {
+            ReadingBooks.new_state()
+        }
+        fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
+            ReadingBooks.restore_state(checkpoint)
+        }
+        fn fold(&self, ops: &[AdmittedOperation]) -> Value {
+            ReadingBooks.fold(ops)
+        }
+    }
+
+    fn check((mut f, mut a): (Fixture, Account), tool: &str, id: &str, unit: char, len: usize) {
         let records = a.records().len();
         let over = sized(id, MAX_TOOL_INPUT_BYTES + 1, unit, len);
         assert_eq!(
-            refused(call_tool(&mut a, &mut f.host, ADD_BOOK, over, Some(id))),
+            refused(call_tool(&mut a, &mut f.host, tool, over, Some(id))),
             "invalidPayload"
         );
         let at = sized(id, MAX_TOOL_INPUT_BYTES, unit, len);
-        let r = answered(call_tool(&mut a, &mut f.host, ADD_BOOK, at, Some(id)));
-        assert!(matches!(r, CallResult::Written { .. }), "{r:?}");
+        let r = answered(call_tool(&mut a, &mut f.host, tool, at, Some(id)));
+        let CallResult::Written {
+            operation,
+            namespace,
+            ..
+        } = r
+        else {
+            panic!("expected a write: {r:?}");
+        };
         assert_eq!(a.records().len(), records + 1);
-        let record = a.records().last().unwrap();
-        assert!(record.bytes.len() <= colophon_core::v05::account::MAX_RECORD_BYTES);
+        assert!(a.records().last().unwrap().bytes.len() <= MAX_RECORD_BYTES);
+        let Outcome::Success { value, .. } = a.view(&namespace).unwrap() else {
+            panic!("could not read the written namespace");
+        };
+        let [op] = value.admitted.as_slice() else {
+            panic!("expected one admitted operation");
+        };
+        assert_eq!(op.id, operation);
+        assert_eq!(format!("{namespace}__{}", op.kind), tool);
+        assert_eq!(canonical(&op.payload).unwrap().len(), MAX_TOOL_INPUT_BYTES);
     }
+
+    let books = books_member("agent", books_terms("write", None));
+    check(books, ADD_BOOK, "p1", 'x', 1);
+
+    // Each escaped U+0001 consumes six bytes in the canonical plaintext.
+    let ns = Wide.namespace();
+    let kind = &Wide.operations()[0].name;
+    let mut f = create_with_modules(&[ns], 0, ModuleRegistry::default().with(&Wide));
+    let member = f.host.identity(33);
+    let terms = json!({"records":[{"namespace":ns,"access":"write","kinds":[kind]}]});
+    admit(&mut f, &member, "Member", "device", terms.clone(), terms);
+    let a = member_session(&f, &member);
+    check((f, a), &format!("{ns}__{kind}"), "p2", '\u{1}', 6);
 }
 
 #[test]
