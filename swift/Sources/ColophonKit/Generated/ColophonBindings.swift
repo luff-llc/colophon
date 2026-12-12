@@ -6741,7 +6741,7 @@ public protocol WebSocketClientProtocol: AnyObject, Sendable {
     func eof(nowMs: Int64) throws  -> [WebSocketEffect]
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
     func received(bytes: Data, nowMs: Int64) throws  -> [WebSocketEffect]
     
@@ -6885,7 +6885,7 @@ open func eof(nowMs: Int64)throws  -> [WebSocketEffect]  {
 }
     
     /**
-     * Bytes arrived (any chunk, at most 1 MiB).
+     * Bytes arrived (any chunk, at most 64 KiB).
      */
 open func received(bytes: Data, nowMs: Int64)throws  -> [WebSocketEffect]  {
     return try  FfiConverterSequenceTypeWebSocketEffect.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -21059,7 +21059,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_websocketclient_eof() != 25145) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_websocketclient_received() != 21253) {
+    if (uniffi_colophon_ffi_checksum_method_websocketclient_received() != 26097) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_websocketclient_send_close() != 49912) {
