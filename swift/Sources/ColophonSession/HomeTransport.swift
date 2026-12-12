@@ -134,14 +134,22 @@ public enum HomeProblem: Error, Equatable, Sendable {
     case remoteCallRefused(code: String, retryAfterSeconds: Int? = nil)
     /// The home needs an upgrade to take this authority entry. The rest of sync continues.
     case authorityDeferred(warning: String)
-    /// The home answered `503 {"result":"unavailable"}`: the home is not available (a stopped home answers so, §13.6). It
-    /// says nothing about this device or the account; the exchange is retried with backoff (and not before
-    /// `retryAfterSeconds`, when the home sent `Retry-After`).
+    /// A transport connection failed during this pass, possibly while fetching a peer's public head.
+    case offline
+    /// The home reported that it is unavailable (§13.6) or asked for a retry without a named
+    /// refusal. This says nothing about the device or account.
     case homeUnavailable(retryAfterSeconds: Int?)
     /// This device asked to join and holds no grant for itself, and a home (or its own check) answered `refused:revoked`
     /// for its call: in 0.5 that is the result for a member no grant names (`refused:notGranted` is reserved), so the
     /// device is waiting for approval, not revoked. A device that holds its own verified revocation is `denied`.
     case waitingForApproval
+
+    var isUnavailable: Bool {
+        switch self {
+        case .offline, .homeUnavailable, .remoteCallRefused(_, .some): true
+        default: false
+        }
+    }
 }
 
 /// The one thing a session reads from a home's error answer: its `result`, only when it is a result the spec's §1 grammar
@@ -206,6 +214,6 @@ public struct HomeFault: Equatable, Sendable {
 
 /// Words a host may show for a home's state.
 public enum HomeWords {
-    /// `HomeProblem.homeUnavailable`: the home answered `503 {"result":"unavailable"}`.
+    /// A connection failed or the home reported that it is unavailable.
     public static let unavailable = "The home is not available right now. This app will try again."
 }

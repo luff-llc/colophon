@@ -938,25 +938,22 @@ import Observation
         do {
             let result = try await worker.exchange()
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
-            if result.unauthorized || result.failed || result.homeUnavailable {
-                DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(result.homeUnavailable) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
+            let offline = result.issues.contains { $0.problem.isUnavailable }
+            if result.unauthorized || result.failed || offline {
+                DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
             homeFaults = result.faults; homeIssues = result.issues
-            lastSynced = .now
             if result.stopped { syncState = .disabled; await refresh(); return true }
-            // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as
-            // this device being stopped, which only its own verified history decides).
-            if result.homeUnavailable, !result.changed {
-                syncState = .offline(reason: HomeWords.unavailable)
-                if result.owesRefresh { await refresh(coalescing: true) }
-                return false
-            }
-            syncState = result.unauthorized ? .unauthorized : result.failed ? .error(reason: "a pass could not finish: the engine was still waiting") : .idle
+            // A reachable home can supply new records even when the whole sync must retry.
+            if result.unauthorized { syncState = .unauthorized }
+            else if result.failed { syncState = .error(reason: "a pass could not finish: the engine was still waiting") }
+            else if offline { syncState = .offline(reason: HomeWords.unavailable) }
+            else { syncState = .idle; lastSynced = .now }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
             if phase != .ready { await refresh() }
             else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
             else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot) }
-            return !result.unauthorized && !result.failed
+            return !result.unauthorized && !result.failed && !offline
         } catch SessionError.notReady {
             if canPublish(lease, generation) { syncState = stateBeforeExchange }
             return false

@@ -211,9 +211,11 @@ head (at `headQuorum` above 1 also the other homes' heads, each sent to the home
 the history from before its approval learns the approval through the home even under `policy.history: members`: its call is
 judged at what it holds, and the home decides. A brand-new device with nothing can fetch only the head under `members` (it
 cannot name an `asOf`): it needs the history from the shared folder or another source. `More` and every other fault are the engine's: faults are published as `homeFaults`.
-A transport failure aborts the pass (`exchange_abort`) and the loop backs off (capped, jittered); a local change or
-`requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four), because the engine plans the next
-stage from what the home just said.
+A connection failure aborts that pass (`exchange_abort`). Ordinary multi-home sync tries the other homes.
+An unreachable peer can still prevent a required quorum. Records verified during a partial sync remain
+available, but `syncNow()` returns false and `lastSynced` stays unchanged. An owner collecting the final
+edits before changing access needs every home. The loop backs off after failure with a capped, randomized delay. A local change or
+`requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four).
 
 `record_due` runs on every refresh and on a 60-second schedule. The background loop polls every 20 s on success (spec §17.5:
 at least every `recoveryDelay / 6`).

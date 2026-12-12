@@ -121,10 +121,19 @@ actor SessionWorker {
     private let cache: CheckpointCache
     private var faults: [HomeFault] = []
     private var issues: [HomeIssue] = []
-    /// Per home, the time before which it is not contacted again (a `Retry-After` it sent with a result).
-    private var notBefore: [String: Date] = [:]
-    /// Per home, the refusal that came with its `Retry-After`, shown again while the home is not contacted.
-    private var waitingIssue: [String: HomeIssue] = [:]
+    /// Keep a home's Retry-After and the reason to show during the wait together.
+    private var retry: [String: (until: Date, issue: HomeIssue, denied: Bool)] = [:]
+    private func pause(_ issue: HomeIssue, seconds: Int, denied: Bool = false) {
+        retry[issue.home] = (now.addingTimeInterval(Double(seconds)), issue, denied)
+    }
+    private func waiting(for home: String) -> Bool { retry[home].map { now < $0.until } ?? false }
+
+    private func deferred(_ home: String, in result: inout ExchangeResult) -> Bool {
+        guard waiting(for: home), let entry = retry[home] else { return false }
+        result.record(entry.issue)
+        if entry.denied { result.unauthorized = true }
+        return true
+    }
     /// Homes `appointHomes` appointed while this session runs, beside the configuration's: the exchange reaches them at once.
     private var appointedHomes: [HomeConfiguration] = []
     /// Every home this session may reach: the configuration's, then those appointed since it started.
@@ -1597,7 +1606,7 @@ actor SessionWorker {
             }
             guard phaseIsReady, homes.allSatisfy({ home in
                 home.status == .home && transport(for: home)?.isAllowed == true &&
-                    (notBefore[home.id].map { $0 <= now } ?? true)
+                    !waiting(for: home.id)
             }) else { throw SessionError.syncRequired }
             // Skipped reads accumulate for the lifetime of an engine. Only the fresh
             // owner engine below can establish completeness for this operation.
@@ -2736,9 +2745,12 @@ actor SessionWorker {
     }
 
     struct ExchangeResult: Sendable {
-        var clean: Bool { faults.isEmpty && issues.isEmpty && !failed && !stopped && !homeUnavailable && !unauthorized }
+        var clean: Bool { faults.isEmpty && issues.isEmpty && !failed && !stopped && !unauthorized }
         /// Only an owner closing access needs proof of a quiet pass from each home.
         var settledHomes = Set<String>()
+        mutating func record(_ issue: HomeIssue) {
+            if !issues.contains(issue) { issues.append(issue) }
+        }
         var signingInputs: Set<MediumEntry>?
         var passes = 0; var faults: [HomeFault] = []; var issues: [HomeIssue] = []; var changed = false; var unauthorized = false
         /// A pass that did not finish (the engine still waited after its one recovery): the exchange failed.
@@ -2746,8 +2758,6 @@ actor SessionWorker {
         /// The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that
         /// brought the stop in ended there. Not a failure: the session shows the stopped phase and runs no sync loop.
         var stopped = false
-        /// A home answered `503 {"result":"unavailable"}`: the home is not available. Retried with backoff; not about this device.
-        var homeUnavailable = false
         /// A folder hint arrived during the exchange and was left to the refresh after it (`refreshIfStale`): the caller
         /// refreshes even when nothing changed.
         var owesRefresh = false
@@ -2809,14 +2819,8 @@ actor SessionWorker {
             guard let configured = transport(for: home) else { continue }
             // The home asked for time (`Retry-After`): it is not contacted again before then.
             // What it said stays shown until then.
-            if let until = notBefore[home.id], now < until {
-                if let said = waitingIssue[home.id] {
-                    result.issues.append(said)
-                    if case .homeUnavailable = said.problem { result.homeUnavailable = true }
-                }
-                continue
-            }
-            waitingIssue[home.id] = nil
+            if deferred(home.id, in: &result) { continue }
+            retry[home.id] = nil
             guard configured.isAllowed else {
                 result.issues.append(HomeIssue(home: home.id, problem: .insecureEndpoint(configured.endpoint.absoluteString)))
                 continue
@@ -2856,7 +2860,7 @@ actor SessionWorker {
             var passIndex = 0
             var stopped: HomeProblem?
             var recovered = false
-            // The pass was left for a `Retry-After`: the answer was not given to the engine, so its request is abandoned.
+            // A request left unanswered (connection failure or Retry-After) must be abandoned.
             var abandon = false
             // The engine's next step, fetched in the same gate as the answer before it rather than in a second one.
             var prefetched: Result<ExchangeStep, any Error>?
@@ -2914,15 +2918,29 @@ actor SessionWorker {
                     // A request is for this home, except another home's public head (`headQuorum` above 1), which goes
                     // to the transport configured for the home its URL names, with no credential.
                     let target: HomeConfiguration
-                    if request.url.hasPrefix(homePrefix) { target = configured }
-                    else if request.method == .get, request.url.hasSuffix("/head"), !request.headers.contains(where: { $0.name.lowercased() == "authorization" }),
-                            let other = heads[request.url], other.isAllowed {
+                    let destination: String
+                    if request.url.hasPrefix(homePrefix) {
+                        target = configured
+                        destination = home.id
+                    } else if request.method == .get, !request.headers.contains(where: { $0.name.lowercased() == "authorization" }),
+                              let other = heads[request.url], other.isAllowed,
+                              let peer = homes.first(where: { $0.endpoints.contains { Self.base($0) + "/head" == request.url } }) {
                         target = other
+                        destination = peer.id
+                        if deferred(peer.id, in: &result) { abandon = true; break homeLoop }
                     } else {
                         stopped = .callNotBound("a request for another host than the configured home"); break homeLoop
                     }
                     let answer: HttpAnswer
                     do { answer = try await target.transport.send(request) }
+                    catch HomeTransportError.offline where owner == nil && homes.count > 1 {
+                        // An ordinary sync can still exchange with other homes. An owner
+                        // gathering evidence to sign must stop on the first missing reply.
+                        try Task.checkCancellation()
+                        result.record(HomeIssue(home: destination, problem: .offline))
+                        abandon = true
+                        break homeLoop
+                    }
                     catch HomeTransportError.responseTooLarge(let limit) { stopped = .responseTooLarge(limit: limit); break homeLoop }
                     catch HomeTransportError.insecureEndpoint(let url) { stopped = .insecureEndpoint(url); break homeLoop }
                     // A transport the host supplied is held to the same bound.
@@ -2936,37 +2954,34 @@ actor SessionWorker {
                     let authorityUpload = request.method == .post && request.url == homePrefix + "authority"
                     if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body),
                        !(authorityUpload && (refusal.status == 422 || refusal.status == 403)) {
-                        if let wait = refusal.retryAfterSeconds { notBefore[home.id] = now.addingTimeInterval(Double(wait)) }
-                        if refusal.isHomeUnavailable {
-                            // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not available.
-                            // The pass stops and the session retries with backoff; it says nothing about this device.
-                            stopped = .homeUnavailable(retryAfterSeconds: refusal.retryAfterSeconds)
-                            if refusal.retryAfterSeconds != nil { waitingIssue[home.id] = HomeIssue(home: home.id, problem: .homeUnavailable(retryAfterSeconds: refusal.retryAfterSeconds)) }
-                            result.homeUnavailable = true
-                            break homeLoop
-                        }
+                        let wait = refusal.retryAfterSeconds
                         if let code = refusal.code, code.hasPrefix("refused:") {
-                            // A device that asked to join and holds no grant for itself sees `refused:revoked` for its own
-                            // call (0.5 keeps that result; `refused:notGranted` is reserved): it is waiting for approval.
                             let problem: HomeProblem = code == "refused:revoked" && awaitingApproval
-                                ? .waitingForApproval : .remoteCallRefused(code: code, retryAfterSeconds: refusal.retryAfterSeconds)
-                            let signed = request.headers.contains { $0.name.lowercased() == "authorization" && $0.value.hasPrefix("Colophon ") }
-                            if answer.status == 401 {
-                                // The challenge for a call: the engine asks for one.
-                            } else if answer.status == 403, signed {
-                                // This device's signed call was refused: the engine is told, then the pass ends with the home's
-                                // word, as for any refused call.
-                                refusedCall = problem
-                            } else {
-                                // Any other refusal refuses only that request (an unknown or reserved name included) and the
-                                // pass goes on, unless the home asked for time (`Retry-After`).
-                                if !result.issues.contains(HomeIssue(home: home.id, problem: problem)) {
-                                    result.issues.append(HomeIssue(home: home.id, problem: problem))
-                                }
-                                if refusal.retryAfterSeconds != nil { waitingIssue[home.id] = HomeIssue(home: home.id, problem: problem); abandon = true; break homeLoop }
+                                ? .waitingForApproval : .remoteCallRefused(code: code, retryAfterSeconds: wait)
+                            let issue = HomeIssue(home: destination, problem: problem)
+                            let denied = answer.status == 403 && request.headers.contains {
+                                $0.name.lowercased() == "authorization" && $0.value.hasPrefix("Colophon ")
                             }
-                        } else if refusal.retryAfterSeconds != nil {
-                            abandon = true; break homeLoop
+                            if let wait { pause(issue, seconds: wait, denied: denied || problem == .waitingForApproval) }
+                            if denied {
+                                // Deliver the signed call's refusal to the engine before ending the pass.
+                                refusedCall = problem
+                            } else if answer.status != 401 || wait != nil {
+                                // A 401 can ask for a call immediately only without a retry deadline.
+                                result.record(issue)
+                                if wait != nil {
+                                    if problem == .waitingForApproval { result.unauthorized = true }
+                                    abandon = true
+                                    break homeLoop
+                                }
+                            }
+                        } else if refusal.isHomeUnavailable || wait != nil {
+                            // A bare Retry-After also means we left the request unanswered.
+                            let issue = HomeIssue(home: destination, problem: .homeUnavailable(retryAfterSeconds: wait))
+                            result.record(issue)
+                            if let wait { pause(issue, seconds: wait) }
+                            abandon = true
+                            break homeLoop
                         }
                     }
                     let (report, next) = try await gated { () -> (Report, Result<ExchangeStep, any Error>?) in
@@ -2985,8 +3000,7 @@ actor SessionWorker {
                     prefetched = next
                     for fault in report.faults {
                         if fault.code == "newerFormat", fault.what == "authority", let warning = fault.why {
-                            let issue = HomeIssue(home: home.id, problem: .authorityDeferred(warning: warning))
-                            if !result.issues.contains(issue) { result.issues.append(issue) }
+                            result.record(HomeIssue(home: home.id, problem: .authorityDeferred(warning: warning)))
                             continue
                         }
                         result.faults.append(HomeFault(home: home.id, fault: fault))

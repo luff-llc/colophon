@@ -91,14 +91,14 @@ A successful installation followed by a passcode prompt means the phone still ne
 unlocked. Open the app on the device, keep an empty shelf, and continue with the private
 approval in section 2. Record build, installation, launch and two-way delivery separately.
 
-## 2. One session per process
+## 2. Join the same library on both phones
 
 [ColophonSampleApp.swift](../examples/ColophonSample/ColophonSampleApp.swift) creates one
 `DeviceLibraryFlow` for all windows. The device key stays in the Keychain and records live in
 Application Support. The sample requests only `reading.saved`. Keep the same signing identity
 and bundle ID on restart.
 
-Open the sample on the first phone. On a new device, `start()` creates an empty local library.
+Open the sample on phone A. On a new device, `start()` creates an empty local library.
 Paste the owner’s address in **Library** and tap **Request Access**. The sample offers this action
 only after it can read the local shelf and it is empty. The SDK’s `useLibrary(address:)` sets
 the local library aside and prepares a signed request.
@@ -117,11 +117,16 @@ Review the requesting device, its key and the proposed access before confirming.
 are self-reported. Tap **Check Again** on the phone and compare the library address with the
 owner’s address. The phone can read and write saved links. The computer retains approval authority.
 
-## 3. Write and read
+Repeat these steps on B **before saving anything**. Use the same address, available through
+**Share Library Address** on A. Share and approve B’s own request. Never copy a key or reuse
+A’s request. Check that both shelves are open and empty.
 
-Enter a URL and a distinctive title, then tap **Save link**. Look for that title and URL under
+## 3. Save on A and watch B
+
+Keep both phones in the foreground. On A, enter a URL and a distinctive title, then tap **Save link**. Look for that title and URL under
 **Saved items**. [SampleView.swift](../examples/ColophonSample/SampleView.swift) captures the
-observed revision at the tap, performs the command and requests an exchange with the home.
+observed revision at the tap, performs the command and requests an exchange with the home
+on the sending phone. Time delivery to B as described in section 5.
 
 ```swift
 let observed = session.observedRevision
@@ -176,13 +181,18 @@ struct ShelfGate: View {
 Render the request code in the waiting screen. In `choose`, confirm set-aside and leave actions
 before calling `action.perform(on: flow)`.
 
-## 5. A second device
+## 5. Check delivery without a manual refresh
 
-On phone B, repeat the request and approval in section 2 with the **same library address** and
-**B’s own request**. You can also use **Share Library Address** on phone A. Do not copy a key or
-reuse A’s request. Tap **Check Again**, then **Sync Now**. Check that B shows A’s exact title and URL.
-Save a different link on B. Sync A and check both links. Quit both apps, reopen them and verify that
-both links are still there without another approval.
+1. Keep both apps open on **Saved items**. Time the interval from **Save link** on A to the
+   exact title and URL appearing on B. Leave the receiver untouched.
+2. Save a different link on B. Measure delivery to A in the same way.
+3. Put B in the background, save a fresh link on A, then bring B back. Measure from resume to
+   delivery. Repeat with the roles reversed. The receiver may need time to reconnect.
+4. Quit and reopen both apps. Check that every saved link remains on both shelves without a
+   new approval.
+
+If a link is missing, record which direction failed and how long you waited. Try **Sync Now**
+only after recording the failure. Record whether that recovered the link separately.
 
 The address is a locator. Access comes from the owner’s approval. In an app that already controls
 the library, the owner can instead inspect `await flow.read(code:)`, review the device and access,
@@ -192,9 +202,11 @@ the other. `DeviceLibraryFlow.canAskAnotherDevice` is false, so this path uses a
 
 ## 6. Tests
 
-Record the SDK revision, elapsed time, both devices, both titles and the result after relaunch.
-Keep the owner directory and request lines out of the report. A successful compile does not
-establish delivery. A failed sync needs a retry after the home is reachable.
+For the timed run, start with an empty app project and a working home outside LUFF. Aim for
+a first synchronized write in about 15 minutes. Record total setup time separately from the
+delivery times. Include the SDK revision, app build, device models and OS versions, test
+titles, resume and relaunch results, and any manual retries. Keep device identifiers,
+owner files, setup codes and request lines private.
 
 [DeviceLibraryFlowTests.swift](../swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift)
 checks address-based admission and approval with an in-process home. The signed two-phone journey

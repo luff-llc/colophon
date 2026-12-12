@@ -232,20 +232,25 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
     }
 
     /// `Retry-After` is honoured: the home is not contacted again before then, and nothing loops.
-    @Test func retryAfterIsHonoured() async throws {
+    @Test(arguments: [401, 429, 503] as [UInt32]) func retryAfterIsHonoured(status: UInt32) async throws {
         let home = SimHome()
         let device = device(home)
         await device.session.create()
         device.session.stopSync()
         // One clean pass first: the background loop is stopped and nothing races the answers below.
         try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
-        home.answer = { _ in HttpAnswer(status: 429, headers: [Header(name: "Retry-After", value: "120")], body: refusalBody("refused:window")) }
-        _ = await device.session.syncNow()
-        #expect(device.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: "refused:window", retryAfterSeconds: 120) },
-                "\(device.session.homeIssues) log \(home.requestLog) sync \(device.session.syncState) error \(device.session.lastError ?? "-")")
+        let last = device.session.lastSynced
+        let named = status != 503
+        let body = named ? refusalBody("refused:window") : Data()
+        home.answer = { _ in HttpAnswer(status: status, headers: [Header(name: "Retry-After", value: "120")], body: body) }
+        let problem: HomeProblem = named ? .remoteCallRefused(code: "refused:window", retryAfterSeconds: 120)
+            : .homeUnavailable(retryAfterSeconds: 120)
+        #expect(await device.session.syncNow() == false)
+        #expect(device.session.homeIssues.map(\.problem) == [problem])
         let sent = home.requestLog.count
-        _ = await device.session.syncNow()
-        _ = await device.session.syncNow()
+        #expect(await device.session.syncNow() == false)
+        #expect(device.session.homeIssues.map(\.problem) == [problem])
+        #expect(device.session.lastSynced == last)
         #expect(home.requestLog.count == sent, "not contacted again before the time it asked for")
     }
 

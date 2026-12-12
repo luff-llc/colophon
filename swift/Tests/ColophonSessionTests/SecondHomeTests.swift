@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ColophonKit
+import ColophonSavedKit
 @testable import ColophonSession
 
 /// A library with two homes, against two REAL relays (`RelayHome`): a home added to a library that already has one, with
@@ -130,6 +131,30 @@ import ColophonKit
         try await settle(again, [a, b], clock: clock)
         #expect(router.sent(to: b) > before, "the session reached the home it was not configured with")
         #expect(again.homeIssues.isEmpty && again.homeFaults.isEmpty, "\(describe(again))")
+
+        // Take the first home in the engine's actual exchange order offline. Only the
+        // remaining relay can supply this new link to a reader with the earlier files.
+        let engine = try await again.worker.requireEngine()
+        let order = try await engine.run { try $0.exchangeHomes() }
+        try #require(Set(order.map(\.id)) == [a.id, b.id])
+        let (lost, survivor) = order[0].id == a.id ? (a, b) : (b, a)
+        let reader = Device(medium: device.medium.copy(), member: device.member, owner: device.owner, clock: { clock.date })
+        let last = again.lastSynced
+        lost.stop()
+        let url = URL(string: "https://example.org/survivor")!
+        try await again.perform(try .saveLink(id: "survivor", url: url, title: "Still here"), observed: again.observedRevision)
+        #expect(await again.syncNow() == false)
+        #expect(again.lastSynced == last)
+        #expect(again.homeIssues == [HomeIssue(home: lost.id, problem: .offline)], "\(describe(again))")
+        #expect(again.syncState == .offline(reason: HomeWords.unavailable))
+
+        reader.session.stopSync()
+        await reader.session.restore()
+        await reader.session.configureHomes([HomeConfiguration(endpoint: URL(string: survivor.base + "/")!, transport: router)])
+        #expect(await reader.session.syncNow() == false)
+        #expect(reader.session.lastSynced == nil)
+        let rows = try await SavedStore(session: reader.session).load(ItemsQuery(limit: 10)).get().rows
+        #expect(rows.contains { $0.id == "survivor" && $0.title == "Still here" && $0.url == url.absoluteString })
     }
 
     /// (c) A stopped home is removed at once when the device's owner key and the passkey sign: a full set needs no receipt

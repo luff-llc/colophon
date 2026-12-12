@@ -97,10 +97,7 @@ public struct ExistingLibrary: Sendable {
     public var isOffline: Bool {
         guard let session else { return false }
         if case .offline = session.settledSyncState { return true }
-        return session.homeIssues.contains { issue in
-            if case .homeUnavailable = issue.problem { return true }
-            return false
-        }
+        return session.homeIssues.contains { $0.problem.isUnavailable }
     }
 
     /// A key held on this device changes the library's keys: the device's own key, or a passkey stored for it here.

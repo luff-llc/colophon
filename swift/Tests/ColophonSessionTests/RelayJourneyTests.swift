@@ -203,6 +203,15 @@ import ColophonSession
             #expect(try await items(first) == 5)
         }
         for device in [first, second, third] { device.session.stopSync() }
+        if homeCount == 2 {
+            // A public head requested during the survivor's pass still belongs to its peer.
+            await first.session.drainSync()
+            let last = first.session.lastSynced
+            relays[0].stop()
+            #expect(await first.session.syncNow() == false)
+            #expect(first.session.lastSynced == last)
+            #expect(first.session.homeIssues.map(\.home) == [relays[0].id], "\(describe(first))")
+        }
     }
 
     @Test(.timeLimit(.minutes(2))) func twoDevicesAndARealHomeWithTheHistoryForMembers() async throws {
