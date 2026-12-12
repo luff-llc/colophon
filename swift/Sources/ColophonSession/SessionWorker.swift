@@ -2069,11 +2069,15 @@ actor SessionWorker {
 
     /// Proposes one command (spec §11.6) in a namespace this member asked to suggest changes to (`proposeNamespaces`):
     /// signed and admitted as a proposal, it waits until a member with write access accepts or declines it.
-    func propose(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil) async throws -> (WriteReceipt, SessionSnapshot) {
+    func propose(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil, chat: ChatProposal? = nil) async throws -> (WriteReceipt, SessionSnapshot) {
         try await gated {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [command.namespace])
             guard configuration.proposeNamespaces.contains(command.namespace) || configuration.namespaces.contains(command.namespace),
                   command.payload.count <= 256 * 1024 else { throw SessionError.invalidCommand }
+            if let chat {
+                let receipt = try await proposeTool(command, chat: chat, engine: engine, custody: custody)
+                return (receipt, try await build())
+            }
             let written: Written
             do { written = try await sign(command, claimedMs: nil, engine: engine, custody: custody, propose: true) }
             catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
@@ -2081,6 +2085,58 @@ actor SessionWorker {
             try await persistWrite(written.stores)
             return (.saved(operationID: Self.operationID(in: written.stores) ?? ""), try await build())
         }
+    }
+
+    /// The reservation and receipt are private to this member, never shared library records.
+    /// A restart between the record commit and the receipt restores the reservation and lets
+    /// the core settle it from that exact record. An uncertain commit stays reserved.
+    private func proposeTool(_ command: DomainCommand, chat: ChatProposal, engine: ColophonEngine, custody: KeyCustody) async throws -> WriteReceipt {
+        guard let accountID, let memberID else { throw SessionError.notReady }
+        let file = configuration.privateContainer.appendingPathComponent("tools-\(accountID)-\(memberID).json")
+        let repeatable = chat.requestID != nil
+        // Another session may share this member's private container. Never sign
+        // against an old ledger, and never block an actor waiting for a signature.
+        let activity = repeatable ? LockActivity.hold("Colophon tool ledger lock") : nil
+        let fd = repeatable ? open(file.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600) : -1
+        defer { if fd >= 0 { close(fd) }; activity?.release() }
+        if repeatable {
+            guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw SessionError.notReady }
+            do {
+                let saved = try AtomicFile.read(file, maximumBytes: 16 * 1024 * 1024)
+                try await engine.run { try $0.restoreToolLedger(ledger: saved) }
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {}
+        }
+
+        let previous = repeatable ? try await engine.run { try $0.toolLedger() } : nil
+        func rollback() throws {
+            if let previous { try AtomicFile.write(previous, to: file) }
+        }
+        let proposal = try await engine.run { account in
+            try withEntropy(32) { entropy in
+                try account.beginToolProposal(tool: command.namespace + "__" + command.kind,
+                                              inputJson: String(decoding: command.payload, as: UTF8.self),
+                                              pairing: chat.pairing, requestId: chat.requestID, entropy: entropy)
+            }
+        }
+        let operation = proposal.operation()
+        let steps = try proposal.steps()
+        if steps.isEmpty { return .saved(operationID: operation) }
+        let written: Written
+        do {
+            if repeatable { try AtomicFile.write(try await engine.run { try $0.toolLedger() }, to: file) }
+            let signatures = try await custody.sign(steps)
+            written = try await engine.run { try $0.finishToolProposal(proposal: proposal, signatures: signatures) }
+        } catch {
+            // No proposed record reached storage. Roll back the reservation,
+            // including when the key provider declined to sign.
+            await discard(engine)
+            try rollback()
+            throw error
+        }
+        observeAuthorityChanges(written.changes, from: engine)
+        try await persistWrite(written.stores, onAbsent: rollback)
+        if repeatable { try AtomicFile.write(try await engine.run { try $0.toolLedger() }, to: file) }
+        return .saved(operationID: operation)
     }
 
     /// Writes `commands` in order under one gate and one reconcile. Each command is signed and admitted on its own and its
@@ -2147,7 +2203,7 @@ actor SessionWorker {
     /// the next operation reconciles with what the store holds. When a path is absent or holds other bytes nothing was
     /// written, and the error is thrown. When a lookup itself fails (a file not downloaded yet, a locked device, an I/O
     /// error) the outcome is unknown, and the error is `StorageError.unavailable` saying the write may have been recorded.
-    private func persistWrite(_ stores: [Store]) async throws {
+    private func persistWrite(_ stores: [Store], onAbsent: () throws -> Void = {}) async throws {
         guard !stores.isEmpty else { return }
         do { try storage().write(stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) }); noteOwnWrites(stores) }
         catch {
@@ -2155,7 +2211,7 @@ actor SessionWorker {
             // Durable: the folder holds exactly these bytes, which the engine wrote.
             if outcome == .durable { noteOwnWrites(stores); return }
             await engine?.discard(); engine = nil
-            if outcome == .absent { throw error }
+            if outcome == .absent { try onAbsent(); throw error }
             throw StorageError.unavailable("The write may have been recorded; the next refresh settles it (\(error.localizedDescription))")
         }
     }

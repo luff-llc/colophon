@@ -5,6 +5,7 @@ use super::fault::AccountError;
 use super::pairing::{AccountPairing, PairingTransferKey};
 use super::types::*;
 use super::guard;
+use super::tools::ToolProposal;
 use super::engine::{seeds32, AccountEngine};
 use colophon_core::v05::account::CallTarget as CoreTarget;
 use colophon_core::v05::vault::SealedBox;
@@ -127,6 +128,22 @@ macro_rules! object_methods {
 }
 
 object_methods! {
+    /// Finish a paired suggestion once, with the engine that prepared it.
+    fn finish_tool_proposal(self; objs [proposal: ToolProposal]; args [signatures: Vec<Signature>]) -> Written {
+        guard(|| {
+            if proposal.owner != self.owner {
+                return Err(AccountError::wrong_object("a proposal belongs to its original session"));
+            }
+            let signatures = cv::signatures(signatures)?;
+            self.run(|e| {
+                if e.is_locked() { return Err(AccountError::locked()); }
+                let pending = proposal.pending.lock()?.take()
+                    .ok_or_else(|| AccountError::consumed("proposal already finished"))?;
+                let (written, _) = e.finish_tool_call(pending, signatures)?;
+                Ok(self.written(written))
+            })
+        })
+    }
     /// Seal the opened vault seed to the confirmed pairing's device.
     fn transfer_seed(self; objs [pairing: AccountPairing]; args [entropy: Vec<u8>]) -> SealedSeed {
         let mut entropy = entropy;

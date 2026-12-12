@@ -370,8 +370,21 @@ impl Account {
     pub fn begin_tool_call(
         &mut self,
         tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        seed: [u8; 32],
+    ) -> Result<Outcome<ToolCall>> {
+        self.dispatch_tool(tool, input, request_id, None, seed)
+    }
+
+    /// A chat pairing can only lower the member's access. Its request IDs are
+    /// private to that pairing, including when a device serves several clients.
+    pub(crate) fn dispatch_tool(
+        &mut self,
+        tool: &str,
         mut input: Value,
         request_id: Option<&str>,
+        pairing: Option<&str>,
         seed: [u8; 32],
     ) -> Result<Outcome<ToolCall>> {
         let Some((ns, name)) = tool.split_once("__") else {
@@ -413,6 +426,9 @@ impl Account {
             }
             Some(Resolved::Operation(spec)) => spec,
         };
+        if pairing.is_some_and(|p| !valid_request_id(p)) {
+            return Ok(deny("invalidPayload", "Invalid chat pairing ID"));
+        }
         let reserve = match request_id {
             None => None,
             Some(id) if !valid_request_id(id) => {
@@ -422,6 +438,15 @@ impl Account {
                 ))
             }
             Some(id) => {
+                // Validate the original ID before hashing. NUL cannot occur in
+                // either identifier. Tool and input stay in the conflict digest.
+                let scoped;
+                let id = if let Some(pairing) = pairing {
+                    scoped = digest(format!("colophon/chat\0{pairing}\0{id}").as_bytes());
+                    scoped.as_str()
+                } else {
+                    id
+                };
                 let d = call_digest(tool, &input_bytes)?;
                 self.settle_one(id);
                 if let Some(entry) = self.tool_ledger.get(id) {
@@ -458,6 +483,7 @@ impl Account {
                 "This tool is not offered to this member",
             ));
         };
+        let effect = if pairing.is_some() { Effect::Propose } else { effect };
         let keyed_kind = kinds.as_ref().and_then(|k| k.get(name)).map(|k| k.keyed());
         let record_id = if module.is_some_and(|m| m.generates_id(name)) || keyed_kind == Some(true)
         {

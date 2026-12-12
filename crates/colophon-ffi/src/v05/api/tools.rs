@@ -8,7 +8,12 @@
 //! [`library_tools_read`], [`library_tools_proposed`] or [`library_tools_failed`], which give the
 //! JSON-RPC answer to send. Nothing is kept between messages.
 use super::fault::AccountError;
-use super::guard;
+use super::convert as cv;
+use super::engine::{seeds32, AccountEngine};
+use super::types::{json, wipe, AccountSigningStep};
+use super::{guard, Cell};
+use colophon_core::model::Outcome;
+use colophon_core::v05::account::{CallResult, PendingToolCall, ToolCall};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::mcp::{pairing_tools, Called, PendingCall, Server, Step, Surface};
 use serde_json::{json, Value};
@@ -145,6 +150,94 @@ free_fn! {
         guard(|| {
             Ok(Server::<Listed>::finish(pending(&call_id_json, &tool)?, Called::refused(&reason, &detail)).to_string())
         })
+    }
+}
+
+// A paired chat app borrows the session's signing key only for proposals.
+// Keep the prepared operation opaque across the host's asynchronous signature.
+#[cfg_attr(feature = "native05", derive(uniffi::Object))]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub struct ToolProposal {
+    pub(crate) owner: u64,
+    pub(crate) pending: Cell<Option<PendingToolCall>>,
+    operation: String,
+}
+
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+impl ToolProposal {
+    /// The same operation ID for a prepared proposal and its later receipt.
+    pub fn operation(&self) -> String {
+        self.operation.clone()
+    }
+
+    /// Empty on replay. Otherwise persist the tool ledger before signing.
+    pub fn steps(&self) -> Result<Vec<AccountSigningStep>, AccountError> {
+        guard(|| {
+            let pending = self.pending.lock()?;
+            Ok(pending.as_ref().map(|p| cv::steps(p.steps())).unwrap_or_default())
+        })
+    }
+}
+
+#[cfg(feature = "native05")]
+type ProposalHandle = std::sync::Arc<ToolProposal>;
+#[cfg(not(feature = "native05"))]
+type ProposalHandle = ToolProposal;
+
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+impl AccountEngine {
+    /// Restore this member's private ledger after loading records. A reservation
+    /// whose record the engine now holds becomes a receipt.
+    pub fn restore_tool_ledger(&self, ledger: Vec<u8>) -> Result<(), AccountError> {
+        self.run(|e| {
+            let entries = serde_json::from_slice(&ledger)
+                .map_err(|_| AccountError::bad("invalid tool ledger"))?;
+            e.restore_tool_ledger(entries)?;
+            Ok(())
+        })
+    }
+
+    /// Store privately per account and member. Persist before signing and again
+    /// after the finished proposal's stores are durable, before publishing.
+    pub fn tool_ledger(&self) -> Result<Vec<u8>, AccountError> {
+        self.run(|e| {
+            serde_json::to_vec(&e.account().tool_ledger())
+                .map_err(|_| AccountError::internal("could not encode tool ledger"))
+        })
+    }
+
+    /// Prepare a proposal for the authenticated pairing, or replay its receipt.
+    pub fn begin_tool_proposal(
+        &self,
+        tool: String,
+        input_json: String,
+        pairing: String,
+        request_id: Option<String>,
+        entropy: Vec<u8>,
+    ) -> Result<ProposalHandle, AccountError> {
+        let mut entropy = entropy;
+        let result = self.run(|e| {
+            let seed = seeds32(&entropy, 1)?;
+            let input = json(&input_json, "tool input")?;
+            let call = e.begin_tool_proposal(&tool, input, request_id.as_deref(), &pairing, seed[0])?;
+            let (operation, pending) = match call {
+                Outcome::Failure { reason, detail, .. } => return Err(AccountError::denied(&reason, &detail)),
+                Outcome::Success { value: ToolCall::InFlight { .. }, .. } =>
+                    return Err(AccountError::denied("inFlight", "The suggestion is still pending")),
+                Outcome::Success { value: ToolCall::Done(CallResult::Proposed { proposal, .. }), .. } =>
+                    (proposal, None),
+                Outcome::Success { value: ToolCall::Sign(p), .. } if p.effect() == Effect::Propose =>
+                    (p.operation().to_owned(), Some(p)),
+                _ => return Err(AccountError::denied("outOfScope", "Expected a suggestion")),
+            };
+            Ok(ProposalHandle::from(ToolProposal {
+                owner: self.owner, pending: Cell::new(pending), operation,
+            }))
+        });
+        wipe(&mut entropy);
+        result
     }
 }
 

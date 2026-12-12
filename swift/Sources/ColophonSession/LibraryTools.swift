@@ -1,19 +1,26 @@
 import ColophonKit
 import Foundation
 
+struct ChatProposal: Sendable {
+    let pairing: String
+    let requestID: String?
+}
+
 /// Answers a chat app's MCP messages from this device's session, for `ChatGateway`'s `answer`. The protocol, the tool
 /// list and the outcome shapes are the core's (`library_tools_*`, the same layer `colophon mcp` serves), so a chat app
 /// sees the same tools whoever answers it. A pairing sees this device's reads and, when it may propose, its operations
 /// as suggestions a person accepts (`suggestions(in:)`); it never writes.
 ///
 /// ```swift
-/// let gateway = try ChatGateway(relay: relay, app: "sepia", store: store) { body, _, mayPropose in
-///     await LibraryTools.answer(session: session, body: body, mayPropose: mayPropose)
+/// let gateway = try ChatGateway(relay: relay, app: "sepia", store: store) { body, pairing, mayPropose in
+///     await LibraryTools.answer(session: session, body: body, pairing: pairing, mayPropose: mayPropose)
 /// }
 /// ```
 public enum LibraryTools {
     /// The JSON-RPC answer to `body`, or nil when there is nothing to send (a notification).
-    @MainActor public static func answer(session: ColophonSession, body: Data, mayPropose: Bool) async -> Data? {
+    /// Pass the authenticated pairing supplied by ChatGateway. Only the explicit
+    /// MCP request ID deduplicates suggestions. JSON-RPC message IDs may repeat.
+    @MainActor public static func answer(session: ColophonSession, body: Data, pairing: String, mayPropose: Bool) async -> Data? {
         let tools: String
         do { tools = String(decoding: try withoutHidden(try await session.tools()), as: UTF8.self) }
         catch { tools = "[]" }
@@ -25,7 +32,8 @@ public enum LibraryTools {
         do {
             if step.propose {
                 let command = try DomainCommand(namespace: step.namespace, kind: step.name, payloadJSON: Data(step.inputJson.utf8))
-                switch try await session.propose(command, observed: session.observedRevision) {
+                let chat = ChatProposal(pairing: pairing, requestID: step.requestId)
+                switch try await session.propose(command, observed: session.observedRevision, chat: chat) {
                 case .saved(let operation):
                     text = try libraryToolsProposed(callIdJson: step.callIdJson, tool: step.tool, namespace: step.namespace, proposal: operation)
                 case .queued:
@@ -82,6 +90,7 @@ public enum LibraryTools {
 
     static func reason(of error: Error) -> String {
         switch error {
+        case let error as ColophonError: error.reason ?? "unavailable"
         case SessionError.notReady: "unavailable"
         case SessionError.staleRevision, SessionError.destinationChanged: "conflict"
         case SessionError.invalidCommand(_): "invalidPayload"

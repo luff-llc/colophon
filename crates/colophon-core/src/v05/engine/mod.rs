@@ -1527,6 +1527,30 @@ impl<S: RecordSource> Engine<S> {
         request_id: Option<&str>,
         seed: [u8; 32],
     ) -> Result<Outcome<crate::v05::account::ToolCall>> {
+        self.dispatch_tool(tool, input, request_id, None, seed)
+    }
+
+    /// Dispatch for an authenticated chat pairing. An operation can only become a
+    /// suggestion, even when the member itself has write access.
+    pub fn begin_tool_proposal(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        pairing: &str,
+        seed: [u8; 32],
+    ) -> Result<Outcome<crate::v05::account::ToolCall>> {
+        self.dispatch_tool(tool, input, request_id, Some(pairing), seed)
+    }
+
+    fn dispatch_tool(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        pairing: Option<&str>,
+        seed: [u8; 32],
+    ) -> Result<Outcome<crate::v05::account::ToolCall>> {
         use crate::v05::account::ToolCall;
         self.check_ready()?;
         let namespace = tool
@@ -1547,7 +1571,7 @@ impl<S: RecordSource> Engine<S> {
         let payload = input.clone();
         let r = self
             .account
-            .begin_tool_call(tool, input, request_id, seed)?;
+            .dispatch_tool(tool, input, request_id, pairing, seed)?;
         if let Outcome::Success {
             value: ToolCall::Sign(p),
             ..

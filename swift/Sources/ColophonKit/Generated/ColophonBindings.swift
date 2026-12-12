@@ -1899,6 +1899,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func exchangeBeginCall(home: String, ticket: UInt64, key: Data, entropy: Data) throws  -> AccountAction
     
     /**
+     * Finish a paired suggestion once, with the engine that prepared it.
+     */
+    func finishToolProposal(proposal: ToolProposal, signatures: [Signature]) throws  -> Written
+    
+    /**
      * Whether `lock` was called.
      */
     func isLocked() throws  -> Bool
@@ -1957,6 +1962,23 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * client starts at the verified history's seq.
      */
     func streamClient(home: String, config: StreamConfig, cursor: String?) throws  -> HomeStream
+    
+    /**
+     * Prepare a proposal for the authenticated pairing, or replay its receipt.
+     */
+    func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data) throws  -> ToolProposal
+    
+    /**
+     * Restore this member's private ledger after loading records. A reservation
+     * whose record the engine now holds becomes a receipt.
+     */
+    func restoreToolLedger(ledger: Data) throws 
+    
+    /**
+     * Store privately per account and member. Persist before signing and again
+     * after the finished proposal's stores are durable, before publishing.
+     */
+    func toolLedger() throws  -> Data
     
 }
 /**
@@ -3760,6 +3782,20 @@ open func exchangeBeginCall(home: String, ticket: UInt64, key: Data, entropy: Da
 }
     
     /**
+     * Finish a paired suggestion once, with the engine that prepared it.
+     */
+open func finishToolProposal(proposal: ToolProposal, signatures: [Signature])throws  -> Written  {
+    return try  FfiConverterTypeWritten_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_finish_tool_proposal(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeToolProposal_lower(proposal),
+        FfiConverterSequenceTypeSignature.lower(signatures),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Whether `lock` was called.
      */
 open func isLocked()throws  -> Bool  {
@@ -3897,6 +3933,49 @@ open func streamClient(home: String, config: StreamConfig, cursor: String?)throw
         FfiConverterString.lower(home),
         FfiConverterTypeStreamConfig_lower(config),
         FfiConverterOptionString.lower(cursor),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Prepare a proposal for the authenticated pairing, or replay its receipt.
+     */
+open func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data)throws  -> ToolProposal  {
+    return try  FfiConverterTypeToolProposal_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_tool_proposal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(tool),
+        FfiConverterString.lower(inputJson),
+        FfiConverterString.lower(pairing),
+        FfiConverterOptionString.lower(requestId),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Restore this member's private ledger after loading records. A reservation
+     * whose record the engine now holds becomes a receipt.
+     */
+open func restoreToolLedger(ledger: Data)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_restore_tool_ledger(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(ledger),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Store privately per account and member. Persist before signing and again
+     * after the finished proposal's stores are durable, before publishing.
+     */
+open func toolLedger()throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_tool_ledger(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -7545,6 +7624,146 @@ public func FfiConverterTypeSessionEndpoint_lift(_ handle: UInt64) throws -> Ses
 #endif
 public func FfiConverterTypeSessionEndpoint_lower(_ value: SessionEndpoint) -> UInt64 {
     return FfiConverterTypeSessionEndpoint.lower(value)
+}
+
+
+
+
+
+
+public protocol ToolProposalProtocol: AnyObject, Sendable {
+    
+    /**
+     * The same operation ID for a prepared proposal and its later receipt.
+     */
+    func operation()  -> String
+    
+    /**
+     * Empty on replay. Otherwise persist the tool ledger before signing.
+     */
+    func steps() throws  -> [AccountSigningStep]
+    
+}
+open class ToolProposal: ToolProposalProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_colophon_ffi_fn_clone_toolproposal(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_colophon_ffi_fn_free_toolproposal(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The same operation ID for a prepared proposal and its later receipt.
+     */
+open func operation() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_toolproposal_operation(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Empty on replay. Otherwise persist the tool ledger before signing.
+     */
+open func steps()throws  -> [AccountSigningStep]  {
+    return try  FfiConverterSequenceTypeAccountSigningStep.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_toolproposal_steps(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToolProposal: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = ToolProposal
+
+    public static func lift(_ handle: UInt64) throws -> ToolProposal {
+        return ToolProposal(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: ToolProposal) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolProposal {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: ToolProposal, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolProposal_lift(_ handle: UInt64) throws -> ToolProposal {
+    return try FfiConverterTypeToolProposal.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolProposal_lower(_ value: ToolProposal) -> UInt64 {
+    return FfiConverterTypeToolProposal.lower(value)
 }
 
 
@@ -22891,6 +23110,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_begin_call() != 45599) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal() != 60281) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_is_locked() != 8153) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22919,6 +23141,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_stream_client() != 28099) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() != 63693) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_restore_tool_ledger() != 20310) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_tool_ledger() != 9281) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountlivewrite_generation() != 21994) {
@@ -23243,6 +23474,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_homestream_unsubscribe() != 16884) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_toolproposal_operation() != 20330) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_toolproposal_steps() != 29019) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountrequest_finish() != 17624) {
