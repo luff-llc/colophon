@@ -845,13 +845,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         reconcile()
     }
     /** Signs a veto of the pending transition with the keys this device holds and stores it; the next exchange submits it. */
-    suspend fun veto(transition: String): SessionSnapshot = gated {
+    suspend fun veto(transition: String): Pair<String, SessionSnapshot> = gated {
         if (engine == null) reconcile()
-        withOwner { owner, custody, ownerId ->
+        val digest = withOwner { owner, custody, ownerId ->
             val signers = signers(owner, ownerId, SignerNeed.VETO)
-            owner.execute(custody, persistOn(owner)) { it.beginVeto(transition, signers, ByteArray(0)) }
+            val written = owner.execute(custody, persistOn(owner)) { it.beginVeto(transition, signers, ByteArray(0)) }
+            objectDigest(written.stores, "vetoes/") ?: throw SessionError.InvalidCommand("The signed veto has no object ID.")
         }
-        reconcile()
+        digest to reconcile()
     }
     /** Adds a controller key (a second device, a passkey, a security key); the new key signs its own possession proof. */
     suspend fun addController(spec: ControllerSpec, mode: AddMode, possession: AsyncKeyProvider): SessionSnapshot = gated {
@@ -1586,9 +1587,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         build()
     }
     /** How many homes hold a verified receipt for `object`, and how many the account names. */
-    suspend fun receipts(obj: String): Pair<Int, Int> = onLane {
-        val engine = engine ?: throw SessionError.NotReady()
-        engine.run { it.receiptedBy(obj) }.size to engine.run { it.exchangeHomes() }.size
+    suspend fun receipts(obj: String, vetoOf: String? = null): Triple<Int, Int, Boolean> = onLane {
+        requireEngine().run { engine ->
+            val settled = vetoOf != null && engine.pending().none { it.digest == vetoOf }
+            Triple(engine.receiptedBy(obj).size, engine.exchangeHomes().size, settled)
+        }
     }
 
     // Test hooks

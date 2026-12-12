@@ -573,6 +573,10 @@ fn an_old_full_set_candidate_is_refused_late_not_kept_as_evidence() {
     assert_eq!(got.result, Err(Refusal::Late));
     let held = got.state.persisted().unwrap().objects().unwrap().entries.iter().any(|e| body_digest(e) == dr);
     assert!(!held, "an old full set is not kept, even as evidence");
+    let slots = |state: &HomeState| {
+        serde_json::from_slice::<Value>(&state.to_bytes().unwrap()).unwrap()["candidate_slots"].clone()
+    };
+    assert_eq!(slots(&got.state), slots(&a), "a refusal must leave evidence ownership intact");
 }
 
 /// Successively smaller recording digests all stand (§8.6), but displaced winners must not
@@ -580,7 +584,7 @@ fn an_old_full_set_candidate_is_refused_late_not_kept_as_evidence() {
 #[test]
 fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence() {
     use colophon_core::v05::account::{Account, Identity};
-    let (mut f, a, [ka, kb, _]) = three_homes();
+    let (mut f, a, [ka, kb, kc]) = three_homes();
     let account = f.account.id().as_str().to_string();
     let t = f.account.now_ms() + 60_000;
     let (_, transition, mut a) = receipted(&mut f, a, &ka, t);
@@ -609,6 +613,50 @@ fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence
     let n = entry_seq(&r);
     let now = format_date(due + 2_000);
     let evidence = body_digest(&variants[0]);
+    // B may cover the first winner before or after A has signed its
+    // replacement. C covers the second winner after the third. Evidence
+    // for all three must survive restart before A signs a fourth.
+    for peer_at in [0, 1] {
+        let mut signer = a.clone();
+        for (index, candidate) in variants[..4].iter().enumerate() {
+            let digest = body_digest(candidate);
+            let at = due + 2_000 + index as i64;
+            let clock = format_date(at);
+            if index == 3 {
+                let peer = head(&kc, &account, n, &body_digest(&variants[1]), at);
+                let stored = admit(&signer, &peer, &clock);
+                assert_eq!(stored.result, Ok(()));
+                signer = stored.state;
+            }
+            let admitted = admit(&signer, candidate, &clock);
+            assert_eq!(admitted.result, Ok(()));
+            let restored = HomeState::from_bytes(&admitted.state.to_bytes().unwrap()).unwrap();
+            let (guarded, _) = restored.guard_head(n, &digest, &clock, &clock).unwrap();
+            if peer_at == 1 && index == 1 {
+                // Crash after reserving the draft, before admitting the signature.
+                signer = HomeState::from_bytes(&guarded.to_bytes().unwrap()).unwrap();
+            } else {
+                let signed = admit(&guarded, &head(&ka, &account, n, &digest, at), &clock);
+                assert_eq!(signed.result, Ok(()));
+                signer = signed.state;
+            }
+            if index == peer_at {
+                let peer = head(&kb, &account, n, &evidence, due + 2_000);
+                let stored = admit(&signer, &peer, &clock);
+                assert_eq!(stored.result, Ok(()));
+                signer = stored.state;
+            }
+        }
+        let p = signer.persisted().unwrap();
+        let retained = p.objects().unwrap().entries.iter().filter(|e| entry_seq(e) == n);
+        assert_eq!(retained.count(), 4);
+        // With no further covering slot, keep following the verified branch
+        // without signing at this sequence on incomplete evidence.
+        let clock = format_date(due + 2_004);
+        let next = admit(&signer, &variants[4], &clock);
+        assert_eq!(next.result, Ok(()));
+        assert!(next.state.guard_head(n, &body_digest(&variants[4]), &clock, &clock).is_err());
+    }
     a = admit(&a, &variants[0], &now).state;
     a = admit(&a, &head(&kb, &account, n, &evidence, due + 1_500), &now).state;
     for candidate in &variants[1..] {

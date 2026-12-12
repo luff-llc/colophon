@@ -2208,40 +2208,58 @@ fn admit_candidate(
     } else {
         Pending::default()
     };
-    let homes: Vec<String> = before
+    let mut homes: Vec<String> = before
         .current_homes()
         .iter()
         .map(|m| m.request.member_id().to_string())
         .collect();
-    let slots = next.candidate_slots.entry(entry.seq).or_default();
-    // Seed old checkpoints and entries that used to stand while their covering heads are
-    // still held. A legacy candidate with no surviving covering head owns no home's slot.
-    // Once recorded, ownership is never reconstructed from prunable heads.
+    // Stage ownership with the checkpoint. A candidate we do not store
+    // must not prune or transfer evidence using a different set of homes.
+    let mut slots = next.candidate_slots.get(&entry.seq).cloned().unwrap_or_default();
+    if stands {
+        slots.retain(|h, _| homes.contains(h));
+    }
+    let local = &next.home;
+    homes.sort_by_key(|h| h == local);
+    // Keep one durable owner per displaced body. Prefer a covering peer so
+    // our slot can prove a later correction even if only we signed it.
+    let free_owner = |candidate: &super::Entry, used: &BTreeMap<String, String>| {
+        homes.iter().find(|h| {
+            !used.contains_key(*h)
+                && state::covered_by_home_head(
+                    &before, &head_set, &refs, candidate, h, &pending_for_heads,
+                )
+        }).cloned()
+    };
+    // A peer's covering head may arrive after we reserved our own slot.
+    // Transfer only to an unused verified owner. Never recycle a peer slot
+    // when its head is pruned.
+    if let Some(e) = slots.get(local).and_then(|d| {
+        held.iter().find(|e| e.seq == entry.seq && &e.env.digest == d)
+    }) {
+        if let Some(peer) = free_owner(e, &slots) {
+            slots.remove(local);
+            slots.insert(peer, e.env.digest.clone());
+        }
+    }
     let old_branch = st.history();
     for e in held
         .iter()
         .filter(|e| e.seq == entry.seq && (stands || !old_branch.contains(&e.env.digest)))
     {
-        for h in &homes {
-            if state::covered_by_home_head(&before, &head_set, &refs, e, h, &pending_for_heads) {
-                slots.entry(h.clone()).or_insert_with(|| e.env.digest.clone());
-            }
+        if slots.values().any(|d| d == &e.env.digest) {
+            continue;
+        }
+        if let Some(h) = free_owner(e, &slots) {
+            slots.insert(h, e.env.digest.clone());
+        } else if !slots.contains_key(local) && homes.contains(local)
+            && next.signed_heads.iter().any(|(s, d, _)| *s == e.seq && d == &e.env.digest)
+        {
+            // guard_head counts even a draft after its head has rotated out.
+            slots.insert(local.clone(), e.env.digest.clone());
         }
     }
-    let owner = homes
-        .iter()
-        .find(|h| {
-            !slots.contains_key(*h)
-                && state::covered_by_home_head(
-                    &before,
-                    &head_set,
-                    &refs,
-                    entry,
-                    h,
-                    &pending_for_heads,
-                )
-        })
-        .cloned();
+    let owner = free_owner(entry, &slots);
     if stands || (forks && covered && owner.is_some()) {
         if (!recording || full) && !covered && entry.issued < now_ms.saturating_sub(WINDOW) {
             return Err(Refusal::Late);
@@ -2254,7 +2272,6 @@ fn admit_candidate(
         if stands {
             // A grinding controller may replace the winner arbitrarily often. Keep only
             // the new winner and one piece of evidence per current covering home at this seq.
-            slots.retain(|h, _| homes.contains(h));
             let mut kept = p.objects().cloned().unwrap_or_default();
             kept.entries.retain(|b| {
                 parse_entry(b).is_ok_and(|e| {
@@ -2282,6 +2299,7 @@ fn admit_candidate(
                 }
             }
         }
+        next.candidate_slots.insert(entry.seq, slots);
         next.set_checkpoint(p);
         return Ok(notices);
     }
@@ -2295,8 +2313,7 @@ fn admit_candidate(
         if let Some(h) = owner {
             slots.insert(h, entry.env.digest.clone());
         }
-    }
-    if stored_as_evidence {
+        next.candidate_slots.insert(entry.seq, slots);
         next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms));
     }
     if fork.is_some() || (stored_as_evidence && forks) {

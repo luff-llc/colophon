@@ -492,10 +492,18 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun removeFollowUp(seq: ULong) = owner { worker.removeFollowUp(seq) }
     /** The person keeps what a removed key admitted; the card is not shown again. */
     suspend fun keepFollowUp(seq: ULong) = owner { worker.keepFollowUp(seq) }
-    /** One call to veto a pending transition (§17.5): signs, stores, and submits to every home until each receipted it or 300 s passed. */
+    /** Submit the veto to each home until all acknowledge it, the change settles or 300 s pass (§17.5). */
     suspend fun veto(transition: String) = facade {
-        owner { worker.veto(transition) }
-        submitUntilReceipted(transition, Submission.Kind.VETO)
+        restore()
+        val lease = context
+        val digest = try {
+            val (id, snapshot) = worker.veto(transition)
+            if (lease != context) throw SessionError.StaleRevision()
+            apply(snapshot)
+            id
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { if (lease == context) handleCommandError(e); throw e }
+        submitUntilReceipted(digest, Submission.Kind.VETO, vetoOf = transition)
     }
     /** Proposes a change to the account (spec §8.7: homes, keyring, policy) signed with the owner's keys, and submits it. Returns its digest. */
     suspend fun proposeTransition(changeJson: String): String = facade {
@@ -525,7 +533,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         try { apply(worker.acknowledgeActivation(seq)) } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
     }
     /** How many homes hold a verified receipt for a transition, out of how many the account names. */
-    suspend fun receipts(obj: String): Pair<Int, Int> = worker.receipts(obj)
+    suspend fun receipts(obj: String): Pair<Int, Int> = worker.receipts(obj).let { it.first to it.second }
 
     private suspend fun owner(body: suspend () -> SessionSnapshot) = facade {
         restore()
@@ -534,24 +542,29 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         catch (e: CancellationException) { throw e } catch (e: Exception) { if (lease == context) handleCommandError(e); throw e }
     }
 
-    /** §17.5 submission: exchanges with every home, repeated until each receipted `obj` or `deadlineMs` passed. */
-    internal suspend fun submitUntilReceipted(obj: String, kind: Submission.Kind, deadlineMs: Long = 300_000) {
+    /** §17.5 submission: exchanges with every home, repeated until all acknowledge it, the veto settles or the deadline passes. */
+    internal suspend fun submitUntilReceipted(obj: String, kind: Submission.Kind, deadlineMs: Long = 300_000,
+                                              vetoOf: String? = null) {
         if (!homesConfigured || obj.isEmpty()) return
+        val lease = context
         val end = System.nanoTime() + deadlineMs * 1_000_000
         var wait = 500L
         var last = Submission(obj, kind, 0, homes.size, false)
         record(last)
-        while (System.nanoTime() < end && currentCoroutineContextActive()) {
+        while (System.nanoTime() < end && currentCoroutineContextActive() && lease == context) {
             syncNow()
-            val counts = try { worker.receipts(obj) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            if (counts != null) {
-                last = Submission(obj, kind, counts.first, counts.second, false)
+            try {
+                val (receipted, homes, settled) = worker.receipts(obj, vetoOf)
+                if (lease != context) return
+                last = Submission(obj, kind, receipted, homes, false)
                 record(last)
-                if (counts.second == 0 || counts.first >= counts.second) break
-            }
-            delay(wait); wait = minOf(wait * 2, 15_000)
+                if (homes == 0 || last.complete || settled) break
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Check again while the session is active. */ }
+            delay(minOf(wait, (end - System.nanoTime()) / 1_000_000))
+            wait = minOf(wait * 2, 15_000)
         }
-        record(last.copy(finished = true))
+        if (lease == context) record(last.copy(finished = true))
     }
     private suspend fun currentCoroutineContextActive() = kotlinx.coroutines.currentCoroutineContext().isActive
     private fun record(s: Submission) {

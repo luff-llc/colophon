@@ -26,14 +26,14 @@ public struct RouteState: Equatable, Sendable {
 }
 
 /// The outcome of submitting a transition, veto or `suspend` to every current home (§17.5): retried until each home has
-/// receipted it or 300 s have passed.
+/// acknowledged it, the change settles or 300 s have passed.
 public struct Submission: Equatable, Sendable {
     public enum Kind: String, Equatable, Sendable { case transition, veto, suspend }
     public let object: String
     public let kind: Kind
     public let receipted: Int
     public let homes: Int
-    /// True when the retry window closed (every home receipted, or 300 s passed).
+    /// True when retries ended. Only complete confirms every home acknowledged the object.
     public let finished: Bool
     public init(object: String, kind: Kind, receipted: Int, homes: Int, finished: Bool) {
         self.object = object; self.kind = kind; self.receipted = receipted; self.homes = homes; self.finished = finished
@@ -41,8 +41,9 @@ public struct Submission: Equatable, Sendable {
     public var complete: Bool { homes > 0 && receipted >= homes }
     public var words: String {
         if homes == 0 { return "No home to submit it to." }
-        if complete { return "Every home (\(homes)) has receipted it." }
-        return finished ? "Only \(receipted) of \(homes) homes receipted it within 5 minutes." : "Submitting to every home: \(receipted) of \(homes) have receipted it."
+        if kind == .veto { return "Veto received by \(receipted) of \(homes) homes." }
+        if complete { return "All \(homes) homes received the change." }
+        return "\(receipted) of \(homes) homes received the change."
     }
 }
 

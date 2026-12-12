@@ -171,6 +171,10 @@ class RelayJourneyTest {
             val shown = second.session.notices.pending.firstOrNull { it.digest == digest } ?: fail("the second device shows the pending change: ${second.describe()}")
             assertTrue(shown.vetoable, "the phone's owner key may veto it")
             second.session.veto(digest)
+            val veto = second.session.duties.submissions.single { it.kind == Submission.Kind.VETO }
+            assertTrue(veto.obj != digest && "vetoes/${veto.obj}.json" in second.medium.snapshot())
+            assertTrue(veto.finished && veto.homes == homeCount && veto.receipted > 0)
+            assertTrue(veto.complete || second.session.notices.pending.none { it.digest == digest })
             assertTrue(settle(second), second.describe())
             var gone = false
             for (n in 0 until 60) {

@@ -27,10 +27,10 @@ import Testing
     func refresh() async { refreshed += 1 }
 }
 
-private func pending(vetoable: Bool = true, digest: String = "ab") -> Pending {
+private func pending(vetoable: Bool = true, digest: String = "ab", vetoes: [String] = []) -> Pending {
     Pending(digest: String(repeating: digest, count: 32), by: "11111111111111111111111111111111",
             signers: [Signer(id: "22222222222222222222222222222222", label: "Laptop")], issuedMs: 1_000, anchorSeq: 4, firstSeenSeq: 4,
-            dueMs: 260_000_000, vetoDeadlineMs: 259_000_000, fullSet: false, components: ["homes"], removes: [], adds: [], vetoes: [], vetoable: vetoable)
+            dueMs: 260_000_000, vetoDeadlineMs: 259_000_000, fullSet: false, components: ["homes"], removes: [], adds: [], vetoes: vetoes, vetoable: vetoable)
 }
 private func activation() -> SeenActivation {
     SeenActivation(seq: 7, transition: String(repeating: "cd", count: 32), signers: ["33333333333333333333333333333333"], components: ["keyring"],
@@ -73,13 +73,14 @@ private func activation() -> SeenActivation {
 
     /// The notices a person must see, as values: words, identifiers, controls.
     @Test func noticesSayWhatThePersonMustSeeAndOfferWhatTheyCanDo() {
-        let notices = SessionNotices(notices: Notices(pending: [pending(), pending(vetoable: false, digest: "ef")], activations: [activation()], owed: [],
+        let veto = String(repeating: "cd", count: 32)
+        let notices = SessionNotices(notices: Notices(pending: [pending(vetoes: [veto]), pending(vetoable: false, digest: "ef")], activations: [activation()], owed: [],
                                                       controllersWithoutSlot: [], vaultRetiring: false, noHome: true))
         var duties = HostDuties()
         duties.soleDevice = true
         duties.homeLabels = ["44444444444444444444444444444444": "My Home"]
         duties.routes = [RouteState(home: "4444", label: "My Home", registered: false, detail: "My Home does not offer notices yet.")]
-        duties.submissions = [Submission(object: pending().digest, kind: .veto, receipted: 1, homes: 2, finished: true)]
+        duties.submissions = [Submission(object: veto, kind: .veto, receipted: 1, homes: 2, finished: true)]
         let cards = GateModel.notices(notices, duties: duties)
         #expect(cards.map(\.id) == ["library.notice.pending.abababab",
                                      "library.notice.pending.efefefef", "library.notice.activation.7"])
@@ -87,7 +88,8 @@ private func activation() -> SeenActivation {
         let waiting = cards[0]
         #expect(waiting.lines.contains("Signed by Laptop (22222222)") && waiting.lines.contains("First seen at history entry 4"))
         #expect(waiting.lines.contains { $0.hasPrefix("You can say no until") } && waiting.lines.last == NoticeWords.waiting)
-        #expect(waiting.lines.contains("Only 1 of 2 homes receipted it within 5 minutes."))
+        #expect(waiting.lines.contains("Veto received by 1 of 2 homes."))
+        #expect(cards[1].lines.contains("Veto received by 1 of 2 homes.") == false)
         #expect(cards[1].controls.isEmpty, "a change this device cannot veto offers no veto")
         let took = cards[2]
         #expect(took.lines.contains { $0.hasPrefix("My Home receipted it ") }, "each home's receipt time is shown: \(took.lines)")

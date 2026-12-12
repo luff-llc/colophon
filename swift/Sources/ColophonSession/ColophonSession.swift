@@ -761,11 +761,21 @@ import Observation
         do { apply(try await worker.keepFollowUp(seq: seq)) } catch { handleCommandError(error); throw error }
     }
     /// One call to veto a pending transition (§17.5): signs with the keys this device holds, stores the
-    /// veto, and submits it to every home, retrying until each has receipted it or 300 s have passed.
+    /// veto, and submits it to every home until all acknowledge it, the change settles or 300 s pass.
     public func veto(_ transition: String) async throws {
         await restore()
-        do { apply(try await worker.veto(transition)) } catch { handleCommandError(error); throw error }
-        await submitUntilReceipted(transition, kind: .veto)
+        let lease = context, generation = lockGeneration
+        let digest: String
+        do {
+            let (id, snapshot) = try await worker.veto(transition)
+            guard canPublish(lease, generation) else { throw SessionError.staleRevision }
+            apply(snapshot)
+            digest = id
+        } catch {
+            if canPublish(lease, generation) { handleCommandError(error) }
+            throw error
+        }
+        await submitUntilReceipted(digest, kind: .veto, vetoOf: transition)
     }
     /// Proposes a change to the account (spec §8.7: homes, keyring, policy), signed with the owner's keys, and submits it
     /// to every current home, retrying until each has receipted it or 300 s have passed (`duties.submissions`).
@@ -803,26 +813,29 @@ import Observation
     public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
 
     /// §17.5 submission: an exchange with every home (which submits pending objects to each directly), repeated until
-    /// each home has receipted the object or `deadline` has passed. The outcome is published in `duties.submissions`.
-    func submitUntilReceipted(_ object: String, kind: Submission.Kind, deadline: Duration = .seconds(300)) async {
+    /// all homes acknowledge it, the change settles or the deadline passes. The outcome is published in `duties.submissions`.
+    func submitUntilReceipted(_ object: String, kind: Submission.Kind, vetoOf transition: String? = nil,
+                              deadline: Duration = .seconds(300)) async {
         guard homesConfigured, !object.isEmpty else { return }
+        let lease = context, generation = lockGeneration
         let end = ContinuousClock.now + deadline
         var delay = 0.5
         var last = Submission(object: object, kind: kind, receipted: 0, homes: homes.count, finished: false)
         record(last)
-        while ContinuousClock.now < end, !Task.isCancelled {
+        while ContinuousClock.now < end, !Task.isCancelled, canPublish(lease, generation) {
             _ = await syncNow()
-            if let counts = try? await worker.receipts(for: object) {
-                // A transition (or the transition a veto stops) that a home receipted and that is no longer pending is
-                // settled in the history every home holds: done, even when a home it appointed never saw it pending and
-                // so never receipts it.
-                let settled = kind != .suspend && counts.receipted > 0 && !counts.pending
-                last = Submission(object: object, kind: kind, receipted: settled ? counts.homes : counts.receipted, homes: counts.homes, finished: false)
+            if let counts = try? await worker.receipts(for: object, vetoOf: transition) {
+                guard canPublish(lease, generation) else { return }
+                // Once recorded, the other homes may have nothing left to receipt.
+                let settled = !counts.pending && (transition != nil || (kind == .transition && counts.receipted > 0))
+                last = Submission(object: object, kind: kind, receipted: counts.receipted, homes: counts.homes, finished: false)
                 record(last)
-                if counts.homes == 0 || last.receipted >= counts.homes { break }
+                if counts.homes == 0 || last.complete || settled { break }
             }
-            try? await Task.sleep(for: .seconds(delay)); delay = min(delay * 2, 15)
+            try? await Task.sleep(until: min(end, ContinuousClock.now + .seconds(delay)), clock: .continuous)
+            delay = min(delay * 2, 15)
         }
+        guard canPublish(lease, generation) else { return }
         record(Submission(object: object, kind: kind, receipted: last.receipted, homes: last.homes, finished: true))
     }
     private func record(_ submission: Submission) {

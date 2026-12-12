@@ -81,7 +81,12 @@ public enum GateModel {
             lines.append(NoticeWords.vetoDeadline(pending.vetoDeadlineMs))
             if !pending.adds.isEmpty { lines.append("Adds " + pending.adds.map { String($0.prefix(8)) }.joined(separator: ", ")) }
             if !pending.removes.isEmpty { lines.append("Removes " + pending.removes.map { String($0.prefix(8)) }.joined(separator: ", ")) }
-            if let submission = duties.submissions.first(where: { $0.object == pending.digest }) { lines.append(submission.words) }
+            for submission in duties.submissions {
+                if (submission.kind == .transition && submission.object == pending.digest)
+                    || (submission.kind == .veto && pending.vetoes.contains(submission.object)) {
+                    lines.append(submission.words)
+                }
+            }
             lines.append(NoticeWords.waiting)
             let controls = pending.vetoable ? [GateControl(.veto(pending.digest), "Veto", "library.notice.veto.\(pending.digest.prefix(8))", .destructive)] : []
             cards.append(NoticeCard(id: "library.notice.pending.\(pending.digest.prefix(8))", title: "A change to your library’s keys is waiting",

@@ -156,6 +156,11 @@ import ColophonSession
         let shown = try #require(second.session.notices.pending.first { $0.digest == digest }, "the second device shows the pending change")
         #expect(shown.vetoable, "the phone's owner key may veto it")
         try await second.session.veto(digest)
+        let veto = try #require(second.session.duties.submissions.first { $0.kind == .veto })
+        #expect(veto.object != digest)
+        #expect(second.medium.snapshot()["vetoes/\(veto.object).json"] != nil)
+        #expect(veto.finished && veto.homes == homeCount && veto.receipted > 0)
+        #expect(veto.complete || second.session.notices.pending.contains { $0.digest == digest } == false)
         #expect(await settle(second), "\(describe(second))")
         var gone = false
         for _ in 0..<60 where !gone {

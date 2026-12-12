@@ -1858,15 +1858,19 @@ actor SessionWorker {
     }
     /// One call: sign a veto of the pending transition with the keys this device holds, store it, and let the
     /// next exchange submit it to every home (§17.5).
-    func veto(_ transition: String) async throws -> SessionSnapshot {
+    func veto(_ transition: String) async throws -> (String, SessionSnapshot) {
         try await gated {
             if engine == nil { _ = try await reconcile() }
-            try await withOwner { owner, custody, ownerID in
+            let digest = try await withOwner { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .veto)
                 let written = try await owner.execute(custody: custody) { try $0.beginVeto(transition: transition, signers: signers, entropy: Data()) }
                 try await persist(written, on: owner)
+                guard let digest = Self.objectDigest(in: written.stores, prefix: "vetoes/") else {
+                    throw SessionError.invalidCommand("The signed veto has no object ID.")
+                }
+                return digest
             }
-            return try await reconcile()
+            return (digest, try await reconcile())
         }
     }
     /// Adds a controller key (a second device, a passkey, a security key) as an immediate `approve` controller.
@@ -3173,12 +3177,13 @@ actor SessionWorker {
             return try await build()
         }
     }
-    /// How many of the exchange homes receipted `object`, and whether a transition by that digest is still pending.
-    func receipts(for object: String) async throws -> (receipted: Int, homes: Int, pending: Bool) {
+    /// Count receipts for the submitted object. A veto settles when its parent leaves the pending list.
+    func receipts(for object: String, vetoOf transition: String? = nil) async throws -> (receipted: Int, homes: Int, pending: Bool) {
         guard let engine else { throw SessionError.notReady }
-        let homes = try await engine.run { try $0.exchangeHomes() }.count
-        let pending = try await engine.run { try $0.pending() }.contains { $0.digest == object }
-        return (try await engine.run { try $0.receiptedBy(object: object) }.count, homes, pending)
+        return try await engine.run { account in
+            let pending = try account.pending().contains { $0.digest == (transition ?? object) }
+            return (try account.receiptedBy(object: object).count, try account.exchangeHomes().count, pending)
+        }
     }
 
     // MARK: The 0.6 hosts (SessionHostAccess)
