@@ -103,9 +103,21 @@ import Observation
         guard !suspended else { return }
         checkpointTask?.cancel()
         checkpointTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(1)); try await self?.worker.saveCheckpoint() }
-            catch is CancellationError {}
-            catch { self?.lastError = error.localizedDescription }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { try? await self?.checkpoint() }
+        }
+    }
+
+    private func checkpoint() async throws {
+        let lease = context, generation = lockGeneration
+        do { try await worker.saveCheckpoint() }
+        catch {
+            if canPublish(lease, generation) {
+                // Cancellation cannot restore an engine the audit already discarded.
+                if case ColophonError.integrity = error, phase == .ready { fail(error) }
+                else if !Task.isCancelled, !(error is CancellationError) { lastError = error.localizedDescription }
+            }
+            throw error
         }
     }
 
@@ -1197,7 +1209,7 @@ import Observation
     }
     func unregisterCache(_ id: UUID) { caches[id] = nil }
     /// Persist acceleration state in the private cache, after durable publication.
-    public func flushCheckpoint() async throws { checkpointTask?.cancel(); checkpointTask = nil; try await worker.saveCheckpoint() }
+    public func flushCheckpoint() async throws { checkpointTask?.cancel(); checkpointTask = nil; try await checkpoint() }
 }
 
 /// A one-shot wake-up for the sync loop. Firing while nobody waits is remembered once.

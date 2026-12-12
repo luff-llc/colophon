@@ -621,8 +621,17 @@ actor SessionWorker {
     /// Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a
     /// floor, so a relaunch whose store no longer holds the raise stays stopped (spec §1 "A stop").
     private func persistSaved(_ engine: ColophonEngine, account: String) async throws {
-        _ = try await engine.run { try $0.verifyBatch(limit: 128) }
-        let state = try await engine.run { engine in try withEntropy(32) { try engine.save(nonceSeed: $0) } }
+        let state: SavedState
+        do {
+            state = try await engine.run { engine in
+                _ = try engine.verifyBatch(limit: 128)
+                return try withEntropy(32) { try engine.save(nonceSeed: $0) }
+            }
+        } catch let error as ColophonError {
+            // A failed audit makes this engine unusable. Reopen on the next hint, even for an unchanged folder.
+            if case .integrity = error { await discard(engine) }
+            throw error
+        }
         try await cache.save(JSONEncoder().encode(SavedFile(state)), libraryID: account)
     }
 

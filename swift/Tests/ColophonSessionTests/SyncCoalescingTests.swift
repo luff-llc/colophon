@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ColophonKit
 import ColophonSavedKit
 @testable import ColophonSession
 
@@ -139,6 +140,8 @@ import ColophonSavedKit
         try await other.perform(try .saveLink(id: "elsewhere", url: URL(string: "https://example.org/e")!, title: "E"), observed: other.observedRevision)
 
         let worker = session.worker
+        // Exercise the dropped read and the checkpoint audit separately, independent of the debounce timer.
+        try await session.flushCheckpoint()
         medium.inner.setFault(.throwOnRead("not downloaded yet"))
         let first = try? await worker.refreshIfStale()
         medium.inner.setFault(.none)
@@ -147,7 +150,20 @@ import ColophonSavedKit
         #expect(second != nil, "the folder is unchanged, but the engine dropped a read: the hint reconciles (first: \(first != nil))")
         #expect(await worker.markedReconciles == reconciles + 1)
         if let second { #expect(second.phase == .ready) }
-        await session.refresh()
+
+        medium.inner.setFault(.throwOnRead("not downloaded yet"))
+        do {
+            try await session.flushCheckpoint()
+            Issue.record("the checkpoint accepted an unreadable record")
+        } catch let error as ColophonError {
+            guard case .integrity = error else { throw error }
+        }
+        medium.inner.setFault(.none)
+        #expect(session.phase == .retry)
+        session.externalChange()
+        await session.batchTask?.value
+        #expect(session.phase == .ready)
+        #expect(session.lastError == nil)
         #expect(try await SavedStore(session: session).load(ItemsQuery(limit: 10)).get().total == 1)
     }
 
