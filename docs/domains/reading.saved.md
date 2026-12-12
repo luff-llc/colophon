@@ -280,8 +280,15 @@ bounded candidate outcome list, distinguishing retained source evidence from loc
 `Claim={text:Text,citations:EvidenceRef[]}`. Large exact custody snapshots/diagnostics live in
 encrypted evidence blobs, addressed by digest, not copied into every new operation.
 
-Keep source payload bounds listed above and ≤256 KiB inline note/answer text; new commands
-≤1 MiB, exception-free. Chunk large import graphs into bounded commands in topological order
+The reducer accepts up to 1 MiB of compact JSON per command payload. The bindings also
+cap the raw JSON document at 1 MiB. This lets clients read and replay valid records from
+other writers. Field limits still apply, including 256 KiB for inline note or answer text.
+
+For writes through the Swift, Kotlin (including Android) and JavaScript sessions, keep
+the entire UTF-8 JSON payload within 256 KiB, including field names and escaping. This
+smaller budget bounds the work of an interactive write before signing. A payload that
+fits the reducer can still fail with `invalidCommand` here. The separate `colophon.blobPublish`
+command allows 1 MiB. Split large imports into bounded commands in topological order
 and checkpoint the import manifest. A historical atomic snapshot is published only after all
 parts and its receipt are durable; SDK migration mode hides partial results. Never weaken
 source validation to make a chunk fit. Feed responses/originals, transcripts, PDF, extracted
@@ -308,7 +315,7 @@ values retrieved only by single-record queries. Any head array too large returns
 | `item(id,includeDeleted:Bool=false)` | `{item:Attributed,heads:{state,metadata,source,position,activity},selectedSource?,metadataOnly:Bool,extensions}` | Details, pre-write CAS, reader destination |
 | `readingCounts(query?:ViewQuery)` | `{total,readingNow,unread,finished,archived,deleted,sourceOnly,notes,conflicts}` | Badges, empty-state headings |
 | `sources(item,kind:versions\|images,source?:ID,cursor?,limit?)` | Page SourceManifest or ImageAsset descriptor, source creation order/ID | Source picker/images; never embedded blob bytes |
-| `position(item)` | `{source,position,revision,updated}` or null | Reader resume, widget worker |
+| `getPosition(item)` | `{source,position,revision,updated}` or null | Reader resume, widget worker |
 | `annotations(item?:ID,tag?:Text,includeDeleted:Bool=false,cursor?,limit?)` | Page AnnotationRow, touched descending/ID | Highlights and item notes |
 | `annotation(thread,revision?:Rev)` | `{current:NoteRevision?,heads,headCount,deleted,sourceStatus,extensions}` | Editor/context; explicit revision gets full node |
 | `annotationHistory(thread,cursor?,limit?)` | Page `{revision,parents,action,text,anchor,source,attribution,historical}` | Conflict/history review, fold order/ID |
