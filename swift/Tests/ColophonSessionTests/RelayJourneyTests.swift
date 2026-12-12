@@ -21,7 +21,7 @@ import ColophonSession
 
     /// The homes, their session configurations, and the relays they start when the owner creates the account.
     private func homes(_ count: Int) -> ([RelayHome], [HomeConfiguration], PausingTransport) {
-        let relays = (0..<count).map { RelayHome(base: Self.base($0), port: RelayHome.freePort()) }
+        let relays = (0..<count).map { RelayHome(base: Self.base($0)) }
         let transports = relays.map { PausingTransport(home: $0.transport()) }
         let configs = zip(relays, transports).map { relay, transport in
             HomeConfiguration(endpoint: URL(string: relay.base + "/")!, label: "Relay \(relay.base.prefix(14))", request: { account in
@@ -170,8 +170,10 @@ import ColophonSession
             await first.session.lock()
             #expect(first.session.phase == .locked)
             await first.session.unlock()
+            let sent = await transport.sent
             transport.release.finish()
             await #expect(throws: SessionError.staleRevision) { try await interrupted.value }
+            #expect(await transport.sent == sent + 1, "only the already requested head may finish")
 
             try await first.session.perform(try .saveLink(id: "last", url: URL(string: "https://example.org/last")!, title: "Last"), observed: first.session.observedRevision)
             let priorError = first.session.lastError

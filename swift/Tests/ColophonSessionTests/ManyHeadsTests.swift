@@ -21,7 +21,7 @@ import ColophonSavedKit
 
     @Test(.timeLimit(.minutes(10))) func aDeviceThatSyncedForDaysKeepsSyncing() async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://heads.test/v1/accounts/swift", port: RelayHome.freePort(), clock: { clock.now })
+        let relay = RelayHome(base: "https://heads.test/v1/accounts/swift", clock: { clock.now })
         defer { relay.stop() }
         let home = URL(string: relay.base + "/")!
         let first = Device(homes: [HomeConfiguration(endpoint: home, request: { account in

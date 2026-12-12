@@ -109,8 +109,8 @@ import ColophonKit
     /// after the home was added, it holds the change as recorded and sends nothing again.
     @Test func aHomeTheAppWasNotConfiguredWithIsSyncedFromTheHistory() async throws {
         let clock = Clock()
-        let a = RelayHome(base: "https://second-a.test/v1/accounts/swift", port: RelayHome.freePort(), clock: { clock.ms }, scheduling: true)
-        let b = RelayHome(base: "https://second-b.test/v1/accounts/swift", port: RelayHome.freePort(), clock: { clock.ms }, scheduling: true)
+        let a = RelayHome(base: "https://second-a.test/v1/accounts/swift", clock: { clock.ms }, scheduling: true)
+        let b = RelayHome(base: "https://second-b.test/v1/accounts/swift", clock: { clock.ms }, scheduling: true)
         defer { a.stop(); b.stop() }
         let router = Router(); router.add(a); router.add(b)
         let (device, _) = try await libraryWithTwoHomes(a, b, router: router, clock: clock)
@@ -136,8 +136,8 @@ import ColophonKit
     /// from the home it removes.
     @Test func aStoppedHomeIsRemovedAtOnceWithEveryControlKey() async throws {
         let clock = Clock()
-        let a = RelayHome(base: "https://remove-a.test/v1/accounts/swift", port: RelayHome.freePort(), clock: { clock.ms }, scheduling: true)
-        let b = RelayHome(base: "https://remove-b.test/v1/accounts/swift", port: RelayHome.freePort(), clock: { clock.ms }, scheduling: true)
+        let a = RelayHome(base: "https://remove-a.test/v1/accounts/swift", clock: { clock.ms }, scheduling: true)
+        let b = RelayHome(base: "https://remove-b.test/v1/accounts/swift", clock: { clock.ms }, scheduling: true)
         defer { a.stop(); b.stop() }
         let router = Router(); router.add(a); router.add(b)
         let (device, passkey) = try await libraryWithTwoHomes(a, b, router: router, clock: clock)

@@ -50,7 +50,7 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
         let namespaces = ["notes", "reading.saved"]
         let base = "https://device-membership.test/v1/accounts/swift"
         let endpoint = try #require(URL(string: base + "/"))
-        let relay = RelayHome(base: base, port: RelayHome.freePort())
+        let relay = RelayHome(base: base)
         defer { relay.stop() }
         let transport = relay.transport()
         let home = HomeConfiguration(endpoint: endpoint, request: { account in

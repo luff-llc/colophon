@@ -148,7 +148,7 @@ import ColophonSavedKit
     /// records, and the passkey unlocks the account alone.
     @Test func aHomeAppointedLaterWithAPasskeyServesASecondDevice() async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift", port: RelayHome.freePort(), clock: { clock.now })
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift", clock: { clock.now })
         defer { relay.stop() }
         let first = Device(createWithoutHome: true, clock: { clock.date })
         await first.session.create()
@@ -193,7 +193,7 @@ import ColophonSavedKit
     @Test(arguments: [SessionWorker.AppointStep.signed, .recorded, .slotted])
     func aCallStoppedBetweenStepsIsFinishedByCallingAgain(_ step: SessionWorker.AppointStep) async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-crash", port: RelayHome.freePort(), clock: { clock.now })
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-crash", clock: { clock.now })
         defer { relay.stop() }
         let first = Device(createWithoutHome: true, clock: { clock.date })
         await first.session.create()
@@ -233,8 +233,8 @@ import ColophonSavedKit
     /// it again answers the same transition without signing another.
     @Test func withAHomeAlreadyCurrentTheCallIsPending() async throws {
         let clock = TestClock(Self.t0)
-        let current = RelayHome(base: "https://appoint.test/v1/accounts/swift-a", port: RelayHome.freePort(), clock: { clock.now })
-        let next = RelayHome(base: "https://appoint.test/v1/accounts/swift-b", port: RelayHome.freePort(), clock: { clock.now })
+        let current = RelayHome(base: "https://appoint.test/v1/accounts/swift-a", clock: { clock.now })
+        let next = RelayHome(base: "https://appoint.test/v1/accounts/swift-b", clock: { clock.now })
         defer { current.stop(); next.stop() }
         let first = Device(homes: [appointable(current)], createWithoutHome: false, clock: { clock.date })
         await first.session.create()
@@ -262,7 +262,7 @@ import ColophonSavedKit
     /// once the home's head covers its activation. The clock moves a few seconds, never past the library's delay.
     @Test func aKeyAddedWithEveryControlKeyIsCurrentWithoutTheDelay() async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt", port: RelayHome.freePort(), clock: { clock.now })
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt", clock: { clock.now })
         defer { relay.stop() }
         let first = Device(createWithoutHome: true, clock: { clock.date })
         await first.session.create()
@@ -307,7 +307,7 @@ import ColophonSavedKit
     /// it waits the session builds no slot and asks neither key for anything more.
     @Test func aKeyAddedByTheOwnerAloneGetsNoSlotWhileItWaits() async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt-alone", port: RelayHome.freePort(), clock: { clock.now })
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt-alone", clock: { clock.now })
         defer { relay.stop() }
         let first = Device(createWithoutHome: true, clock: { clock.date })
         await first.session.create()
@@ -332,9 +332,9 @@ import ColophonSavedKit
     /// pending appointment names its endpoint. A request that does not name the configured endpoint is refused unsigned.
     @Test func aHomeIsBoundByItsEndpointNotByTheMemberItAnswersWith() async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-rotating", port: RelayHome.freePort(), clock: { clock.now })
-        let impostor = RelayHome(base: relay.base, port: RelayHome.freePort(), clock: { clock.now })
-        let elsewhere = RelayHome(base: "https://elsewhere.test/v1/accounts/swift", port: RelayHome.freePort(), clock: { clock.now })
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-rotating", clock: { clock.now })
+        let impostor = RelayHome(base: relay.base, clock: { clock.now })
+        let elsewhere = RelayHome(base: "https://elsewhere.test/v1/accounts/swift", clock: { clock.now })
         defer { relay.stop() }
         let first = Device(createWithoutHome: true, clock: { clock.date })
         await first.session.create()
@@ -365,7 +365,7 @@ import ColophonSavedKit
     /// A key already in the keyring with other roles than asked is refused, not taken as done; nothing is signed.
     @Test func anExistingKeyWithOtherRolesIsRefused() async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-roles", port: RelayHome.freePort(), clock: { clock.now })
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-roles", clock: { clock.now })
         defer { relay.stop() }
         let first = Device(createWithoutHome: true, clock: { clock.date })
         await first.session.create()
@@ -382,7 +382,7 @@ import ColophonSavedKit
     /// A key that is a controller but held only in a combined [owner, key] slot gets its own slot: done means it unlocks alone.
     @Test func aKeyInOnlyACombinedSlotGetsItsOwn() async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-combined", port: RelayHome.freePort(), clock: { clock.now })
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-combined", clock: { clock.now })
         defer { relay.stop() }
         let first = Device(createWithoutHome: true, clock: { clock.date })
         await first.session.create()
