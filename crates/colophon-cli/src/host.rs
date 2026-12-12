@@ -289,13 +289,16 @@ impl Session {
     /// write or proposal is reserved and the ledger committed, then signed, then its record
     /// stored in the replica and the ledger committed again, all under the member's lock;
     /// publishing it to the home is the caller's next sync.
+    /// An authenticated chat pairing can only suggest changes. Its request IDs
+    /// are independent of other pairings and of the member's own commands.
     pub fn call(
         &mut self,
         tool: &str,
         input: Value,
         request_id: Option<&str>,
+        pairing: Option<&str>,
     ) -> CliResult<CallResult> {
-        self.call_steps(tool, input, request_id, &mut |_| Ok(()))
+        self.call_steps(tool, input, request_id, pairing, &mut |_| Ok(()))
     }
 
     /// [`Session::call`], stopping at `at` as a crash there would: for tests of what a restart
@@ -308,7 +311,7 @@ impl Session {
         request_id: Option<&str>,
         at: Interrupt,
     ) -> CliResult<CallResult> {
-        self.call_steps(tool, input, request_id, &mut |step| match (at, step) {
+        self.call_steps(tool, input, request_id, None, &mut |step| match (at, step) {
             (Interrupt::AfterReserve, CallStep::Reserved) => {
                 Err(CliError::local("interrupted after the reservation"))
             }
@@ -327,10 +330,15 @@ impl Session {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
+        pairing: Option<&str>,
         at: &mut dyn FnMut(CallStep) -> CliResult<()>,
     ) -> CliResult<CallResult> {
         let seed = fresh()?;
-        let pending = match self.engine.begin_tool_call(tool, input, request_id, seed)? {
+        let call = match pairing {
+            Some(id) => self.engine.begin_tool_proposal(tool, input, request_id, id, seed)?,
+            None => self.engine.begin_tool_call(tool, input, request_id, seed)?,
+        };
+        let pending = match call {
             Outcome::Failure { reason, detail, .. } => {
                 return Err(CliError::refused(&reason, &detail))
             }

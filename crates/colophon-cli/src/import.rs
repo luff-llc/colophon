@@ -75,7 +75,7 @@ impl Host for CliHost<'_> {
         input: Value,
         request: Option<&str>,
     ) -> Result<CallResult, HostError> {
-        match self.session.call(tool, input, request) {
+        match self.session.call(tool, input, request, None) {
             Ok(r) => Ok(r),
             Err(e) => Err(self.keep(e)),
         }

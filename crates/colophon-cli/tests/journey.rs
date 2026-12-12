@@ -718,6 +718,7 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
         json!({"id": "pending", "title": "Pending", "creator": "Test writer"}),
         None,
         true,
+        None,
     )
     .unwrap();
     assert_eq!(pending.value["result"]["effect"], "written");
@@ -1473,6 +1474,54 @@ fn an_agent_uses_its_tools_over_mcp() {
         first["structuredContent"].to_string()
     );
     assert_eq!(rig.home_ops(), ops);
+
+    // Reopen the same writer for each chat request. The two pairings and the
+    // direct call above use the same request ID but have separate receipts.
+    let paired = |pairing: &str, propose, body: Value| {
+        rig.later(5 * SEC);
+        let mut env = rig.env();
+        let mut tools = MemberTools {
+            env: &mut env,
+            session: rig.session("helper"),
+            synced_ms: None,
+        };
+        let request = colophon_core::gateway::GatewayCall {
+            call: 1,
+            pairing: pairing.into(),
+            propose,
+            body: serde_json::to_vec(&body).unwrap(),
+        };
+        colophon_cli::relay::answer_call(&mut tools, &request, None).unwrap()
+    };
+    let list = paired(
+        "a",
+        true,
+        json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list"}),
+    );
+    let add = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "reading.books__addBook")
+        .unwrap();
+    assert_eq!(add["_meta"]["colophon/effect"], "propose");
+    let suggest = |pairing: &str, propose, input| {
+        paired(pairing, propose, call(10, input, "mcp-1"))["result"]["structuredContent"].clone()
+    };
+    let emma = json!({"id": "b2", "title": "Emma", "creator": "Jane Austen"});
+    assert_eq!(suggest("a", false, emma.clone())["reason"], "outOfScope");
+    let a = suggest("a", true, emma.clone());
+    assert_eq!(a["result"]["effect"], "proposed", "{a}");
+    assert_eq!(a["published"], true);
+    assert_eq!(suggest("a", false, emma.clone())["reason"], "outOfScope");
+    assert_eq!(suggest("a", true, emma.clone()), a);
+    assert_eq!(suggest("a", true, book)["reason"], "conflict");
+    let b = suggest("b", true, emma);
+    assert_eq!(b["result"]["effect"], "proposed", "{b}");
+    assert_ne!(a["result"]["proposal"], b["result"]["proposal"]);
+    assert_eq!(rig.home_ops().len(), 3);
+    let books = rig.ok(&["--as", "helper", "query", "books"]).to_string();
+    assert!(books.contains("Dune") && !books.contains("Emma"), "{books}");
 }
 
 #[test]

@@ -402,8 +402,11 @@ seconds for one to arrive. Pass `--code` with the verification code from the
 browser to skip the terminal prompt. Use `mcp-deny` in place of approval to
 reject a pending request. Pending requests expire after ten minutes. Revoke an
 approved pairing by the ID shown by `mcp-pairings`. Approved pairings can call
-the server member's read tools within its grant. The relay can
-read the calls and replies.
+the server member's read tools within its grant. With `mcp-approve --propose`,
+a pairing can also suggest operations that the member is allowed to offer.
+A suggestion waits for a person to accept it. A read-only member still offers
+only reads. Retrying a request ID on the same pairing repeats its receipt.
+The same ID on a different pairing is a separate request.
 
 The Ligature Worker seals its OAuth pairing and MCP requests to the device's
 public key. The device returns sealed replies and also accepts authenticated

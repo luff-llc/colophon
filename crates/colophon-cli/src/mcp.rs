@@ -32,6 +32,7 @@ use crate::dir::select_member;
 use crate::error::CliResult;
 use crate::host::{Env, Session};
 use colophon_core::domain::{Effect, Spec};
+use colophon_core::gateway::{mcp::pairing_tools, GatewayCall};
 use colophon_core::v05::account::Account;
 use serde_json::Value;
 use std::io::{BufRead, Write};
@@ -70,20 +71,19 @@ impl Surface for MemberTools<'_> {
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
-        let effect = self.session.effect_of(tool);
-        self.call_with_effect(tool, effect, input, request_id)
+        self.dispatch(tool, input, request_id, None)
     }
 }
 
 impl MemberTools<'_> {
-    /// The pairing and the sync decision use the same lookup for this call.
-    pub(crate) fn call_with_effect(
+    pub(crate) fn dispatch(
         &mut self,
         tool: &str,
-        effect: Option<Effect>,
         input: Value,
         request_id: Option<&str>,
+        chat: Option<(&GatewayCall, Option<&[String]>)>,
     ) -> Called {
+        let effect = self.session.effect_of(tool);
         // The member catalog includes tools from declared kinds. A built-in tool
         // outside the grant still reaches the dispatcher for an outOfScope reply.
         if effect.is_none() && !Account::has_tool(&crate::modules(), tool) {
@@ -98,7 +98,19 @@ impl MemberTools<'_> {
             }
             self.synced_ms = Some(now);
         }
-        match call_tool(self.env, &mut self.session, tool, input, request_id, true) {
+        // Sync may change the member's grant. Use the same projection as
+        // tools/list on the current catalog, then keep the pairing through signing.
+        let pairing = if let Some((call, namespaces)) = chat {
+            let device = self.session.tools();
+            let visible = pairing_tools(&device, call.propose, namespaces);
+            if !visible.iter().any(|s| s.name == tool) {
+                return Called::refused("outOfScope", "this chat app may not call that tool");
+            }
+            Some(call.pairing.as_str())
+        } else {
+            None
+        };
+        match call_tool(self.env, &mut self.session, tool, input, request_id, true, pairing) {
             Ok(r) => Called::Reply(r.value),
             Err(e) => Called::Failed(e.to_json()),
         }
