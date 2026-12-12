@@ -224,6 +224,11 @@ test('dead process, reboot and PID reuse recover the lock, uncertain owners keep
     const owner = JSON.parse(await fs.readFile(file, 'utf8'));
     await next.close();
 
+    if (process.platform === 'linux' || process.platform === 'darwin') {
+      expect(owner.bootId).toBeTruthy();
+      expect(owner.startTime).toBeGreaterThan(0);
+      if (process.platform === 'linux') expect(owner.pidNamespace).toBeTruthy();
+    }
     // Reuse our own live PID so that a PID-only check could never pass by accident.
     const restart = async (record, stale) => {
       const bytes = JSON.stringify(record);

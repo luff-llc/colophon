@@ -14,6 +14,7 @@ import ColophonSession
         let inner: any CellCarrier
         let hangs = OSAllocatedUnfairLock(initialState: Hangs())
         let teardown = OneShot<Void>()
+        let detaching = OneShot<Void>()
         init(_ loop: LoopCarrier) { inner = loop.view() }
         func attach(_ cell: any StreamCell) async throws {
             if hangs.withLock({ $0.attach }) {
@@ -23,7 +24,10 @@ import ColophonSession
             try await inner.attach(cell)
         }
         func detach(_ cell: any StreamCell) async {
-            if hangs.withLock({ $0.detach }) { await teardown.wait() }
+            if hangs.withLock({ $0.detach }) {
+                detaching.resolve(())
+                await teardown.wait()
+            }
             await inner.detach(cell)
         }
         func sendSession(_ frame: String) async -> Bool {
@@ -79,13 +83,12 @@ import ColophonSession
         carrier.hangs.withLock { $0.detach = true }
         host.close()
         // The phase changes before detach. A refused leave waits for the actual end.
-        await eventually("the host closes") { await host.state == .closed }
+        await eventually("detach starts with its timer armed") { carrier.detaching.value != nil && clock.pending > 0 }
+        #expect(await host.state == .closed)
         let ended = OneShot<Void>()
         Task { _ = try? await host.leave(); ended.resolve(()) }
-        await eventually("the host ends") {
-            await clock.advance(1_000)
-            return ended.value != nil
-        }
+        await clock.advance(1_000)
+        await eventually("the host ends after one carrier timeout") { ended.value != nil }
     }
 
     @Test func anAttachThatNeverReturnsFailsTheOpenWithinTheBound() async throws {

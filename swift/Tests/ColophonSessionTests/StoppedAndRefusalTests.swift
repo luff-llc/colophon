@@ -73,7 +73,9 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         await device.session.lock()
         #expect(device.session.phase == .locked)
         let last = device.session.lastSynced
+        device.session.onPass = { Issue.record("a locked session attempted a pass") }
         #expect(await !device.session.syncNow())
+        device.session.onPass = nil
         #expect(device.session.lastSynced == last)
         #expect(device.session.syncState == .disabled)
         #expect(home.requestLog.isEmpty)

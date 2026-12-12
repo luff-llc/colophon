@@ -10,11 +10,13 @@ try {
     // Swift Testing includes skipped tests in each bundle's total. Count completed tests across bundles.
     const runs = [...log.matchAll(/^✔ Test run with (\d+) tests?(?: in \d+ suites?)? passed/gm)];
     const reported = runs.reduce((n, run) => n + Number(run[1]), 0);
-    const skipped = log.match(/^➜ Test .+ skipped\b/gm)?.length ?? 0;
+    const skips = log.match(/^➜ Test .+ skipped\b.*$/gm) ?? [];
     count = log.match(/^✔ Test (?!run with ).+ passed after /gm)?.length ?? 0;
-    if (count + skipped !== reported || (log.match(/^◇ Test run started\./gm)?.length ?? 0) > runs.length)
+    if (count + skips.length !== reported || (log.match(/^◇ Test run started\./gm)?.length ?? 0) > runs.length)
       throw new Error("Incomplete Swift test results");
-    if (skipped) console.error("Swift skipped " + skipped + (skipped === 1 ? " test." : " tests."));
+    for (const skip of skips) console.error(skip);
+    if (process.env.CI && skips.some(s => !s.startsWith("➜ Test aThrowawayLibraryLivesOnTwoRealHomesMovesToOneAndDropsTheOther() skipped")))
+      throw new Error("Unexpected skipped Swift test in CI");
   } else if (kind === "bun") {
     const log = await readFile(path, "utf8");
     if (!/\b0 fail\b/.test(log)) throw new Error("Bun tests failed or have no summary");

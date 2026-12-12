@@ -1891,7 +1891,7 @@ async function enableStreams(server, relay) {
       const body = JSON.stringify(answer);
       const fields = httpError ? { ...error.headers } : {};
       // URLSession and the JDK expose only the status and headers of a refused upgrade.
-      if (['refused:ticket', 'refused:revoked', 'refused:window'].includes(answer.result)) {
+      if (typeof answer.result === 'string' && /^refused:[a-zA-Z]+$/.test(answer.result)) {
         fields['Colophon-Result'] = answer.result;
       }
       const headers = Object.entries(fields).map(([name, value]) => `${name}: ${value}\r\n`).join('');
