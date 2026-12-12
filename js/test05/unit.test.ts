@@ -222,14 +222,17 @@ describe('stores are all or none', () => {
   }, 60_000);
 
   test('a committed batch that cannot be completed is kept, never dropped, and the store says so', async () => {
-    const root = temporary();
-    const crashing = new FileMedium(root, { onStep: step => { if (step === 'committed') throw new Error('crash'); } });
-    await expect(crashing.write(batch)).rejects.toThrow();
-    const journal = join(root, '.colophon.nosync');
-    const commit = readdirSync(journal).find(n => n.startsWith('commit-'))!;
-    rmSync(join(journal, commit, '1.bin'));
-    expect(() => new FileMedium(root)).toThrow(/cannot be completed/);
-    expect(existsSync(join(journal, commit))).toBe(true);
+    for (const missing of ['1.bin', '2.bin']) {
+      const root = temporary();
+      await new FileMedium(root).write([{ path: 'state/x.json', bytes: bytes('old') }]);
+      const crashing = new FileMedium(root, { onStep: step => { if (step === 'committed') throw new Error('crash'); } });
+      await expect(crashing.write(batch)).rejects.toThrow();
+      const journal = join(root, '.colophon.nosync');
+      const commit = readdirSync(journal).find(n => n.startsWith('commit-'))!;
+      rmSync(join(journal, commit, missing));
+      expect(() => new FileMedium(root)).toThrow(/cannot be completed/);
+      expect(existsSync(join(journal, commit))).toBe(true);
+    }
   });
 
   test('a reader never sees a file batch half applied: while one is being published it waits or fails, never part', async () => {
