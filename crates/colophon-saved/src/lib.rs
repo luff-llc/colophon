@@ -502,7 +502,7 @@ impl SavedState {
                     reference["anchor"] = anchor.clone();
                 }
                 let place = match strv(anchor, "kind") {
-                    "page" => anchor["index"].as_u64().map(|i| format!("page {}", i + 1)),
+                    "page" => anchor["index"].as_u64().map(|i| format!("page {i}")),
                     _ => None,
                 };
                 Some(mark(
