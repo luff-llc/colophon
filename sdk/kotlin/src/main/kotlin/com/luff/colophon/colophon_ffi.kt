@@ -25852,8 +25852,8 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         /**
          * The writes for the candidates the person kept (`chosen_ids_json`: an array of candidate
          * IDs, or `null` for all), in order: a JSON array of `{"tool", "input", "request"}`. Send
-         * each through the session with its request ID, in batches; if one is refused because the
-         * request ledger is full, prune finished receipts and send it once more.
+         * each through the session with its request ID in batches. Only retire finished receipts
+         * from this batch. Preserve earlier receipts and unfinished requests.
          */
     @Throws(AccountException::class) fun `booksImportWrites`(`data`: kotlin.ByteArray, `libraryRowsJson`: kotlin.String, `chosenIdsJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(

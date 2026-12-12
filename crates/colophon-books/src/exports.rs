@@ -45,6 +45,20 @@ pub struct SourceBook {
     pub source: Value,
 }
 
+impl SourceBook {
+    fn add_book(&self) -> Value {
+        let mut input = json!({"id": self.id, "title": self.title, "creator": self.creator, "source": self.source});
+        if let Some(isbn) = &self.isbn {
+            input["isbn"] = json!(isbn);
+        }
+        if let Some(p) = &self.plan {
+            input["source_plan"] =
+                json!({"status": p.status, "started": p.started, "finished": p.finished});
+        }
+        input
+    }
+}
+
 /// The reading plan a source records.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
@@ -65,6 +79,19 @@ pub struct Holding {
     pub format: Option<&'static str>,
     /// Where the copy is kept: `atHand` (with the person) or `away` (stored elsewhere).
     pub place: Option<&'static str>,
+}
+
+impl Holding {
+    fn set_holding(&self, id: &str) -> Value {
+        let mut input = json!({"id": id, "ownership": self.ownership});
+        if let Some(format) = self.format {
+            input["format"] = json!(format);
+        }
+        if let Some(place) = self.place {
+            input["place"] = json!(place);
+        }
+        input
+    }
 }
 
 /// A note on a book (a review, a highlight) as the source has it.
@@ -731,9 +758,7 @@ pub fn preview(parsed: &Parsed, library_rows: &[Value]) -> Value {
 /// for a host whose session is asynchronous and so can't run `apply`'s loop: each is
 /// `{"tool", "input", "request"}`, a `reading.books` write with its request ID. Same rules as
 /// `apply`: a candidate the library has (its own ID, or another source's copy) is not added; a
-/// matched book that is still unplanned gets the plan. The app sends them in batches, and when
-/// one is refused because the request ledger is full it prunes finished receipts and sends it
-/// once more.
+/// matched book that is still unplanned gets the plan.
 pub fn writes(
     parsed: &Parsed,
     library_rows: &[Value],
@@ -760,26 +785,18 @@ pub fn writes(
             }
             continue;
         }
-        let mut add =
-            json!({"id": b.id, "title": b.title, "creator": b.creator, "source": b.source});
-        if let Some(i) = &b.isbn {
-            add["isbn"] = json!(i);
-        }
-        out.push(w("addBook", add, format!("import:{}:add", b.id)));
+        out.push(w("addBook", b.add_book(), format!("import:{}:add", b.id)));
         added.insert(&b.id);
         if let Some(p) = &b.plan {
             out.push(w("setPlan", json!({"id": b.id, "status": p.status, "started": p.started, "finished": p.finished}),
                 format!("import:{}:plan", b.id)));
         }
         if let Some(h) = &b.holding {
-            let mut cmd = json!({"id": b.id, "ownership": h.ownership});
-            if let Some(f) = h.format {
-                cmd["format"] = json!(f);
-            }
-            if let Some(p) = h.place {
-                cmd["place"] = json!(p);
-            }
-            out.push(w("setHolding", cmd, format!("import:{}:holding", b.id)));
+            out.push(w(
+                "setHolding",
+                h.set_holding(&b.id),
+                format!("import:{}:holding", b.id),
+            ));
         }
     }
     for n in &parsed.notes {

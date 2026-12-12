@@ -335,8 +335,8 @@ free_fn! {
 
     /// The writes for the candidates the person kept (`chosen_ids_json`: an array of candidate
     /// IDs, or `null` for all), in order: a JSON array of `{"tool", "input", "request"}`. Send
-    /// each through the session with its request ID, in batches; if one is refused because the
-    /// request ledger is full, prune finished receipts and send it once more.
+    /// each through the session with its request ID in batches. Only retire finished receipts
+    /// from this batch. Preserve earlier receipts and unfinished requests.
     pub fn books_import_writes(data: Vec<u8>, library_rows_json: String, chosen_ids_json: String) -> Result<String, AccountError> {
         guard(|| {
             let parsed = colophon_books::exports::parse(&data).map_err(|why| AccountError::Malformed {

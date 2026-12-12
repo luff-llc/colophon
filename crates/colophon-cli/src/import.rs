@@ -11,7 +11,8 @@ use crate::commands::Reply;
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
 use colophon_books::exports::{self, Host, HostError, Options};
-use colophon_core::v05::account::CallResult;
+use colophon_core::domain::Effect;
+use colophon_core::v05::account::{CallResult, MAX_LEDGER_ENTRIES};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -20,13 +21,23 @@ use std::collections::HashSet;
 pub(crate) struct CliHost<'a> {
     session: &'a mut Session,
     last: Option<CliError>,
+    writable: HashSet<String>,
     before_import: Option<HashSet<String>>,
 }
 
 impl<'a> CliHost<'a> {
     pub(crate) fn new(session: &'a mut Session) -> Self {
+        // Both batch commands read through this locked session and publish only
+        // after the batch. Neither command can handle a proposal as a write.
+        let writable = session
+            .tools()
+            .into_iter()
+            .filter(|t| t.effect == Some(Effect::Write))
+            .map(|t| t.name)
+            .collect();
         Self {
             session,
+            writable,
             last: None,
             before_import: None,
         }
@@ -77,6 +88,26 @@ impl Host for CliHost<'_> {
         input: Value,
         request: Option<&str>,
     ) -> Result<CallResult, HostError> {
+        if let Some(id) = request {
+            if !self.writable.contains(tool) {
+                return Err(self.keep(CliError::refused(
+                    "outOfScope",
+                    "this operation requires write access",
+                )));
+            }
+            let ledger = &self.session.state.ledger;
+            if ledger.len() == MAX_LEDGER_ENTRIES
+                && !ledger.iter().any(|entry| entry.request_id == id)
+            {
+                self.checkpoint()?;
+                if self.session.state.ledger.len() == MAX_LEDGER_ENTRIES {
+                    return Err(self.keep(CliError::refused(
+                        "unavailable",
+                        "the ledger is full. Sync unfinished requests or wait for receipts to expire",
+                    )));
+                }
+            }
+        }
         match self.session.call(tool, input, request, None) {
             Ok(r) => Ok(r),
             Err(e) => Err(self.keep(e)),

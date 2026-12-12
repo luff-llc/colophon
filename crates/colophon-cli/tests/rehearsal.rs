@@ -519,6 +519,14 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     assert_eq!(capped["granted"]["records"], r.value["terms"]["records"]);
     assert_eq!(capped["granted"]["records"][0]["access"], "propose");
     rig.agent_ok(&join2);
+    // A batch cannot report a refusal after silently proposing a book.
+    let csv = rig.agent_root.join("proposal.csv");
+    std::fs::write(&csv, "index,Title,Author,Format,Status,Ownership,Added date,Started date,Finished date,Archived\n1,Example,Author,,,,,,,\n").unwrap();
+    let path = csv.to_str().unwrap();
+    rig.agent_ok(&["--as", "suggester", "import", "books", path, "--dry-run"]);
+    let refused = rig.agent(&["--as", "suggester", "import", "books", path]).unwrap();
+    assert_eq!(refused.exit, 1, "{}", refused.value);
+    assert_eq!(refused.value["refusals"][0]["reason"], "outOfScope");
     let proposed = rig.agent_ok(&[
         "--as",
         "suggester",

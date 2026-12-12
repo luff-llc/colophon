@@ -1615,9 +1615,11 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     assert_eq!(again["plans"]["set"], 0);
     assert_eq!(again["holdings"]["set"], 0);
     let edited = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:3"}"#]);
+    let edited = &edited["result"]["value"]["value"];
+    assert_eq!(edited["currentReading"]["status"], "reading");
     assert_eq!(
-        edited["result"]["value"]["value"]["currentReading"]["status"],
-        "reading"
+        edited["holding"],
+        json!({"ownership":"owned","place":"atHand"})
     );
     let all = rig.ok(&["call", "books", "--input", "{}"]);
     assert_eq!(all["result"]["value"]["value"]["total"], 4);
