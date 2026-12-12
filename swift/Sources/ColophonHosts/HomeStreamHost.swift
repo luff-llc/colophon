@@ -102,10 +102,10 @@ public actor HomeStreamHost: CellCarrier {
     private var passing = false
     private var passAgain = false
     /// One read of the head at a time (`historyChanged`); a request during a read runs one more after it.
-    private var reading = false
+    private(set) var reading = false
     private var readAgain = false
     /// The greatest sequence given to `on_history`: a read that completes late with an older one is discarded.
-    private(set) var lastHistory: UInt64?
+    private var lastHistory: UInt64?
     private var lastStatus: StreamStatusKind?
     private var outbox: [StreamHostEvent] = []
     private var work: [UUID: Task<Void, Never>] = [:]

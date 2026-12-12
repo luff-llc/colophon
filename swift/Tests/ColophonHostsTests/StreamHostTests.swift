@@ -9,7 +9,17 @@ import ColophonSession
 @Suite struct StreamHostTests {
     static let base = "https://home.test/v1/accounts/x"
 
+    /// Record what actually reaches the core, only for the lifetime of a test.
+    final class RecordingStream: HomeStream, @unchecked Sendable {
+        let applied = Log<UInt64>()
+        override func onHistory(seq: UInt64) throws {
+            try super.onHistory(seq: seq)
+            applied.append(seq)
+        }
+    }
+
     struct Rig {
+        let applied: Log<UInt64>
         let clock = ManualClock()
         let sockets = Sockets()
         let transport = TicketTransport()
@@ -22,9 +32,10 @@ import ColophonSession
         init(cursor: String? = nil) async throws {
             account = ScriptedAccount(clock: clock)
             let cursors = cursors
+            let client = try RecordingStream(home: "h", base: StreamHostTests.base, config: streamDefaultConfig(), cursor: cursor)
+            applied = client.applied
             host = try await HomeStreamHost(source: account, home: "h", transport: transport, socket: sockets.factory, clock: clock,
-                                            saveCursor: { cursors.append($0) },
-                                            client: try HomeStream(home: "h", base: StreamHostTests.base, config: streamDefaultConfig(), cursor: cursor))
+                                            saveCursor: { cursors.append($0) }, client: client)
             let events = events
             _ = host.on { events.append($0) }
         }
@@ -366,18 +377,18 @@ import ColophonSession
         // The app's own poll moved the history to 9 while the pass is under way: applied.
         r.account.head.set(9)
         r.host.historyChanged()
-        await eventually("the app’s newer head") { await r.host.lastHistory == 9 }
+        await eventually("the app’s newer head") { r.applied.all == [9] }
         // The pass finishes and reads an older head (its read raced the newer one): discarded.
         r.account.head.set(7)
         await gate.release()
         await eventually("the older pass finished") {
             r.events.all.contains { if case .pass(7, nil) = $0 { true } else { false } }
         }
-        #expect(await r.host.lastHistory == 9)
+        #expect(r.applied.all == [9])
         // A newer one still goes through.
         r.account.head.set(10)
         r.host.historyChanged()
-        await eventually("the next head") { await r.host.lastHistory == 10 }
+        await eventually("the next head") { r.applied.all == [9, 10] }
         r.host.stop()
     }
 
@@ -389,10 +400,14 @@ import ColophonSession
         }
         let r = try await Rig()
         r.host.start()
+        let before = r.account.head.reads
         await enqueueBurst(r.host)
-        await eventually("the follow-up read") { r.account.head.reads >= 2 }
-        #expect(r.account.head.reads == 2)
-        #expect(await r.host.lastHistory == 5)
+        await eventually("the burst drained") {
+            guard r.applied.count >= 2 else { return false }
+            return await !r.host.reading
+        }
+        #expect(r.account.head.reads - before == 2)
+        #expect(r.applied.all == [5, 5])
         r.host.stop()
     }
 
