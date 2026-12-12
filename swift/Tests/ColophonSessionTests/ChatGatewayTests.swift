@@ -11,7 +11,7 @@ import Testing
     @MainActor @Test func aPairedChatRetryAfterRelaunchIsOneSuggestion() async throws {
         let device = Device(namespaces: ["reading.books"])
         await device.session.create()
-        let book = ["id": "a", "title": "Dune", "creator": "Frank Herbert"]
+        let book = ["title": "Dune", "creator": "Frank Herbert"]
         let other = ["id": "b", "title": "Ulysses", "creator": "James Joyce"]
         typealias Object = [String: Any]
 
@@ -37,11 +37,15 @@ import Testing
         let proposed = try #require(first["result"] as? Object)
         #expect(proposed["effect"] as? String == "proposed")
         let operation = try #require(proposed["proposal"] as? String)
+        let objectID = try #require(proposed["id"] as? String)
+        #expect(!objectID.isEmpty)
 
         let again = device.relaunch()
         await again.restore()
         let retry = try await call(again, 2, book)
-        #expect((retry["result"] as? Object)?["proposal"] as? String == operation)
+        let replay = try #require(retry["result"] as? Object)
+        #expect(replay["proposal"] as? String == operation)
+        #expect(replay["id"] as? String == objectID)
         let conflict = try await call(again, 3, other)
         #expect(conflict["reason"] as? String == "conflict")
         let invalid = try await call(again, 4, book, requestID: "")
@@ -50,6 +54,9 @@ import Testing
         #expect(denied["reason"] as? String == "outOfScope")
         let pending = try await again.suggestions(in: "reading.books")
         #expect(pending.map(\.id) == [operation])
+        let suggestion = try #require(pending.first)
+        let payload = try #require(try JSONSerialization.jsonObject(with: suggestion.payload) as? Object)
+        #expect(payload["id"] as? String == objectID)
 
         func bookCount() async throws -> Int? {
             let read = try await call(again, 6, [:], tool: "books")
@@ -63,6 +70,7 @@ import Testing
         #expect(try await bookCount() == 1)
         let independent = try await call(again, 7, other, pairing: "second")
         let second = try #require(independent["result"] as? Object)
+        #expect(second["id"] as? String == other["id"])
         let another = try #require(second["proposal"] as? String)
         #expect(another != operation)
     }

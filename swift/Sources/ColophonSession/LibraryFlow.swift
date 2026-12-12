@@ -233,6 +233,10 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     public var from: String
     public var kind: String
     public var line: String?
+    // Bind the decision to the exact app and registration shown, even if another
+    // proposal for the same name arrives before the person answers.
+    var registrationID: String?
+    var destination: LibraryApp?
     public init(id: String, namespace: String, from: String, kind: String, line: String?) {
         self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
     }

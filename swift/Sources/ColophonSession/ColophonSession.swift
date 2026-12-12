@@ -410,10 +410,13 @@ import Observation
     /// changes until a person with write access accepts it (`suggestions(in:)`, `resolve`). Refused like `perform` before
     /// it signs (`destinationChanged`, `notReady`, `staleRevision`, `invalidCommand` for a namespace it may not propose in).
     @discardableResult public func propose(_ command: DomainCommand, observed: ObservedRevision) async throws -> WriteReceipt {
-        try await propose(command, observed: observed, chat: nil)
+        guard case .operation(let id) = try await propose(command, observed: observed, chat: nil) else {
+            throw SessionError.invalidCommand
+        }
+        return .saved(operationID: id)
     }
 
-    func propose(_ command: DomainCommand, observed: ObservedRevision, chat: ChatProposal?) async throws -> WriteReceipt {
+    func propose(_ command: DomainCommand, observed: ObservedRevision, chat: ChatProposal?) async throws -> ProposalReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {

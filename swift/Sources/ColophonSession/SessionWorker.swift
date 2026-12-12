@@ -699,7 +699,7 @@ actor SessionWorker {
         case .controller:
             phase = .failed(error: .other(detail: "this identity is a controller, not a member"))
         case .member:
-            let readiness = try await memberReadiness(standing.member, nowMs: nowMs, namespaces: configuration.namespaces) { namespace in
+            let readiness = try await memberReadiness(standing.member, nowMs: nowMs, namespaces: configuration.openedNamespaces) { namespace in
                 try await engine.run { try $0.access(namespace: namespace) }
             }
             phase = readiness.phase
@@ -2211,21 +2211,21 @@ actor SessionWorker {
 
     /// Proposes one command (spec §11.6) in a namespace this member asked to suggest changes to (`proposeNamespaces`):
     /// signed and admitted as a proposal, it waits until a member with write access accepts or declines it.
-    func propose(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil, chat: ChatProposal? = nil) async throws -> (WriteReceipt, SessionSnapshot) {
+    func propose(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil, chat: ChatProposal?) async throws -> (ProposalReceipt, SessionSnapshot) {
         try await gated {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [command.namespace])
             guard configuration.proposeNamespaces.contains(command.namespace) || configuration.namespaces.contains(command.namespace),
                   command.payload.count <= 256 * 1024 else { throw SessionError.invalidCommand }
             if let chat {
-                let receipt = try await proposeTool(command, chat: chat, engine: engine, custody: custody)
-                return (receipt, try await build())
+                let proposal = try await proposeTool(command, chat: chat, engine: engine, custody: custody)
+                return (.paired(proposal), try await build())
             }
             let written: Written
             do { written = try await sign(command, claimedMs: nil, engine: engine, custody: custody, propose: true) }
             catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
             observeAuthorityChanges(written.changes, from: engine)
             try await persistWrite(written.stores)
-            return (.saved(operationID: Self.operationID(in: written.stores) ?? ""), try await build())
+            return (.operation(Self.operationID(in: written.stores) ?? ""), try await build())
         }
     }
 
@@ -2234,7 +2234,7 @@ actor SessionWorker {
     /// The reservation and receipt are private to this member, never shared library records.
     /// A restart between the record commit and the receipt restores the reservation and lets
     /// the core settle it from that exact record. An uncertain commit stays reserved.
-    private func proposeTool(_ command: DomainCommand, chat: ChatProposal, engine: ColophonEngine, custody: KeyCustody) async throws -> WriteReceipt {
+    private func proposeTool(_ command: DomainCommand, chat: ChatProposal, engine: ColophonEngine, custody: KeyCustody) async throws -> ToolProposal {
         guard let accountID, let memberID else { throw SessionError.notReady }
         let file = configuration.privateContainer.appendingPathComponent("tools-\(accountID)-\(memberID).json")
         let repeatable = chat.requestID != nil
@@ -2272,11 +2272,10 @@ actor SessionWorker {
                                               pairing: chat.pairing, requestId: chat.requestID, entropy: entropy)
             }
         }
-        let operation = proposal.operation()
         let steps = try proposal.steps()
         if steps.isEmpty {
             if previous != saved { await keepReceipt() }
-            return .saved(operationID: operation)
+            return proposal
         }
         let written: Written
         do {
@@ -2293,7 +2292,7 @@ actor SessionWorker {
         observeAuthorityChanges(written.changes, from: engine)
         try await persistWrite(written.stores, onAbsent: rollback)
         if repeatable { await keepReceipt() }
-        return .saved(operationID: operation)
+        return proposal
     }
 
     /// Writes `commands` in order under one gate and one reconcile. Each command is signed and admitted on its own and its

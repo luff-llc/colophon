@@ -1008,11 +1008,14 @@ import ColophonKeys
     @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
         let fixture = try Fixture()
         var app = fixture.app("First")
-        app.libraryNamespaces.append("notes")
+        let podcasts = "listening.podcasts"
+        app.namespaces += [podcasts, "library"]
+        app.libraryNamespaces = app.namespaces + ["notes"]
         app.deviceNamespaces = app.libraryNamespaces
         let flow = fixture.flow(app, named: "First")
         await flow.start()
         let session = try #require(flow.session)
+        try await session.ensureCatalog()
         let account = try #require(session.libraryID)
         let agent = fixture.app("Agent", items: MemoryKeychainItems())
         let base = agent.configuration(home: nil)
@@ -1042,6 +1045,56 @@ import ColophonKeys
         let ends = try #require(entry.ends)
         #expect(abs(ends.timeIntervalSince(end)) < 2)
         #expect(!flow.devices.contains { $0.id == asking.id })
+
+        // A separate player writes podcasts but can only suggest a change of player.
+        let player = ColophonSession(configuration: SessionConfiguration(
+            memberLabel: "Bluebird", memberKind: .app, namespaces: [podcasts], proposeNamespaces: ["library"],
+            location: app.records, privateContainer: fixture.root.appendingPathComponent("Player"),
+            keys: SoftwareKeys(), ownerController: NoOwnerHere(), deviceSecrets: MemoryDeviceSecrets()))
+        await player.restore()
+        let code = SessionWorker.base64url(try await player.exportRequest())
+        let request = try #require(await flow.read(code: code))
+        #expect(request.kind == .app)
+        #expect(Set(request.reads) == [podcasts, "library"])
+        #expect(request.changes == [podcasts])
+        #expect(request.suggests == ["library"])
+        let words = LibraryFlowWords(appName: "First", collection: "articles", items: "articles", device: "iPhone")
+        #expect(words.letIn(request).lines.contains("It can suggest changes to app settings. Those changes need your approval."))
+        await flow.allow(request)
+        try #require(flow.notice == nil)
+        await player.refresh()
+
+        let choice = LibraryApp(id: request.id, name: "Bluebird", publisher: "Example",
+                                link: "bluebird://record/{namespace}/{kind}/{id}?anchor={anchor}")
+        try await player.propose(.libraryApp(choice), observed: player.observedRevision)
+        try await player.propose(.libraryDefault(for: podcasts, app: choice.id), observed: player.observedRevision)
+        await session.refresh()
+        #expect(try await session.suggestions(in: "library").count == 2)
+        let decisions = await flow.suggestions()
+        try #require(decisions.count == 1)
+        let title = try #require(decisions[0].line)
+        #expect(title.contains(choice.name) && title.localizedCaseInsensitiveContains("podcasts"))
+        #expect(try await session.defaultApp(for: podcasts) == nil)
+        // The registration disappears while the question is visible. Never
+        // substitute a new proposal for the one the person saw.
+        let original = try await session.suggestions(in: "library")
+        let registration = try #require(original.first { $0.kind == "app" })
+        try await session.resolve([registration], accept: false, observed: session.observedRevision)
+        await player.refresh()
+        try await player.propose(.libraryApp(choice), observed: player.observedRevision)
+        await session.refresh()
+        await flow.accept(decisions[0])
+        #expect(flow.notice != nil)
+        #expect(try await session.defaultApp(for: podcasts) == nil)
+        let refreshed = await flow.suggestions()
+        try #require(refreshed.count == 1)
+        await flow.accept(refreshed[0])
+        #expect(flow.notice == nil)
+        #expect(try await session.defaultApp(for: podcasts) == choice)
+        #expect(try await session.suggestions(in: "library").isEmpty)
+        await player.refresh()
+        #expect(try await player.defaultApp(for: podcasts) == choice)
+        await player.lock()
         await session.lock()
     }
 

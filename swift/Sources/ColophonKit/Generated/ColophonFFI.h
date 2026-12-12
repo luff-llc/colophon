@@ -1831,9 +1831,9 @@ uint64_t uniffi_colophon_ffi_fn_clone_toolproposal(uint64_t handle, RustCallStat
 void uniffi_colophon_ffi_fn_free_toolproposal(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_TOOLPROPOSAL_OPERATION
-#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_TOOLPROPOSAL_OPERATION
-RustBuffer uniffi_colophon_ffi_fn_method_toolproposal_operation(uint64_t ptr, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_TOOLPROPOSAL_ANSWER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_TOOLPROPOSAL_ANSWER
+RustBuffer uniffi_colophon_ffi_fn_method_toolproposal_answer(uint64_t ptr, RustBuffer call_id_json, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_TOOLPROPOSAL_STEPS
@@ -2077,11 +2077,6 @@ RustBuffer uniffi_colophon_ffi_fn_func_library_tools_begin(RustBuffer body, Rust
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_FAILED
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_FAILED
 RustBuffer uniffi_colophon_ffi_fn_func_library_tools_failed(RustBuffer call_id_json, RustBuffer tool, RustBuffer reason, RustBuffer detail, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_PROPOSED
-#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_PROPOSED
-RustBuffer uniffi_colophon_ffi_fn_func_library_tools_proposed(RustBuffer call_id_json, RustBuffer tool, RustBuffer namespace, RustBuffer proposal, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_LIBRARY_TOOLS_READ
@@ -2559,12 +2554,6 @@ uint16_t uniffi_colophon_ffi_checksum_func_library_tools_begin(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_FAILED
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_FAILED
 uint16_t uniffi_colophon_ffi_checksum_func_library_tools_failed(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_PROPOSED
-#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_PROPOSED
-uint16_t uniffi_colophon_ffi_checksum_func_library_tools_proposed(void
     
 );
 #endif
@@ -4176,9 +4165,9 @@ uint16_t uniffi_colophon_ffi_checksum_method_homestream_unsubscribe(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_TOOLPROPOSAL_OPERATION
-#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_TOOLPROPOSAL_OPERATION
-uint16_t uniffi_colophon_ffi_checksum_method_toolproposal_operation(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_TOOLPROPOSAL_ANSWER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_TOOLPROPOSAL_ANSWER
+uint16_t uniffi_colophon_ffi_checksum_method_toolproposal_answer(void
     
 );
 #endif

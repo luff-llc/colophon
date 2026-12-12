@@ -5,7 +5,7 @@
 //! The app's session is asynchronous, so a message is a pair: [`library_tools_begin`] reads it and
 //! either answers it at once or names the call to make; the app makes the call through its own
 //! session (a query for a read, a proposal for an operation) and passes the outcome to
-//! [`library_tools_read`], [`library_tools_proposed`] or [`library_tools_failed`], which give the
+//! [`library_tools_read`], [`ToolProposal::answer`] or [`library_tools_failed`], which give the
 //! JSON-RPC answer to send. Nothing is kept between messages.
 use super::fault::AccountError;
 use super::convert as cv;
@@ -13,7 +13,7 @@ use super::engine::{seeds32, AccountEngine};
 use super::types::{json, wipe, AccountSigningStep};
 use super::{guard, Cell};
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::{CallResult, PendingToolCall, ToolCall};
+use colophon_core::v05::account::{CallResult, ToolCall};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::mcp::{pairing_tools, Called, PendingCall, Server, Step, Surface};
 use serde_json::{json, Value};
@@ -34,7 +34,7 @@ record! {
     /// notification) and stop. Otherwise make the call: a read (`propose` false) is the query
     /// `name` in `namespace` with `input_json` as its arguments (`read` is the namespace's view);
     /// an operation (`propose` true) is a proposal of kind `name` in `namespace` with
-    /// `input_json` as its payload. Then pass `call_id_json` and `tool` to a finish function.
+    /// `input_json` as its payload. Use `call_id_json` for this message’s answer.
     #[derive(Debug)]
     pub struct ToolsStep {
         pub answered: bool,
@@ -137,14 +137,6 @@ free_fn! {
         })
     }
 
-    /// The answer to a proposal made in `namespace`: `proposal` is its operation ID.
-    pub fn library_tools_proposed(call_id_json: String, tool: String, namespace: String, proposal: String) -> Result<String, AccountError> {
-        guard(|| {
-            let reply = json!({"ok": true, "tool": tool, "result": {"effect": "proposed", "namespace": namespace, "proposal": proposal}});
-            Ok(Server::<Listed>::finish(pending(&call_id_json, &tool)?, Called::Reply(reply)).to_string())
-        })
-    }
-
     /// The answer to a call that failed: a reason code and a detail.
     pub fn library_tools_failed(call_id_json: String, tool: String, reason: String, detail: String) -> Result<String, AccountError> {
         guard(|| {
@@ -159,23 +151,31 @@ free_fn! {
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 pub struct ToolProposal {
     pub(crate) owner: u64,
-    pub(crate) pending: Cell<Option<PendingToolCall>>,
-    operation: String,
+    pub(crate) call: Cell<Option<ToolCall>>,
+    tool: String,
 }
 
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 impl ToolProposal {
-    /// The same operation ID for a prepared proposal and its later receipt.
-    pub fn operation(&self) -> String {
-        self.operation.clone()
+    /// Answer this message from the core receipt, whether just signed or replayed.
+    pub fn answer(&self, call_id_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let call = self.call.lock()?;
+            let Some(ToolCall::Done(result @ CallResult::Proposed { .. })) = call.as_ref() else {
+                return Err(AccountError::bad("proposal has no receipt"));
+            };
+            let reply = json!({"ok": true, "tool": self.tool, "result": result});
+            Ok(Server::<Listed>::finish(pending(&call_id_json, &self.tool)?, Called::Reply(reply)).to_string())
+        })
     }
 
     /// Empty on replay. Otherwise persist the tool ledger before signing.
     pub fn steps(&self) -> Result<Vec<AccountSigningStep>, AccountError> {
-        guard(|| {
-            let pending = self.pending.lock()?;
-            Ok(pending.as_ref().map(|p| cv::steps(p.steps())).unwrap_or_default())
+        guard(|| match self.call.lock()?.as_ref() {
+            Some(ToolCall::Sign(p)) => Ok(cv::steps(p.steps())),
+            Some(ToolCall::Done(_)) => Ok(Vec::new()),
+            _ => Err(AccountError::consumed("proposal no longer pending")),
         })
     }
 }
@@ -222,18 +222,19 @@ impl AccountEngine {
             let seed = seeds32(&entropy, 1)?;
             let input = json(&input_json, "tool input")?;
             let call = e.begin_tool_proposal(&tool, input, request_id.as_deref(), &pairing, seed[0])?;
-            let (operation, pending) = match call {
+            let call = match call {
                 Outcome::Failure { reason, detail, .. } => return Err(AccountError::denied(&reason, &detail)),
-                Outcome::Success { value: ToolCall::InFlight { .. }, .. } =>
-                    return Err(AccountError::denied("inFlight", "The suggestion is still pending")),
-                Outcome::Success { value: ToolCall::Done(CallResult::Proposed { proposal, .. }), .. } =>
-                    (proposal, None),
-                Outcome::Success { value: ToolCall::Sign(p), .. } if p.effect() == Effect::Propose =>
-                    (p.operation().to_owned(), Some(p)),
-                _ => return Err(AccountError::denied("outOfScope", "Expected a suggestion")),
+                Outcome::Success { value, .. } => value,
             };
+            match &call {
+                ToolCall::InFlight { .. } =>
+                    return Err(AccountError::denied("inFlight", "The suggestion is still pending")),
+                ToolCall::Done(CallResult::Proposed { .. }) => {}
+                ToolCall::Sign(p) if p.effect() == Effect::Propose => {}
+                _ => return Err(AccountError::denied("outOfScope", "Expected a suggestion")),
+            }
             Ok(ProposalHandle::from(ToolProposal {
-                owner: self.owner, pending: Cell::new(pending), operation,
+                owner: self.owner, call: Cell::new(Some(call)), tool,
             }))
         });
         wipe(&mut entropy);

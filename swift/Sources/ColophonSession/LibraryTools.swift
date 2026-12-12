@@ -1,6 +1,11 @@
 import ColophonKit
 import Foundation
 
+enum ProposalReceipt: Sendable {
+    case operation(String)
+    case paired(ToolProposal)
+}
+
 struct ChatProposal: Sendable {
     let pairing: String
     let requestID: String?
@@ -33,13 +38,10 @@ public enum LibraryTools {
             if step.propose {
                 let command = try DomainCommand(namespace: step.namespace, kind: step.name, payloadJSON: Data(step.inputJson.utf8))
                 let chat = ChatProposal(pairing: pairing, requestID: step.requestId)
-                switch try await session.propose(command, observed: session.observedRevision, chat: chat) {
-                case .saved(let operation):
-                    text = try libraryToolsProposed(callIdJson: step.callIdJson, tool: step.tool, namespace: step.namespace, proposal: operation)
-                case .queued:
-                    text = try libraryToolsFailed(callIdJson: step.callIdJson, tool: step.tool, reason: "unavailable",
-                                                  detail: "The suggestion is not saved yet; ask again")
+                guard case .paired(let proposal) = try await session.propose(command, observed: session.observedRevision, chat: chat) else {
+                    throw SessionError.invalidCommand
                 }
+                text = try proposal.answer(callIdJson: step.callIdJson)
             } else {
                 let value = try await read(session: session, namespace: step.namespace, name: step.name, input: step.inputJson)
                 switch value {

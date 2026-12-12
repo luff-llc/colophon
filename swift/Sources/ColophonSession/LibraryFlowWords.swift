@@ -35,13 +35,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case "reading.books": "books"
         case "notes": "notes"
         case "connections": "connections"
+        case "library": "app settings"
         default: namespace
         }
     }
-    /// The parts a person sees, in order; `library` (which app opens what) is the library's own and never listed.
-    static func parts(_ namespaces: [String]) -> String {
-        andList(namespaces.filter { $0 != "library" }.map(part))
-    }
+    static func parts(_ namespaces: [String]) -> String { andList(namespaces.map(part)) }
 
     // MARK: Moments in the app (M2, M3, M5)
 
@@ -367,13 +365,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .app: ["An app that calls itself “\(asking.name)”."]
         case .agent: ["An agent that calls itself “\(asking.name)”. It acts for you, wherever it runs."]
         }
-        let reads = asking.reads.filter { $0 != "library" }
-        if !reads.isEmpty { lines.append("It will read \(Self.parts(reads)).") }
+        if !asking.reads.isEmpty { lines.append("It will read \(Self.parts(asking.reads)).") }
         if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
         if !asking.suggests.isEmpty {
-            lines.append("It can suggest changes to \(Self.parts(asking.suggests)). Nothing changes until you accept.")
+            lines.append("It can suggest changes to \(Self.parts(asking.suggests)). Those changes need your approval.")
         }
-        if reads.isEmpty && asking.changes.isEmpty { lines.append("It asks for nothing in your library.") }
+        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty {
+            lines.append("It asks for nothing in your library.")
+        }
         if asking.kind != .device, let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
         return ("Let “\(asking.name)” in?", lines)
     }

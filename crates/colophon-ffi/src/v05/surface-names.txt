@@ -277,7 +277,7 @@ SessionEndpoint.receive
 SessionEndpoint.set_account
 SessionEndpoint.tick
 SessionEndpoint.view_json
-ToolProposal.operation
+ToolProposal.answer
 ToolProposal.steps
 WebSocketClient.add_header
 WebSocketClient.connected
@@ -567,7 +567,6 @@ fn:books_lookup_rank
 fn:books_lookup_requests
 fn:library_tools_begin
 fn:library_tools_failed
-fn:library_tools_proposed
 fn:library_tools_read
 fn:now_playing_decode_anchor
 fn:now_playing_decode_presence

@@ -1561,15 +1561,11 @@ public struct ExistingLibrary: Sendable {
 
     public func suggestions() async -> [LibrarySuggestion] {
         guard let session else { return [] }
-        let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
         var found: [LibrarySuggestion] = []
         // `library` holds which app is the default for each kind: an app from another maker suggests itself there.
         for namespace in app.namespaces + (app.namespaces.contains("library") ? [] : ["library"]) {
             guard let waiting = try? await session.suggestions(in: namespace) else { continue }
-            found += waiting.map {
-                LibrarySuggestion(id: $0.id, namespace: $0.namespace, from: names[$0.proposer] ?? $0.proposer, kind: $0.kind,
-                                  line: Self.line(of: $0.payload))
-            }
+            found += await Self.review(waiting, session: session)
         }
         return found
     }
@@ -1578,11 +1574,66 @@ public struct ExistingLibrary: Sendable {
 
     private func resolve(_ suggestion: LibrarySuggestion, accept: Bool) async {
         await manage { session in
+            let observed = session.observedRevision
             let waiting = try await session.suggestions(in: suggestion.namespace)
-            guard let found = waiting.first(where: { $0.id == suggestion.id }) else { throw SessionError.destinationChanged }
-            try await session.resolve([found], accept: accept, observed: session.observedRevision)
+            let current = await Self.review(waiting, session: session)
+            guard current.contains(suggestion), self.session === session else { throw SessionError.destinationChanged }
+            if accept, suggestion.namespace == "library", suggestion.kind == "default", suggestion.destination == nil {
+                throw SessionError.notReady
+            }
+            let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
+            try await session.resolve(selected, accept: accept, observed: observed)
             if session.hasConfiguredHomes { await session.syncNow() }
         }
+    }
+
+    /// A player can suggest its description and its selection separately. Show one
+    /// choice only when the two signed operations unambiguously name the same app.
+    private static func review(_ waiting: [Suggestion], session: ColophonSession) async -> [LibrarySuggestion] {
+        guard !waiting.isEmpty else { return [] }
+        let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        let groups = Dictionary(grouping: waiting.filter { $0.namespace == "library" }, by: \.proposer)
+        var rows: [LibrarySuggestion] = []
+        var paired = Set<String>()
+        for item in waiting {
+            var row = LibrarySuggestion(id: item.id, namespace: item.namespace, from: names[item.proposer] ?? item.proposer,
+                                        kind: item.kind, line: line(of: item.payload))
+            if item.namespace == "library", item.kind == "app",
+               let app = try? JSONDecoder().decode(LibraryApp.self, from: item.payload) {
+                row.line = "Register \(app.name) by \(app.publisher) to open records"
+            }
+            if item.namespace == "library", item.kind == "default",
+               let target = try? JSONDecoder().decode([String: String].self, from: item.payload),
+               let part = target["id"], let id = target["app"] {
+                // A changed registration is a separate decision. A failed lookup
+                // cannot stand in for a missing app.
+                do {
+                    let existing = try await session.libraryApp(id: id)
+                    if id == item.proposer, let group = groups[id], group.count == 2,
+                       let registration = group.first(where: { $0.kind == "app" }),
+                       let offered = try? JSONDecoder().decode(LibraryApp.self, from: registration.payload),
+                       offered.id == id, !offered.name.isEmpty, !offered.link.isEmpty,
+                       existing == nil || existing == offered {
+                        row.registrationID = registration.id
+                        row.destination = offered
+                        paired.insert(registration.id)
+                    } else if let existing, !existing.name.isEmpty, !existing.link.isEmpty {
+                        row.destination = existing
+                    }
+                } catch {
+                    row.destination = nil
+                }
+                let subject = LibraryFlowWords.part(part)
+                if let app = row.destination {
+                    let action = row.registrationID == nil ? "Open" : "Add this app and open"
+                    row.line = "\(action) \(subject) with \(app.name) by \(app.publisher)"
+                } else {
+                    row.line = "The suggested app for \(subject) is unavailable."
+                }
+            }
+            rows.append(row)
+        }
+        return rows.filter { !paired.contains($0.id) }
     }
 
     /// The first text a payload carries under a common name, cut to one short line.

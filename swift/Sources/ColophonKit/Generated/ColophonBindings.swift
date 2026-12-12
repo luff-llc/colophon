@@ -7634,9 +7634,9 @@ public func FfiConverterTypeSessionEndpoint_lower(_ value: SessionEndpoint) -> U
 public protocol ToolProposalProtocol: AnyObject, Sendable {
     
     /**
-     * The same operation ID for a prepared proposal and its later receipt.
+     * Answer this message from the core receipt, whether just signed or replayed.
      */
-    func operation()  -> String
+    func answer(callIdJson: String) throws  -> String
     
     /**
      * Empty on replay. Otherwise persist the tool ledger before signing.
@@ -7698,13 +7698,14 @@ open class ToolProposal: ToolProposalProtocol, @unchecked Sendable {
 
     
     /**
-     * The same operation ID for a prepared proposal and its later receipt.
+     * Answer this message from the core receipt, whether just signed or replayed.
      */
-open func operation() -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
+open func answer(callIdJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_toolproposal_operation(
-            self.uniffiCloneHandle(),uniffiCallStatus
+    uniffi_colophon_ffi_fn_method_toolproposal_answer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(callIdJson),uniffiCallStatus
     )
 })
 }
@@ -14977,7 +14978,7 @@ public func FfiConverterTypeStreamStep_lower(_ value: StreamStep) -> RustBuffer 
  * notification) and stop. Otherwise make the call: a read (`propose` false) is the query
  * `name` in `namespace` with `input_json` as its arguments (`read` is the namespace's view);
  * an operation (`propose` true) is a proposal of kind `name` in `namespace` with
- * `input_json` as its payload. Then pass `call_id_json` and `tool` to a finish function.
+ * `input_json` as its payload. Use `call_id_json` for this message’s answer.
  */
 public struct ToolsStep: Equatable, Hashable {
     public let answered: Bool
@@ -22414,20 +22415,6 @@ public func libraryToolsFailed(callIdJson: String, tool: String, reason: String,
 })
 }
 /**
- * The answer to a proposal made in `namespace`: `proposal` is its operation ID.
- */
-public func libraryToolsProposed(callIdJson: String, tool: String, namespace: String, proposal: String)throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_func_library_tools_proposed(
-        FfiConverterString.lower(callIdJson),
-        FfiConverterString.lower(tool),
-        FfiConverterString.lower(namespace),
-        FfiConverterString.lower(proposal),uniffiCallStatus
-    )
-})
-}
-/**
  * The answer to a read: `value_json` is the query's value.
  */
 public func libraryToolsRead(callIdJson: String, tool: String, valueJson: String)throws  -> String  {
@@ -22658,9 +22645,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_failed() != 20880) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_colophon_ffi_checksum_func_library_tools_proposed() != 31880) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_read() != 53839) {
@@ -23467,7 +23451,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_homestream_unsubscribe() != 16884) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_toolproposal_operation() != 20330) {
+    if (uniffi_colophon_ffi_checksum_method_toolproposal_answer() != 27118) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_toolproposal_steps() != 29019) {

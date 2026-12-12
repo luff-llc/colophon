@@ -2,7 +2,7 @@ import Foundation
 
 /// An app the library knows (`library.app`): its record ID, the name and publisher shown to the person, and the link
 /// template that opens one of its records (`SCHEME://record/{namespace}/{kind}/{id}?anchor={anchor}`).
-public struct LibraryApp: Sendable, Equatable {
+public struct LibraryApp: Sendable, Equatable, Decodable {
     public let id: String
     public let name: String
     public let publisher: String
@@ -40,7 +40,8 @@ extension ColophonSession {
         return chosen == appID
     }
 
-    private func selectedAppID(for namespace: String) async throws -> String? {
+    /// The chosen ID remains available even while its app description is missing.
+    public func selectedAppID(for namespace: String) async throws -> String? {
         guard namespaceRevisions["library"] != nil else { throw SessionError.notReady }
         guard let record = try await libraryRecord(kind: "default", id: namespace) else { return nil }
         guard let id = record["app"] as? String, !id.isEmpty else { throw SessionError.notReady }

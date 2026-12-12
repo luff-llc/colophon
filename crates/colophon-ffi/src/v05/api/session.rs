@@ -7,7 +7,7 @@ use super::types::*;
 use super::guard;
 use super::tools::ToolProposal;
 use super::engine::{seeds32, AccountEngine};
-use colophon_core::v05::account::CallTarget as CoreTarget;
+use colophon_core::v05::account::{CallTarget as CoreTarget, ToolCall};
 use colophon_core::v05::vault::SealedBox;
 #[cfg(feature = "native05")]
 use std::sync::Arc;
@@ -137,9 +137,16 @@ object_methods! {
             let signatures = cv::signatures(signatures)?;
             self.run(|e| {
                 if e.is_locked() { return Err(AccountError::locked()); }
-                let pending = proposal.pending.lock()?.take()
-                    .ok_or_else(|| AccountError::consumed("proposal already finished"))?;
-                let (written, _) = e.finish_tool_call(pending, signatures)?;
+                let mut call = proposal.call.lock()?;
+                let pending = match call.take() {
+                    Some(ToolCall::Sign(p)) => p,
+                    other => {
+                        *call = other;
+                        return Err(AccountError::consumed("proposal already finished"));
+                    }
+                };
+                let (written, result) = e.finish_tool_call(pending, signatures)?;
+                *call = Some(ToolCall::Done(result));
                 Ok(self.written(written))
             })
         })
