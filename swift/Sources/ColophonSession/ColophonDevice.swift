@@ -74,9 +74,11 @@ public struct DeviceRequest: Sendable {
     private static func restore(_ app: DeviceApp, note: DeviceAccount, configuration: SessionConfiguration) async throws -> DeviceOpening {
         let session = ColophonSession(configuration: configuration, expectedAccount: note.account, deviceKeychain: app.keychain)
         await session.restore()
-        // Importing a sibling's local history can start a folder refresh while
-        // opening. Settle that refresh before reporting the new device ready.
-        if note.home == nil, session.phase == .refreshing { await session.drainSync() }
+        // A sibling history import can leave its folder notification queued
+        // or refreshing. Flush that batch before handing the library to the app.
+        if note.home == nil, session.hasUsableContent, session.batchTask != nil {
+            await session.flushExternalChanges()
+        }
         guard try app.keychain.account()?.account == note.account else {
             session.stopSync()
             throw SessionError.destinationChanged
