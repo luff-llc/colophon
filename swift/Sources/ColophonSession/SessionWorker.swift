@@ -688,7 +688,9 @@ actor SessionWorker {
         everyday = combine.everyday ?? []
         let members = try await engine.run { try $0.members() }
         if combine.combinedFrozen == true {
-            return snapshot(phase: .denied, members: members, combinedInto: combine.combinedInto)
+            // A source reader can still need the verified endpoint to publish the signed freeze.
+            let homes = configuration.combineSourceOnly ? try await engine.run { try $0.exchangeHomes() } : []
+            return snapshot(phase: .denied, members: members, homes: homes, combinedInto: combine.combinedInto)
         }
         let pending = try await pendingRequests(members: members)
         let homes = try await engine.run { try $0.homes() }

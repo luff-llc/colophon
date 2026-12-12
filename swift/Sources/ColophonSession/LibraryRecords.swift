@@ -4,6 +4,7 @@ import Foundation
 
 struct LibraryRecords: Sendable {
     let account: String?
+    let verifiedHead: String?
     let hasRecords: Bool
     let unsentItems: Int
     let unsentItemsKnown: Bool
@@ -21,7 +22,8 @@ struct LibraryRecords: Sendable {
         } && files.filter { $0.key.hasPrefix("authority/") }.values.allSatisfy(noHomeAppointment)
         // This device's own join request (`requests/`) is not a library's records: a device waiting for approval has only that.
         let hasRecords = entries.contains { !$0.path.hasPrefix("requests/") }
-        return Self(account: report?.account, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
+        let head = report?.kind == .ok && report?.rollback == false ? report?.branch.last : nil
+        return Self(account: report?.account, verifiedHead: head, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
                     unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
     }
 

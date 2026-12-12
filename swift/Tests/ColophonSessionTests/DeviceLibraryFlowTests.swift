@@ -56,7 +56,8 @@ import ColophonKeys
         #expect((deadline != nil) == expiring)
     }
 
-    @Test func bringsInAsideUsingExistingAccessThenClosesAndRequestsKeptLibrary() async throws {
+    @Test(arguments: [false, true])
+    func bringsInAsideUsingExistingAccessThenClosesAndRequestsKeptLibrary(interrupt: Bool) async throws {
         let fixture = try Fixture()
         let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
         let home = FlowHome(clock: clock)
@@ -191,9 +192,53 @@ import ColophonKeys
         await complete.combineAside(pair)
         let ready = try await complete.previewCombineAside(pair)
         try #require(ready.canCloseSource)
-        try await complete.closeAside(pair)
-        #expect(complete.importedLibraries == nil)
-        await #expect(throws: SessionError.destinationChanged) { try await complete.removeImported(pair) }
+        if interrupt {
+            // The signed close reaches disk, but cannot reach its home. A launch must
+            // neither publish it nor offer to undo the imported items.
+            await home.blockAuthority(at: leftPlace)
+            await #expect(throws: (any Error).self) { try await complete.closeAside(pair) }
+            #expect(complete.asideLibraries == nil)
+            #expect(complete.importedLibraries == nil)
+            try #require(complete.pendingClosePublication == pair)
+            await #expect(throws: (any Error).self) { try await complete.retryClosePublication(pair) }
+            #expect(complete.pendingClosePublication == pair)
+            await #expect(throws: SessionError.destinationChanged) { try await complete.removeImported(pair) }
+            await complete.session?.lock()
+            await home.blockAuthority(at: nil)
+            // Only verified history supplies this endpoint on the next launch.
+            try writer.keychain.updateAccount(left, requiringSelection: false) { $0.home = nil }
+            let interrupted = fixture.flow(writer, named: "Reader")
+            await interrupted.start()
+            #expect(interrupted.session?.libraryID == destination)
+            #expect(interrupted.asideLibraries == nil)
+            #expect(interrupted.importedLibraries == nil)
+            try #require(interrupted.pendingClosePublication == pair)
+            try #require(await otherSession.syncNow())
+            #expect(other.combinedInto == nil)
+            await #expect(throws: SessionError.destinationChanged) { try await interrupted.retryClosePublication(reversed) }
+            try await interrupted.retryClosePublication(pair)
+            #expect(interrupted.pendingClosePublication == nil)
+            await interrupted.session?.lock()
+        } else {
+            try await complete.closeAside(pair)
+            #expect(complete.asideLibraries == nil)
+            #expect(complete.importedLibraries == nil)
+            #expect(complete.pendingClosePublication == nil)
+            await #expect(throws: SessionError.destinationChanged) { try await complete.removeImported(pair) }
+            await complete.session?.lock()
+        }
+
+        let afterClose = fixture.flow(writer, named: "Reader")
+        await afterClose.start()
+        let current = try #require(afterClose.session)
+        defer { current.stopSync() }
+        #expect(current.libraryID == destination)
+        #expect(afterClose.asideLibraries == nil)
+        #expect(afterClose.importedLibraries == nil)
+        #expect(try await current.view(namespace: "reading.saved").range(of: Data("From the earlier library".utf8)) != nil)
+        await #expect(throws: SessionError.destinationChanged) { _ = try await afterClose.previewRemoveImported(pair) }
+        #expect(afterClose.pendingClosePublication == nil)
+        #expect(afterClose.notice == nil)
         try #require(await otherSession.syncNow())
         #expect(other.combinedInto?.into == destination)
         #expect(other.combinedInto?.label == "Reading together")
@@ -1498,7 +1543,11 @@ import ColophonKeys
             return request
         }
 
+        private var blockedAuthority: String?
+        func blockAuthority(at address: URL?) { blockedAuthority = address?.appendingPathComponent("authority").absoluteString }
+
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            if request.method == .post, request.url == blockedAuthority { throw HomeTransportError.offline("") }
             guard let home = homes.first(where: { request.url == $0.key || request.url.hasPrefix($0.key + "/") })?.value
             else { throw HomeTransportError.offline("") }
             return try await home.send(request)

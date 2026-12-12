@@ -181,6 +181,7 @@ public struct ExistingLibrary: Sendable {
     public private(set) var asideLibraries: LibraryPair? {
         didSet {
             if oldValue != asideLibraries {
+                pendingClose = nil
                 reviewedAside = nil
                 confirmedRemoval = nil
                 importedReview = nil
@@ -191,6 +192,12 @@ public struct ExistingLibrary: Sendable {
         guard let pair = asideLibraries, importedReview != nil, session?.libraryID == pair.kept else { return nil }
         return pair
     }
+    /// The source is frozen locally, but its home or shared device copy may still need the signed change.
+    public var pendingClosePublication: LibraryPair? {
+        guard let pendingClose, session?.libraryID == pendingClose.pair.kept else { return nil }
+        return pendingClose.pair
+    }
+    private var pendingClose: (pair: LibraryPair, head: String)?
     private var importedReview: SessionWorker.TakeBackPlan?
     @ObservationIgnored private var confirmedRemoval: String?
     @ObservationIgnored private var reviewedAside: CombinePlan?
@@ -265,31 +272,69 @@ public struct ExistingLibrary: Sendable {
         return kept
     }
 
-    private func checkAside(_ pair: LibraryPair) async throws {
-        guard allowsDeviceLibraryActions, pair.source != pair.kept, asideLibraries == pair,
-              try await LibraryRecords.inspect(originalApp.records, now: settings.now()).account == pair.source,
-              asideLibraries == pair, try originalApp.keychain.account()?.account == pair.kept,
+    @discardableResult
+    private func checkAside(_ pair: LibraryPair, publishing: Bool = false) async throws -> LibraryRecords {
+        func current() -> Bool { (publishing ? pendingClosePublication : asideLibraries) == pair }
+        guard allowsDeviceLibraryActions, pair.source != pair.kept, current()
+        else { throw SessionError.destinationChanged }
+        let records = try await LibraryRecords.inspect(originalApp.records, now: settings.now())
+        guard records.account == pair.source, current(),
+              try originalApp.keychain.account()?.account == pair.kept,
               session == nil || session?.libraryID == pair.kept
         else { throw SessionError.destinationChanged }
+        return records
     }
 
-    // This is a folder selection, independent of the import's present status.
+    // The destination folder records a choice, never permission to import or remove.
+    private struct Selection: Codable {
+        let source: String
+        let closedHead: String?
+    }
+
+    private func selectKept(_ pair: LibraryPair, closedHead: String? = nil) throws {
+        let selected = Selection(source: pair.source, closedHead: closedHead)
+        try AtomicFile.write(JSONEncoder().encode(selected), to: selectionFile(pair))
+    }
+
     private func selectionFile(_ pair: LibraryPair) throws -> URL {
         try keptApp(pair.kept).privateContainer.appendingPathComponent("selected-for-source")
     }
 
     private func reopenKept(_ pair: LibraryPair) async throws -> Bool {
-        guard (try? AtomicFile.read(selectionFile(pair), maximumBytes: 64)) == Data(pair.source.utf8)
-        else { return false }
-        try await checkAside(pair)
+        guard let bytes = try? AtomicFile.read(selectionFile(pair), maximumBytes: 512),
+              let selected = try? JSONDecoder().decode(Selection.self, from: bytes),
+              selected.source == pair.source else { return false }
         try await showKept(pair.kept)
+        let head = try await checkAside(pair).verifiedHead
+        combineState = .idle
+        importedReview = nil
+        if let published = selected.closedHead {
+            if published != head { notice = LibraryNotice(kind: .couldNotFinish) }
+            asideLibraries = nil
+            return true
+        }
+        // Read the local copy only. A freeze can reach disk before publication.
+        guard let source = try? await openAsideSource(pair.source, localOnly: true) else { return true }
+        if let successor = source.combinedInto {
+            guard successor.into == pair.kept, let head,
+                  let frozen = try? await LibraryCombine.frozen(source, at: head) else {
+                asideLibraries = nil
+                notice = LibraryNotice(kind: .couldNotFinish)
+                return true
+            }
+            if frozen {
+                asideLibraries = nil
+                pendingClose = (pair, head)
+                return true
+            }
+        }
         try await checkAside(pair)
         importedReview = try? await session?.worker.importedReview(from: pair.source)
         combineState = importedReview == nil ? .idle : .done(successor: nil)
         return true
     }
 
-    private func openAsideSource(_ id: String) async throws -> ColophonSession {
+    private func openAsideSource(_ id: String, localOnly: Bool = false) async throws -> ColophonSession {
         let old = pendingAdoption?.library
         let note = try originalApp.keychain.savedLibrary(id)
         let credentials = old?.sourceSession?.worker.configuration
@@ -321,7 +366,7 @@ public struct ExistingLibrary: Sendable {
                   let endpoint = URL(string: address) else { throw CombineFailure.homeRequired }
             source = try await read(home: endpoint)
         }
-        try await Self.syncForCombine(source)
+        if !localOnly { try await Self.syncForCombine(source) }
         return source
     }
 
@@ -453,7 +498,7 @@ public struct ExistingLibrary: Sendable {
                 try await checkAside(pair)
                 // Persist the folder choice before the first write so an interruption
                 // can be reviewed from the kept library too.
-                try AtomicFile.write(Data(pair.source.utf8), to: selectionFile(pair))
+                try selectKept(pair)
                 confirmedRemoval = nil
                 do {
                     try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces,
@@ -500,11 +545,45 @@ public struct ExistingLibrary: Sendable {
         }
         try await checkAside(pair)
         confirmedRemoval = nil
-        try await LibraryCombine.closeAside(source, into: kept, keys: keys)
-        importedReview = nil
+        do {
+            let closed = try await LibraryCombine.closeAside(source, into: kept, keys: keys)
+            try await recordClose(source, pair: pair, head: closed)
+        } catch {
+            // If a signed freeze survived a failed publication, offer only its retry.
+            _ = try? await reopenKept(pair)
+            throw error
+        }
+    }
+
+    /// Publish the existing signed freeze only. Never start or sign a close here.
+    public func retryClosePublication(_ pair: LibraryPair) async throws {
+        guard !isWorking, let pendingClose, pendingClose.pair == pair else { throw SessionError.destinationChanged }
+        isWorking = true
+        defer { isWorking = false }
+        let head = pendingClose.head
+        let records = try await checkAside(pair, publishing: true)
+        guard records.verifiedHead == head else { throw SessionError.destinationChanged }
+        let source = try await openAsideSource(pair.source, localOnly: true)
+        guard source.combinedInto?.into == pair.kept, try await LibraryCombine.frozen(source, at: head),
+              try await checkAside(pair, publishing: true).verifiedHead == head
+        else { throw SessionError.destinationChanged }
+        guard source.hasConfiguredHomes || records.localOnly else { throw CombineFailure.homeRequired }
+        if source.hasConfiguredHomes {
+            let result = try await source.worker.exchange()
+            guard result.passes > 0, result.clean, !result.deferred else { throw CombineFailure.homeRequired }
+        }
+        try await recordClose(source, pair: pair, head: head, publishing: true)
+    }
+
+    private func recordClose(_ source: ColophonSession, pair: LibraryPair, head: String, publishing: Bool = false) async throws {
+        guard try await checkAside(pair, publishing: publishing).verifiedHead == head else { throw SessionError.destinationChanged }
         if !source.hasConfiguredHomes {
             try await source.worker.publishClosedSource(account: pair.source, to: originalApp.keychain)
         }
+        try selectKept(pair, closedHead: head)
+        pendingClose = nil
+        asideLibraries = nil
+        combineState = .idle
     }
 
     private func undoDestination(_ pair: LibraryPair) async throws -> ColophonSession {

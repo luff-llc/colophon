@@ -81,18 +81,31 @@ struct CombineSigningSession: Sendable {
 
     private struct CloseKeys: Decodable {
         let reason: CloseAsideFailure?
+        let alreadyClosed: Bool
+    }
+
+    static func frozen(_ source: ColophonSession, at head: String) async throws -> Bool {
+        let engine = try await source.worker.requireOpenEngine()
+        return try await engine.run {
+            guard try $0.headDigest() == head else { throw SessionError.destinationChanged }
+            return try closeKeys($0, held: []).alreadyClosed
+        }
+    }
+
+    nonisolated private static func closeKeys(_ engine: AccountEngine, held: [String]) throws -> CloseKeys {
+        let checked = try engine.closeAsideKeysJson(held: held)
+        return try JSONDecoder().decode(CloseKeys.self, from: Data(checked.utf8))
     }
 
     static func closeAside(_ source: ColophonSession, into kept: ColophonSession,
-                           keys: [any AsyncKeyProvider]) async throws {
+                           keys: [any AsyncKeyProvider]) async throws -> String {
         let custody = try await KeyCustody(keys)
         let held = custody.providers.keys.sorted()
         let worker = source.worker
-        try await worker.withClosingLibrary {
+        let head = try await worker.withClosingLibrary {
             try await worker.withCombineReader { reader in
                 let from = try await reader.engine.run { $0 }
-                let checked = try from.closeAsideKeysJson(held: held)
-                if let reason = try JSONDecoder().decode(CloseKeys.self, from: Data(checked.utf8)).reason { throw reason }
+                if let reason = try closeKeys(from, held: held).reason { throw reason }
                 let listing = try await worker.combineRecordListing()
                 let host = CloseAsideHost(worker: worker, reader: reader, custody: custody, closingRecords: listing)
                 try await kept.worker.withCombineReader { destination in
@@ -110,9 +123,12 @@ struct CombineSigningSession: Sendable {
                         }
                     }
                 }
+                guard try closeKeys(from, held: held).alreadyClosed else { throw SessionError.notReady }
+                return try from.headDigest()
             }
         }
         await source.refresh()
+        return head
     }
 }
 

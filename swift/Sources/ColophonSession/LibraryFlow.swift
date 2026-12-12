@@ -283,6 +283,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Capture this pair when opening review. Use the same pair for confirmation.
     var asideLibraries: LibraryPair? { get }
     var importedLibraries: LibraryPair? { get }
+    var pendingClosePublication: LibraryPair? { get }
     func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan
     /// Ask the kept library for separate, temporary import access. Does not import records.
     func requestImportAccess(_ pair: LibraryPair) async throws
@@ -290,6 +291,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func combineAside(_ pair: LibraryPair) async
     /// Permanently close the original library under its own rule.
     func closeAside(_ pair: LibraryPair) async throws
+    /// Send the already signed closure. Does not authorize a new close.
+    func retryClosePublication(_ pair: LibraryPair) async throws
     /// The verified publication counts to show before a separate undo confirmation.
     func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int]
     func removeImported(_ pair: LibraryPair) async throws
@@ -382,10 +385,12 @@ public extension LibraryFlow {
     var combineState: LibraryCombineState { .idle }
     var asideLibraries: LibraryPair? { nil }
     var importedLibraries: LibraryPair? { nil }
+    var pendingClosePublication: LibraryPair? { nil }
     func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan { throw SessionError.notReady }
     func requestImportAccess(_ pair: LibraryPair) async throws { throw SessionError.notReady }
     func combineAside(_ pair: LibraryPair) async {}
     func closeAside(_ pair: LibraryPair) async throws { throw SessionError.notReady }
+    func retryClosePublication(_ pair: LibraryPair) async throws { throw SessionError.notReady }
     func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int] { throw SessionError.notReady }
     func removeImported(_ pair: LibraryPair) async throws { throw SessionError.notReady }
     func continueWithoutCombining() async {}

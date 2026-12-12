@@ -774,29 +774,44 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
 
     // The local server returns the same review a CLI caller can use. There is no
     // single command to bring in records and close a library.
-    let requests = [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}),
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    // One server session per call list, served as the importer; replies after initialize.
+    let mcp = |calls: &[Value]| -> Vec<Value> {
+        let init = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        ];
+        let requests = init
+            .iter()
+            .chain(calls)
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut bytes = Vec::new();
+        colophon_cli::mcp::serve(
+            &mut rig.env(&rig.owner_root),
+            Some(importer),
+            requests.as_bytes(),
+            &mut bytes,
+        )
+        .unwrap();
+        serde_json::Deserializer::from_slice(&bytes)
+            .into_iter::<Value>()
+            .map(|v| v.unwrap())
+            .skip(1)
+            .collect()
+    };
+    let bring_in = |id: u32, arguments: Value| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+            "name":"combine_bring_in","arguments":arguments}})
+    };
+    let replies = mcp(&[
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
-            "name":"combine_bring_in","arguments":{"from":left}}}),
-    ].map(|v| v.to_string()).join("\n");
-    let mut bytes = Vec::new();
-    colophon_cli::mcp::serve(
-        &mut rig.env(&rig.owner_root),
-        Some(importer),
-        requests.as_bytes(),
-        &mut bytes,
-    )
-    .unwrap();
-    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&bytes)
-        .into_iter::<Value>()
-        .map(|v| v.unwrap())
-        .collect();
-    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+        bring_in(3, json!({"from": left})),
+    ]);
+    let tools = replies[0]["result"]["tools"].as_array().unwrap();
     assert!(!tools.iter().any(|t| t["name"] == "combine"));
-    let first = &replies[2]["result"]["structuredContent"];
+    let first = &replies[1]["result"]["structuredContent"];
     assert_eq!(first["operations"]["notes"]["createNotebook"], 1);
     assert_eq!(first["review"], cli(&bring)["review"]);
     cli(&[
@@ -846,7 +861,32 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
     );
     assert_eq!(cli(&undo)["counts"], json!({}));
     assert!(rig.owner(&close).is_err());
-    apply(&bring, &cli(&bring)).unwrap();
+    // Bring the records back through the local server: the preview names both
+    // libraries and matches the CLI's; yes without that review applies nothing.
+    let again = mcp(&[bring_in(4, json!({"from": left}))]).remove(0);
+    let again = &again["result"]["structuredContent"];
+    assert_eq!(
+        (again["from"].as_str(), again["into"].as_str()),
+        (Some(left), Some(kept))
+    );
+    assert_eq!(again["review"], cli(&bring)["review"]);
+    let refused = mcp(&[bring_in(5, json!({"from": left, "yes": true}))]).remove(0);
+    let refused = &refused["result"];
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(refused["structuredContent"]["reason"], "usage", "{refused}");
+    assert!(
+        !read().contains("One"),
+        "a refused call must not bring records in"
+    );
+    let approve = bring_in(
+        6,
+        json!({"from": left, "yes": true, "review": again["review"]}),
+    );
+    let applied = mcp(&[approve]).remove(0);
+    assert_eq!(
+        applied["result"]["structuredContent"]["ok"], true,
+        "{applied}"
+    );
     assert!(read().contains("One"));
     let combined = apply(&close, &cli(&close)).unwrap().value;
     assert_eq!(combined["combinedInto"]["into"], kept);
