@@ -1467,33 +1467,34 @@ actor SessionWorker {
     private nonisolated static func standing(_ roles: [ControllerRole]) -> String {
         roles.contains(.control) ? "owner" : roles.contains(.approve) ? "approve" : "use"
     }
-    /// The key-management screen promises a completed removal. A delayed law can
-    /// only propose it, so leave that decision to the explicit law workflow.
-    private func lawInstalled(_ owner: ColophonEngine, forKeyRemoval: Bool = false) async throws -> Bool {
-        struct Shown: Decodable {
-            struct Law: Decodable { let amendDelay: UInt64 }
-            let installed: Bool
-            let law: Law
-        }
-        let shown = try JSONDecoder().decode(Shown.self, from: Data(try await owner.run { try $0.lawShowJson() }.utf8))
-        if forKeyRemoval, shown.installed, shown.law.amendDelay > 0 {
-            throw SessionError.invalidCommand("This library requires a proposal before a key can be removed.")
-        }
-        return shown.installed
+    private func lawInstalled(_ owner: ColophonEngine) async throws -> Bool {
+        struct Shown: Decodable { let installed: Bool }
+        return try JSONDecoder().decode(Shown.self, from: Data(try await owner.run { try $0.lawShowJson() }.utf8)).installed
     }
 
-    func checkKeyReplacement() async throws {
+    private func actPlan(_ act: String, arguments: Data, on owner: ColophonEngine, requireImmediate: Bool) async throws -> ActPlan {
+        let draft = try Self.actJSON(act, arguments: arguments, change: false)
+        let plan = try JSONDecoder().decode(ActPlan.self, from: Data(try await owner.run { try $0.lawPreviewJson(draftJson: draft) }.utf8))
+        if requireImmediate && plan.held {
+            throw SessionError.invalidCommand("This library requires a proposal before a key can be removed.")
+        }
+        return plan
+    }
+
+    /// The key-management screen promises a completed removal. Leave a delayed proposal to the explicit law workflow.
+    func checkKeyReplacement(_ id: String) async throws {
         try await gated {
             guard let engine else { throw SessionError.notReady }
-            _ = try await lawInstalled(engine, forKeyRemoval: true)
+            guard try await lawInstalled(engine) else { return }
+            let args = try JSONSerialization.data(withJSONObject: ["key": id])
+            _ = try await actPlan("key.remove", arguments: args, on: engine, requireImmediate: true)
         }
     }
     /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds.
     private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String,
-                        addingSlot: (controller: String, label: String)? = nil) async throws {
+                        addingSlot: (controller: String, label: String)? = nil, requireImmediate: Bool = false) async throws {
         let change = try Self.actJSON(act, arguments: arguments, change: true)
-        let draft = try Self.actJSON(act, arguments: arguments, change: false)
-        let plan = try JSONDecoder().decode(ActPlan.self, from: Data(try await owner.run { try $0.lawPreviewJson(draftJson: draft) }.utf8))
+        let plan = try await actPlan(act, arguments: arguments, on: owner, requireImmediate: requireImmediate)
         let removing = !plan.held && (act == "device.remove" || act == "key.remove")
         if removing, try await owner.run({ try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []).vaultRetiring }) {
             throw SessionError.invalidCommand
@@ -1629,9 +1630,9 @@ actor SessionWorker {
             let retained = try await KeyCustody(keys)
             try await withOwner { owner, custody, ownerID in
                 let rotationCustody = KeyCustody(providers: custody.providers.merging(retained.providers) { held, _ in held })
-                if try await lawInstalled(owner, forKeyRemoval: true) {
+                if try await lawInstalled(owner) {
                     let args = try JSONSerialization.data(withJSONObject: ["key": id])
-                    return try await runAct("key.remove", arguments: args, owner: owner, custody: rotationCustody, ownerID: ownerID)
+                    return try await runAct("key.remove", arguments: args, owner: owner, custody: rotationCustody, ownerID: ownerID, requireImmediate: true)
                 }
                 let signers = try await signers(owner, ownerID: ownerID, need: .control)
                 let written = try await owner.execute(custody: rotationCustody) { engine in

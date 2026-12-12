@@ -120,7 +120,6 @@ impl Session {
                     .begin_renew_shares(member, signers, fresh()?)?;
                 stores.extend(self.stage_action(share)?);
             }
-            done.rekeyed = !ends.is_empty();
         }
         if !ends.is_empty() {
             let rekey = self
@@ -128,6 +127,10 @@ impl Session {
                 .account()
                 .begin_rekey(&ends, signers, fresh()?)?;
             stores.extend(self.stage_action(rekey)?);
+        }
+        if let Some(done) = named {
+            done.rekeyed = !ends.is_empty();
+            done.ends = ends;
         }
         self.commit_actions(&stores)
     }

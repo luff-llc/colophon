@@ -1018,8 +1018,8 @@ public struct ExistingLibrary: Sendable {
         guard let account = session.libraryID, let note = try app.keychain.account(),
               note.account == account, note.home != nil else { throw SessionError.destinationChanged }
         let context = session.context
-        if replacing != nil {
-            try await session.worker.checkKeyReplacement()
+        if let replacing {
+            try await session.worker.checkKeyReplacement(replacing)
             guard session.context == context else { throw SessionError.destinationChanged }
         }
         let pending: PendingLibraryKey
@@ -1226,7 +1226,7 @@ public struct ExistingLibrary: Sendable {
            try accountKeyId(signing: KeyDescriptor(stored: stored).signing) == id {
             // Registration and home approval can span a law change.
             let context = session.context
-            try await session.worker.checkKeyReplacement()
+            try await session.worker.checkKeyReplacement(id)
             guard session.context == context, session.libraryID == account else { throw SessionError.destinationChanged }
             let replacement = try descriptor.stored
             try app.keychain.updateAccount(account) { note in
