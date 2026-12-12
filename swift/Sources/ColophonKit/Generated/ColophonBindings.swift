@@ -8160,17 +8160,19 @@ public struct AccountGrant: Equatable, Hashable {
     public let declaredWritable: [String]
     public let readable: [String]
     public let writable: [String]
+    public let proposalOnly: [String]
     public let expires: String?
     public let writeBudget: UInt64?
     public let `import`: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(namespaces: [String], declaredWritable: [String], readable: [String], writable: [String], expires: String?, writeBudget: UInt64?, `import`: Bool) {
+    public init(namespaces: [String], declaredWritable: [String], readable: [String], writable: [String], proposalOnly: [String], expires: String?, writeBudget: UInt64?, `import`: Bool) {
         self.namespaces = namespaces
         self.declaredWritable = declaredWritable
         self.readable = readable
         self.writable = writable
+        self.proposalOnly = proposalOnly
         self.expires = expires
         self.writeBudget = writeBudget
         self.`import` = `import`
@@ -8196,6 +8198,7 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
                 declaredWritable: FfiConverterSequenceString.read(from: &buf), 
                 readable: FfiConverterSequenceString.read(from: &buf), 
                 writable: FfiConverterSequenceString.read(from: &buf), 
+                proposalOnly: FfiConverterSequenceString.read(from: &buf), 
                 expires: FfiConverterOptionString.read(from: &buf), 
                 writeBudget: FfiConverterOptionUInt64.read(from: &buf), 
                 import: FfiConverterBool.read(from: &buf)
@@ -8207,6 +8210,7 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.declaredWritable, into: &buf)
         FfiConverterSequenceString.write(value.readable, into: &buf)
         FfiConverterSequenceString.write(value.writable, into: &buf)
+        FfiConverterSequenceString.write(value.proposalOnly, into: &buf)
         FfiConverterOptionString.write(value.expires, into: &buf)
         FfiConverterOptionUInt64.write(value.writeBudget, into: &buf)
         FfiConverterBool.write(value.`import`, into: &buf)

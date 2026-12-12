@@ -602,6 +602,7 @@ record:AccountGrant.declared_writable
 record:AccountGrant.expires
 record:AccountGrant.import
 record:AccountGrant.namespaces
+record:AccountGrant.proposal_only
 record:AccountGrant.readable
 record:AccountGrant.writable
 record:AccountGrant.write_budget

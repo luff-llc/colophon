@@ -1178,11 +1178,12 @@ fn marks_lists_live_notes_with_their_book_and_location() {
     let page = ReadingBooks.query(&s, "marks", &json!({"limit": 1})).unwrap();
     let first = &page["items"][0];
     assert_eq!(first["mark"], "m");
-    assert_eq!(first["ref"], json!({"namespace":"reading.books","kind":"book","id":"b"}));
+    assert_eq!(first["ref"], json!({"namespace":"reading.books","kind":"book","id":"b","anchor":{"note":"m"}}));
+    assert!(first["place"].is_null());
     assert_eq!(page["nextOffset"], 1);
     let rest = ReadingBooks.query(&s, "marks", &json!({"offset": 1})).unwrap();
     let n = &rest["items"][0];
-    assert_eq!(n["ref"]["anchor"], json!({"location":"page 41"}));
+    assert_eq!(n["ref"]["anchor"], json!({"note":"n"}));
     assert_eq!((n["quote"].as_str(), n["note"].as_str(), n["place"].as_str()), (Some("a line"), Some("why"), Some("page 41")));
     assert_eq!((n["authorKind"].as_str(), n["at"].as_str()), (Some("person"), Some("2026-11-06T00:00:00Z")));
     assert!(rest["nextOffset"].is_null());

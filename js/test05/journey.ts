@@ -111,7 +111,16 @@ export async function journey(host: RelayHost, history: HistoryAccess, homeCount
     equal(await admitted(third.session), 4, 'the third device reads everything');
     const thirdId = third.session.memberId;
     assert(thirdId !== undefined, 'the third device has a member ID');
+    // Leave the owner one update behind. Revoking must collect the final published note.
+    await note(third.session, 'before-removal');
+    assert(await settle(third), () => third.describe());
+    equal(await admitted(first.session), 4, 'the owner has not seen the final note yet');
     await first.session.revoke(thirdId);
+    equal(await admitted(first.session), 5, 'the owner keeps the last published note');
+    assert(await settle(first), () => first.describe());
+    assert(await settle(second), () => second.describe());
+    assert(second.session.members.some(m => m.id === thirdId && m.revokedAt !== undefined), 'the second reader sees the removal');
+    equal(await admitted(second.session), 5, 'the second reader receives the final note with the removal');
     await note(first.session, 'c');
     assert(await settle(first), () => first.describe());
     thirdRefusals.length = 0;
@@ -135,7 +144,7 @@ export async function journey(host: RelayHost, history: HistoryAccess, homeCount
       try { await admitted(third.session); } catch (error) { served = !(error instanceof SessionError && error.code === 'notReady'); }
       assert(!served, 'a denied session served a read');
     } else {
-      assert(await admitted(third.session) <= 4, () => `the revoked device reads nothing new: ${third.describe()}`);
+      assert(await admitted(third.session) <= 5, () => `the revoked device reads nothing new: ${third.describe()}`);
     }
 
     // A pending change proposed on the first device is shown on the second and vetoed there: a policy change (a longer

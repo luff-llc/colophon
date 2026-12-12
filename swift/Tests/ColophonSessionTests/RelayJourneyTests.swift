@@ -109,7 +109,17 @@ import ColophonSession
         #expect(third.session.phase == .ready, "\(describe(third))")
         #expect(await settle(third), "\(describe(third))")
         #expect(try await items(third) == 2)
-        try await first.session.revoke(memberID: try #require(third.session.memberID))
+        // The owner is one update behind. Remove must keep what this member already published.
+        try await third.session.perform(try .saveLink(id: "before-removal", url: URL(string: "https://example.org/kept")!, title: "Kept"), observed: third.session.observedRevision)
+        try #require(await settle(third))
+        try #require(try await items(first) == 2)
+        let departing = try #require(third.session.memberID)
+        try await first.session.revoke(memberID: departing, publish: true)
+        #expect(try await items(first) == 3, "the departing member’s last published item survives removal")
+        // Check before any ordinary owner exchange could publish a local-only removal.
+        try #require(await settle(second))
+        #expect(second.session.members.contains { $0.id == departing && $0.revokedAt != nil })
+        #expect(try await items(second) == 3, "a reader that missed the update learns it after removal")
         try await first.session.perform(try .saveLink(id: "c", url: URL(string: "https://example.org/c")!, title: "C"), observed: first.session.observedRevision)
         #expect(await settle(first), "\(describe(first))")
         thirdRefusals.clear()
@@ -134,7 +144,7 @@ import ColophonSession
         if third.session.phase == .denied {
             await #expect(throws: SessionError.notReady) { try await items(third) }
         } else {
-            #expect(try await items(third) <= 2, "the revoked device reads nothing new: \(describe(third))")
+            #expect(try await items(third) <= 3, "the revoked device reads nothing new: \(describe(third))")
         }
 
         // A pending key change proposed on the first device is shown on the second and vetoed there.
@@ -182,15 +192,15 @@ import ColophonSession
             }
             #expect(first.session.lastError == priorError)
             try #require(await settle(second))
-            #expect(try await items(second) == 3)
+            #expect(try await items(second) == 4)
             try await first.session.performAct("app.add", arguments: args) { preview in
                 let plan = try JSONSerialization.jsonObject(with: preview) as? [String: Any]
                 let losses = try #require(plan?["endsWriting"] as? [[String: String]])
                 return losses.contains { $0["member"] == member && $0["namespace"] == "reading.saved" && $0["level"] == "write" }
             }
             try #require(await settle(second))
-            #expect(try await items(second) == 4)
-            #expect(try await items(first) == 4)
+            #expect(try await items(second) == 5)
+            #expect(try await items(first) == 5)
         }
         for device in [first, second, third] { device.session.stopSync() }
     }

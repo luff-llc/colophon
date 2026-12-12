@@ -164,7 +164,24 @@ import ColophonKeys
             #expect(old.members.contains { $0.id == existing.oldMemberID && $0.revokedAt == nil })
             let transition = try #require(old.notices.pending.first { $0.adds.contains(sharedOwnerID) })
             clock.set(try #require(transition.dueMs) + 1_000)
+            let keychain = app.keychain
+            // The owner cannot collect the last edits yet. Nothing should be signed.
+            fixture.home.answer = { _ in
+                guard (try? keychain.account())?.apps.contains("Taupe") == true else { return nil }
+                return HttpAnswer(status: 503, headers: [], body: Data())
+            }
             await flow.adopt(existing)
+            #expect(flow.state == .unreachable)
+            #expect(flow.session == nil)
+            #expect(try records.listing(prefix: "authority/").count == fixture.home.entryCount)
+            // Collection now works, but the home fails during publication.
+            fixture.home.answer = { request in
+                guard request.method == .post, request.url.hasSuffix("/authority"),
+                      (try? keychain.account())?.apps.contains("Taupe") == true else { return nil }
+                return HttpAnswer(status: 503, headers: [], body: Data())
+            }
+            await flow.adopt(existing)
+            fixture.home.answer = nil
         }
         #expect(flow.state == .open(.returning))
         let adopted = try #require(flow.session)
@@ -178,7 +195,17 @@ import ColophonKeys
         #expect(controller.hasSlot)
         #expect(adopted.hasUsableContent)
         #expect(adopted.notices.unseenActivations.isEmpty)
-        #expect(flow.notice == nil)
+        if hosted {
+            #expect(flow.notice?.kind == .notSyncing)
+            // Retirement can also rotate keys. Publish the already signed history in full.
+            let signed = try records.listing(prefix: "authority/").map(\.path).sorted()
+            #expect(fixture.home.entryCount < signed.count)
+            try #require(await adopted.syncNow())
+            #expect(fixture.home.holds(prefix: "authority/") == signed)
+            for path in signed { #expect(try fixture.home.files[path] == records.read(path)) }
+        } else {
+            #expect(flow.notice == nil)
+        }
         #expect(adopted.homes.isEmpty == !hosted)
         let retired = try #require(adopted.members.first { $0.id == existing.oldMemberID })
         #expect(retired.revokedAt != nil)
@@ -1042,6 +1069,7 @@ import ColophonKeys
         let entry = try #require(flow.access.first { $0.id == asking.id })
         #expect(Set(entry.reads) == ["notes", "reading.saved"])
         #expect(entry.changes == ["reading.saved"])
+        #expect(entry.suggests == ["notes"])
         let ends = try #require(entry.ends)
         #expect(abs(ends.timeIntervalSince(end)) < 2)
         #expect(!flow.devices.contains { $0.id == asking.id })
@@ -1059,7 +1087,8 @@ import ColophonKeys
         #expect(request.changes == [podcasts])
         #expect(request.suggests == ["library"])
         let words = LibraryFlowWords(appName: "First", collection: "articles", items: "articles", device: "iPhone")
-        #expect(words.letIn(request).lines.contains("It can suggest changes to app settings. Those changes need your approval."))
+        let approvalLine = "It can suggest changes to app settings. Those changes need your approval."
+        #expect(words.letIn(request).lines.contains(approvalLine))
         await flow.allow(request)
         try #require(flow.notice == nil)
         await player.refresh()
@@ -1069,6 +1098,9 @@ import ColophonKeys
         try await player.propose(.libraryApp(choice), observed: player.observedRevision)
         try await player.propose(.libraryDefault(for: podcasts, app: choice.id), observed: player.observedRevision)
         await session.refresh()
+        let playerAccess = try #require(flow.access.first { $0.id == request.id })
+        #expect(playerAccess.changes == [podcasts])
+        #expect(words.accessLines(playerAccess).contains(approvalLine))
         #expect(try await session.suggestions(in: "library").count == 2)
         let decisions = await flow.suggestions()
         try #require(decisions.count == 1)

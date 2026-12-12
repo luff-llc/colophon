@@ -102,6 +102,28 @@ is a preset that builds the new law and calls this path. Device keys sign the st
 directly. A passkey supplies a user-verified WebAuthn assertion over the statement challenge.
 The core checks that evidence before it builds the entry for the second signature.
 
+### Removing a member
+
+A named act preview sets `endsMembership` when the proposed law drops a current
+member. The same account rule chooses whose last records the owner signs. Check
+this field even when `endsWriting` is empty. That list covers people and apps
+who *stay* in the library with less access.
+
+A hosted removal must first collect the departing member’s published work.
+An owner who is one update behind could otherwise sign an incomplete history.
+Swift, Kotlin and JavaScript finish a quiet exchange with each home against
+the same local records before signing. Swift’s library screen also waits for
+publication. If the home stops responding, check the local member list and
+sync again before retrying removal. Other clients can publish a signed
+removal on their next exchange. Work still offline on another device is excluded.
+
+For a law with a delay, propose the change explicitly and check the proposal
+before enactment. The immediate Remove action refuses to promise that access
+has ended during this waiting period. With the low-level Swift `revoke` call,
+the default leaves a signed change for the next exchange. Pass `publish: true`
+to wait for the homes. If publication is uncertain, refresh and sync the signed
+change before deciding whether any further action is needed.
+
 ### Removing a key with a vault slot
 
 Check the held status first. A proposal leaves the current slots and access in force.

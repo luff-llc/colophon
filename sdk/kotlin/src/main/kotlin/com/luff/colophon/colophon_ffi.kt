@@ -14853,6 +14853,8 @@ data class AccountGrant (
     , 
     val `writable`: List<kotlin.String>
     , 
+    val `proposalOnly`: List<kotlin.String>
+    , 
     val `expires`: kotlin.String?
     , 
     val `writeBudget`: kotlin.ULong?
@@ -14878,6 +14880,7 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterBoolean.read(buf),
@@ -14889,6 +14892,7 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
             FfiConverterSequenceString.allocationSize(value.`declaredWritable`) +
             FfiConverterSequenceString.allocationSize(value.`readable`) +
             FfiConverterSequenceString.allocationSize(value.`writable`) +
+            FfiConverterSequenceString.allocationSize(value.`proposalOnly`) +
             FfiConverterOptionalString.allocationSize(value.`expires`) +
             FfiConverterOptionalULong.allocationSize(value.`writeBudget`) +
             FfiConverterBoolean.allocationSize(value.`import`)
@@ -14899,6 +14903,7 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
             FfiConverterSequenceString.write(value.`declaredWritable`, buf)
             FfiConverterSequenceString.write(value.`readable`, buf)
             FfiConverterSequenceString.write(value.`writable`, buf)
+            FfiConverterSequenceString.write(value.`proposalOnly`, buf)
             FfiConverterOptionalString.write(value.`expires`, buf)
             FfiConverterOptionalULong.write(value.`writeBudget`, buf)
             FfiConverterBoolean.write(value.`import`, buf)

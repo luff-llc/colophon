@@ -545,6 +545,7 @@ pub(crate) fn member(m: &acc::MemberInfo) -> AccountMember {
             declared_writable: m.declared_writable.clone(),
             readable: m.readable.clone(),
             writable: m.writable.clone(),
+            proposal_only: m.proposal_only.clone(),
             expires: g.expires.clone(),
             write_budget: g.write_budget,
             import: g.import.unwrap_or(false),

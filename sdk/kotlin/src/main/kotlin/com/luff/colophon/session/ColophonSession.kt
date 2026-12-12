@@ -319,8 +319,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** What one named act of the library's law would change, before anyone signs. `argsJson` is the act's one JSON object. */
     suspend fun previewAct(act: String, argsJson: String): String = facade { restore(); worker.previewAct(act, argsJson) }
     /** Does one named act of the library's law, signed by the owner key on this device. */
-    suspend fun performAct(act: String, argsJson: String) = owner { worker.performAct(act, argsJson) }
-    suspend fun revoke(memberId: String) = owner { worker.revoke(memberId) }
+    suspend fun performAct(act: String, argsJson: String) = syncMutex.withLock { owner { worker.performAct(act, argsJson) } }
+    /** Collect published work before signing locally. The next sync sends the removal. */
+    suspend fun revoke(memberId: String) = syncMutex.withLock { owner { worker.revoke(memberId) } }
     /** Leaves locally; does not revoke the member or delete the person's records. */
     suspend fun leave() = facade {
         restore(); worker.leave(); stopSync(); invalidateContext(); set { copy(phase = SessionPhase.NoLibrary) }

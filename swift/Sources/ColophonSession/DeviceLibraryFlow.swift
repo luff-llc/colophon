@@ -149,7 +149,7 @@ public struct ExistingLibrary: Sendable {
     public var access: [LibraryAccess] {
         currentMembers.filter { $0.kind == .app || $0.kind == .agent }.map {
             LibraryAccess(id: $0.id, name: $0.label, reads: $0.grant?.readable ?? [],
-                          changes: $0.grant?.writable ?? [],
+                          changes: $0.grant?.writable ?? [], suggests: $0.grant?.proposalOnly ?? [],
                           ends: $0.expiresMs.map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }
     }
@@ -428,8 +428,18 @@ public struct ExistingLibrary: Sendable {
             try Task.checkCancellation()
             _ = try registerApp(in: existing.account)
             if oldMember.revokedAt == nil {
-                try await candidate.revoke(memberID: oldMember.id)
-                if existing.home != nil { await candidate.syncNow() }
+                do { try await candidate.revoke(memberID: oldMember.id, publish: true) }
+                catch SessionError.publicationUncertain {
+                    // The shared device can finish syncing a locally signed retirement.
+                    // Never require the retired member to open the library again.
+                    guard let current = try app.keychain.account(),
+                          current.account == note.account, current.home == note.home, current.memberID == note.memberID,
+                          candidate.hasUsableContent, candidate.libraryID == current.account, candidate.memberID == current.memberID,
+                          ColophonDevice.hasControl(ownerID, in: candidate),
+                          candidate.members.contains(where: { $0.id == oldMember.id && $0.revokedAt != nil })
+                    else { throw SessionError.publicationUncertain }
+                    notice = LibraryNotice(kind: .notSyncing)
+                }
             }
             // The adoption's own key changes (this device let in, its owner added, the app member retired) are not news.
             await acceptHistory(candidate)
@@ -667,7 +677,7 @@ public struct ExistingLibrary: Sendable {
             return .passkeyNotForLibrary
         case PasskeySignInRefusal.anotherLibrary:
             return .passkeyForAnotherLibrary
-        case HomeTransportError.offline, JoinError.rejected(code: "unavailable", detail: _):
+        case SessionError.syncRequired, SessionError.publicationUncertain, HomeTransportError.offline, JoinError.rejected(code: "unavailable", detail: _):
             return .notSyncing
         case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
             return .homeBusy(retryAt: nil)
@@ -1541,16 +1551,14 @@ public struct ExistingLibrary: Sendable {
     public func removeDevice(_ id: String) async {
         await manage { session in
             guard devices.contains(where: { $0.id == id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
-            try await session.revoke(memberID: id)
-            if session.hasConfiguredHomes { await session.syncNow() }
+            try await session.revoke(memberID: id, publish: true)
         }
     }
 
     public func removeAccess(_ id: String) async {
         await manage { session in
             guard access.contains(where: { $0.id == id }) else { throw SessionError.invalidCommand }
-            try await session.revoke(memberID: id)
-            if session.hasConfiguredHomes { await session.syncNow() }
+            try await session.revoke(memberID: id, publish: true)
         }
     }
 

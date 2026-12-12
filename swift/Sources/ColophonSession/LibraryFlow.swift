@@ -174,12 +174,14 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
 public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
-    /// The parts of the library it reads, and the parts it also changes, as a person names them.
     public var reads: [String]
     public var changes: [String]
+    /// The parts where changes need the person's approval.
+    public var suggests: [String]
     public var ends: Date?
-    public init(id: String, name: String, reads: [String], changes: [String], ends: Date?) {
-        self.id = id; self.name = name; self.reads = reads; self.changes = changes; self.ends = ends
+    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
+        self.id = id; self.name = name; self.reads = reads; self.changes = changes
+        self.suggests = suggests; self.ends = ends
     }
 }
 

@@ -471,25 +471,34 @@ import Observation
     /// `SessionError.finalSyncDeclined`. A completed act remains successful if the session changes.
     public func performAct(_ act: String, arguments: Data,
                            confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
+        try await applyAct(act, arguments: arguments, confirmFinalSync: confirmFinalSync)
+    }
+    /// Hosted libraries must reach every home to collect the member’s work before signing.
+    /// By default the signed removal is sent on the next exchange. Set publish to wait
+    /// for every home to receive it. A library with a delay needs an explicit law proposal.
+    public func revoke(memberID: String, publish: Bool = false) async throws {
+        let arguments = try JSONEncoder().encode(["key": memberID])
+        try await applyAct("device.remove", arguments: arguments, mode: publish ? .revokeAndPublish : .revokeLocally)
+    }
+    private func applyAct(_ act: String, arguments: Data, mode: SessionWorker.ActMode = .law,
+                          confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
         await restore()
         let lease = context, generation = lockGeneration
         do {
-            let snapshot = try await worker.performAct(act, arguments: arguments, confirmFinalSync: confirmFinalSync)
+            let snapshot = try await worker.performAct(act, arguments: arguments, mode: mode,
+                                                       confirmFinalSync: confirmFinalSync)
             if canPublish(lease, generation) { apply(snapshot) }
         } catch SessionError.finalSyncDeclined {
             throw SessionError.finalSyncDeclined
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            // A signed change is already local. Show it even when a home did not
+            // acknowledge it, so the next step is a sync rather than a second signature.
+            if case SessionError.publicationUncertain = error, canPublish(lease, generation) { await refresh() }
             if canPublish(lease, generation) { handleCommandError(error) }
             throw error
         }
-    }
-    public func revoke(memberID: String) async throws {
-        await restore()
-        let lease = context
-        do { let snapshot = try await worker.revoke(memberID); if lease == context { apply(snapshot) } }
-        catch { if lease == context { handleCommandError(error) }; throw error }
     }
     /// Declares Colophon's shared catalog (`LibraryCatalog`) in a library that lacks part of it, and gives this device
     /// write access to it, when this device holds the library's own key as a device key. A passkey owner is never asked:

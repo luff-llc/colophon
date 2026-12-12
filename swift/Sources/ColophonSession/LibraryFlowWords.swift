@@ -313,14 +313,19 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let removeDevice = "Remove"
     public func removeDeviceConfirmation(_ name: String) -> (title: String, message: String) {
         ("Remove “\(name)”?",
-         "It will stop syncing straight away and cannot open your library again. What it already downloaded stays on it until it is erased.")
+         "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
+    }
+
+    private static func suggestionLine(_ namespaces: [String]) -> String {
+        "It can suggest changes to \(parts(namespaces)). Those changes need your approval."
     }
 
     public func accessLines(_ access: LibraryAccess, now: Date = Date()) -> [String] {
         var lines: [String] = []
         if !access.reads.isEmpty { lines.append("Reads " + Self.parts(access.reads)) }
         if !access.changes.isEmpty { lines.append("Changes " + Self.parts(access.changes)) }
-        if access.reads.isEmpty && access.changes.isEmpty { lines.append("Nothing in your library") }
+        if !access.suggests.isEmpty { lines.append(Self.suggestionLine(access.suggests)) }
+        if lines.isEmpty { lines.append("Nothing in your library") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
     }
@@ -334,7 +339,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     public static let removeAccess = "Remove"
     public func removeAccessConfirmation(_ name: String) -> (title: String, message: String) {
-        ("Remove access for “\(name)”?", "It can no longer read or change your library. What it already read stays with it.")
+        ("Remove access for “\(name)”?", "Once removal syncs, it can’t get new records or change your library. It keeps what it already read.")
     }
 
     // MARK: Let a device in
@@ -367,9 +372,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         if !asking.reads.isEmpty { lines.append("It will read \(Self.parts(asking.reads)).") }
         if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
-        if !asking.suggests.isEmpty {
-            lines.append("It can suggest changes to \(Self.parts(asking.suggests)). Those changes need your approval.")
-        }
+        if !asking.suggests.isEmpty { lines.append(Self.suggestionLine(asking.suggests)) }
         if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty {
             lines.append("It asks for nothing in your library.")
         }

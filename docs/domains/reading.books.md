@@ -107,6 +107,7 @@ Query shapes (`Attributed` adds the README authenticated fields):
 | `book(id)` | `{book:Attributed, heads:{metadata,plan,progress,loan,holding?,activity},currentReading,loan?,holding?,extensions}` | Detail/save, no embedded notes/history. |
 | `bookCounts()` | `{total,byStatus:{Text:Int},finishedYears:[{year:Int?,count:Int}],conflicts:Int}` | Sidebar/year headings, maintained counts. |
 | `bookNotes(book,cursor?,limit?,order:oldest\|newest=newest)` | Page of `{id,textPreview,quotePreview?,location?,revision,alternativeCount,authorLabel}` | Notes rows, parent/order index. |
+| `marks(offset?,limit?)` | A page of live notes on live books. `ref.id` identifies the book, `ref.anchor.note` identifies the note and `place` is its optional location. | Open the note within that book, even when several notes share a page. |
 | `searchNotes(search:Text,cursor?,limit?)` | Page of `{id,book,bookTitle,textPreview}` | Current note text across live books, newest notes first by addition order. |
 | `note(id)` | `{note:Attributed,text,quote?,location?,book,alternativeCount,extensions}` | Editor; no full alternatives array. |
 | `readings(book,cursor?,limit?)` | Page of `{id,status,started?,finished?,revision}` | Reread history, newest first. |

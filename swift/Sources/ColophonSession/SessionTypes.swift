@@ -56,7 +56,7 @@ public enum HomesAppointment: Sendable, Equatable {
 }
 
 public enum SessionError: Error, Equatable, Sendable {
-    case notReady, staleRevision, destinationChanged, publicationUncertain, finalSyncDeclined
+    case notReady, staleRevision, destinationChanged, syncRequired, publicationUncertain, finalSyncDeclined
     case invalidCommand(String)
     public static var invalidCommand: Self { .invalidCommand("This command or extension envelope is invalid.") }
     /// New in 0.5: the account was created without a home and the host did not opt out (spec §18).
@@ -389,6 +389,7 @@ public struct SessionNotices: Equatable, Sendable {
 extension SessionError: LocalizedError {
     public var errorDescription: String? {
         switch self {
+        case .syncRequired: "Sync with all of this library’s homes before changing access."
         case .finalSyncDeclined: "The owner declined the final sync. Access is unchanged."
         case .publicationUncertain: "Publication needs review. Refresh and inspect the ledger before retrying this action."
         case .notReady: "The library is not ready. Restore access and retry."

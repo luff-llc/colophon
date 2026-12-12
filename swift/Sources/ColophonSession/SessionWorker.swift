@@ -1458,8 +1458,13 @@ actor SessionWorker {
     /// The delay, namespaces that need a new key and permissions that need a final sync.
     private struct ActPlan: Decodable, Sendable {
         let held: Bool
+        let endsMembership: Bool
         let endsReading: [String]
         let endsWriting: [[String: String]]
+
+        func requireImmediateRemoval() throws {
+            if held { throw SessionError.invalidCommand("This library requires a proposal before a key can be removed.") }
+        }
     }
     /// What a named act would newly allow and refuse for every key, what doing it needs, and its warnings, in the words
     /// the core gives. `endsWriting` lists each affected member, namespace and level.
@@ -1480,9 +1485,7 @@ actor SessionWorker {
     private func actPlan(_ act: String, arguments: Data, on owner: ColophonEngine, requireImmediate: Bool) async throws -> ActPlan {
         let draft = try Self.actJSON(act, arguments: arguments, change: false)
         let plan = try JSONDecoder().decode(ActPlan.self, from: Data(try await owner.run { try $0.lawPreviewJson(draftJson: draft) }.utf8))
-        if requireImmediate && plan.held {
-            throw SessionError.invalidCommand("This library requires a proposal before a key can be removed.")
-        }
+        if requireImmediate { try plan.requireImmediateRemoval() }
         return plan
     }
 
@@ -1503,6 +1506,10 @@ actor SessionWorker {
         let plan = try await actPlan(act, arguments: arguments, on: owner, requireImmediate: requireImmediate)
         if finalSync == nil && !plan.endsWriting.isEmpty {
             throw SessionError.invalidCommand("Ask the owner to approve a final sync before reducing access.")
+        }
+        // The owner may see a newer law than the device that previewed this act.
+        if finalSync == nil, plan.endsMembership, try await !owner.run({ try $0.exchangeHomes().isEmpty }) {
+            throw SessionError.staleRevision
         }
         guard plan.endsWriting == approved else { throw SessionError.staleRevision }
         let change = try Self.actJSON(act, arguments: arguments, change: true, approved: approved)
@@ -1563,51 +1570,66 @@ actor SessionWorker {
     private struct FinalSync: Sendable {
         let device: ColophonEngine
         let head: AuthorityHead
-        let home: String
+        let homes: Set<String>
         let preview: Data
         let scopes: [[String: String]]
     }
 
-    func performAct(_ act: String, arguments: Data,
+    // Only revoke promises immediate removal. A named law act may be a proposal.
+    enum ActMode: Sendable { case law, revokeLocally, revokeAndPublish }
+    func performAct(_ act: String, arguments: Data, mode: ActMode,
                     confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws -> SessionSnapshot {
         let review = try await gated { () -> FinalSync? in
             guard !combining, !locked else { throw SessionError.notReady }
             if engine == nil { _ = try await reconcile() }
             let device = try await requireOpenEngine()
             let preview = try await previewAct(act, arguments: arguments)
-            let scopes = try JSONDecoder().decode(ActPlan.self, from: preview).endsWriting
-            guard !scopes.isEmpty else { return nil }
-            let head = try await verifiedHead(device, requireComplete: true)
+            let plan = try JSONDecoder().decode(ActPlan.self, from: preview)
+            if mode != .law { try plan.requireImmediateRemoval() }
+            guard plan.endsMembership || !plan.endsWriting.isEmpty else { return nil }
             let homes = try await device.run { try $0.exchangeHomes() }
-            guard phaseIsReady, homes.count == 1, let home = homes.first, home.status == .home,
-                  transport(for: home)?.isAllowed == true, notBefore[home.id].map({ $0 <= now }) ?? true else {
-                throw SessionError.invalidCommand("A final sync needs one available home here. Use the Colophon CLI to review other configurations.")
+            // Removal keeps the departing member's verified heads. On a shared folder the
+            // owner already reads the entire medium. A hosted library must catch up first.
+            if homes.isEmpty && plan.endsWriting.isEmpty { return nil }
+            guard plan.endsWriting.isEmpty || homes.count == 1 else {
+                throw SessionError.invalidCommand("Reducing write access requires one home.")
             }
-            return FinalSync(device: device, head: head, home: home.id, preview: preview, scopes: scopes)
+            guard phaseIsReady, homes.allSatisfy({ home in
+                home.status == .home && transport(for: home)?.isAllowed == true &&
+                    (notBefore[home.id].map { $0 <= now } ?? true)
+            }) else { throw SessionError.syncRequired }
+            // Skipped reads accumulate for the lifetime of an engine. Only the fresh
+            // owner engine below can establish completeness for this operation.
+            let head = try await verifiedHead(device)
+            return FinalSync(device: device, head: head, homes: Set(homes.map(\.id)), preview: preview, scopes: plan.endsWriting)
         }
         guard let review else {
             return try await gated {
                 guard !combining, !locked else { throw SessionError.notReady }
                 try await withOwner { owner, custody, ownerID in
-                    try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
+                    try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
+                                     requireImmediate: mode != .law)
                 }
                 return try await reconcile()
             }
         }
-        guard let confirmFinalSync else {
-            throw SessionError.invalidCommand("Ask the owner to approve a final sync before reducing access.")
+        if !review.scopes.isEmpty {
+            guard let confirmFinalSync else {
+                throw SessionError.invalidCommand("Ask the owner to approve a final sync before reducing access.")
+            }
+            let approved = try await confirmFinalSync(review.preview)
+            try Task.checkCancellation()
+            guard approved else { throw SessionError.finalSyncDeclined }
         }
-        let approved = try await confirmFinalSync(review.preview)
-        try Task.checkCancellation()
-        guard approved else { throw SessionError.finalSyncDeclined }
         return try await withClosingLibrary {
-            try await self.finishAct(act, arguments: arguments, review: review)
+            try await self.finishAct(act, arguments: arguments, review: review,
+                                     mode: mode)
         }
     }
 
     // The owner reads the entire shared medium, including this device's offline writes.
     // Exchange takes the gate for individual steps. Only the final check and signing share a gate.
-    private func finishAct(_ act: String, arguments: Data, review: FinalSync) async throws -> SessionSnapshot {
+    private func finishAct(_ act: String, arguments: Data, review: FinalSync, mode: ActMode) async throws -> SessionSnapshot {
         // withClosingLibrary admits one closer. Let existing exchanges finish outside the gate.
         if exchanges > 0 { await withCheckedContinuation { finalExchange = .draining($0) } }
         finalExchange = .opening
@@ -1617,22 +1639,18 @@ actor SessionWorker {
         return try await withOwner(finalSyncDevice: review.device) { owner, custody, ownerID in
             guard try await verifiedHead(owner) == review.head, engine === review.device else { throw SessionError.staleRevision }
             let signer = CombineSigningSession(engine: owner, custody: custody, keyID: ownerID)
-            let pulled = try await exchange(signingAs: signer)
-            guard pulled.clean, pulled.settledHome == review.home, let inputs = pulled.signingInputs else {
-                throw SessionError.invalidCommand("The final sync did not finish. Sync this library and try again.")
-            }
+            let inputs = try await settleForSigning(signer, homes: review.homes)
             let signed = try await gated {
                 guard engine === review.device, try await verifiedHead(review.device) == review.head,
                       try await verifiedHead(owner, requireComplete: true) == review.head
                 else { throw SessionError.staleRevision }
                 try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
-                                 finalSync: (review.scopes, inputs))
+                                 requireImmediate: mode != .law, finalSync: (review.scopes, inputs))
                 do { return try await verifiedHead(owner) }
                 catch { throw SessionError.publicationUncertain }
             }
             do {
-                let pushed = try await exchange(signingAs: signer)
-                guard pushed.clean, pushed.settledHome == review.home else { throw SessionError.publicationUncertain }
+                if mode != .revokeLocally || !review.scopes.isEmpty { _ = try await settleForSigning(signer, homes: review.homes) }
                 return try await gated {
                     let snapshot = try await reconcile()
                     guard let engine, try await verifiedHead(engine) == signed, try await verifiedHead(owner) == signed
@@ -1642,10 +1660,15 @@ actor SessionWorker {
             } catch { throw SessionError.publicationUncertain }
         }
     }
-    /// Removes a member: a change of law (`device.remove`). Its key leaves every rule and grant, and the namespaces
-    /// it read get a new key. What it wrote before stays.
-    func revoke(_ member: String) async throws -> SessionSnapshot {
-        try await performAct("device.remove", arguments: Data(#"{"key":"\#(member)"}"#.utf8))
+    /// A later home may supply records the first one hasn't seen. Require every home
+    /// to finish on the same inputs in one sweep. Never carry a receipt over a retry.
+    private func settleForSigning(_ signer: CombineSigningSession, homes: Set<String>) async throws -> Set<MediumEntry> {
+        for _ in 0..<HomeLimits.passes {
+            let sweep = try await exchange(signingAs: signer)
+            guard sweep.clean else { break }
+            if sweep.settledHomes == homes, let inputs = sweep.signingInputs { return inputs }
+        }
+        throw SessionError.syncRequired
     }
     /// Declares the catalog namespaces this library lacks (`namespace.add`) and widens this device's member to write the
     /// catalog namespaces its grant does not cover (`widen`), signed by the owner key this device holds. Only for an owner
@@ -2540,7 +2563,8 @@ actor SessionWorker {
             let status = try $0.status()
             guard status.kind == .ok, !status.rollback, status.stopped == nil else { throw SessionError.staleRevision }
             if requireComplete {
-                guard try $0.stats().unreadPaths == 0, try $0.missingCovered().isEmpty, try $0.sourceFaults().isEmpty
+                let stats = try $0.stats()
+                guard stats.unreadPaths == 0, stats.skippedReads == 0, try $0.missingCovered().isEmpty, try $0.sourceFaults().isEmpty
                 else { throw SessionError.notReady }
             }
             let sequence = try $0.headSeq()
@@ -2707,8 +2731,8 @@ actor SessionWorker {
 
     struct ExchangeResult: Sendable {
         var clean: Bool { faults.isEmpty && issues.isEmpty && !failed && !stopped && !homeUnavailable && !unauthorized }
-        /// A pass that reached Done without further work. Used only for single-home changes.
-        var settledHome: String?
+        /// Only an owner closing access needs proof of a quiet pass from each home.
+        var settledHomes = Set<String>()
         var signingInputs: Set<MediumEntry>?
         var passes = 0; var faults: [HomeFault] = []; var issues: [HomeIssue] = []; var changed = false; var unauthorized = false
         /// A pass that did not finish (the engine still waited after its one recovery): the exchange failed.
@@ -2793,11 +2817,12 @@ actor SessionWorker {
             }
             // The pass starts from fresh local state: the folder as listed now, the time now.
             let laterHome = folderRead
+            var passInputs: Set<MediumEntry>?
             folderRead = try await gated { () -> Bool in
                 if owner != nil {
                     try await advance(engine, to: nowMs)
                     let entries = try await refreshForExchange(engine)
-                    if trackInputs { result.signingInputs = try Self.signingInputs(entries) }
+                    if trackInputs { passInputs = try Self.signingInputs(entries) }
                     return true
                 }
                 guard self.engine === engine else { throw SessionError.destinationChanged }
@@ -2841,7 +2866,7 @@ actor SessionWorker {
             // the owner actually read for the pass that settles, never a later listing.
             if trackInputs && passIndex > 0 {
                 let entries = try await gated { try await refreshForExchange(engine) }
-                result.signingInputs = try Self.signingInputs(entries)
+                passInputs = try Self.signingInputs(entries)
             }
             progress = false; passIndex += 1
             var steps = 0
@@ -2859,7 +2884,12 @@ actor SessionWorker {
                 if trackInputs, case .invalidated? = finalExchange { throw SessionError.staleRevision }
                 switch step.kind {
                 case .done:
-                    if !progress { result.settledHome = home.id }
+                    if let passInputs, !progress {
+                        // Once two homes disagree, only a fresh sweep can establish agreement.
+                        if result.settledHomes.isEmpty { result.signingInputs = passInputs }
+                        else if result.signingInputs != passInputs { result.signingInputs = nil }
+                        result.settledHomes.insert(home.id)
+                    }
                     break loop
                 // This loop answers every request it is given, so an outstanding one belongs to a pass that was interrupted
                 // (a cancelled caller): abandon it and run the pass again, once.

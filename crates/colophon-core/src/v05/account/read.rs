@@ -65,6 +65,8 @@ pub struct MemberInfo {
     pub readable: Vec<String>,
     /// Namespaces this member may write under its terms and the current law. Proposing alone is insufficient.
     pub writable: Vec<String>,
+    /// Namespaces where the current terms and law allow proposals but no direct writes.
+    pub proposal_only: Vec<String>,
     /// The current expiry, ms.
     pub expires_ms: Option<i64>,
     /// Added by an activation that is not final yet.
@@ -648,6 +650,7 @@ impl Account {
                 let mut declared_writable = Vec::new();
                 let mut readable = Vec::new();
                 let mut writable = Vec::new();
+                let mut proposal_only = Vec::new();
                 for entry in m.terms.records().unwrap_or_default() {
                     if entry.access >= Access::Write {
                         declared_writable.push(entry.namespace.clone());
@@ -660,11 +663,14 @@ impl Account {
                     }
                     if self.record_allowed(&id, entry, Access::Write) {
                         writable.push(entry.namespace.clone());
+                    } else if self.record_allowed(&id, entry, Access::Propose) {
+                        proposal_only.push(entry.namespace.clone());
                     }
                 }
                 declared_writable.sort_unstable();
                 readable.sort_unstable();
                 writable.sort_unstable();
+                proposal_only.sort_unstable();
                 Some(MemberInfo {
                     member: Member {
                         id: id.clone(),
@@ -678,6 +684,7 @@ impl Account {
                     declared_writable,
                     readable,
                     writable,
+                    proposal_only,
                     // A renew to the last date there is (9999-12-31T23:59:59Z) is how a member is
                     // given no end after it had one: shown as none, like a member that never had one.
                     expires_ms: m.expires_ms.filter(|at| *at < NO_END_MS),

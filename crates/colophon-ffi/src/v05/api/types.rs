@@ -453,6 +453,7 @@ record! {
         pub declared_writable: Vec<String>,
         pub readable: Vec<String>,
         pub writable: Vec<String>,
+        pub proposal_only: Vec<String>,
         pub expires: Option<String>,
         pub write_budget: Option<u64>,
         pub import: bool,
