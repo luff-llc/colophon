@@ -5,6 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
+# Match CI for the cryptographic replay suites. Keep test assertions and overflow checks.
+export CARGO_PROFILE_TEST_OPT_LEVEL="${CARGO_PROFILE_TEST_OPT_LEVEL:-1}"
 
 step() { printf '\n== %s\n' "$*"; }
 

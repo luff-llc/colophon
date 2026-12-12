@@ -19,7 +19,8 @@ try {
   const child = Bun.spawn([cli, '--json', '--dir', member, 'join', url, '--label', 'Local', '--ask', 'reading.books:read'],
     { env: { PATH: process.env.PATH, HOME: work, COLOPHON_HOME: member }, stdin: 'ignore', stdout: 'pipe', stderr: 'inherit' });
   const reply = await new Response(child.stdout).json();
-  if (await child.exited !== 4 || reply.reason !== 'transport' || requests !== 1 || (existsSync(member) && readdirSync(member).length)) {
+  if (await child.exited !== 4 || reply.reason !== 'transport' || !/certificat|trust|unknown ca/i.test(reply.detail) ||
+      requests !== 1 || (existsSync(member) && readdirSync(member).length)) {
     throw new Error('expected certificate refusal, exit 4, no HTTP request and no saved member data');
   }
   console.log('test-cli: untrusted certificate refused before HTTP, exit 4, no member data');

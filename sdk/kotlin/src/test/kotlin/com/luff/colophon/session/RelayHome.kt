@@ -83,7 +83,7 @@ class RelayHome(val base: String,
         config.writeText(Json.write(settings))
         val builder = ProcessBuilder(bun, File(repository, "relay/server.js").path, "--test-clock", "--config", config.path)
         builder.environment().apply {
-            put("COLOPHON_RELAY_PORT", "0")
+            put("COLOPHON_RELAY_PORT", port.toString())
             if (peers.isNotEmpty()) put("COLOPHON_RELAY_RESOLVE_FILE", resolve.path)
             put("COLOPHON_RELAY_DATA", File(dir, "data").path)
             put("COLOPHON_RELAY_HOME_SLOTS", "home=$account@$base")
