@@ -6,9 +6,8 @@
 //!   (`find_held`) is not added again; its plan is filled only if the book is still unplanned.
 //!   A book that was removed stays removed.
 //! - **Retries are harmless.** Writes carry request IDs (`import:<id>:add|plan|holding`), so a
-//!   retried write returns the first one. When the request ledger is full the host forgets
-//!   finished receipts (`Host::prune_receipts`) and the write is tried once more: every row is
-//!   checked against the library first, so a repeat adds nothing.
+//!   retry in a batch returns the first write. A checkpoint can retire this batch's finished
+//!   receipts because a fresh import checks each row against the library first.
 //! - **Batches.** The host is asked to save its state (`Host::checkpoint`) after every
 //!   `Options::batch` books, so a long import that stops keeps what it wrote.
 use super::{sources, Parsed, SourceBook};
@@ -37,8 +36,6 @@ pub trait Host {
         input: Value,
         request: Option<&str>,
     ) -> Result<CallResult, HostError>;
-    /// Forget finished request receipts to free the ledger, and save that.
-    fn prune_receipts(&mut self) -> Result<(), HostError>;
     /// Save what has been written so far.
     fn checkpoint(&mut self) -> Result<(), HostError> {
         Ok(())
@@ -168,7 +165,7 @@ fn write(
     let tool = format!("{BOOKS}__{kind}");
     let result = match host.call(&tool, input.clone(), Some(request)) {
         Err(e) if e.detail.contains(LEDGER_FULL) || e.reason.contains(LEDGER_FULL) => {
-            host.prune_receipts()?;
+            host.checkpoint()?;
             host.call(&tool, input, Some(request))?
         }
         other => other?,

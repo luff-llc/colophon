@@ -736,9 +736,15 @@ impl Account {
     /// prune: a request ID forgotten here is no longer protected against a repeat. Returns how
     /// many receipts were forgotten.
     pub fn prune_tool_receipts(&mut self, before_ms: i64) -> usize {
+        self.prune_tool_receipts_where(|_, finished| finished < before_ms)
+    }
+
+    /// Forget only finished receipts selected by request ID and completion time.
+    /// A host can retire its own batch without disturbing other callers or reservations.
+    pub fn prune_tool_receipts_where(&mut self, remove: impl Fn(&str, i64) -> bool) -> usize {
         let before = self.tool_ledger.len();
-        self.tool_ledger.retain(|_, e| match e.state {
-            ToolLedgerState::Finished { finished_ms, .. } => finished_ms >= before_ms,
+        self.tool_ledger.retain(|id, e| match e.state {
+            ToolLedgerState::Finished { finished_ms, .. } => !remove(id, finished_ms),
             ToolLedgerState::InFlight { .. } => true,
         });
         before - self.tool_ledger.len()

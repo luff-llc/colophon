@@ -692,7 +692,8 @@ fn a_full_ledger_refuses_new_request_ids_until_the_host_prunes() {
     let more = vec![synthetic_receipt("over", 0, 0)];
     assert!(a.restore_tool_ledger(more).is_err());
     // The host prunes what it no longer needs; receipts kept since are not touched.
-    assert_eq!(a.prune_tool_receipts(1), MAX_LEDGER_ENTRIES - 1);
+    assert_eq!(a.prune_tool_receipts_where(|id, _| id == "old-1"), 1);
+    assert_eq!(a.prune_tool_receipts(1), MAX_LEDGER_ENTRIES - 2);
     assert_eq!(a.tool_ledger().len(), 1);
     let r = answered(call_tool(
         &mut a,

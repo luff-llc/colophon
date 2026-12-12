@@ -4,8 +4,7 @@
 //! Goodreads, StoryGraph, a saved Amazon wish list or cart, a Douban page, HTML or
 //! `.webarchive`; a folder is an unzipped Amazon data download, read for its Kindle files), and writing
 //! is `exports::apply`, the same copy the apps use: never duplicate, never overwrite, removed
-//! books stay removed, request IDs make retries harmless, a full request ledger is pruned and
-//! the write retried once. It runs as this directory's device member.
+//! books stay removed. A checkpoint retires only this import's finished request IDs.
 //!
 //! `--dry-run` reads the library and prints the same report without writing.
 use crate::commands::Reply;
@@ -14,12 +13,14 @@ use crate::host::{Env, Session};
 use colophon_books::exports::{self, Host, HostError, Options};
 use colophon_core::v05::account::CallResult;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 /// `exports::Host` over this directory's session; keeps the last CLI error so a failure the
 /// import can't go on from is reported as the CLI would report it.
 pub(crate) struct CliHost<'a> {
     session: &'a mut Session,
     last: Option<CliError>,
+    before_import: Option<HashSet<String>>,
 }
 
 impl<'a> CliHost<'a> {
@@ -27,6 +28,7 @@ impl<'a> CliHost<'a> {
         Self {
             session,
             last: None,
+            before_import: None,
         }
     }
 
@@ -80,14 +82,12 @@ impl Host for CliHost<'_> {
             Err(e) => Err(self.keep(e)),
         }
     }
-    fn prune_receipts(&mut self) -> Result<(), HostError> {
-        let now = self.session.engine.account().now_ms();
-        self.session
-            .engine
-            .prune_tool_receipts(now.saturating_add(1));
-        self.session.persist().map_err(|e| self.keep(e))
-    }
     fn checkpoint(&mut self) -> Result<(), HostError> {
+        if let Some(prior) = &self.before_import {
+            self.session
+                .engine
+                .prune_tool_receipts_where(|id, _| !prior.contains(id));
+        }
         self.session.persist().map_err(|e| self.keep(e))
     }
 }
@@ -134,7 +134,16 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
         exports::parse(&std::fs::read(&path)?)
     }
     .map_err(CliError::Usage)?;
+    // The member lock excludes other callers. Even an ID starting with "import:"
+    // can belong to a CLI or MCP request made before we took the lock.
+    let prior = session
+        .state
+        .ledger
+        .iter()
+        .map(|e| e.request_id.clone())
+        .collect();
     let mut host = CliHost::new(&mut session);
+    host.before_import = Some(prior);
     let options = Options {
         dry_run,
         ..Options::default()

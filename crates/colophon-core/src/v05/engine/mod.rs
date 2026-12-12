@@ -1588,6 +1588,11 @@ impl<S: RecordSource> Engine<S> {
         self.account.prune_tool_receipts(before_ms)
     }
 
+    /// Forget only finished receipts selected by the host.
+    pub fn prune_tool_receipts_where(&mut self, remove: impl Fn(&str, i64) -> bool) -> usize {
+        self.account.prune_tool_receipts_where(remove)
+    }
+
     /// Store this action's retained live heads before the write that relies on them.
     fn written_with_retained(
         &mut self,

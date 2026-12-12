@@ -1597,12 +1597,17 @@ fn a_reading_history_imports_once_and_never_overwrites() {
 
     // The person changes a plan; a second import adds nothing and leaves the change alone.
     rig.later(5 * SEC);
-    rig.ok(&[
+    let change = [
         "call",
         "setPlan",
         "--input",
         r#"{"id":"booklist:3","status":"reading"}"#,
-    ]);
+        "--request-id",
+        "import:outside",
+    ];
+    let receipt = rig.ok(&change);
+    let prior = rig.ledger_on_disk("helper");
+    assert_eq!(prior.len(), 1);
     rig.later(5 * SEC);
     let again = rig.ok(&["import", "books", path]);
     assert_eq!(again["books"]["added"], 0, "{again}");
@@ -1634,6 +1639,8 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     let wish = rig.ok(&["import", "books", page.to_str().unwrap()]);
     assert_eq!(wish["source"]["format"], "amazon-wishlist-html", "{wish}");
     assert_eq!(wish["books"]["added"], 1);
+    assert_eq!(rig.ledger_on_disk("helper"), prior);
+    assert_eq!(rig.ok(&change), receipt);
     assert_eq!(wish["books"]["matched"], 1);
     assert_eq!(wish["matched"][0]["inLibrary"], "booklist:1");
     assert_eq!(wish["issues"][0]["reason"], "notABookLeftOut");
