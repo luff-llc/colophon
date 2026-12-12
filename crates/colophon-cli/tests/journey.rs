@@ -709,6 +709,22 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     }))
     .unwrap();
     rig.world.borrow_mut().sim.entries.insert(seq + 1, envelope);
+    // The home changed after our last catch-up. The shared CLI/MCP call stores
+    // the write locally, then discovers the stop while trying to publish it.
+    let pending = colophon_cli::commands::call_tool(
+        &mut rig.env(),
+        &mut rig.session("helper"),
+        "reading.books__addBook",
+        json!({"id": "pending", "title": "Pending", "creator": "Test writer"}),
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(pending.value["result"]["effect"], "written");
+    assert_eq!(pending.value["published"], false);
+    assert_eq!(pending.value["sync"]["reason"], "newerFormat");
+    assert_eq!(pending.exit, colophon_cli::error::EXIT_REFUSED);
+
     let stopped = rig.cli(&["--as", "helper", "sync"]).unwrap_err();
     assert_eq!(stopped.reason(), "newerFormat");
     assert!(stopped
