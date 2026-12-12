@@ -2234,21 +2234,24 @@ impl<S: RecordSource> Engine<S> {
             .filter(|h| h.seq() > held)
             .collect();
         let staged = &mut self.exchange.recordings;
+        // A fork page can list the same sequence under multiple predecessors.
+        // Restore eligible bodies once before checking the entire page.
+        if slots.contains_key(&staged.position) {
+            for (digest, bytes) in &staged.bodies {
+                if heads.iter().any(|h| h.digest() == digest) && present.insert(digest.clone()) {
+                    entries.push(bytes.clone());
+                }
+            }
+        }
         for (position, offered) in slots {
             let seq = position.0;
             let claims: BTreeMap<_, _> = heads.iter().filter(|h| h.seq() == seq)
                 .map(|h| (h.digest(), h.by())).collect();
-            if claims.keys().all(|d| present.contains(*d)) {
-                continue;
-            }
-            if staged.position != position {
-                staged.position = position;
-                staged.bodies.clear();
-            }
-            let missing = claims.iter().find_map(|(&d, &home)| {
-                (!present.contains(d) && !staged.bodies.contains_key(d)).then_some(home)
-            });
-            if let Some(claimant) = missing {
+            if let Some(claimant) = claims.iter().find_map(|(&d, &home)| (!present.contains(d)).then_some(home)) {
+                if staged.position != position {
+                    staged.position = position;
+                    staged.bodies.clear();
+                }
                 let home = claimant.to_owned();
                 let fault = if claims.len() > PAGE {
                     Fault::NoProgress { home, feed: "authority recording limit".into() }
@@ -2263,11 +2266,6 @@ impl<S: RecordSource> Engine<S> {
                 };
                 entries.retain(|b| parse_entry(b).is_ok_and(|e| e.seq < seq));
                 return Some(fault);
-            }
-            for (digest, bytes) in &staged.bodies {
-                if claims.contains_key(digest.as_str()) && !present.contains(digest) {
-                    entries.push(bytes.clone());
-                }
             }
         }
         None
