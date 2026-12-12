@@ -594,7 +594,7 @@ import ColophonKeys
         let next = fixture.flow(nextApp, named: "New", ceremonies: nextCeremonies)
         let entry: any LibraryFlow = next
         #expect(entry.canSignInWithPasskey)
-        await entry.signInWithPasskey(home: address.absoluteString)
+        await entry.signInWithPasskey()
         #expect(next.home?.address == address)
         #expect(!entry.canSignInWithPasskey)
         #expect(next.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
@@ -605,12 +605,21 @@ import ColophonKeys
         // A device that made its own library at first launch exchanges it for the passkey's. Its own is set aside, kept.
         let laterCeremonies = FlowPasskey(passkey: passkey, handle: nil)
         let laterApp = fixture.app("Later", folder: true, items: MemoryKeychainItems(), transport: hosted)
-        let later = fixture.flow(laterApp, named: "Later", ceremonies: laterCeremonies)
+        let settings = LibraryFlowSettings(appName: "Later", defaultHomeBase: try #require(URL(string: "https://elsewhere.example/")),
+                                           defaultHomeLabel: "Other", relyingParty: "example.org", now: laterApp.now,
+                                           locate: { _ in
+                                               Issue.record("A typed home must not consult the directory")
+                                               return nil
+                                           })
+        let later = DeviceLibraryFlow(app: laterApp, settings: settings, ceremonies: laterCeremonies)
         await later.start()
         #expect(later.state == .open(.created))
         let own = try #require(later.session?.libraryID)
         await laterCeremonies.arrive(await ceremonies.handle)
-        await later.signInWithPasskey()
+        let screen: any LibraryFlow = later
+        #expect(screen.canSignInWithPasskey)
+        await screen.signInWithPasskey(home: address.absoluteString)
+        #expect(later.home?.address == address)
         #expect(later.state == .open(.welcomedBack(itemsOnTheirWay: nil)))
         #expect(later.session?.libraryID == account && own != account)
         #expect(try laterApp.keychain.account()?.account == account)

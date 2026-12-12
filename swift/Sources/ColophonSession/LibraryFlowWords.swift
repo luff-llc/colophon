@@ -242,6 +242,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let addressField = "Library address"
         public static let passkeyAtHome = "Use Passkey at This Home"
         public static let homeOrAddress = "Home or library address"
+        public static let homePasskeyLine = "Enter the home’s HTTPS address or the full library address to use your passkey."
         public static let homeOrAddressLine = "Enter the home’s HTTPS address to use a passkey. To ask another device for approval, paste the full library address."
         public static let join = "Ask to Join"
         public static let copyRequest = "Copy Request"

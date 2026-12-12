@@ -1509,7 +1509,9 @@ fn an_agent_uses_its_tools_over_mcp() {
         paired(pairing, propose, call(10, input, "mcp-1"))["result"]["structuredContent"].clone()
     };
     let emma = json!({"id": "b2", "title": "Emma", "creator": "Jane Austen"});
+    let contacts = rig.sent.borrow().len();
     assert_eq!(suggest("a", false, emma.clone())["reason"], "outOfScope");
+    assert_eq!(rig.sent.borrow().len(), contacts);
     let a = suggest("a", true, emma.clone());
     assert_eq!(a["result"]["effect"], "proposed", "{a}");
     assert_eq!(a["published"], true);
