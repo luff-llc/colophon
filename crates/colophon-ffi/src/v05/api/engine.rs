@@ -1450,11 +1450,11 @@ impl AccountEngine {
     }
     /// What this session is in the verified history.
     pub fn me(&self) -> Result<Standing, AccountError> {
-        self.run(|e| cv::standing(&e.me()))
+        self.run(|e| Ok(cv::standing(&e.me())))
     }
     /// Members with their terms and standing.
     pub fn members(&self) -> Result<Vec<AccountMember>, AccountError> {
-        self.run(|e| e.members().iter().map(cv::member).collect())
+        self.run(|e| Ok(e.members().iter().map(cv::member).collect()))
     }
     /// The ledger (JSON array, the 0.4 ledger shape).
     pub fn ledger_json(&self) -> Result<String, AccountError> {

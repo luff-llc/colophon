@@ -8152,20 +8152,24 @@ public func FfiConverterTypeAccountDenial_lower(_ value: AccountDenial) -> RustB
 
 
 /**
- * What a grant allows (the 0.4 shape).
+ * Declared namespaces and the permissions in force under the current law.
  */
 public struct AccountGrant: Equatable, Hashable {
     public let namespaces: [String]
-    public let access: [AccessKind]
+    public let declaredWritable: [String]
+    public let readable: [String]
+    public let writable: [String]
     public let expires: String?
     public let writeBudget: UInt64?
     public let `import`: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(namespaces: [String], access: [AccessKind], expires: String?, writeBudget: UInt64?, `import`: Bool) {
+    public init(namespaces: [String], declaredWritable: [String], readable: [String], writable: [String], expires: String?, writeBudget: UInt64?, `import`: Bool) {
         self.namespaces = namespaces
-        self.access = access
+        self.declaredWritable = declaredWritable
+        self.readable = readable
+        self.writable = writable
         self.expires = expires
         self.writeBudget = writeBudget
         self.`import` = `import`
@@ -8188,7 +8192,9 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
         return
             try AccountGrant(
                 namespaces: FfiConverterSequenceString.read(from: &buf), 
-                access: FfiConverterSequenceTypeAccessKind.read(from: &buf), 
+                declaredWritable: FfiConverterSequenceString.read(from: &buf), 
+                readable: FfiConverterSequenceString.read(from: &buf), 
+                writable: FfiConverterSequenceString.read(from: &buf), 
                 expires: FfiConverterOptionString.read(from: &buf), 
                 writeBudget: FfiConverterOptionUInt64.read(from: &buf), 
                 import: FfiConverterBool.read(from: &buf)
@@ -8197,7 +8203,9 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
 
     public static func write(_ value: AccountGrant, into buf: inout [UInt8]) {
         FfiConverterSequenceString.write(value.namespaces, into: &buf)
-        FfiConverterSequenceTypeAccessKind.write(value.access, into: &buf)
+        FfiConverterSequenceString.write(value.declaredWritable, into: &buf)
+        FfiConverterSequenceString.write(value.readable, into: &buf)
+        FfiConverterSequenceString.write(value.writable, into: &buf)
         FfiConverterOptionString.write(value.expires, into: &buf)
         FfiConverterOptionUInt64.write(value.writeBudget, into: &buf)
         FfiConverterBool.write(value.`import`, into: &buf)
@@ -21980,31 +21988,6 @@ fileprivate struct FfiConverterSequenceTypeWritten: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeWritten.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypeAccessKind: FfiConverterRustBuffer {
-    typealias SwiftType = [AccessKind]
-
-    public static func write(_ value: [AccessKind], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeAccessKind.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AccessKind] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [AccessKind]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeAccessKind.read(from: &buf))
         }
         return seq
     }

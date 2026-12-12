@@ -38,7 +38,7 @@ import Testing
         let grant = try #require(device.session.members.first { $0.id == member }?.grant)
         #expect(grant.namespaces.contains("connections"))
         #expect(grant.namespaces.contains("library"))
-        #expect(grant.access.contains(.write))
+        #expect(Set(LibraryCatalog.defaultNamespaces.map(\.namespace)).isSubset(of: grant.writable))
         let entries = device.medium.snapshot().count
 
         // Opening again writes nothing.

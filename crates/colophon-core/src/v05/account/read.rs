@@ -11,7 +11,7 @@ use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{transition_timing, HomeStatus, Objects, State};
 use crate::v05::records::{Level, Outcome as Admission, OwedShare, ProposalState};
 use crate::v05::slots::Slot;
-use crate::v05::terms::Access;
+use crate::v05::terms::{Access, RecordsEntry};
 use crate::v05::write::authority::choose_transition_receipts;
 use crate::v05::write::format_date;
 use crate::v05::Result;
@@ -59,6 +59,12 @@ pub struct MemberInfo {
     /// The 0.4-shaped member: ID, label, kind, grant (the `records` entries as namespaces and
     /// access), admission seq, revocation seq and the count of admitted records.
     pub member: Member,
+    /// Writes in the signed terms, before a stop, expiry or later law can narrow them.
+    pub declared_writable: Vec<String>,
+    /// Namespaces this member may read under its terms and the current law, regardless of key custody.
+    pub readable: Vec<String>,
+    /// Namespaces this member may write under its terms and the current law. Proposing alone is insufficient.
+    pub writable: Vec<String>,
     /// The current expiry, ms.
     pub expires_ms: Option<i64>,
     /// Added by an activation that is not final yet.
@@ -627,15 +633,39 @@ impl Account {
         let st = self.d.auth.state();
         let granted: BTreeSet<u64> = st.members().iter().map(|m| m.granted_seq).collect();
         let signers = self.entry_signers(&granted);
+        let declared: BTreeSet<_> = self.d.auth.namespaces().iter().collect();
         st.members()
             .iter()
-            .filter(|m| {
-                m.revoked_seq.is_some()
-                    || st.member_granted_at(&m.request.member_id(), false, self.now_ms)
-            })
-            .map(|m| {
+            .filter_map(|m| {
                 let id = m.request.member_id();
-                MemberInfo {
+                if m.revoked_seq.is_none() && !st.member_granted_at(&id, false, self.now_ms) {
+                    return None;
+                }
+                // A revoked row keeps its own terms, never a later grant to the same ID.
+                let active = m.revoked_seq.is_none()
+                    && m.provisional.is_none()
+                    && m.expires_ms.is_none_or(|end| self.now_ms <= end);
+                let mut declared_writable = Vec::new();
+                let mut readable = Vec::new();
+                let mut writable = Vec::new();
+                for entry in m.terms.records().unwrap_or_default() {
+                    if entry.access >= Access::Write {
+                        declared_writable.push(entry.namespace.clone());
+                    }
+                    if !active || !declared.contains(&entry.namespace) {
+                        continue;
+                    }
+                    if self.record_allowed(&id, entry, Access::Read) {
+                        readable.push(entry.namespace.clone());
+                    }
+                    if self.record_allowed(&id, entry, Access::Write) {
+                        writable.push(entry.namespace.clone());
+                    }
+                }
+                declared_writable.sort_unstable();
+                readable.sort_unstable();
+                writable.sort_unstable();
+                Some(MemberInfo {
                     member: Member {
                         id: id.clone(),
                         label: m.request.label.clone(),
@@ -645,6 +675,9 @@ impl Account {
                         revoked_at: m.revoked_seq,
                         writes: self.d.durable.writes_of(&id),
                     },
+                    declared_writable,
+                    readable,
+                    writable,
                     // A renew to the last date there is (9999-12-31T23:59:59Z) is how a member is
                     // given no end after it had one: shown as none, like a member that never had one.
                     expires_ms: m.expires_ms.filter(|at| *at < NO_END_MS),
@@ -652,7 +685,7 @@ impl Account {
                     home: m.home != HomeStatus::NotHome,
                     session: m.end_sessions.len() as u64,
                     granted_by: signers.get(&m.granted_seq).cloned().unwrap_or_default(),
-                }
+                })
             })
             .collect()
     }
@@ -916,6 +949,15 @@ impl Account {
     // -----------------------------------------------------------------------------------------
     // Namespaces.
 
+    fn record_allowed(&self, id: &str, entry: &RecordsEntry, need: Access) -> bool {
+        entry.access >= need
+            && self
+                .d
+                .auth
+                .state()
+                .law_allows_records_at(id, &entry.namespace, need, self.now_ms)
+    }
+
     /// Why `namespace` may not be read or written now, as 0.4's `authorize` says it.
     pub(super) fn authorize(&self, namespace: &str, need: Access) -> Option<Denial> {
         let deny = |r: &str, d: &str| Some(Denial::new(r, d));
@@ -954,13 +996,8 @@ impl Account {
                 }
                 let ok = m.terms.records().is_some_and(|r| {
                     r.iter()
-                        .any(|e| e.namespace == namespace && e.access >= need)
-                }) && self.d.auth.state().law_allows_records_at(
-                    id,
-                    namespace,
-                    need,
-                    self.now_ms,
-                );
+                        .any(|e| e.namespace == namespace && self.record_allowed(id, e, need))
+                });
                 if ok {
                     None
                 } else {

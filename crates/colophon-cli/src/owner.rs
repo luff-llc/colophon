@@ -1942,7 +1942,7 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         .map(|m| {
             let state = if m.member.revoked_at.is_some() {
                 "removed".to_string()
-            } else if m.expires_ms.is_some_and(|e| e <= now) {
+            } else if m.expires_ms.is_some_and(|e| e < now) {
                 "ended".to_string()
             } else if let Some(e) = m.expires_ms {
                 format!("until {}", format_date(e))

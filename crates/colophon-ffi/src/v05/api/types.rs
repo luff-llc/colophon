@@ -447,10 +447,12 @@ record! {
     }
 }
 record! {
-    /// What a grant allows (the 0.4 shape).
+    /// Declared namespaces and the permissions in force under the current law.
     pub struct AccountGrant {
         pub namespaces: Vec<String>,
-        pub access: Vec<AccessKind>,
+        pub declared_writable: Vec<String>,
+        pub readable: Vec<String>,
+        pub writable: Vec<String>,
         pub expires: Option<String>,
         pub write_budget: Option<u64>,
         pub import: bool,

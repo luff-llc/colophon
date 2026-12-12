@@ -259,6 +259,22 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     std::fs::remove_file(unreadable).unwrap();
     run(&owner, p, &["law", "do", "app.access", &narrow, "--yes"]);
     assert_eq!(&notebooks(&owner), accepted);
+    let check_scope = |writes: bool| {
+        let members = run(&owner, p, &["members"]);
+        let row = members["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["member"]["id"] == device)
+            .unwrap();
+        assert_eq!(row["readable"], json!(["notes"]));
+        assert!(row["declared_writable"].as_array().unwrap().contains(&json!("notes")));
+        assert_eq!(
+            row["writable"],
+            if writes { json!(["notes"]) } else { json!([]) }
+        );
+    };
+    check_scope(false);
     let denied = write("blocked").unwrap_err();
     assert_eq!((denied.exit_code(), denied.reason()), (2, "notGranted"));
     assert_eq!(&notebooks(&owner), accepted);
@@ -304,6 +320,7 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     let widen = json!({"account": app, "scope": {"notes": "write"}});
     run(&owner, p, &["law", "do", "app.access", &widen.to_string()]);
     check_late();
+    check_scope(true);
     assert_eq!(write("later").unwrap().value["published"], true);
     let restored = notebooks(&reader);
     let rows = restored.as_array().unwrap();

@@ -599,10 +599,12 @@ object:ToolProposal
 object:WebSocketClient
 record:AccountDenial
 record:AccountGrant
-record:AccountGrant.access
+record:AccountGrant.declared_writable
 record:AccountGrant.expires
 record:AccountGrant.import
 record:AccountGrant.namespaces
+record:AccountGrant.readable
+record:AccountGrant.writable
 record:AccountGrant.write_budget
 record:AccountIdentity
 record:AccountMember

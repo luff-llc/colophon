@@ -14847,12 +14847,16 @@ public object FfiConverterTypeAccountDenial: FfiConverterRustBuffer<AccountDenia
 
 
 /**
- * What a grant allows (the 0.4 shape).
+ * Declared namespaces and the permissions in force under the current law.
  */
 data class AccountGrant (
     val `namespaces`: List<kotlin.String>
     , 
-    val `access`: List<AccessKind>
+    val `declaredWritable`: List<kotlin.String>
+    , 
+    val `readable`: List<kotlin.String>
+    , 
+    val `writable`: List<kotlin.String>
     , 
     val `expires`: kotlin.String?
     , 
@@ -14876,7 +14880,9 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
     override fun read(buf: ByteBuffer): AccountGrant {
         return AccountGrant(
             FfiConverterSequenceString.read(buf),
-            FfiConverterSequenceTypeAccessKind.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterBoolean.read(buf),
@@ -14885,7 +14891,9 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
 
     override fun allocationSize(value: AccountGrant) = (
             FfiConverterSequenceString.allocationSize(value.`namespaces`) +
-            FfiConverterSequenceTypeAccessKind.allocationSize(value.`access`) +
+            FfiConverterSequenceString.allocationSize(value.`declaredWritable`) +
+            FfiConverterSequenceString.allocationSize(value.`readable`) +
+            FfiConverterSequenceString.allocationSize(value.`writable`) +
             FfiConverterOptionalString.allocationSize(value.`expires`) +
             FfiConverterOptionalULong.allocationSize(value.`writeBudget`) +
             FfiConverterBoolean.allocationSize(value.`import`)
@@ -14893,7 +14901,9 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
 
     override fun write(value: AccountGrant, buf: ByteBuffer) {
             FfiConverterSequenceString.write(value.`namespaces`, buf)
-            FfiConverterSequenceTypeAccessKind.write(value.`access`, buf)
+            FfiConverterSequenceString.write(value.`declaredWritable`, buf)
+            FfiConverterSequenceString.write(value.`readable`, buf)
+            FfiConverterSequenceString.write(value.`writable`, buf)
             FfiConverterOptionalString.write(value.`expires`, buf)
             FfiConverterOptionalULong.write(value.`writeBudget`, buf)
             FfiConverterBoolean.write(value.`import`, buf)
@@ -25429,34 +25439,6 @@ public object FfiConverterSequenceTypeWritten: FfiConverterRustBuffer<List<Writt
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeWritten.write(it, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterSequenceTypeAccessKind: FfiConverterRustBuffer<List<AccessKind>> {
-    override fun read(buf: ByteBuffer): List<AccessKind> {
-        val len = buf.getInt()
-        return List<AccessKind>(len) {
-            FfiConverterTypeAccessKind.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<AccessKind>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeAccessKind.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<AccessKind>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterTypeAccessKind.write(it, buf)
         }
     }
 }

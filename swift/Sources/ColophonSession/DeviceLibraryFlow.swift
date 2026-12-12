@@ -148,10 +148,9 @@ public struct ExistingLibrary: Sendable {
 
     public var access: [LibraryAccess] {
         currentMembers.filter { $0.kind == .app || $0.kind == .agent }.map {
-            let namespaces = $0.grant?.namespaces ?? []
-            return LibraryAccess(id: $0.id, name: $0.label, reads: namespaces,
-                                 changes: $0.grant?.access.contains(.write) == true ? namespaces : [],
-                                 ends: $0.expiresMs.map { Date(timeIntervalSince1970: Double($0) / 1000) })
+            LibraryAccess(id: $0.id, name: $0.label, reads: $0.grant?.readable ?? [],
+                          changes: $0.grant?.writable ?? [],
+                          ends: $0.expiresMs.map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }
     }
     private var currentMembers: [AccountMember] {
@@ -421,8 +420,9 @@ public struct ExistingLibrary: Sendable {
             if oldMember.revokedAt == nil {
                 guard let grant = oldMember.grant,
                       let deviceGrant = candidate.members.first(where: { $0.id == note.memberID && $0.kind == .device })?.grant,
-                      Set(grant.namespaces).isSubset(of: Set(deviceGrant.namespaces)),
-                      Set(grant.access).isSubset(of: Set(deviceGrant.access))
+                      // Retirement requires coverage of the old terms even if a later law limited their use.
+                      Set(grant.namespaces).isSubset(of: deviceGrant.readable),
+                      Set(grant.declaredWritable).isSubset(of: deviceGrant.writable)
                 else { throw SessionError.notReady }
             }
             try Task.checkCancellation()

@@ -1007,7 +1007,9 @@ import ColophonKeys
 
     @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
         let fixture = try Fixture()
-        let app = fixture.app("First")
+        var app = fixture.app("First")
+        app.libraryNamespaces.append("notes")
+        app.deviceNamespaces = app.libraryNamespaces
         let flow = fixture.flow(app, named: "First")
         await flow.start()
         let session = try #require(flow.session)
@@ -1015,8 +1017,9 @@ import ColophonKeys
         let agent = fixture.app("Agent", items: MemoryKeychainItems())
         let base = agent.configuration(home: nil)
         let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
-                                                 requestNamespaces: base.requestNamespaces, access: [.read],
-                                                 libraryNamespaces: base.libraryNamespaces, location: base.location,
+                                                 requestNamespaces: base.requestNamespaces, access: [.read, .write],
+                                                 proposeNamespaces: ["notes"], libraryNamespaces: app.libraryNamespaces,
+                                                 location: base.location,
                                                  privateContainer: base.privateContainer, keys: base.keys,
                                                  ownerController: base.ownerController, createWithoutHome: true)
         let raw = try await OwnRequest.make(configuration, keys: agent.keychain.keys, account: account,
@@ -1026,12 +1029,16 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.requestEnvelope("not a request") == nil)
         var asking = try #require(await flow.read(code: line))
         #expect(asking.kind == .agent)
-        #expect(asking.changes.isEmpty)
+        #expect(asking.changes == ["reading.saved"])
+        #expect(asking.suggests == ["notes"])
         let end = Date().addingTimeInterval(86_400)
         asking.ends = end
         await flow.allow(asking)
         #expect(flow.notice == nil)
+        await session.refresh()
         let entry = try #require(flow.access.first { $0.id == asking.id })
+        #expect(Set(entry.reads) == ["notes", "reading.saved"])
+        #expect(entry.changes == ["reading.saved"])
         let ends = try #require(entry.ends)
         #expect(abs(ends.timeIntervalSince(end)) < 2)
         #expect(!flow.devices.contains { $0.id == asking.id })
