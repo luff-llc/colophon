@@ -70,7 +70,11 @@ impl Surface for MemberTools<'_> {
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
-        if !Account::has_tool(&crate::modules(), tool) {
+        // A namespace declared with kind documents has no compiled module: its tools are only
+        // in this session's list, so look there too, or MCP refuses what tools/list offered.
+        if !Account::has_tool(&crate::modules(), tool)
+            && !self.session.tools().iter().any(|t| t.name == tool)
+        {
             return Called::Unknown;
         }
         let read = self
