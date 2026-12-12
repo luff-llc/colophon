@@ -522,29 +522,44 @@ fn a_tool_call_prepared_on_a_moved_chain_tip_is_refused_at_finish() {
 }
 
 #[test]
-fn characterise_plain_writes_prepared_on_one_tip() {
-    // Characterisation of the lower-level write path, which the tool-call fix leaves as it is:
-    // two writes prepared from one chain tip both finish, and the member's chain then has two
-    // maximal heads, so the next write is refused `fork` (§11.2: a writer MUST stop).
+fn plain_writes_on_one_tip_refuse_the_stale_finish_in_both_orders() {
     let (mut f, mut a) = books_member("agent", books_terms("write", None));
-    let seed = f.host.fresh();
-    let one = a
-        .begin_write("reading.books", "addBook", book("b1"), Level::Write, seed)
-        .unwrap()
-        .unwrap();
-    let seed = f.host.fresh();
-    let two = a
-        .begin_write("reading.books", "addBook", book("b2"), Level::Write, seed)
-        .unwrap()
-        .unwrap();
-    run(&mut a, &f.host, one);
-    run(&mut a, &f.host, two);
-    let seed = f.host.fresh();
-    let next = a.begin_write("reading.books", "addBook", book("b3"), Level::Write, seed);
-    assert!(
-        matches!(next, Err(Failure::Refused(Reason::Fork))),
-        "{next:?}"
-    );
+    let prepare = |a: &Account, id: &str, seed| {
+        a.begin_write("reading.books", "addBook", book(id), Level::Write, seed)
+            .unwrap()
+            .unwrap()
+    };
+    // Start at the empty tip, then repeat on a populated chain advanced by a replica.
+    for (first, second, synced) in [("b1", "b2", false), ("b3", "b4", true)] {
+        let records = a.records().len();
+        let one = prepare(&a, first, f.host.fresh());
+        let two = prepare(&a, second, f.host.fresh());
+        let (stale, retry) = if synced {
+            let mut replica = reopen(&f, &a, a.records().to_vec());
+            let done = run(&mut replica, &f.host, two);
+            a.merge(
+                Incoming {
+                    records: done.records,
+                    ..Default::default()
+                },
+                a.now_ms(),
+            )
+            .unwrap();
+            (one, first)
+        } else {
+            run(&mut a, &f.host, one);
+            (two, second)
+        };
+        let sigs = f.host.sign(stale.steps());
+        assert_eq!(
+            a.finish(stale, sigs).unwrap_err(),
+            Failure::Refused(Reason::Fork)
+        );
+        assert_eq!(a.records().len(), records + 1);
+        let fresh = prepare(&a, retry, f.host.fresh());
+        run(&mut a, &f.host, fresh);
+        assert_eq!(a.records().len(), records + 2);
+    }
 }
 
 #[test]
@@ -982,26 +997,16 @@ fn a_tool_call_and_a_plain_write_prepared_together_in_both_orders() {
         let records = a.records().len();
         let tool_sigs = f.host.sign(tool.steps());
         let write_sigs = f.host.sign(write.steps());
-        let (first_ok, second_ok) = if tool_first {
-            let t = a.finish_tool_call(tool, tool_sigs).is_ok();
-            (t, a.finish(write, write_sigs).is_ok())
+        let refused = if tool_first {
+            a.finish_tool_call(tool, tool_sigs).unwrap();
+            a.finish(write, write_sigs).unwrap_err()
         } else {
-            let w = a.finish(write, write_sigs).is_ok();
-            (w, a.finish_tool_call(tool, tool_sigs).is_ok())
+            a.finish(write, write_sigs).unwrap();
+            a.finish_tool_call(tool, tool_sigs).unwrap_err()
         };
-        assert!(first_ok, "tool first: {tool_first}");
-        if tool_first {
-            // Known gap, outside the tool-call path: a plain write prepared on the tip the
-            // tool call moved still finishes. The fork guard is the tool call's own; a host
-            // that mixes both must serialize them (the CLI holds one lock per member).
-            assert!(second_ok);
-            assert_eq!(a.records().len(), records + 2);
-        } else {
-            assert!(
-                !second_ok,
-                "the tool call would fork the chain: refused at finish"
-            );
-            assert_eq!(a.records().len(), records + 1);
+        assert_eq!(refused, Failure::Refused(Reason::Fork));
+        assert_eq!(a.records().len(), records + 1);
+        if !tool_first {
             // Refused at finish, it keeps no reservation: the ID can be used again.
             assert!(a.tool_ledger().is_empty());
         }

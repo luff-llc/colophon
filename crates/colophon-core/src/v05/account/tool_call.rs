@@ -42,10 +42,8 @@
 //!
 //! # One writer per chain
 //!
-//! A member's author chain (§11.2) forks if two records are prepared from the same chain tip,
-//! which every write prepared before the previous one finished is. A tool call remembers the
-//! tip it was prepared on, and `finish_tool_call` refuses `fork` when the tip has moved since,
-//! so that record is never returned to publish. A host still signs one call per member and
+//! Like every prepared record, a tool call is refused `fork` by [`Account::finish`] if the
+//! author's chain tip moved since preparation. A host still signs one call per member and
 //! namespace at a time, as §11.2 requires of every writer.
 use super::{Account, Finished, PendingAction};
 use crate::domain::{self, Effect, Spec};
@@ -154,15 +152,13 @@ pub enum ToolCall {
 /// A prepared write or proposal awaiting the member key's signature.
 #[derive(Debug)]
 pub struct PendingToolCall {
-    action: PendingAction,
+    pub(crate) action: PendingAction,
     namespace: String,
     effect: Effect,
     request_id: Option<String>,
     operation: String,
     record_id: Option<String>,
     path: String,
-    /// The member's chain tips in the namespace when the record was prepared.
-    tips: Vec<String>,
 }
 
 impl PendingToolCall {
@@ -530,7 +526,6 @@ impl Account {
         let operation = operation_of(&path)
             .ok_or_else(|| malformed("a tool call prepares one record"))?
             .to_string();
-        let tips = self.chain_tips(ns);
         let request_id = if let Some((id, digest)) = reserve {
             self.tool_ledger.insert(
                 id.clone(),
@@ -558,7 +553,6 @@ impl Account {
             operation,
             record_id,
             path,
-            tips,
         })))
     }
 
@@ -628,7 +622,6 @@ impl Account {
             operation,
             record_id,
             path,
-            tips,
         } = pending;
         if let Some(id) = &request_id {
             let ours = matches!(
@@ -639,12 +632,7 @@ impl Account {
                 return Err(Failure::Refused(Reason::Conflict));
             }
         }
-        let outcome = if self.chain_tips(&namespace) != tips {
-            Err(Failure::Refused(Reason::Fork))
-        } else {
-            self.finish(action, signatures)
-        };
-        let finished = match outcome {
+        let finished = match self.finish(action, signatures) {
             Ok(f) => f,
             Err(e) => {
                 if let Some(id) = &request_id {
@@ -793,18 +781,6 @@ impl Account {
             .is_some_and(|j| !matches!(j.outcome, crate::v05::records::Outcome::Invalid(_)))
     }
 
-    /// This member's chain tips in `namespace` (empty for a controller session).
-    fn chain_tips(&self, namespace: &str) -> Vec<String> {
-        let super::Identity::Member(me) = &self.me else {
-            return Vec::new();
-        };
-        self.d
-            .windex
-            .tips
-            .get(&(me.clone(), namespace.to_string()))
-            .cloned()
-            .unwrap_or_default()
-    }
 }
 
 fn result_of(effect: Effect, namespace: String, operation: String, id: Option<String>) -> CallResult {

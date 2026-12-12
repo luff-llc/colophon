@@ -236,6 +236,8 @@ impl Finished {
 /// A prepared action. Its fields are private: a host reads what to do through the accessors
 /// and can change nothing between `begin_*` and [`Account::finish`].
 pub struct PendingAction {
+    /// Exact live heads this write will retain under ops/ (0.3 §5.1).
+    pub(crate) retained: Vec<(String, Vec<u8>)>,
     account: AccountId,
     info: ActionInfo,
     stage: Stage,
@@ -475,6 +477,7 @@ impl Account {
 
     fn pending_for(&self, name: &str, work: Work, steps: Vec<SigningStep>) -> PendingAction {
         PendingAction {
+            retained: Vec::new(),
             account: self.d.auth.account().clone(),
             info: ActionInfo {
                 name: name.into(),
@@ -1184,6 +1187,7 @@ impl Account {
             plan,
         };
         let action = PendingAction {
+            retained: Vec::new(),
             account: self.d.auth.account().clone(),
             info: ActionInfo {
                 name: name.into(),
@@ -2210,7 +2214,8 @@ impl Account {
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,
     /// and apply. Nothing changes unless the verifier accepts the result over the account's
-    /// current objects.
+    /// current objects. If another finish or merge advanced this author's chain since
+    /// preparation, a record is refused with `fork`. Prepare and sign it again on the new tip.
     pub fn finish(
         &mut self,
         action: PendingAction,
@@ -2251,6 +2256,16 @@ impl Account {
                 finished.pending = r.pending;
             }
             Work::Operation(op) => {
+                // §11.2: never publish a second successor of the same author-chain tip.
+                let tips = self
+                    .d
+                    .windex
+                    .tips
+                    .get(&op.chain())
+                    .map_or(&[][..], Vec::as_slice);
+                if tips != op.previous.as_slice() {
+                    return Err(Failure::Refused(Reason::Fork));
+                }
                 require(signatures.len() == 1, "one signature per step")?;
                 let done = op.finish(
                     signatures

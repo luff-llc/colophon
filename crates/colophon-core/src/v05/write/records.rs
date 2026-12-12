@@ -837,6 +837,8 @@ pub struct OperationSpec<'a> {
 #[derive(Debug)]
 pub struct PreparedOperation {
     step: SigningStep,
+    /// The exact author-chain predecessor in the prepared header.
+    pub(crate) previous: Option<String>,
     auth: RecordAuthority,
     held: Vec<HeldRecord>,
     /// A fast write: the author's signing key, for the one signature check at finish.
@@ -1037,6 +1039,7 @@ pub fn prepare_operation(
     );
     Ok(PreparedOperation {
         step,
+        previous,
         auth,
         held: held.to_vec(),
         fast: None,
@@ -1274,6 +1277,7 @@ pub(crate) fn prepare_operation_fast_claimed(
     );
     Ok(PreparedOperation {
         step,
+        previous,
         auth,
         held: Vec::new(),
         fast: Some(member_signing),
@@ -1295,6 +1299,10 @@ fn seal_operation(key: &EpochKey, nonce: &[u8; 12], plain: &[u8], aad: &[u8]) ->
 }
 
 impl PreparedOperation {
+    pub(crate) fn chain(&self) -> (String, String) {
+        (self.step.signer().to_owned(), self.key.namespace().to_owned())
+    }
+
     /// The signing step: the header body, the author as signer.
     pub fn step(&self) -> &SigningStep {
         &self.step

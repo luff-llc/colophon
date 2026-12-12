@@ -739,15 +739,25 @@ fn an_immutable_action_on_an_episode_retains_the_live_head_it_relies_on() {
     );
     let live = s.live(&mut e, position("e1", 10.0));
     let (slot_path, slot_bytes) = live.stores.last().unwrap().clone();
-    // A deliberate seek on the same episode is immutable and relies on the head: it is
-    // retained exactly, first.
-    let w = engine_write(
-        &mut e,
-        &mut s.host,
-        &s.src,
-        LISTEN,
-        "position",
-        json!({"id": "e1", "show": "show", "seconds": 50.0, "seek": true}),
+    // Preparing a second seek must not displace the first seek's retained head.
+    let mut seek = |id: &str, seconds: f64| {
+        e.begin_write(
+            LISTEN,
+            "position",
+            json!({"id": id, "show": "show", "seconds": seconds, "seek": true}),
+            colophon_core::v05::records::Level::Write,
+            s.host.fresh(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let first = seek("e1", 50.0);
+    let stale = seek("e2", 5.0);
+    let w = engine_finish(&mut e, &s.host, &s.src, first);
+    let sigs = s.host.sign(stale.steps());
+    assert_eq!(
+        e.finish_write(stale, sigs).unwrap_err(),
+        colophon_core::v05::Failure::Refused(colophon_core::v05::Reason::Fork)
     );
     let (ops, bytes) = &w.stores[0];
     assert!(

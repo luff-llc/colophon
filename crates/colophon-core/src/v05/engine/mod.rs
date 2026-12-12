@@ -420,8 +420,6 @@ pub struct Engine<S: RecordSource> {
     failure: Option<Failure>,
     verify_cursor: usize,
     pub(crate) exchange: exchange::State,
-    /// Live heads the next immutable write retains (0.3 §5.1), found by `begin_write`.
-    retain: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 impl<S: RecordSource> std::fmt::Debug for Engine<S> {
@@ -617,7 +615,6 @@ impl<S: RecordSource> Engine<S> {
             failure: None,
             verify_cursor: 0,
             exchange: exchange::State::default(),
-            retain: std::sync::Mutex::new(Vec::new()),
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
@@ -1361,14 +1358,11 @@ impl<S: RecordSource> Engine<S> {
         // An immutable action that depends on a live head retains the exact signed head
         // under `ops/` before it relies on it (0.3 §5.1; also the 1,024-bound anchor).
         let retain = self.heads_to_retain(namespace, &payload)?;
-        let r = self
+        let mut r = self
             .account
             .begin_write_claimed(namespace, kind, payload, level, claimed_ms, seed)?;
-        if r.is_ok() {
-            *self
-                .retain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = retain;
+        if let Ok(action) = &mut r {
+            action.retained = retain;
         }
         Ok(r)
     }
@@ -1411,73 +1405,13 @@ impl<S: RecordSource> Engine<S> {
     /// with their paths for the host to store.
     pub fn finish_write(
         &mut self,
-        action: crate::v05::account::PendingAction,
+        mut action: crate::v05::account::PendingAction,
         signatures: Vec<SignatureResult>,
     ) -> Result<Written> {
         self.check_ready()?;
-        let retained = std::mem::take(
-            &mut *self
-                .retain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let retained = std::mem::take(&mut action.retained);
         let f = self.account.finish(action, signatures)?;
-        self.note_local_intake(Default::default(), &f.changes);
-        let mut retained_stores: Vec<(String, Vec<u8>)> = Vec::new();
-        if !retained.is_empty() {
-            let now = self.account.now_ms();
-            self.account.merge(
-                Incoming {
-                    objects: Objects::default(),
-                    records: retained
-                        .iter()
-                        .map(|(p, b)| HeldRecord {
-                            path: p.clone(),
-                            bytes: b.clone(),
-                        })
-                        .collect(),
-                },
-                now,
-            )?;
-            for (p, b) in retained {
-                self.ix.have.insert(
-                    p.clone(),
-                    Have {
-                        sha: sha(&b),
-                        version: None,
-                    },
-                );
-                retained_stores.push((p, b));
-            }
-        }
-        let paths = f.record_paths();
-        let mut bytes: Vec<Vec<u8>> = Vec::new();
-        bytes.extend(f.entries.iter().map(|(_, b)| b.clone()));
-        bytes.extend(f.pending.iter().cloned());
-        bytes.extend(f.records.iter().map(|r| r.bytes.clone()));
-        let stores: Vec<(String, Vec<u8>)> = if paths.len() == bytes.len() {
-            paths.into_iter().zip(bytes).collect()
-        } else {
-            Vec::new()
-        };
-        let stores: Vec<(String, Vec<u8>)> = retained_stores.into_iter().chain(stores).collect();
-        for (p, b) in &stores {
-            self.ix.have.insert(
-                p.clone(),
-                Have {
-                    sha: sha(b),
-                    version: None,
-                },
-            );
-            self.ix.listing.insert(p.clone());
-            self.ix.unread.remove(p);
-        }
-        self.refresh_stats();
-        Ok(Written {
-            stores,
-            changes: f.changes,
-            artifact: f.artifact,
-        })
+        self.written_with_retained(f, retained)
     }
 
     /// The stores of a finished action, held as read (they are not read again), and the
@@ -1569,19 +1503,19 @@ impl<S: RecordSource> Engine<S> {
             }
         }
         let payload = input.clone();
-        let r = self
+        let mut r = self
             .account
             .dispatch_tool(tool, input, request_id, pairing, seed)?;
         if let Outcome::Success {
             value: ToolCall::Sign(p),
             ..
-        } = &r
+        } = &mut r
         {
             let retain = match &namespace {
                 Some((ns, _)) => self.heads_to_retain(ns, &payload),
                 None => Ok(Vec::new()),
             };
-            let retain = match retain {
+            p.action.retained = match retain {
                 Ok(r) => r,
                 Err(e) => {
                     // Nothing was signed: the reservation goes with the call.
@@ -1592,10 +1526,6 @@ impl<S: RecordSource> Engine<S> {
                     return Err(e);
                 }
             };
-            *self
-                .retain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = retain;
         }
         Ok(r)
     }
@@ -1604,22 +1534,13 @@ impl<S: RecordSource> Engine<S> {
     /// returns them, and the answer.
     pub fn finish_tool_call(
         &mut self,
-        pending: crate::v05::account::PendingToolCall,
+        mut pending: crate::v05::account::PendingToolCall,
         signatures: Vec<SignatureResult>,
     ) -> Result<(Written, crate::v05::account::CallResult)> {
         self.check_ready()?;
-        let retained = std::mem::take(
-            &mut *self
-                .retain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let retained = std::mem::take(&mut pending.action.retained);
         let done = self.account.finish_tool_call(pending, signatures)?;
-        let held = self.hold_retained(retained)?;
-        let mut written = self.written_of(done.finished);
-        if !held.is_empty() {
-            written.stores = held.into_iter().chain(written.stores).collect();
-        }
+        let written = self.written_with_retained(done.finished, retained)?;
         Ok((written, done.result))
     }
 
@@ -1647,13 +1568,14 @@ impl<S: RecordSource> Engine<S> {
         self.account.prune_tool_receipts(before_ms)
     }
 
-    /// Merge live heads retained for a write and hold them as read: their stores.
-    fn hold_retained(
+    /// Store this action's retained live heads before the write that relies on them.
+    fn written_with_retained(
         &mut self,
+        f: crate::v05::account::Finished,
         retained: Vec<(String, Vec<u8>)>,
-    ) -> Result<Vec<(String, Vec<u8>)>> {
+    ) -> Result<Written> {
         if retained.is_empty() {
-            return Ok(Vec::new());
+            return Ok(self.written_of(f));
         }
         let now = self.account.now_ms();
         self.account.merge(
@@ -1680,7 +1602,9 @@ impl<S: RecordSource> Engine<S> {
             self.ix.listing.insert(p.clone());
             self.ix.unread.remove(p);
         }
-        Ok(retained)
+        let mut written = self.written_of(f);
+        written.stores = retained.into_iter().chain(written.stores).collect();
+        Ok(written)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1788,10 +1712,6 @@ impl<S: RecordSource> Engine<S> {
         let c = self.account.forget_keys()?;
         self.options.wipe_key();
         self.locked = true;
-        self.retain
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
         self.refresh_stats();
         Ok(c)
     }
