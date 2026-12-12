@@ -366,32 +366,33 @@ import ColophonSession
         // The app's own poll moved the history to 9 while the pass is under way: applied.
         r.account.head.set(9)
         r.host.historyChanged()
-        await settle()
+        await eventually("the app’s newer head") { await r.host.lastHistory == 9 }
         // The pass finishes and reads an older head (its read raced the newer one): discarded.
         r.account.head.set(7)
         await gate.release()
-        await settle()
-        #expect(r.events.all.contains { if case .pass(7, nil) = $0 { true } else { false } })
-        #expect(await r.host.historyApplied == [9])
+        await eventually("the older pass finished") {
+            r.events.all.contains { if case .pass(7, nil) = $0 { true } else { false } }
+        }
+        #expect(await r.host.lastHistory == 9)
         // A newer one still goes through.
         r.account.head.set(10)
         r.host.historyChanged()
-        await settle()
-        #expect(await r.host.historyApplied == [9, 10])
+        await eventually("the next head") { await r.host.lastHistory == 10 }
         r.host.stop()
     }
 
     @Test func historyReadsAreCoalescedOneAtATime() async throws {
+        // Queue the entire burst in one actor turn. Otherwise a fast read can finish
+        // between sends and a later notification legitimately starts a new burst.
+        func enqueueBurst(_ host: isolated HomeStreamHost) {
+            for _ in 0..<20 { host.historyChanged() }
+        }
         let r = try await Rig()
         r.host.start()
-        await settle()
-        let before = r.account.head.reads
-        for _ in 0..<20 { r.host.historyChanged() }
-        await settle()
-        let reads = r.account.head.reads - before
-        #expect(reads >= 1 && reads <= 2, "twenty requests in a row: one read, and one more after it (\(reads))")
-        let applied = await r.host.historyApplied
-        #expect(applied == applied.sorted(), "never backwards: \(applied)")
+        await enqueueBurst(r.host)
+        await eventually("the follow-up read") { r.account.head.reads >= 2 }
+        #expect(r.account.head.reads == 2)
+        #expect(await r.host.lastHistory == 5)
         r.host.stop()
     }
 
