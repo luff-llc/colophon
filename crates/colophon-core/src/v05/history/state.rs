@@ -556,7 +556,7 @@ impl State {
         self.on_branch(seq, digest)
     }
 
-    /// The `(seq, digest)` of the entry each `resolve` activation on this branch discarded.
+    /// The `(seq, digest)` of the entry each `resolve` activation on this branch kept.
     pub fn resolved_forks(&self) -> &[(u64, String)] {
         &self.resolved
     }

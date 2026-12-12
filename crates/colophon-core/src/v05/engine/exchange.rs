@@ -580,11 +580,11 @@ impl State {
     }
 }
 
-/// Untrusted candidates for one disputed slot. Only the ordinary history
-/// verifier can admit these, and only in a page with the same predecessor.
+/// Untrusted recordings for one disputed sequence. The ordinary history
+/// verifier checks each candidate against its own predecessor.
 #[derive(Default, Debug)]
 struct Recordings {
-    position: (u64, Option<String>),
+    seq: u64,
     bodies: BTreeMap<String, Vec<u8>>,
 }
 
@@ -2202,28 +2202,27 @@ impl<S: RecordSource> Engine<S> {
     // Each home may serve only its own displaced recording. Advancing
     // over a missing signed claim would prevent the signer from asking
     // the next home for proof. Admit the prefix and keep that slot open.
-    fn complete_recordings(&mut self, entries: &mut Vec<Vec<u8>>) -> Option<Fault> {
+    fn complete_recordings(&mut self, page: &mut Objects) -> Result<Option<Fault>> {
         use crate::v05::heads::{verify_head_ahead, HeadContext};
 
         let held = self.account.head().0;
         let mut slots = BTreeMap::new();
         let mut present = BTreeSet::new();
-        for (i, bytes) in entries.iter().enumerate() {
+        for (i, bytes) in page.entries.iter().enumerate() {
             let Ok(e) = parse_entry(bytes) else { continue };
             if e.seq <= held {
                 continue;
             }
             // A signed entry may displace a recording (§8.6). Check its slot
             // even on a page containing no recording, but never stage it.
-            let slot = slots.entry((e.seq, e.previous)).or_insert_with(BTreeMap::new);
+            let slot = slots.entry(e.seq).or_insert_with(BTreeMap::new);
             if e.env.primary.is_none() && matches!(e.kind.as_str(), "activate" | "vetoed" | "final") {
                 slot.insert(e.env.digest.clone(), i);
             }
-            // A fork page may contain several predecessors at one sequence.
             present.insert(e.env.digest);
         }
         if slots.is_empty() {
-            return None;
+            return Ok(None);
         }
         let st = self.account.record_authority().state();
         let now_ms = self.account.now_ms();
@@ -2231,44 +2230,52 @@ impl<S: RecordSource> Engine<S> {
         let ctx = HeadContext { account: st.account(), history: st.history(), homes: &homes, now_ms };
         let heads: Vec<_> = self.account.objects().heads.iter()
             .filter_map(|bytes| verify_head_ahead(bytes, ctx).ok())
-            .filter(|h| h.seq() > held)
+            .filter(|h| slots.contains_key(&h.seq()))
             .collect();
         let staged = &mut self.exchange.recordings;
-        // A fork page can list the same sequence under multiple predecessors.
-        // Restore eligible bodies once before checking the entire page.
-        if slots.contains_key(&staged.position) {
-            for (digest, bytes) in &staged.bodies {
-                if heads.iter().any(|h| h.digest() == digest) && present.insert(digest.clone()) {
-                    entries.push(bytes.clone());
-                }
+        // Claims are by sequence. A fork page can have several predecessors
+        // there. Restore all claimed candidates and let history check ancestry.
+        for (digest, bytes) in &staged.bodies {
+            if heads.iter().any(|h| h.seq() == staged.seq && h.digest() == digest)
+                && present.insert(digest.clone())
+            {
+                page.entries.push(bytes.clone());
             }
         }
-        for (position, offered) in slots {
-            let seq = position.0;
-            let claims: BTreeMap<_, _> = heads.iter().filter(|h| h.seq() == seq)
-                .map(|h| (h.digest(), h.by())).collect();
-            if let Some(claimant) = claims.iter().find_map(|(&d, &home)| (!present.contains(d)).then_some(home)) {
-                if staged.position != position {
-                    staged.position = position;
-                    staged.bodies.clear();
-                }
-                let home = claimant.to_owned();
-                let fault = if claims.len() > PAGE {
-                    Fault::NoProgress { home, feed: "authority recording limit".into() }
-                } else {
-                    staged.bodies.retain(|d, _| claims.contains_key(d.as_str()));
-                    for (digest, i) in offered {
-                        if claims.contains_key(digest.as_str()) {
-                            staged.bodies.entry(digest).or_insert_with(|| entries[i].clone());
-                        }
-                    }
-                    Fault::HeadAhead { home }
-                };
-                entries.retain(|b| parse_entry(b).is_ok_and(|e| e.seq < seq));
-                return Some(fault);
-            }
+        let missing: BTreeMap<_, _> = heads.iter()
+            .filter(|h| !present.contains(h.digest()))
+            .map(|h| (h.seq(), h.by()))
+            .collect();
+        let Some((&first, _)) = missing.first_key_value() else { return Ok(None) };
+        let Some(seq) = self.account.first_unresolved(page, missing.keys().copied())? else {
+            return Ok(None);
+        };
+        if staged.seq != seq {
+            staged.seq = seq;
+            staged.bodies.clear();
         }
-        None
+        let home = missing[&seq].to_owned();
+        let claims: BTreeSet<_> = heads.iter().filter(|h| h.seq() == seq).map(|h| h.digest()).collect();
+        let fault = if claims.len() > PAGE {
+            Fault::NoProgress { home, feed: "authority recording limit".into() }
+        } else {
+            staged.bodies.retain(|d, _| claims.contains(d.as_str()));
+            for (digest, &i) in &slots[&seq] {
+                if claims.contains(digest.as_str()) {
+                    staged.bodies.entry(digest.clone()).or_insert_with(|| page.entries[i].clone());
+                }
+            }
+            Fault::HeadAhead { home }
+        };
+        page.entries.retain(|b| parse_entry(b).is_ok_and(|e| e.seq < seq));
+        // Keep gathering the first unresolved recording, even if truncation
+        // removed the activation needed to admit an earlier resolved slot.
+        if seq > first
+            && self.account.first_unresolved(page, missing.range(..seq).map(|(&s, _)| s))?.is_some()
+        {
+            page.entries.retain(|b| parse_entry(b).is_ok_and(|e| e.seq < first));
+        }
+        Ok(Some(fault))
     }
 
     fn on_pull_authority(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
@@ -2306,7 +2313,7 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
-        let (mut entries, receipts) = match (
+        let (entries, receipts) = match (
             authority_entries(&v),
             receipt_envelopes(&v["receipts"]),
         ) {
@@ -2323,24 +2330,18 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
-        let missing = self.complete_recordings(&mut entries);
+        let mut page = Objects { entries, pending: receipts, ..Default::default() };
+        let missing = self.complete_recordings(&mut page)?;
         let before = self.account.head();
         let held_before = self.account.objects().entries.len();
+        let entries = page.entries.clone();
         let none_new = entries.is_empty();
         let stores_before = report.store.len();
-        self.merge_objects(
-            Objects {
-                entries: entries.clone(),
-                pending: receipts,
-                ..Default::default()
-            },
-            report,
-            home,
-        )?;
+        self.merge_objects(page, report, home)?;
         let promoted = report.store.split_off(stores_before);
         let after = self.account.head();
         let staged = &mut self.exchange.recordings;
-        if !staged.bodies.is_empty() && staged.position.0 <= after.0 {
+        if !staged.bodies.is_empty() && staged.seq <= after.0 {
             staged.bodies.clear();
         }
         // Store what the verifier took (on its branch).

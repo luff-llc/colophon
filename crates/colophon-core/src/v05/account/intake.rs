@@ -345,7 +345,7 @@ impl Screen<'_> {
     }
 }
 
-fn verified_state(verdict: &crate::v05::history::Verdict) -> Result<&State> {
+pub(super) fn verified_state(verdict: &crate::v05::history::Verdict) -> Result<&State> {
     verdict.state.as_ref().ok_or_else(|| match &verdict.stop {
         Some(crate::v05::history::Stop::Failed { failure, .. }) => failure.clone(),
         _ => Failure::Unavailable("the held objects hold no verified genesis".into()),

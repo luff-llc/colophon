@@ -2034,6 +2034,21 @@ impl Account {
         &self.d.auth
     }
 
+    /// A home can omit losing branches after a verified resolve (§8.6).
+    /// Preview only a disputed page, using the same authority as intake.
+    pub(crate) fn first_unresolved(
+        &self,
+        page: &Objects,
+        mut missing: impl Iterator<Item = u64>,
+    ) -> Result<Option<u64>> {
+        check_bounds(&self.objects, &[], page, &[])?;
+        let mut combined = self.objects.clone();
+        union(&mut combined, page);
+        let verdict = crate::v05::history::verify_history(&combined, &self.persisted, self.now_ms);
+        let state = intake::verified_state(&verdict)?;
+        Ok(missing.find(|seq| !state.resolved_forks().iter().any(|(at, _)| at == seq)))
+    }
+
     /// Refusal handling compares law standing against the prefix the home acknowledged.
     pub(crate) fn authority_prefix(&self, seq: u64) -> Option<crate::v05::history::State> {
         let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
