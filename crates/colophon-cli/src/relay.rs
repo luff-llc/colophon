@@ -501,7 +501,7 @@ fn serve_http(
     let dir = select_member(&env.root, wanted)?;
     let session: Session = crate::join::open(env, dir)?;
     let mut env2 = Env::process(env.root.clone(), false);
-    let tools = ServedTools {
+    let tools = HttpTools {
         inner: MemberTools {
             env: &mut env2,
             session,
@@ -605,14 +605,13 @@ fn serve_http(
     Ok(ok(json!({"ok": true}), String::new()))
 }
 
-/// The local HTTP surface and the relay both restrict the namespaces served.
-/// Only HTTP can call the member directly. The relay always uses `answer_call`.
-struct ServedTools<'a> {
+/// The local HTTP surface can call every member tool in the served namespaces.
+struct HttpTools<'a> {
     inner: MemberTools<'a>,
     namespaces: Option<Vec<String>>,
 }
 
-impl ServedTools<'_> {
+impl HttpTools<'_> {
     fn served(&self, name: &str) -> bool {
         let ns = name.split("__").next().unwrap_or_default();
         self.namespaces
@@ -621,7 +620,7 @@ impl ServedTools<'_> {
     }
 }
 
-impl Surface for ServedTools<'_> {
+impl Surface for HttpTools<'_> {
     fn list(&mut self) -> Vec<Spec> {
         let all = self.inner.list();
         all.into_iter().filter(|s| self.served(&s.name)).collect()
@@ -704,13 +703,10 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
     let identity = Identity::load_or_create(&pairings, &origin, &mut rng()?).map_err(cli)?;
     let session: Session = crate::join::open(env, dir)?;
     let mut env2 = Env::process(env.root.clone(), false);
-    let mut tools = ServedTools {
-        inner: MemberTools {
-            env: &mut env2,
-            session,
-            synced_ms: None,
-        },
-        namespaces,
+    let mut member = MemberTools {
+        env: &mut env2,
+        session,
+        synced_ms: None,
     };
     let mut device = GatewayDevice::new(&identity, None);
     println!("{}", identity.tunnel());
@@ -726,7 +722,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
             eprintln!("colophon mcp: reconnecting to the relay");
         }
         first = false;
-        match connect_once(env, &identity, &pairings, &mut device, &mut tools) {
+        match connect_once(env, &identity, &pairings, &mut device, &mut member, namespaces.as_deref()) {
             Ok(()) => backoff = 1_000,
             Err(e) => eprintln!("colophon mcp: relay disconnected: {}", e.detail()),
         }
@@ -740,7 +736,8 @@ fn connect_once(
     identity: &Identity,
     pairings: &Pairings,
     device: &mut GatewayDevice,
-    tools: &mut ServedTools,
+    member: &mut MemberTools,
+    namespaces: Option<&[String]>,
 ) -> CliResult<()> {
     use tungstenite::client::IntoClientRequest;
     let mut request = identity
@@ -771,7 +768,7 @@ fn connect_once(
         );
     };
     status(true, env.now());
-    let result = tunnel_loop(env, &mut socket, pairings, device, tools);
+    let result = tunnel_loop(env, &mut socket, pairings, device, member, namespaces);
     status(false, env.now());
     result
 }
@@ -781,7 +778,8 @@ fn tunnel_loop(
     socket: &mut Socket,
     pairings: &Pairings,
     device: &mut GatewayDevice,
-    tools: &mut ServedTools,
+    member: &mut MemberTools,
+    namespaces: Option<&[String]>,
 ) -> CliResult<()> {
     use tungstenite::Message;
     set_timeout(socket, 1_000);
@@ -835,7 +833,7 @@ fn tunnel_loop(
         }
         send(socket, out.frames)?;
         for call in out.calls {
-            let reply = answer_call(&mut tools.inner, &call, tools.namespaces.as_deref());
+            let reply = answer_call(member, &call, namespaces);
             let frame = device.answer(call.call, reply, fresh()?).map_err(cli)?;
             send(socket, vec![frame])?;
         }

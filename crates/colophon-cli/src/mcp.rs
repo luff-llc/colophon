@@ -83,33 +83,39 @@ impl MemberTools<'_> {
         request_id: Option<&str>,
         chat: Option<(&GatewayCall, Option<&[String]>)>,
     ) -> Called {
-        let effect = self.session.effect_of(tool);
-        // The member catalog includes tools from declared kinds. A built-in tool
-        // outside the grant still reaches the dispatcher for an outOfScope reply.
-        if effect.is_none() && !Account::has_tool(&crate::modules(), tool) {
-            return Called::Unknown;
+        // Project only this spec. A refused chat request must not contact the
+        // home. A catch-up may narrow the grant, so repeat the check afterwards.
+        let offered = |session: &Session| {
+            let Some((call, namespaces)) = chat else {
+                return session.effect_of(tool);
+            };
+            let spec = session.tools().into_iter().find(|s| s.name == tool)?;
+            pairing_tools(&[spec], call.propose, namespaces).first()?.effect
+        };
+        let refused = || Called::refused("outOfScope", "this chat app may not call that tool");
+        let effect = offered(&self.session);
+        if effect.is_none() {
+            if chat.is_some() {
+                return refused();
+            }
+            // Unknown built-in grants still reach the member dispatcher.
+            if !Account::has_tool(&crate::modules(), tool) {
+                return Called::Unknown;
+            }
         }
-        let read = effect == Some(Effect::Read);
         let now = self.env.now();
-        let fresh = read && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
+        let fresh = effect == Some(Effect::Read)
+            && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
         if !fresh {
             if let Err(e) = self.session.sync(self.env) {
                 return Called::Failed(e.to_json());
             }
             self.synced_ms = Some(now);
-        }
-        // Sync may change the member's grant. Use the same projection as
-        // tools/list on the current catalog, then keep the pairing through signing.
-        let pairing = if let Some((call, namespaces)) = chat {
-            let device = self.session.tools();
-            let visible = pairing_tools(&device, call.propose, namespaces);
-            if !visible.iter().any(|s| s.name == tool) {
-                return Called::refused("outOfScope", "this chat app may not call that tool");
+            if chat.is_some() && offered(&self.session).is_none() {
+                return refused();
             }
-            Some(call.pairing.as_str())
-        } else {
-            None
-        };
+        }
+        let pairing = chat.map(|(call, _)| call.pairing.as_str());
         match call_tool(self.env, &mut self.session, tool, input, request_id, true, pairing) {
             Ok(r) => Called::Reply(r.value),
             Err(e) => Called::Failed(e.to_json()),

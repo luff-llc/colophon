@@ -165,12 +165,12 @@ fn a_member_is_given_more_in_place() {
         .find(|m| m["member"]["id"] == member.as_str() || m["id"] == member.as_str())
         .cloned()
         .unwrap_or_else(|| panic!("{members}"));
-    let text = row.to_string();
-    assert!(text.contains("reading.saved"), "{text}");
-    assert!(text.contains("write"), "{text}");
-    // No end reads as none, like a member that never had one.
-    assert!(!text.contains("9999"), "{text}");
-    assert!(row["expires_ms"].is_null(), "{text}");
+    assert_eq!(
+        row["member"]["grant"],
+        json!({"access":["read","write"],"namespaces":["reading.books","reading.saved"]})
+    );
+    // The end must be explicitly absent, regardless of digits in the member ID.
+    assert_eq!(row.get("expires_ms"), Some(&Value::Null));
 
     // One more namespace, with the ones it has listed again and no end again (the phone getting
     // collections, Sepia, 7 December): only the new one changes.
