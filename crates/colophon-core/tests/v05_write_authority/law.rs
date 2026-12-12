@@ -476,6 +476,17 @@ fn vote(
     descriptors: &[Value],
     key: &Key,
 ) -> Vec<u8> {
+    vote_at(state, change, st, descriptors, key, state.last_issued_ms())
+}
+
+fn vote_at(
+    state: &State,
+    change: authority::Change<'_>,
+    st: &colophon_law::model::Statement,
+    descriptors: &[Value],
+    key: &Key,
+    at: i64,
+) -> Vec<u8> {
     let proofs = BTreeMap::from([(key.id.clone(), evidence::sign(&key.sk, st))]);
     let body = authority::signed_body(
         state,
@@ -484,7 +495,7 @@ fn vote(
         descriptors,
         &proofs,
         &key.id,
-        state.last_issued_ms(),
+        at,
     )
     .unwrap();
     sign_body(&body, &[key])
@@ -492,76 +503,194 @@ fn vote(
 
 #[test]
 fn delayed_amendment_survives_checkpoint_and_veto_invalidates_it() {
-    let (a, vetoer, b) = (key(1), key(5), key(3));
-    let mut chain = account("delay", &a);
+    check_recorded_law_delay(false);
+}
+
+#[test]
+fn delayed_recovery_uses_the_home_recording_and_respects_veto() {
+    check_recorded_law_delay(true);
+}
+
+fn check_recorded_law_delay(recovery: bool) {
+    use colophon_core::v05::account::{Account, Identity, Incoming};
+
+    let f = fixture();
+    let (mut chain, h, _) = account_with_home(&f);
+    let vetoer = key(5);
+    let a = &f.a;
+    let b = &f.b;
     let mut guarded = Law::single(Validator::Key(a.id.clone()));
+    let before = chain.state();
+    guarded.revision = before.law_revision();
+    guarded.grants = before.law_in_force().grants.clone();
     guarded.amend_delay = 20;
+    guarded.recovery = Validator::Key(b.id.clone());
+    guarded.recovery_delay = 40;
     guarded.veto = Validator::Key(vetoer.id.clone());
     adopt(
         &mut chain,
         &guarded,
         &[raw_controller(&vetoer, &key(6), "V", &["recover"])],
-        &[&a],
+        &[a],
     );
     let current = chain.state();
-    let wanted = Law::single(Validator::Key(b.id.clone()));
-    let descriptors = [raw_controller(&b, &key(4), "B", &["control"])];
-    let direct = entry(&current, &wanted, &descriptors, &[&a]);
-    let statement = authority::statement(&current, &wanted);
-    let proposal = vote(
-        &current,
-        authority::Change::Propose(&wanted),
-        &statement,
-        &descriptors,
-        &a,
-    );
-    let id = body_digest_of_env(&proposal);
-    chain.objects.entries.extend([direct.clone(), proposal]);
-    let v = chain.verdict();
-    assert!(v.set_aside.contains_key(&digest(&direct)));
-    let waiting = v.state.unwrap();
-    assert_eq!(waiting.law_in_force(), current.law_in_force());
-    let due = waiting.last_issued_ms() + 20 * SEC;
-    let record = |ms| {
-        envelope(
-            &authority::enact_body(&waiting, &id, ms).unwrap(),
-            None,
-            &[],
-            &[],
+    let mut wanted = Law::single(Validator::Key(b.id.clone()));
+    wanted.revision = current.law_revision();
+    wanted.grants = guarded.grants.clone();
+    let direct = entry(&current, &wanted, &[], &[a]);
+    let (statement, change, signer, delay) = if recovery {
+        (
+            authority::recovery_statement(&current, &wanted),
+            authority::Change::ProposeRecovery(&wanted),
+            b,
+            40 * SEC,
         )
-        .unwrap()
+    } else {
+        (
+            authority::statement(&current, &wanted),
+            authority::Change::Propose(&wanted),
+            a,
+            20 * SEC,
+        )
     };
-    let cp = Persisted::checkpoint(&chain.objects, &Persisted::default(), due);
+    let proposal = vote(&current, change, &statement, &[], signer);
+    let id = body_digest_of_env(&proposal);
+    let issued = current.last_issued_ms();
+    let received = issued + 100 * SEC + 125;
+    let due = received + delay;
+    let home = home::HomeState::new(h.id.clone(), &chain.objects, vec![], received).unwrap();
+    chain.objects.entries.push(proposal.clone());
+    let waiting = chain.state();
+    assert_eq!(waiting.law_in_force(), current.law_in_force());
+    let record = |ms, proof: Option<&[u8]>| {
+        let body = match proof {
+            Some(proof) => authority::enact_body_with_recording(&waiting, &id, ms, proof),
+            None => authority::enact_body(&waiting, &id, ms),
+        }
+        .unwrap();
+        envelope(&body, None, &[], &[]).unwrap()
+    };
+    let premature = record(received, None);
+    let mut in_one_sync = chain.objects.clone();
+    in_one_sync.entries.extend([direct.clone(), premature.clone()]);
+    let initial = verify_history(&in_one_sync, &Persisted::default(), received);
+    assert_eq!(initial.code(), "held");
+    assert_eq!(initial.branch, waiting.history());
+    assert!(initial.set_aside.contains_key(&digest(&direct)));
+    let proposed = home::admit_with(
+        &home,
+        &proposal,
+        std::slice::from_ref(&premature),
+        &format_date(received),
+    );
+    assert!(proposed.result.is_ok(), "{:?}", proposed.result);
+    assert_eq!(
+        home::admit(&home, &proposal, &format_date(issued + 301 * SEC)).result,
+        Err(home::Refusal::Late)
+    );
+    assert!(matches!(
+        home::admit(&proposed.state, &premature, &format_date(received)).result,
+        Err(home::Refusal::Verification(Failure::Unavailable(_)))
+    ));
+
+    let cp = Persisted::checkpoint(&chain.objects, &Persisted::default(), received);
     let cp = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
-    let replay = |bytes| {
+    let replay = |bytes, heads, receipts, now| {
         verify_history(
             &Objects {
                 entries: vec![bytes],
-                ..Default::default()
+                heads,
+                pending: receipts,
             },
             &cp,
-            due,
+            now,
         )
     };
-    let early = record(due - 1);
-    assert!(replay(early.clone())
-        .set_aside
-        .contains_key(&digest(&early)));
-    let enacted = replay(record(due)).state.unwrap();
+    let enacted = current.law_in_force().install(&wanted);
+    let account = chain.account();
+    let wrong_receipt = receipt(&account, &h, &"0".repeat(64), received);
+    let late_receipt = receipt(&account, &h, &id, issued + 301 * SEC);
+    let receipt = receipt(&account, &h, &id, received);
+    let seq = waiting.history().len() as u64;
+    let wrong_head = head(&account, b, seq, &id, received);
+    let proposal_head = head(&account, &h, seq, &id, received);
+    let refreshed_head = head(&account, &h, seq, &id, received + SEC);
+    let due_entry = record(due, None);
+    assert_eq!(replay(due_entry.clone(), vec![], vec![], due).code(), "held");
     assert_eq!(
-        enacted.law_in_force(),
-        &current.law_in_force().install(&wanted)
+        replay(due_entry.clone(), vec![wrong_head], vec![wrong_receipt, late_receipt], due).code(),
+        "held"
     );
-    assert!(enacted.permits(&[b.id], "grant"));
+    let earliest = replay(due_entry.clone(), vec![proposal_head.clone()], vec![], due - 1);
+    assert_eq!(earliest.code(), "held");
+    let with_heads = replay(
+        due_entry.clone(), vec![refreshed_head.clone(), proposal_head.clone()], vec![], due,
+    );
+    assert_eq!(with_heads.state.unwrap().law_in_force(), &enacted);
+    let too_early = record(due - 1, Some(&receipt));
+    assert!(replay(too_early.clone(), vec![], vec![], due)
+        .set_aside
+        .contains_key(&digest(&too_early)));
+    let with_receipt = replay(due_entry.clone(), vec![], vec![receipt.clone()], due);
+    assert_eq!(with_receipt.state.unwrap().law_in_force(), &enacted);
+    let mut fresh = chain.objects.clone();
+    fresh.entries.push(due_entry);
+    let mut account = Account::open(
+        fresh.clone(),
+        vec![],
+        None,
+        Identity::Controller(b.id.clone()),
+        due,
+    )
+    .unwrap();
+    assert_eq!(account.head().0, seq);
+    account
+        .merge(
+            Incoming {
+                objects: Objects {
+                    pending: vec![receipt.clone()],
+                    ..Default::default()
+                },
+                records: vec![],
+            },
+            due,
+        )
+        .unwrap();
+    assert_eq!(account.head().0, seq + 1);
+    fresh.pending.push(receipt);
+    let with_same_receipt = verify_history(&fresh, &Persisted::default(), due);
+    assert_eq!(with_same_receipt.branch, with_receipt.branch);
 
-    let cancel = vote(
+    let recorded = home::admit(&proposed.state, &proposal_head, &format_date(received));
+    assert!(recorded.result.is_ok(), "{:?}", recorded.result);
+    let refreshed = home::admit(&recorded.state, &refreshed_head, &format_date(received + SEC));
+    assert!(refreshed.result.is_ok(), "{:?}", refreshed.result);
+    let persisted = refreshed.state.persisted().unwrap();
+    assert!(persisted.objects().unwrap().heads.contains(&proposal_head));
+    let portable = record(due, Some(&proposal_head));
+    let accepted = home::admit(&refreshed.state, &portable, &format_date(due));
+    assert!(accepted.result.is_ok(), "{:?}", accepted.result);
+    let mut portable_history = chain.objects.clone();
+    portable_history.entries.push(portable);
+    assert_eq!(
+        verify_history(&portable_history, &Persisted::default(), due)
+            .state
+            .unwrap()
+            .law_in_force(),
+        &enacted
+    );
+
+    let cancel = vote_at(
         &waiting,
         authority::Change::Cancel,
         &authority::cancel_statement(&waiting),
         &[],
         &vetoer,
+        received + 1,
     );
-    chain.objects.entries.push(cancel);
+    chain.objects.entries.extend([premature, cancel]);
+    chain.objects.heads.push(proposal_head);
+    chain.now = due;
     let cancelled = chain.state();
     let mut expected = current.law_in_force().clone();
     expected.revision += 1;
@@ -570,10 +699,14 @@ fn delayed_amendment_survives_checkpoint_and_veto_invalidates_it() {
 
     let repeated = vote(
         &cancelled,
-        authority::Change::Propose(&wanted),
+        if recovery {
+            authority::Change::ProposeRecovery(&wanted)
+        } else {
+            authority::Change::Propose(&wanted)
+        },
         &statement,
-        &descriptors,
-        &a,
+        &[],
+        signer,
     );
     chain.objects.entries.push(repeated.clone());
     let verdict = chain.verdict();

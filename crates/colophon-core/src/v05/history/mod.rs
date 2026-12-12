@@ -139,7 +139,9 @@ pub struct Persisted {
 /// 9: the state holds namespaces declared after creation and their kind documents, and an
 /// older build stopped at `namespace.add`, so its checkpoints (and the stop they hold) are
 /// rebuilt. Version 10 carries the law in force and the verified library snapshot.
-const CHECKPOINT_VERSION: u32 = 10;
+/// Version 12 binds waiting law proposals to the home that can record them and refolds any
+/// enactment under the signed recording rule.
+const CHECKPOINT_VERSION: u32 = 12;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -577,6 +579,15 @@ impl Entry {
     fn is_enactment(&self) -> bool {
         self.is_law() && self.env.value["operation"] == "enact"
     }
+
+    fn is_law_proposal(&self) -> bool {
+        self.is_law()
+            && matches!(
+                self.env.value["operation"].as_str(),
+                Some("propose" | "proposeRecovery")
+            )
+    }
+
     fn is_law(&self) -> bool {
         self.env.value["protocol"] == law::PROTOCOL && self.kind == "law"
     }

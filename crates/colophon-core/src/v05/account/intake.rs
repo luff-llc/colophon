@@ -353,22 +353,24 @@ fn verified_receipts<'a>(
         .iter()
         .filter_map(|b| pending_target(b))
         .collect();
-    if targets.is_empty() {
-        return BTreeSet::new();
-    }
+    let mut accepted = BTreeSet::new();
     let matched: Vec<_> = candidates
         .filter_map(|item| {
             let Item::Receipt(bytes) = item else {
                 return None;
             };
             let r = receipt(bytes).ok()?;
+            if state.has_law_proposal_receipt(&r.object, bytes) {
+                accepted.insert((**bytes).clone());
+                return None;
+            }
             let issued = *targets.get(&r.object)?;
             check_receipt(state, bytes, &r.object, issued).ok()?;
             Some((r.object, bytes.as_ref()))
         })
         .collect();
     if matched.is_empty() {
-        return BTreeSet::new();
+        return accepted;
     }
     // A receipt for a veto can only be authenticated after the transition's receipts are
     // available, including the ones from this batch.
@@ -386,11 +388,12 @@ fn verified_receipts<'a>(
         .iter()
         .filter_map(|b| pending_target(b).map(|(d, _)| d))
         .collect();
-    matched
-        .into_iter()
-        .filter(|(object, _)| digests.contains(object))
-        .map(|(_, bytes)| bytes.clone())
-        .collect()
+    accepted.extend(
+        matched.into_iter()
+            .filter(|(object, _)| digests.contains(object))
+            .map(|(_, bytes)| bytes.clone()),
+    );
+    accepted
 }
 
 enum RecordStanding {

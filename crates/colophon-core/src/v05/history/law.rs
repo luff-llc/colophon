@@ -2,9 +2,11 @@
 //! Each voter signs the adoption statement. The ordinary authority envelope
 //! additionally authenticates the placement of the entry and its public descriptors.
 
+use super::state::{self, HeadSet, Outcome, Pending, RECEIPT_WINDOW};
 use super::{keyring::Keyring, Entry, MemberRecord, Objects, Persisted, State};
 use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
 use crate::v05::encoding::{bounds, canonical, encode_base64, Obj};
+use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::AuthorityHeader;
 use crate::v05::signature::AuthorityRule;
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
@@ -18,20 +20,27 @@ pub const PROTOCOL: &str = "colophon/authority/6";
 
 /// Bind the exact replacement law and the verified revisions visible to the author.
 pub fn statement(state: &State, law: &Law) -> model::Statement {
-    make_statement(state, model::What::Amend(evidence::law_digest(law)))
+    make_statement(state, model::What::Amend(evidence::law_digest(law)), false)
+}
+
+/// Bind the exact replacement law and the verified revisions that can authorize recovery.
+pub fn recovery_statement(state: &State, law: &Law) -> model::Statement {
+    make_statement(state, model::What::Amend(evidence::law_digest(law)), true)
 }
 
 /// Bind cancellation to this account and the revisions visible to the vetoer.
 pub fn cancel_statement(state: &State) -> model::Statement {
-    make_statement(state, model::What::Act("cancel".into()))
+    make_statement(state, model::What::Act("cancel".into()), false)
 }
 
-fn make_statement(state: &State, what: model::What) -> model::Statement {
+fn make_statement(state: &State, what: model::What, recovery: bool) -> model::Statement {
     let target = state.account().as_str();
     let world = state.world();
     // The map emits a strictly ordered seen list with one revision per account.
     let mut seen = BTreeMap::from([(target.to_owned(), state.law_revision())]);
-    let mut pending = state.law_in_force().amend.accounts();
+    let law = state.law_in_force();
+    let validator = if recovery { &law.recovery } else { &law.amend };
+    let mut pending = validator.accounts();
     if what == model::What::Act("cancel".into()) {
         pending.extend(state.law_in_force().veto.accounts());
     }
@@ -58,6 +67,8 @@ pub enum Change<'a> {
     Amend(&'a Law),
     /// Hold this law for enactment after the current law's delay.
     Propose(&'a Law),
+    /// Hold this law for enactment by the recovery rule after its own delay.
+    ProposeRecovery(&'a Law),
     /// Invalidate pending proposals by advancing the revision.
     Cancel,
 }
@@ -76,6 +87,9 @@ pub fn signed_body(
     let mut fields = match change {
         Change::Amend(law) => json!({"operation":"amend", "law":file::law_json(law)}),
         Change::Propose(law) => json!({"operation":"propose", "law":file::law_json(law)}),
+        Change::ProposeRecovery(law) => {
+            json!({"operation":"proposeRecovery", "law":file::law_json(law)})
+        }
         Change::Cancel => json!({"operation":"cancel"}),
     };
     fields["keys"] = json!(keys);
@@ -84,15 +98,34 @@ pub fn signed_body(
     law_body(state, fields, by, issued_ms)
 }
 
-/// Record a proposal after its delay. Its original signers and signed law are checked again.
+/// Prepare an enactment that a verifier can judge once it has the recording evidence.
 pub fn enact_body(state: &State, proposal: &str, issued_ms: i64) -> Result<Vec<u8>> {
-    let entry = state.waiting_proposal(proposal)?;
-    law_body(
-        state,
-        json!({"operation":"enact", "proposal":proposal}),
-        &entry.by,
-        issued_ms,
-    )
+    prepare_enactment(state, proposal, issued_ms, None)
+}
+
+/// Carry the signed receipt or head that records the proposal so the home can serve a
+/// self-contained authority history after the recording evidence is pruned elsewhere.
+pub fn enact_body_with_recording(
+    state: &State,
+    proposal: &str,
+    issued_ms: i64,
+    recording: &[u8],
+) -> Result<Vec<u8>> {
+    prepare_enactment(state, proposal, issued_ms, Some(recording))
+}
+
+fn prepare_enactment(
+    state: &State,
+    proposal: &str,
+    issued_ms: i64,
+    recording: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let (_, entry) = state.waiting_proposal(proposal)?;
+    let mut fields = json!({"operation":"enact", "proposal":proposal});
+    if let Some(recording) = recording {
+        fields["recording"] = json!(encode_base64(recording));
+    }
+    law_body(state, fields, &entry.by, issued_ms)
 }
 
 fn law_body(state: &State, mut fields: Value, by: &str, issued_ms: i64) -> Result<Vec<u8>> {
@@ -198,9 +231,22 @@ impl<'de> Deserialize<'de> for LawFile {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Constitution {
     law: LawFile,
-    proposals: BTreeMap<String, Vec<u8>>,
+    proposals: BTreeMap<String, WaitingProposal>,
     // None until adoption. These are descriptors for checking signatures, not votes.
     directory: Option<BTreeMap<String, Controller>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WaitingProposal {
+    entry: Vec<u8>,
+    home: Option<RecordingHome>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RecordingHome {
+    id: String,
+    signing: Vec<u8>,
+    expires_ms: Option<i64>,
 }
 
 impl Constitution {
@@ -615,13 +661,127 @@ impl State {
         Ok(())
     }
 
-    fn waiting_proposal(&self, id: &str) -> Result<Entry> {
-        let bytes = self
+    fn waiting_proposal(&self, id: &str) -> Result<(&WaitingProposal, Entry)> {
+        let waiting = self
             .constitution
             .proposals
             .get(id)
             .ok_or_else(|| malformed("no such pending proposal"))?;
-        super::parse_entry(bytes)
+        Ok((waiting, super::parse_entry(&waiting.entry)?))
+    }
+
+    fn recording_receipt_time(
+        &self,
+        proposal: &Entry,
+        home: &RecordingHome,
+        bytes: &[u8],
+    ) -> Result<i64> {
+        state::check_receipt_with(self, bytes, &proposal.env.digest, proposal.issued, |by| {
+            require(by == home.id, "not the proposal's ordering home")?;
+            Ok(home.signing.clone())
+        })
+        .map(|(_, at)| at)
+    }
+
+    pub(crate) fn has_law_proposal_receipt(&self, object: &str, bytes: &[u8]) -> bool {
+        self.waiting_proposal(object).is_ok_and(|(waiting, proposal)| {
+            waiting.home.as_ref().is_some_and(|home| {
+                self.recording_receipt_time(&proposal, home, bytes).is_ok()
+            })
+        })
+    }
+
+    fn recording_head_time(
+        &self,
+        proposal: &Entry,
+        home: &RecordingHome,
+        bytes: &[u8],
+    ) -> Option<i64> {
+        let head = verify_head(
+            bytes,
+            HeadContext {
+                account: self.account(),
+                history: self.history(),
+                homes: &[(home.id.clone(), home.signing.clone())],
+                // This is historical evidence. Enactment checks the verifier's clock below.
+                now_ms: i64::MAX,
+            },
+        )
+        .ok()?;
+        let at = head.issued_ms();
+        let revoked = self.members.iter().any(|member| {
+            member.request.member_id() == home.id
+                && member.revoked_seq.is_some_and(|seq| seq <= head.seq())
+        });
+        (head.seq() >= proposal.seq
+            && !revoked
+            && at >= proposal.issued
+            && at <= proposal.issued.saturating_add(RECEIPT_WINDOW)
+            && home.expires_ms.is_none_or(|expires| at <= expires))
+        .then_some(at)
+    }
+
+    fn first_recording_head<'a>(
+        &self,
+        proposal: &Entry,
+        home: &RecordingHome,
+        heads: &'a HeadSet,
+    ) -> Option<(i64, &'a [u8])> {
+        heads.heads
+            .iter()
+            .filter(|head| head.by == home.id && head.seq >= proposal.seq)
+            .filter_map(|head| {
+                self.recording_head_time(proposal, home, &head.raw)
+                    .map(|at| (at, head.raw.as_slice()))
+            })
+            .min()
+    }
+
+    /// Keep the first signed covering head while a proposal needs it. A later refresh of the
+    /// same claim can otherwise replace the evidence that began the delay.
+    pub(super) fn law_recording_heads(&self, heads: &[Vec<u8>]) -> BTreeSet<Vec<u8>> {
+        if self.constitution.proposals.is_empty() {
+            return BTreeSet::new();
+        }
+        let heads = HeadSet::parse(heads);
+        self.constitution
+            .proposals
+            .values()
+            .filter_map(|waiting| {
+                let home = waiting.home.as_ref()?;
+                let proposal = super::parse_entry(&waiting.entry).ok()?;
+                self.first_recording_head(&proposal, home, &heads)
+                    .map(|(_, bytes)| bytes.to_vec())
+            })
+            .collect()
+    }
+
+    fn recording_time(
+        &self,
+        proposal: &Entry,
+        home: Option<&RecordingHome>,
+        recording: Option<&[u8]>,
+        pending: &Pending,
+        heads: &HeadSet,
+    ) -> std::result::Result<i64, Outcome> {
+        let held = || Outcome::Held("awaiting the home's recording of the law proposal".into());
+        let home = home.ok_or_else(held)?;
+        let receipt_time = |bytes: &[u8]| self.recording_receipt_time(proposal, home, bytes).ok();
+        if let Some(bytes) = recording {
+            return receipt_time(bytes)
+                .or_else(|| self.recording_head_time(proposal, home, bytes))
+                .ok_or_else(|| malformed("invalid home recording of the law proposal").into());
+        }
+        let receipts = pending
+            .receipts
+            .get(&proposal.env.digest)
+            .into_iter()
+            .flatten();
+        receipts
+            .filter_map(|bytes| receipt_time(bytes))
+            .chain(self.first_recording_head(proposal, home, heads).map(|(at, _)| at))
+            .min()
+            .ok_or_else(held)
     }
 
     fn law_fields(&self, entry: &Entry) -> Result<(String, Obj)> {
@@ -633,27 +793,39 @@ impl State {
         Ok((fields.string("operation")?, fields))
     }
 
-    pub(super) fn apply_law(&self, entry: &Entry) -> Result<Self> {
+    pub(super) fn apply_law(
+        &self,
+        entry: &Entry,
+        pending: &Pending,
+        heads: &HeadSet,
+        now_ms: i64,
+    ) -> std::result::Result<Self, Outcome> {
         let (operation, mut fields) = self.law_fields(entry)?;
         let enact = operation == "enact";
-        let pending;
+        let waiting;
+        let mut recording = None;
+        let mut home = None;
         let (proposal, operation, mut fields) = if enact {
-            pending = self.waiting_proposal(&fields.digest("proposal")?)?;
+            let (saved, pending_entry) = self.waiting_proposal(&fields.digest("proposal")?)?;
+            waiting = pending_entry;
+            home = saved.home.as_ref();
+            recording = fields.opt_bytes("recording", bounds::HEAD_BODY * 2)?;
             fields.finish_closed()?;
             require(
-                entry.env.primary.is_none() && entry.by == pending.by,
+                entry.env.primary.is_none() && entry.by == waiting.by,
                 "invalid enact recording envelope",
             )?;
-            let (kind, body) = self.law_fields(&pending)?;
-            require(kind == "propose", "enact must name a proposal")?;
-            (&pending, kind, body)
+            let (kind, body) = self.law_fields(&waiting)?;
+            require(waiting.is_law_proposal(), "enact must name a proposal")?;
+            (&waiting, kind, body)
         } else {
             (entry, operation, fields)
         };
+        let recovery = operation == "proposeRecovery";
         let law = match operation.as_str() {
-            "amend" | "propose" => Some(fields.value("law")?),
+            "amend" | "propose" | "proposeRecovery" => Some(fields.value("law")?),
             "cancel" => None,
-            _ => return Err(malformed("unreadable law operation")),
+            _ => return Err(malformed("unreadable law operation").into()),
         };
         let statement = file::parse_statement(&fields.value("statement")?)
             .map_err(|e| malformed(e.to_string()))?;
@@ -697,70 +869,90 @@ impl State {
         let installed = match law {
             Some(value) => {
                 let text = serde_json::to_string(&value).map_err(|e| malformed(e.to_string()))?;
-                let amend = &self.law_in_force().amend;
-                let may_amend = || model::speaks(&world.restrict(&statement.seen), &keys, amend);
+                let current = self.law_in_force();
+                let visible = world.restrict(&statement.seen);
+                let (validator, delay) = if recovery {
+                    (&current.recovery, current.recovery_delay)
+                } else {
+                    (&current.amend, current.amend_delay)
+                };
                 let law = match file::open_law(&text) {
                     file::Reading::Law(law) => {
                         require(file::law_json(&law) == value, "expected the canonical law file")?;
-                        law
+                        require(
+                            statement.what == model::What::Amend(evidence::law_digest(&law)),
+                            "the statement does not name the law",
+                        )?;
+                        Ok(law)
                     }
                     file::Reading::UpdateRequired(version) => {
-                        // The signed statement must bind the exact file even when
-                        // this reader cannot interpret the replacement law.
+                        // Bind the exact file even when this reader cannot interpret it.
                         require(
                             statement.what == model::What::Amend(evidence::digest(text.as_bytes())),
                             "the statement does not name the law",
                         )?;
-                        if !may_amend() {
-                            return Err(bad_signature(format!(
-                                "{:?}",
-                                model::Refusal::NotAtAmendLevel(amend.clone())
-                            )));
-                        }
-                        return Err(Failure::Unavailable(format!(
-                            "law language version {version} requires an update"
-                        )));
+                        Err(version)
                     }
-                    file::Reading::Malformed(detail) => return Err(malformed(detail)),
+                    file::Reading::Malformed(detail) => return Err(malformed(detail).into()),
                 };
-                // Measure enactment from the signed proposal instant so fractional dates
-                // still wait the entire delay. A proposal checks everything except the wait.
-                let elapsed = if enact {
-                    model_time(entry.issued.saturating_sub(proposal.issued))
-                } else if operation == "propose" {
-                    self.law_in_force().amend_delay
-                } else {
-                    0
-                };
-                let amended = evidence::amend_statement_law(
-                    &world,
-                    elapsed,
-                    0,
-                    evidence::DOMAIN,
-                    &signed,
-                    &statement,
-                    &law,
-                )
-                .ok_or_else(|| {
-                    if may_amend() {
-                        bad_signature("the signed law or amendment timing does not match")
+                if !model::speaks(&visible, &keys, validator) {
+                    let detail = if recovery {
+                        "the signers cannot speak for recovery".to_owned()
                     } else {
-                        bad_signature(format!(
-                            "{:?}",
-                            model::Refusal::NotAtAmendLevel(amend.clone())
-                        ))
-                    }
+                        format!("{:?}", model::Refusal::NotAtAmendLevel(validator.clone()))
+                    };
+                    return Err(bad_signature(detail).into());
+                }
+                let law = law.map_err(|version| {
+                    Failure::Unavailable(format!("law language version {version} requires an update"))
                 })?;
-                if operation == "propose" && !enact {
+                if proposal.is_law_proposal() && !enact {
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut pending = self.clone();
-                    pending
-                        .constitution
-                        .proposals
-                        .insert(proposal.env.digest.clone(), proposal.raw.clone());
+                    let home = self.primary_home().and_then(|id| {
+                        self.current_homes()
+                            .into_iter()
+                            .find(|member| member.request.member_id() == id)
+                            .map(|member| RecordingHome {
+                                id,
+                                signing: member.request.signing.clone(),
+                                expires_ms: member.expires_ms,
+                            })
+                    });
+                    pending.constitution.proposals.insert(
+                        proposal.env.digest.clone(),
+                        WaitingProposal { entry: proposal.raw.clone(), home },
+                    );
                     return Ok(pending);
                 }
-                amended
+                let now = amendment_model_time(now_ms);
+                let made_at = if enact {
+                    let received = self.recording_time(
+                        proposal, home, recording.as_deref(), pending, heads,
+                    )?;
+                    // The model uses whole seconds. Keep the complete wait at the wire's
+                    // millisecond precision, including when the signed recording is fractional.
+                    let due = i128::from(received) + i128::from(delay) * 1000;
+                    require(
+                        i128::from(entry.issued) >= due,
+                        "enactment issued before the law delay ended",
+                    )?;
+                    if now_ms < entry.issued {
+                        return Err(Outcome::Held("law enactment is in the future".into()));
+                    }
+                    amendment_model_time(received)
+                } else {
+                    now
+                };
+                if recovery {
+                    model::propose_recovery(&visible, made_at, &keys, target, *law)
+                        .and_then(|proposal| model::recover(&visible, now, &proposal))
+                } else {
+                    evidence::amend_statement_law(
+                        &world, now, made_at, evidence::DOMAIN, &signed, &statement, &law,
+                    )
+                }
+                .ok_or_else(|| bad_signature("the signed law or amendment timing does not match"))?
             }
             None => {
                 require(
@@ -857,4 +1049,12 @@ impl State {
 
 fn model_time(ms: i64) -> u64 {
     ms.div_euclid(1000).max(0) as u64
+}
+
+// Amendment timing compares two absolute instants in the model's unsigned seconds.
+// Start at the wire date range's lower bound so dates before 1970 still keep their distance.
+fn amendment_model_time(ms: i64) -> u64 {
+    ms.saturating_sub(crate::v05::write::DATE_RANGE_MS.0)
+        .div_euclid(1000)
+        .max(0) as u64
 }

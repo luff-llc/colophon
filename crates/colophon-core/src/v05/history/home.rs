@@ -1404,7 +1404,13 @@ fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64
         .and_then(|st| st.activations().iter().filter(|a| a.final_).map(|a| a.seq).max())
         .unwrap_or(0);
     let branch = st.as_ref().map(|s| s.history().to_vec()).unwrap_or_default();
-    let heads = kept_heads(&heads, settled, &branch);
+    let proposal_heads = st.as_ref().map(|s| s.law_recording_heads(&heads));
+    let mut heads = kept_heads(&heads, settled, &branch);
+    for head in proposal_heads.into_iter().flatten() {
+        if !heads.contains(&head) {
+            heads.push(head);
+        }
+    }
     let pending: Vec<Vec<u8>> = next.pending.iter().map(|o| o.envelope.clone()).collect();
     if heads == before.heads && pending == before.pending {
         next.set_checkpoint(p.to_bytes()?);
@@ -1440,6 +1446,14 @@ fn admit_entry(
     later: &[Vec<u8>],
 ) -> AdmitResult<Vec<Notice>> {
     let entry = parse_entry(incoming)?;
+    if entry.is_enactment() && entry.env.value.get("recording").is_none() {
+        // A home serves the authority entry after its current head moves past the
+        // proposal. Keep the signed recording in the entry so a fresh reader can replay it.
+        return Err(Failure::Unavailable(
+            "awaiting a law enactment carrying the home's recording".into(),
+        )
+        .into());
+    }
     let held: Vec<Vec<u8>> = persisted
         .objects()
         .map(|o| o.entries.clone())
@@ -1532,7 +1546,7 @@ fn admit_entry(
         }
     }
     if entry.issued > now_ms.saturating_add(60_000)
-        || (entry.is_enactment() && entry.issued > now_ms)
+        || ((entry.is_enactment() || entry.is_law_proposal()) && entry.issued > now_ms)
     {
         return Err(Refusal::Early);
     }
@@ -1717,7 +1731,7 @@ fn admit_candidate(
         return Err(Refusal::Conflict);
     };
     if entry.issued > now_ms.saturating_add(60_000)
-        || (entry.is_enactment() && entry.issued > now_ms)
+        || ((entry.is_enactment() || entry.is_law_proposal()) && entry.issued > now_ms)
     {
         return Err(Refusal::Early);
     }

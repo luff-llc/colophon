@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 const SEC: i64 = 1_000;
 const DAY: i64 = 86_400 * SEC;
-const RECEIPT_WINDOW: i64 = 300 * SEC;
+pub(super) const RECEIPT_WINDOW: i64 = 300 * SEC;
 
 /// Why an entry wasn't applied.
 #[derive(Clone, Debug)]
@@ -587,6 +587,7 @@ pub(crate) fn raw_seq(bytes: &[u8]) -> Option<u64> {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Pending {
     pub transitions: BTreeMap<String, Vec<u8>>,
+    pub receipts: BTreeMap<String, Vec<Vec<u8>>>,
 }
 impl Pending {
     pub fn parse(objs: &[Vec<u8>]) -> Self {
@@ -598,9 +599,16 @@ impl Pending {
                 bounds::TRANSITION_ENVELOPE,
                 false,
             ) {
-                if e.value.get("protocol").and_then(Value::as_str) == Some("colophon/transition/5")
-                {
-                    p.transitions.insert(e.digest.clone(), o.clone());
+                match e.value.get("protocol").and_then(Value::as_str) {
+                    Some("colophon/transition/5") => {
+                        p.transitions.insert(e.digest, o.clone());
+                    }
+                    Some("colophon/receipt/5") => {
+                        if let Some(target) = e.value["object"].as_str() {
+                            p.receipts.entry(target.into()).or_default().push(o.clone());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -610,6 +618,7 @@ impl Pending {
 /// A head as parsed (not yet verified against a key).
 #[derive(Clone, Debug)]
 pub(crate) struct RawHead {
+    pub raw: Vec<u8>,
     pub env: RawEnvelope,
     pub by: String,
     pub seq: u64,
@@ -627,6 +636,7 @@ fn parse_head(bytes: &[u8], embedded: bool) -> Result<RawHead> {
     let (_, issued) = o.date("issued")?;
     let by = o.key_id("by")?;
     Ok(RawHead {
+        raw: bytes.to_vec(),
         env,
         by,
         seq,
@@ -1578,6 +1588,20 @@ pub(super) fn check_receipt(
     object: &str,
     object_issued: i64,
 ) -> Result<(String, i64)> {
+    // A current home's grant expiry does not end its transition witnessing (§8.5).
+    check_receipt_with(s, bytes, object, object_issued, |by| {
+        s.home_key(by)
+            .ok_or_else(|| malformed("receipt by a key that is not a current home"))
+    })
+}
+
+pub(super) fn check_receipt_with(
+    s: &State,
+    bytes: &[u8],
+    object: &str,
+    object_issued: i64,
+    home_key: impl FnOnce(&str) -> Result<Vec<u8>>,
+) -> Result<(String, i64)> {
     let env =
         RawEnvelope::parse_bounded(bytes, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)?;
     let mut o = Obj::new(env.value.clone(), "receipt")?;
@@ -1593,12 +1617,7 @@ pub(super) fn check_receipt(
     let (_, received) = o.date("received")?;
     let by = o.key_id("by")?;
     o.finish_closed()?;
-    // A receipt counts only from a current home: appointed by a final activation, its revocation
-    // not final, not excused (§8.7). Its grant's expiry does not end its witnessing (§8.5); one
-    // from another key is a wrong home, `malformed` (§8.5's table).
-    let key = s
-        .home_key(&by)
-        .ok_or_else(|| malformed("receipt by a key that is not a current home"))?;
+    let key = home_key(&by)?;
     #[cfg(test)]
     super::work::PENDING_CHECKS.with(|c| {
         let (t, r) = c.get();
@@ -2223,7 +2242,6 @@ pub(crate) fn apply(
     all: Vec<&Entry>,
     now_ms: i64,
 ) -> Step<State> {
-    let _ = (pending, heads);
     // A final layout raise stops the reader: nothing after it is applied (§1 "A stop", §20).
     if let Some(r) = s.stopped_at() {
         return Err(Failure::NewerFormat(format!(
@@ -2244,7 +2262,7 @@ pub(crate) fn apply(
                 e.seq != 2 || s.namespaces.is_empty(),
                 "seq 2 must introduce epochs",
             )?;
-            let mut n = s.apply_law(e)?;
+            let mut n = s.apply_law(e, pending, heads, now_ms)?;
             charge_rate(&mut n, e, true)?;
             Ok(n)
         }
@@ -2262,9 +2280,6 @@ pub(crate) fn apply(
         }
         _ => immediate(s, e),
     };
-    if e.is_enactment() && result.is_ok() && e.issued > now_ms {
-        return Err(Outcome::Held("law enactment is in the future".into()));
-    }
     if e.issued > now_ms.saturating_add(60 * SEC)
         && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
     {
