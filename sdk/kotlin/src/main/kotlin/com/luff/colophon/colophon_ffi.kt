@@ -2347,7 +2347,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_books_import_preview_files() and 0xFFFF) != 54789) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_writes() and 0xFFFF) != 29256) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_import_writes() and 0xFFFF) != 15016) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_books_import_writes_files() and 0xFFFF) != 23726) {

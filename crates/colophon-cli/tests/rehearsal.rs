@@ -523,7 +523,10 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     let csv = rig.agent_root.join("proposal.csv");
     std::fs::write(&csv, "index,Title,Author,Format,Status,Ownership,Added date,Started date,Finished date,Archived\n1,Example,Author,,,,,,,\n").unwrap();
     let path = csv.to_str().unwrap();
-    rig.agent_ok(&["--as", "suggester", "import", "books", path, "--dry-run"]);
+    let preview = ["--as", "suggester", "import", "books", path, "--dry-run"];
+    // A directory with an owner must still respect the selected member.
+    assert_eq!(rig.owner(&preview).unwrap_err().reason(), "notJoined");
+    rig.agent_ok(&preview);
     let refused = rig.agent(&["--as", "suggester", "import", "books", path]).unwrap();
     assert_eq!(refused.exit, 1, "{}", refused.value);
     assert_eq!(refused.value["refusals"][0]["reason"], "outOfScope");

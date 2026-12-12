@@ -22629,7 +22629,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_books_import_preview_files() != 54789) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_books_import_writes() != 29256) {
+    if (uniffi_colophon_ffi_checksum_func_books_import_writes() != 15016) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_books_import_writes_files() != 23726) {

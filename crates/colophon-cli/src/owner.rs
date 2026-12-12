@@ -172,14 +172,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         }
         "lookup" if !crate::lookup::needs_library(rest) => crate::lookup::books(env, rest),
         "lookup" | "import" => {
-            // The owner's device when this directory holds a library's key; otherwise the one
-            // member here, within its own access.
-            let mut s = if list_members(&env.root)?.iter().any(|m| m.name == OWNER) {
-                open_device(env, wanted)?
-            } else {
-                crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?
-            };
-            s.sync(env)?;
+            let s = acting(env, wanted)?;
             if name == "lookup" {
                 return match rest.first().map(String::as_str) {
                     Some("covers") => crate::lookup::covers(env, s, rest),

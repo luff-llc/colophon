@@ -113,7 +113,12 @@ impl Host for CliHost<'_> {
             }
         }
         match self.session.call(tool, input, request, None) {
-            Ok(r) => Ok(r),
+            Ok(r) => {
+                if request.is_some() {
+                    self.ledger_full = false;
+                }
+                Ok(r)
+            }
             Err(e) => Err(self.keep(e)),
         }
     }
