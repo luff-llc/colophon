@@ -17,18 +17,16 @@ done
 expected=0.2.130
 [[ "$(wasm-bindgen --version)" == "wasm-bindgen $expected" ]] || { echo "test-hosts: wasm-bindgen $expected is required; found $(wasm-bindgen --version)" >&2; exit 1; }
 
+[[ -d js/node_modules ]] || npm ci --prefix js --no-audit --no-fund
+bash js/scripts/build.sh
 if [[ "${COLOPHON_SKIP_BUILD:-}" != 1 ]]; then
-  cargo build --locked --target wasm32-unknown-unknown --profile release-wasm -p colophon-wasm
   cargo build --locked --target wasm32-unknown-unknown --profile release-wasm -p colophon-conformance-wasm
   cargo build --locked --target wasm32-unknown-unknown --release -p colophon-home-wasm
 fi
 export COLOPHON_HOME_WASM="${COLOPHON_HOME_WASM:-$target/wasm32-unknown-unknown/release/colophon_home_wasm.wasm}"
 [[ -f "$COLOPHON_HOME_WASM" ]] || { echo "test-hosts: the home module is missing: $COLOPHON_HOME_WASM" >&2; exit 1; }
-rm -rf js/dist
-mkdir -p js/dist/wasm js/.conformance
-wasm-bindgen --target web --out-dir js/dist/wasm --out-name colophon_wasm "$target/wasm32-unknown-unknown/release-wasm/colophon_wasm.wasm"
+mkdir -p js/.conformance
 wasm-bindgen --target web --out-dir js/.conformance --out-name colophon_conformance "$target/wasm32-unknown-unknown/release-wasm/colophon_conformance_wasm.wasm"
-[[ -d js/node_modules ]] || npm ci --prefix js --no-audit --no-fund
-(cd js && ./node_modules/.bin/tsc -p tsconfig.json && ./node_modules/.bin/tsc -p test06/tsconfig.json)
+(cd js && ./node_modules/.bin/tsc -p test06/tsconfig.json)
 echo "test-hosts: TypeScript built (strict), tests typechecked"
 cd js && bun test test06 "$@"

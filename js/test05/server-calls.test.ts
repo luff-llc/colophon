@@ -2,13 +2,15 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CallVerifier, FileReplayStore, HomeAuthority, MEMBERSHIP_PURPOSE, MemoryReplayStore } from '../src/server/index.js';
+import * as server from '@colophon/core/server';
+import * as verify from '@colophon/core/verify';
 import { glue, init, MemoryMedium, signRequest, WebCryptoKeyProvider, type AsyncKeyProvider } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { assert, b64url, Device, RelayHome } from './support.ts';
 
 const host = new BunRelayHost();
+const { FileReplayStore } = server;
 beforeAll(async () => { await init(); });
 afterAll(async () => { await host.stopAll(); });
 
@@ -35,7 +37,17 @@ async function resign(call: string, keys: AsyncKeyProvider, change: Record<strin
   return b64url(encoder.encode(JSON.stringify({ body: base64(body), signature: base64(await keys.sign(body)) })));
 }
 
-test('a granted service call is verified, reserved durably, and refused when standing changes', async () => {
+for (const [entry, api] of [['server', server], ['verify', verify]] as const) {
+  test(`${entry}: a granted service call is verified, reserved durably, and refused when standing changes`, async () => {
+    if (api === verify) {
+      const wasm = new URL(import.meta.resolve('@colophon/core/verify.wasm'));
+      await verify.init(await WebAssembly.compile(new Uint8Array(readFileSync(wasm))));
+    }
+    await serviceCallJourney(api);
+  }, 180_000);
+}
+
+async function serviceCallJourney({ CallVerifier, CallVerificationError, HomeAuthority, MEMBERSHIP_PURPOSE, MemoryReplayStore }: typeof server | typeof verify): Promise<void> {
   let now = T0;
   const clock = () => now;
   const home = await RelayHome.make(host, 'https://tasks.test/v1/accounts/operator', clock);
@@ -174,7 +186,9 @@ test('a granted service call is verified, reserved durably, and refused when sta
     const otherAudience = new CallVerifier({ ...options, audiences: ['https://other.test/v1'], replayStore: new MemoryReplayStore() });
     await expect(otherAudience.verify(request(call), objects)).rejects.toMatchObject({ code: 'wrongAudience' });
     await expect(memory().verify(new Request(AUDIENCE), objects)).rejects.toMatchObject({ code: 'noCall' });
-    await expect(memory().verify(request('!'), objects)).rejects.toMatchObject({ code: 'malformed' });
+    const malformed = memory().verify(request('!'), objects);
+    await expect(malformed).rejects.toBeInstanceOf(CallVerificationError);
+    await expect(malformed).rejects.toMatchObject({ code: 'malformed' });
     await expect(memory().verify(request(call), { ...objects, heads: [] })).rejects.toMatchObject({ code: 'stale' });
     const withheld = await resign(call, member.member, { purpose: OTHER_PURPOSE });
     await expect(memory().verify(request(withheld), objects)).rejects.toMatchObject({ code: 'notGranted' });
@@ -199,7 +213,7 @@ test('a granted service call is verified, reserved durably, and refused when sta
     for (const device of devices) device.close();
     rmSync(work, { recursive: true, force: true });
   }
-}, 180_000);
+}
 
 test('the file replay log drops an incomplete line and retains terminal rows through the Rust boundary', () => {
   const work = mkdtempSync(join(tmpdir(), 'colophon-call-replay-'));
@@ -213,6 +227,10 @@ test('the file replay log drops an incomplete line and retains terminal rows thr
     disk.close();
     writeFileSync(path, readFileSync(path, 'utf8') + '{"key":');
     const boundary = T0 + 7_260_000;
+    expect(verify.keyText(key)).toBe(JSON.stringify([key.account, key.audience, key.actingKey, key.purpose, key.requestId]));
+    expect(verify.RETENTION_MS).toBe(boundary - T0);
+    expect(verify.retained(T0, boundary)).toBe(true);
+    expect(verify.retained(T0, boundary + 1)).toBe(false);
     disk = FileReplayStore.open(path, { now: () => boundary });
     expect(disk.lookup(key, boundary)).toMatchObject({ state: 'completed' });
     expect(disk.lookup(key, boundary + 1)).toBeUndefined();
