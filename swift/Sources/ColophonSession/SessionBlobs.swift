@@ -114,8 +114,8 @@ extension ColophonSession {
         switch try await worker.beginBlobStage(namespace: namespace, mediaType: mediaType, digest: address.digest) {
         case .published(let existing):
             staged = StagedBlob(digest: address.digest, size: Int(existing.size), mediaType: existing.mediaType, manifest: nil)
-        case .write(let writer, let medium):
-            let manifest = try await BlobIO.store(input, writer: writer, medium: medium, expected: address, progress: progress)
+        case .write(let writer):
+            let manifest = try await BlobIO.store(input, writer: writer, worker: worker, expected: address, progress: progress)
             staged = StagedBlob(digest: address.digest, size: address.size, mediaType: mediaType, manifest: manifest)
         }
         guard lease == context else { throw SessionError.destinationChanged }
@@ -333,18 +333,16 @@ enum BlobIO {
 
     /// Pass two: encrypts each chunk with the writer and stores it, then returns the signed manifest. A chunk file is
     /// immutable and named by its ciphertext digest, so a chunk stored by an interrupted upload is reused, never wrong.
-    @concurrent static func store(_ input: BlobInput, writer: AccountBlobWriter, medium: any RecordMedium, expected: Address,
+    @concurrent static func store(_ input: BlobInput, writer: AccountBlobWriter, worker: SessionWorker, expected: Address,
                                   progress: (@Sendable (BlobProgress) -> Void)?) async throws -> Data {
         requireBackground()
         var hasher = SHA256(); var count = 0
         try await input.forEachChunk { chunk in
             try Task.checkCancellation()
             hasher.update(data: chunk); count += chunk.count
-            try autoreleasepool {
-                let sealed: BlobChunk
-                do { sealed = try writer.push(plaintext: chunk) } catch { throw ColophonError.wrap(error) }
-                try medium.write([MediumWrite(path: sealed.path, bytes: sealed.bytes)])
-            }
+            let sealed: BlobChunk
+            do { sealed = try autoreleasepool { try writer.push(plaintext: chunk) } } catch { throw ColophonError.wrap(error) }
+            try await worker.storeBlobChunk(sealed)
             progress?(BlobProgress(stage: .storing, completed: Int64(count), total: Int64(expected.size)))
         }
         guard hasher.finalize().map({ String(format: "%02x", $0) }).joined() == expected.digest, count == expected.size else { throw BlobError.digestMismatch }

@@ -58,6 +58,7 @@ class RelayJourneyTest {
         for (n in 1..tries) {
             device.session.syncNow()
             device.session.refresh()
+            // A pending storage notification can start another refresh as soon as we observe Ready.
             if (device.session.phase == SessionPhase.Ready) return n
             assertTrue(device.session.homeFaults.isEmpty() && device.session.homeIssues.all { it.problem == HomeProblem.CallRefused("refused:revoked") },
                 "only the device's own check may hold it back: ${device.describe()}")
@@ -94,7 +95,6 @@ class RelayJourneyTest {
             approveByCode(second.session, first.session)
             assertTrue(settle(first), first.describe())
             val secondPasses = untilApproved(second)
-            assertEquals(SessionPhase.Ready, second.session.phase, "the phone learnt its approval through the home: ${second.describe()}")
             assertTrue(settle(second), second.describe())
             assertEquals(3, admitted(second.session), "the second device reads the note and the two blob publications")
             assertEquals(BlobAvailabilityState.Available, second.session.blobAvailability("notes", a.digest), "a required blob comes with the sync")
@@ -118,7 +118,6 @@ class RelayJourneyTest {
             approveByScan(third.session, first.session)
             assertTrue(settle(first), first.describe())
             val thirdPasses = untilApproved(third)
-            assertEquals(SessionPhase.Ready, third.session.phase, third.describe())
             assertTrue(settle(third), third.describe())
             assertEquals(4, admitted(third.session))
             first.session.revoke(third.session.memberId ?: fail("the third device has a member ID"))
