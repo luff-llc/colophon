@@ -452,15 +452,19 @@ import Observation
         return try await worker.previewAct(act, arguments: arguments)
     }
     /// When an app loses writing access, show the owner the supplied preview and ask to sync
-    /// one last time. Edits still offline elsewhere will be excluded. Without approval the act stops.
+    /// one last time. Edits still offline elsewhere will be excluded. Declining throws
+    /// `SessionError.finalSyncDeclined`. A completed act remains successful if the session changes.
     public func performAct(_ act: String, arguments: Data,
                            confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
         await restore()
         let lease = context, generation = lockGeneration
         do {
             let snapshot = try await worker.performAct(act, arguments: arguments, confirmFinalSync: confirmFinalSync)
-            guard canPublish(lease, generation) else { throw SessionError.destinationChanged }
-            apply(snapshot)
+            if canPublish(lease, generation) { apply(snapshot) }
+        } catch SessionError.finalSyncDeclined {
+            throw SessionError.finalSyncDeclined
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             if canPublish(lease, generation) { handleCommandError(error) }
             throw error

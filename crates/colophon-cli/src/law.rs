@@ -148,7 +148,13 @@ impl Session {
             done.rekeyed = !ends.is_empty();
             done.ends = ends;
         }
-        self.commit_actions(&stores)
+        self.commit_actions(&stores).map_err(|e| {
+            e.with_detail(|d| {
+                format!(
+                    "{d}. Local save incomplete. Review the library before repeating this change."
+                )
+            })
+        })
     }
 }
 
@@ -183,7 +189,9 @@ fn named(
 
 fn publish_law(env: &mut Env, s: &mut Session) -> CliResult<u64> {
     let (seq, digest) = s.engine.account().head();
-    s.sync_required(env)?;
+    s.sync_required(env).map_err(|e| {
+        e.with_detail(|d| format!("{d}. Saved locally. Publication is unconfirmed. Run `colophon --as {}/owner sync`, review any warnings and check `law show` before repeating this change.", s.dir.account))
+    })?;
     let account = s.engine.account();
     if seq == 0 || account.branch_digests().get(seq as usize - 1) != Some(&digest) {
         return Err(CliError::refused(
@@ -224,6 +232,9 @@ fn sync_before_change(
             env.say(&format!("{id} loses permission to {level} in {ns}."));
         }
         env.say("Sync other devices first. Edits still offline there will be excluded.");
+        if plan.value["held"] == true {
+            env.say("This proposal fixes the approved edits now. If any change during the delay, cancel it and propose again.");
+        }
         crate::owner::agree(
             env,
             yes,
@@ -296,7 +307,8 @@ pub fn write(
     let (action, done, approval) = match rest {
         [cmd, file] if cmd == "adopt" || cmd == "propose" => {
             let draft = read_draft(file)?;
-            let plan = s.engine.account().law_preview(&draft)?;
+            let mut plan = s.engine.account().law_preview(&draft)?;
+            plan.value["held"] = json!(cmd == "propose");
             let sync = sync_before_change(env, &mut s, device, yes, plan)?;
             let change = if cmd == "adopt" {
                 LawChange::Amend(draft)

@@ -120,10 +120,16 @@ only after reviewing the change. Without approval the command exits with
 `usage` (1) before contacting a home. A failed final sync stops signing. If the
 permissions change during sync, review the change again.
 
-The owner signs the set of records received by that point. A delayed proposal
-fixes the set when signed. Enacting it later cannot add more records. Offline
-edits missing from the set stay excluded even if the app gets permission again.
-The CLI cannot fetch work directly from a disconnected device.
+The owner signs the set of records received by that point. The last approved
+playback position is saved with the change so losing its replaceable copy
+doesn’t lose the position. A delayed proposal fixes the set when signed. If
+the owner sees new writing in that set before enactment, cancel the proposal,
+sync the affected devices and propose again. Edits still offline elsewhere
+stay excluded even if the app gets permission again.
+
+If the change was saved locally but publication is unconfirmed, run
+`colophon --as <account>/owner sync`. Resolve any warnings and inspect
+`law show` as that owner before repeating the change.
 
 ## Watching and the call allowance
 

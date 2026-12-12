@@ -159,9 +159,11 @@ import ColophonSession
             let member = try #require(first.session.memberID)
             let args = Data(#"{"keys":["\#(member)"],"nonce":"reader","scope":{"reading.saved":"read"}}"#.utf8)
             try await first.session.perform(try .saveLink(id: "last", url: URL(string: "https://example.org/last")!, title: "Last"), observed: first.session.observedRevision)
-            await #expect(throws: CancellationError.self) {
+            let priorError = first.session.lastError
+            await #expect(throws: SessionError.finalSyncDeclined) {
                 try await first.session.performAct("app.add", arguments: args) { _ in false }
             }
+            #expect(first.session.lastError == priorError)
             try #require(await settle(second))
             #expect(try await items(second) == 3)
             try await first.session.performAct("app.add", arguments: args) { preview in

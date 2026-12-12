@@ -1059,6 +1059,16 @@ impl State {
         }
     }
 
+    /// The already-verified proposal fixes its approved set before the delay.
+    pub(crate) fn proposed_writing(&self, id: &str) -> Result<Option<Vec<Value>>> {
+        let mut waiting = self.waiting_proposal(id)?;
+        match waiting.env.value.get_mut("retained").map(Value::take) {
+            Some(Value::Array(rows)) => Ok(Some(rows)),
+            None => Ok(None),
+            _ => Err(malformed("invalid writing snapshot in proposal")),
+        }
+    }
+
     fn waiting_proposal(&self, id: &str) -> Result<Entry> {
         let bytes = self
             .constitution

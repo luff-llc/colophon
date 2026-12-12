@@ -105,6 +105,42 @@ fn a_higher_generation_replaces_a_lower_one_replays_do_not() {
         o => panic!("{o:?}"),
     };
     assert_eq!(ep["row"]["seconds"], 20.0);
+
+    // Closing the writer's interval preserves the last approved position as
+    // an immutable operation, even after the mutable slot disappears.
+    let owner = s.f.d.clone();
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+    let args = json!({"keys": [id], "nonce": "player", "scope": {(LISTEN): "read"}});
+    let plan = ctl.account().act_preview("app.add", &args).unwrap();
+    let evidence = ctl
+        .account()
+        .begin_act("app.add", &args, vec![], std::slice::from_ref(&owner), None)
+        .unwrap()
+        .approve_final_sync(plan.value["endsWriting"].as_array().unwrap())
+        .unwrap();
+    let sig = colophon_core::v05::write::SignatureResult {
+        signature: s.host.ids[&owner]
+            .sign(&evidence.statement_bytes())
+            .to_vec(),
+        assertion: None,
+    };
+    let change = ctl.account().begin_law(evidence, vec![sig]).unwrap();
+    let stored = engine_finish(&mut ctl, &s.host, &s.src, change);
+    let (slot, bytes) = second.stores.last().unwrap();
+    assert!(stored
+        .stores
+        .iter()
+        .any(|(p, b)| p.starts_with("ops/") && b == bytes));
+    s.src.remove(slot);
+    let reopened = s.engine(&id);
+    assert!(reopened.account().live_heads().is_empty());
+    let Outcome::Success { value, .. } = reopened
+        .query(LISTEN, "episode", json!({"id": "e1"}))
+        .unwrap()
+    else {
+        panic!("missing approved position");
+    };
+    assert_eq!(value["value"]["row"]["seconds"], 20.0);
 }
 
 #[test]

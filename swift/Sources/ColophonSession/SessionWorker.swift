@@ -1494,18 +1494,18 @@ actor SessionWorker {
     /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds.
     private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String,
                         addingSlot: (controller: String, label: String)? = nil, requireImmediate: Bool = false,
-                        approved: [[String: String]] = []) async throws {
+                        finalSync: (scopes: [[String: String]], inputs: Set<MediumEntry>)? = nil) async throws {
+        let approved = finalSync?.scopes ?? []
         let plan = try await actPlan(act, arguments: arguments, on: owner, requireImmediate: requireImmediate)
         guard plan.endsWriting == approved else { throw SessionError.staleRevision }
         let change = try Self.actJSON(act, arguments: arguments, change: true, approved: approved)
-        func signingInputs() throws -> Set<MediumEntry> {
-            try combineRecordListing().union(storage().listing(prefix: "authority/"))
-        }
-        let records = approved.isEmpty ? nil : try signingInputs()
-        func checkBeforeStoring() throws {
+        func checkInputs() throws {
             try Task.checkCancellation()
-            if let records, try signingInputs() != records { throw SessionError.staleRevision }
+            if let finalSync, try Self.signingInputs(storage().listing()) != finalSync.inputs {
+                throw SessionError.staleRevision
+            }
         }
+        try checkInputs()
         let removing = !plan.held && (act == "device.remove" || act == "key.remove")
         if removing, try await owner.run({ try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []).vaultRetiring }) {
             throw SessionError.invalidCommand
@@ -1517,7 +1517,7 @@ actor SessionWorker {
             try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [proof], entropy: $0) }
         }
         guard !plan.held else {
-            try checkBeforeStoring()
+            try checkInputs()
             return try await persist(written, on: owner)
         }
         var stores = written.stores
@@ -1550,7 +1550,7 @@ actor SessionWorker {
             }
             stores += rekeyed.stores
         }
-        try checkBeforeStoring()
+        try checkInputs()
         try await persist(stores, on: owner)
     }
     private struct FinalSync: Sendable {
@@ -1590,7 +1590,9 @@ actor SessionWorker {
         guard let confirmFinalSync else {
             throw SessionError.invalidCommand("Ask the owner to approve a final sync before reducing access.")
         }
-        guard try await confirmFinalSync(review.preview) else { throw CancellationError() }
+        let approved = try await confirmFinalSync(review.preview)
+        try Task.checkCancellation()
+        guard approved else { throw SessionError.finalSyncDeclined }
         return try await withClosingLibrary {
             try await self.finishAct(act, arguments: arguments, review: review)
         }
@@ -1599,25 +1601,29 @@ actor SessionWorker {
     // The owner reads the entire shared medium, including this device's offline writes.
     // Exchange takes the gate for individual steps. Only the final check and signing share a gate.
     private func finishAct(_ act: String, arguments: Data, review: FinalSync) async throws -> SessionSnapshot {
+        // withClosingLibrary admits one closer. Let existing exchanges finish outside the gate.
+        if exchanges > 0 { await withCheckedContinuation { finalExchange = .draining($0) } }
+        finalExchange = .opening
+        defer { finalExchange = nil }
+        try Task.checkCancellation()
         guard engine === review.device, try await verifiedHead(review.device) == review.head else { throw SessionError.staleRevision }
         let source = MediumSource(try storage())
         return try await withOwner(source: source) { owner, custody, ownerID in
-            guard try await verifiedHead(owner) == review.head, engine === review.device, exchanges == 0 else {
-                throw SessionError.staleRevision
-            }
-            finalSyncOwner = owner
-            defer { finalSyncOwner = nil }
+            guard try await verifiedHead(owner) == review.head, engine === review.device else { throw SessionError.staleRevision }
+            finalExchange = .signing(owner)
             let signer = CombineSigningSession(engine: owner, custody: custody, keyID: ownerID)
             let pulled = try await exchange(signingAs: signer)
-            guard pulled.clean, pulled.settledHome == review.home else {
+            guard pulled.clean, pulled.settledHome == review.home, let inputs = pulled.signingInputs else {
                 throw SessionError.invalidCommand("The final sync did not finish. Sync this library and try again.")
             }
             let signed = try await gated {
                 guard engine === review.device, try await verifiedHead(review.device) == review.head,
                       try await verifiedHead(owner, requireComplete: true) == review.head, source.unconfirmedReads == 0
                 else { throw SessionError.staleRevision }
-                try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID, approved: review.scopes)
-                return try await verifiedHead(owner)
+                try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
+                                 finalSync: (review.scopes, inputs))
+                do { return try await verifiedHead(owner) }
+                catch { throw SessionError.publicationUncertain }
             }
             do {
                 let pushed = try await exchange(signingAs: signer)
@@ -2601,7 +2607,12 @@ actor SessionWorker {
     private var deferredHint = false
     /// Exchanges in flight (a test may run two at once).
     private var exchanges = 0
-    private var finalSyncOwner: ColophonEngine?
+    private enum FinalExchange {
+        case draining(CheckedContinuation<Void, Never>)
+        case opening
+        case signing(ColophonEngine)
+    }
+    private var finalExchange: FinalExchange?
     /// Tests: refreshes that ran a full reconcile, and those answered from the mark.
     private(set) var markedReconciles = 0
     private(set) var coalescedRefreshes = 0
@@ -2693,6 +2704,7 @@ actor SessionWorker {
         var clean: Bool { faults.isEmpty && issues.isEmpty && !failed && !stopped && !homeUnavailable && !unauthorized }
         /// A pass that reached Done without further work. Used only for single-home changes.
         var settledHome: String?
+        var signingInputs: Set<MediumEntry>?
         var passes = 0; var faults: [HomeFault] = []; var issues: [HomeIssue] = []; var changed = false; var unauthorized = false
         /// A pass that did not finish (the engine still waited after its one recovery): the exchange failed.
         var failed = false
@@ -2712,10 +2724,38 @@ actor SessionWorker {
     private var nextStepOverride: (@Sendable (String) -> ExchangeStep?)?
     func setNextStepOverride(_ override: (@Sendable (String) -> ExchangeStep?)?) { nextStepOverride = override }
 
+    private static func signingInputs(_ entries: [MediumEntry]) throws -> Set<MediumEntry> {
+        try Set(entries.filter { entry in
+            if entry.path.hasPrefix("state/") {
+                guard entry.version != nil else {
+                    throw SessionError.invalidCommand("The final sync needs versions for replaceable records.")
+                }
+                return true
+            }
+            return entry.path.hasPrefix("ops/") || entry.path.hasPrefix("authority/")
+        })
+    }
+
+    private func refreshForExchange(_ owner: ColophonEngine) async throws -> [MediumEntry] {
+        let entries = try storage().listing()
+        try await refresh(owner, listing: listed(entries))
+        try await persistDueWrites(owner)
+        return entries
+    }
+
     func exchange(nowMsOverride: Int64? = nil, signingAs owner: CombineSigningSession? = nil) async throws -> ExchangeResult {
-        if let finalSyncOwner, owner?.engine !== finalSyncOwner { throw SessionError.notReady }
+        let trackInputs = finalExchange != nil
+        if let finalExchange {
+            guard case .signing(let expected) = finalExchange, owner?.engine === expected else { throw SessionError.notReady }
+        }
         exchanges += 1
-        defer { exchanges -= 1 }
+        defer {
+            exchanges -= 1
+            if exchanges == 0, case .draining(let waiter)? = finalExchange {
+                finalExchange = .opening
+                waiter.resume()
+            }
+        }
         // Each home starts from the folder as it is now. The engine is refreshed from it before the first home, and
         // before a later home only when the folder holds something besides what this worker wrote since (a revocation,
         // a fork, a head or a record another device or the file provider put there while an earlier home ran).
@@ -2751,8 +2791,8 @@ actor SessionWorker {
             folderRead = try await gated { () -> Bool in
                 if owner != nil {
                     try await advance(engine, to: nowMs)
-                    try await refresh(engine, listing: listed(try storage().listing()))
-                    try await persistDueWrites(engine)
+                    let entries = try await refreshForExchange(engine)
+                    if trackInputs { result.signingInputs = try Self.signingInputs(entries) }
                     return true
                 }
                 guard self.engine === engine else { throw SessionError.destinationChanged }
@@ -2792,6 +2832,12 @@ actor SessionWorker {
             // A pass can end before everything moved (the engine plans the next stage from what the home just
             // said): run passes until one moves nothing, at most `HomeLimits.passes`.
             homeLoop: while progress, passIndex < HomeLimits.passes {
+            // A previous pass may have downloaded records. Bind signing to the listing
+            // the owner actually read for the pass that settles, never a later listing.
+            if trackInputs && passIndex > 0 {
+                let entries = try await gated { try await refreshForExchange(engine) }
+                result.signingInputs = try Self.signingInputs(entries)
+            }
             progress = false; passIndex += 1
             var steps = 0
             loop: while true {

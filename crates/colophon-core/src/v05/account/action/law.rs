@@ -8,6 +8,7 @@
 //! signers are checked again, and the home records it.
 use super::{Account, PendingAction};
 use crate::v05::history::law as authority;
+use crate::v05::records::{operation_path, HeldRecord, Level, OperationHeader, Outcome};
 use crate::v05::write::authority::prepare_law;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
@@ -54,12 +55,17 @@ pub struct LawEvidence {
     revision: u64,
     carried: authority::Carried,
     approved: bool,
+    copies: Vec<HeldRecord>,
 }
 
 impl LawEvidence {
     /// Confirm the exact permissions shown to the owner before the final exchange.
     /// A host that never requested this approval cannot silently close a writing interval.
     pub fn approve_final_sync(mut self, approved: &[Value]) -> Result<Self> {
+        require(
+            self.carried.retained.is_empty() || !approved.is_empty(),
+            "approve a final sync before narrowing writing access",
+        )?;
         require(
             self.carried.retained.len() == approved.len()
                 && self
@@ -150,12 +156,13 @@ impl Account {
             }
         };
         let issued_ms = self.now_ms.max(st.last_issued_ms());
+        let mut copies = Vec::new();
         if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
             &change
         {
             let scopes = self.writing_scopes(law, &carried.accounts);
             if !scopes.is_empty() {
-                carried.retained = self.final_writes(scopes)?;
+                (carried.retained, copies) = self.final_writes(scopes)?;
             }
         }
         Ok(LawEvidence {
@@ -166,14 +173,18 @@ impl Account {
             issued_ms,
             revision: st.law_revision(),
             approved: carried.retained.is_empty(),
+            copies,
             carried,
         })
     }
 
-    /// Take only durable records admitted by the verified local fold after the final
+    /// Take only records admitted by the verified local fold after the final
     /// exchange. Refusals and reservations are not evidence. Earlier intervals already
     /// have their own signed lists and must not grow on a later narrowing.
-    fn final_writes(&self, scopes: Vec<(String, String, bool)>) -> Result<Vec<Value>> {
+    fn final_writes(
+        &self,
+        scopes: Vec<(String, String, bool)>,
+    ) -> Result<(Vec<Value>, Vec<HeldRecord>)> {
         let mut rows = BTreeMap::new();
         for (id, ns, proposal) in &scopes {
             require(
@@ -184,7 +195,7 @@ impl Account {
             )?;
             rows.insert((id.as_str(), ns.as_str(), *proposal), BTreeSet::new());
         }
-        let mut remaining = crate::v05::write::records::MAX_KEPT_DIGESTS;
+        let mut copies = Vec::new();
         let issued_ms = self.now_ms.max(self.d.auth.state().last_issued_ms());
         for r in &self.d.judgement.records {
             let (Some(id), Some(ns), Some(level), Some(digest)) = (
@@ -218,21 +229,44 @@ impl Account {
                 .state()
                 .retained_write(id, ns, proposal, r.authority, r.created_ms, digest)
                 .is_none()
-                && digests.insert(digest)
             {
-                remaining = remaining
-                    .checked_sub(1)
-                    .ok_or_else(|| malformed("too many records for one change of access"))?;
+                digests.insert(digest);
             }
         }
-        Ok(rows
+        // Preserve the final verified position under ops/. A mutable slot
+        // itself cannot be an anchor once the writer has lost permission.
+        for head in self.live_heads() {
+            let Some(digests) =
+                rows.get_mut(&(head.author.as_str(), head.namespace.as_str(), false))
+            else {
+                continue;
+            };
+            if digests.insert(head.digest.as_str()) {
+                let (header, _) = OperationHeader::parse(&head.bytes)?;
+                require(
+                    header.created.1 <= issued_ms,
+                    "check the playback device clock before reducing access",
+                )?;
+                copies.push(HeldRecord {
+                    path: operation_path(&head.author, &head.namespace, head.generation, &head.id),
+                    bytes: head.bytes.clone(),
+                });
+            }
+        }
+        require(
+            rows.values().map(BTreeSet::len).sum::<usize>()
+                <= crate::v05::write::records::MAX_KEPT_DIGESTS,
+            "too many records for one change of access",
+        )?;
+        let snapshot = rows
             .into_iter()
             .map(|((id, ns, proposal), digests)| {
                 let mut scope = Self::writing_scope(id, ns, proposal);
                 scope["digests"] = json!(digests);
                 scope
             })
-            .collect())
+            .collect();
+        Ok((snapshot, copies))
     }
 
     /// Start one named act (`device.add`, `app.add`, `home.main` …) with its arguments: the
@@ -451,13 +485,32 @@ impl Account {
             body,
             &evidence_for.signers,
         )?;
-        Ok(self.batch_action(evidence_for.change.name(), batch))
+        Ok(self.batch_with_records(evidence_for.change.name(), batch, evidence_for.copies))
     }
 
     /// Enact a held change whose delay has passed: a body the home records, with no signature.
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
         let st = self.d.auth.state();
+        if let Some(rows) = st.proposed_writing(proposal)? {
+            let scopes = rows
+                .iter()
+                .map(|row| {
+                    let id = row["member"]
+                        .as_str()
+                        .ok_or_else(|| malformed("missing member"))?;
+                    let ns = row["namespace"]
+                        .as_str()
+                        .ok_or_else(|| malformed("missing namespace"))?;
+                    Ok((id.to_owned(), ns.to_owned(), row["level"] == "propose"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let (current, copies) = self.final_writes(scopes)?;
+            require(
+                current == rows && copies.is_empty(),
+                "writing changed during the delay: cancel and propose again",
+            )?;
+        }
         let body = authority::enact_body(st, proposal, self.now_ms.max(st.last_issued_ms()))?;
         let batch = prepare_law(&self.writable_objects(), self.now_ms, body, &[])?;
         Ok(self.batch_action("law.enact", batch))

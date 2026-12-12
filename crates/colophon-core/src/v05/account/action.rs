@@ -284,7 +284,7 @@ struct SignStage {
     seed: Option<VaultSeed>,
 }
 enum Work {
-    Batch(PendingBatch),
+    Batch(PendingBatch, Vec<HeldRecord>),
     Operation(Box<PreparedOperation>),
     Link(Box<PreparedLink>),
     MemberLink(Box<crate::v05::member_link::PreparedMemberLink>),
@@ -493,8 +493,17 @@ impl Account {
     }
 
     pub(super) fn batch_action(&self, name: &str, batch: PendingBatch) -> PendingAction {
+        self.batch_with_records(name, batch, Vec::new())
+    }
+
+    fn batch_with_records(
+        &self,
+        name: &str,
+        batch: PendingBatch,
+        records: Vec<HeldRecord>,
+    ) -> PendingAction {
         let steps = batch.steps().to_vec();
-        self.pending_for(name, Work::Batch(batch), steps)
+        self.pending_for(name, Work::Batch(batch, records), steps)
     }
 
     /// The signers a rule needs, chosen from `available` controller IDs (the keys the host
@@ -736,8 +745,7 @@ impl Account {
             name: "revoke".into(),
         };
         let (batch, keys) = prepared.into_parts();
-        let steps = batch.steps().to_vec();
-        let mut a = self.pending_for("revoke", Work::Batch(batch), steps);
+        let mut a = self.batch_action("revoke", batch);
         a.info = info;
         if let Stage::Sign(s) = &mut a.stage {
             s.keys = keys;
@@ -2248,8 +2256,11 @@ impl Account {
         };
         let mut extra = Incoming::default();
         match work {
-            Work::Batch(batch) => {
+            Work::Batch(batch, records) => {
                 let r = batch.finish(signatures)?;
+                // Verify the signed change and any live heads it makes durable together.
+                extra.records = records.clone();
+                finished.records = records;
                 extra.objects.entries = r.entries.iter().map(|(_, e)| e.clone()).collect();
                 extra.objects.pending = r.pending.clone();
                 finished.entries = r.entries;
