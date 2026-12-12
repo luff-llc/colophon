@@ -1463,16 +1463,30 @@ actor SessionWorker {
         let draft = try Self.actJSON(act, arguments: arguments, change: false)
         return Data(try await engine.run { try $0.lawPreviewJson(draftJson: draft) }.utf8)
     }
-    /// Does a named act: the library's own key on this device signs the statement and then the entry. Only for an owner
-    /// key that signs without asking (a device key), as `ensureCatalog` is.
     /// The standing `device.add` gives a key that asked for these roles.
     private nonisolated static func standing(_ roles: [ControllerRole]) -> String {
         roles.contains(.control) ? "owner" : roles.contains(.approve) ? "approve" : "use"
     }
-    /// Whether the library runs under a law it installed (`lawShowJson`'s `installed`).
-    private func lawInstalled(_ owner: ColophonEngine) async throws -> Bool {
-        struct Shown: Decodable { let installed: Bool? }
-        return try JSONDecoder().decode(Shown.self, from: Data(try await owner.run { try $0.lawShowJson() }.utf8)).installed == true
+    /// The key-management screen promises a completed removal. A delayed law can
+    /// only propose it, so leave that decision to the explicit law workflow.
+    private func lawInstalled(_ owner: ColophonEngine, forKeyRemoval: Bool = false) async throws -> Bool {
+        struct Shown: Decodable {
+            struct Law: Decodable { let amendDelay: UInt64 }
+            let installed: Bool
+            let law: Law
+        }
+        let shown = try JSONDecoder().decode(Shown.self, from: Data(try await owner.run { try $0.lawShowJson() }.utf8))
+        if forKeyRemoval, shown.installed, shown.law.amendDelay > 0 {
+            throw SessionError.invalidCommand("This library requires a proposal before a key can be removed.")
+        }
+        return shown.installed
+    }
+
+    func checkKeyReplacement() async throws {
+        try await gated {
+            guard let engine else { throw SessionError.notReady }
+            _ = try await lawInstalled(engine, forKeyRemoval: true)
+        }
     }
     /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds.
     private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String,
@@ -1615,7 +1629,7 @@ actor SessionWorker {
             let retained = try await KeyCustody(keys)
             try await withOwner { owner, custody, ownerID in
                 let rotationCustody = KeyCustody(providers: custody.providers.merging(retained.providers) { held, _ in held })
-                if try await lawInstalled(owner) {
+                if try await lawInstalled(owner, forKeyRemoval: true) {
                     let args = try JSONSerialization.data(withJSONObject: ["key": id])
                     return try await runAct("key.remove", arguments: args, owner: owner, custody: rotationCustody, ownerID: ownerID)
                 }

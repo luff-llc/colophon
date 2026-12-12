@@ -675,6 +675,8 @@ fn combine_creates_the_kept_library_and_closes_in_one_run() {
     };
     let source = state(source_home);
     assert!(source.is_closed_test_copy());
+    assert!(!source.vault_retiring());
+    assert!(!source.keyring().slots.is_empty());
     assert!(!source.test_copy_expired(left_expiry - 1));
     assert!(source.test_copy_expired(left_expiry));
     let destination = state(combined["combinedInto"]["address"].as_str().unwrap().trim_end_matches('/'));

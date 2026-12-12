@@ -98,8 +98,9 @@ enacts a held change. The bindings are `law_statement` and `begin_law` / `begin_
 `ActionKind.Law`); the views are `law_show_json`, `law_graph_json`, `law_check_json` and
 `law_preview_json`, drawn by the core so the CLI and the apps show the same words. In the CLI:
 `colophon law adopt|propose <file>`, `law cancel`, `law enact <proposal>`. Each named act above
-is a preset that builds the new law and calls this path. A passkey or security key can't sign
-law evidence yet (raw P-256 only): asked on galley issue 178.
+is a preset that builds the new law and calls this path. Device keys sign the statement
+directly. A passkey supplies a user-verified WebAuthn assertion over the statement challenge.
+The core checks that evidence before it builds the entry for the second signature.
 
 ### Removing a key with a vault slot
 
@@ -113,6 +114,8 @@ Swift and Kotlin collect the law change, all surviving slots and new epochs on a
 owner engine before one local save. Cancelling a required passkey prompt discards that work.
 The CLI can rotate sealed slots. It refuses a rotation that needs a surviving passkey and
 prepares all entries before its first filesystem write. Each CLI file is atomic individually.
+The terminal freeze at the end of a combine permits no new content. It preserves the source
+slots so the owner can reopen and retry a failed publication without rotating an unused vault.
 If publication fails, sync and inspect the recorded law and the member before retrying.
 A successful local save alone does not confirm the home accepted the change.
 

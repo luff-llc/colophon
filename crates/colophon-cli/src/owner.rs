@@ -1005,7 +1005,7 @@ pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value)
         drop(pairing);
         let args = json!({"request": STANDARD.encode(request), "terms": terms});
         let evidence = account.begin_act("member.add", &args, vec![], &[me], Some(fresh()?))?;
-        owner.adopt(evidence).map(drop)
+        owner.adopt(evidence)
     }
 }
 
@@ -2211,8 +2211,10 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             format!("Removal of {} is waiting out the law's delay. Access has not ended.", m.member.label),
         ));
     }
-    if !s.engine.members().iter().any(|row| row.member.id == m.member.id && row.member.revoked_at.is_some()) {
-        return Err(CliError::refused("unavailable", "the member still has access"));
+    let members = s.engine.members();
+    let current = members.iter().rev().find(|row| row.member.id == m.member.id);
+    if current.is_none_or(|row| row.member.revoked_at.is_none()) {
+        return Err(CliError::refused("unavailable", "the member removal is unconfirmed"));
     }
     Ok(ok(
         json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),

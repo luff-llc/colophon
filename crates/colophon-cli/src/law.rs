@@ -5,7 +5,9 @@
 //! law acts, signed by this device's key.
 use crate::commands::{ok, Reply};
 use crate::error::{usage, CliError, CliResult};
-use crate::host::{Env, Session};
+use crate::host::{fresh, Env, Session};
+use colophon_core::v05::account::{LawChange, LawEvidence, PendingAction};
+use colophon_core::v05::write::SignatureResult;
 use colophon_law::file::{parse_json, parse_law};
 use colophon_law::Law;
 use serde_json::{json, Value};
@@ -59,74 +61,120 @@ pub struct Done {
     pub shared: std::collections::BTreeSet<String>,
 }
 
-/// Do one named act as this device's key: sign the statement and the entry, store it and
-/// sync; then keep the read binding both ways. A key the act lets read is sealed the keys it
-/// is owed, and the namespaces a reader left get a new key, so it cannot open what is
-/// written next.
+impl Session {
+    fn signed_law(&self, evidence: LawEvidence) -> CliResult<PendingAction> {
+        let signature = SignatureResult {
+            signature: self.sign_raw(&evidence.statement_bytes()),
+            assertion: None,
+        };
+        Ok(self.engine.account().begin_law(evidence, vec![signature])?)
+    }
+
+    pub(crate) fn adopt(&mut self, evidence: LawEvidence) -> CliResult<()> {
+        self.install_law(self.signed_law(evidence)?, None)
+    }
+
+    /// Prepare every dependent action on the locked session before the first file write.
+    /// A proposal has no follow-up until it takes effect.
+    fn install_law(
+        &mut self,
+        action: PendingAction,
+        mut named: Option<&mut Done>,
+    ) -> CliResult<()> {
+        let already_retiring = self.engine.account().retiring_vault_namespaces().is_some();
+        let mut stores = self.stage_action(action)?;
+        let me = self.id().to_owned();
+        let signers = std::slice::from_ref(&me);
+        let account = self.engine.account();
+        let rotation = account
+            .retiring_vault_namespaces()
+            .filter(|_| !already_retiring);
+        let ends = rotation
+            .or_else(|| named.as_ref().map(|d| d.ends.as_slice()))
+            .unwrap_or_default()
+            .to_vec();
+        if rotation.is_some() {
+            // The default plan keeps sealed slots only. Never discard a passkey.
+            if account.slots()?.iter().any(|slot| slot.kind != "sealed") {
+                return Err(CliError::refused(
+                    "unavailable",
+                    "use a device that can confirm the surviving passkey slots to remove this key",
+                ));
+            }
+            let rotate = account.begin_rotate_vault(&me, fresh()?, None, fresh()?)?;
+            stores.extend(self.stage_action(rotate)?);
+        }
+        if let Some(done) = &mut named {
+            done.shared = self
+                .engine
+                .account()
+                .owed_shares()
+                .into_iter()
+                .filter(|o| !o.provisional)
+                .map(|o| o.member)
+                .collect();
+            for member in &done.shared {
+                let share = self
+                    .engine
+                    .account()
+                    .begin_renew_shares(member, signers, fresh()?)?;
+                stores.extend(self.stage_action(share)?);
+            }
+            done.rekeyed = !ends.is_empty();
+        }
+        if !ends.is_empty() {
+            let rekey = self
+                .engine
+                .account()
+                .begin_rekey(&ends, signers, fresh()?)?;
+            stores.extend(self.stage_action(rekey)?);
+        }
+        self.commit_actions(&stores)
+    }
+}
+
+/// Complete a named act and its read binding before one publication attempt.
 pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliResult<Done> {
-    use colophon_core::v05::account::LawChange;
-    let me = s.id().to_string();
     let account = s.engine.account();
     let ends = account.act_ends_reading(act, args)?;
-    let evidence =
-        account.begin_act(act, args, vec![], std::slice::from_ref(&me), Some(crate::host::fresh()?))?;
+    let evidence = account.begin_act(act, args, vec![], &[s.id().to_owned()], Some(fresh()?))?;
     let held = matches!(evidence.change(), LawChange::Propose(_));
-    let rotated = s.adopt(evidence)?;
-    let revision = s.engine.account().law_revision();
+    let mut done = Done {
+        held,
+        revision: account.law_revision(),
+        ends,
+        rekeyed: false,
+        shared: Default::default(),
+    };
+    s.install_law(s.signed_law(evidence)?, (!held).then_some(&mut done))?;
     let (seq, digest) = s.engine.account().head();
     s.sync_required(env)?;
-    if s.engine.account().law_revision() != revision
-        || s.engine.account().branch_digests().get(seq as usize - 1) != Some(&digest)
-    {
-        return Err(CliError::refused("unavailable", "the law changed during sync, check it before retrying"));
+    let account = s.engine.account();
+    if seq == 0 || account.branch_digests().get(seq as usize - 1) != Some(&digest) {
+        return Err(CliError::refused(
+            "unavailable",
+            "the signed change is no longer on the verified branch",
+        ));
     }
-    let mut done = Done { held, revision, ends, rekeyed: false, shared: Default::default() };
-    if held {
-        return Ok(done);
-    }
-    done.shared = s
-        .engine
-        .account()
-        .owed_shares()
-        .into_iter()
-        .filter(|o| !o.provisional)
-        .map(|o| o.member)
-        .collect();
-    for member in &done.shared {
-        let action = s.engine.account().begin_renew_shares(
-            member,
-            std::slice::from_ref(&me),
-            crate::host::fresh()?,
-        )?;
-        s.act(action)?;
-    }
-    if !done.shared.is_empty() {
-        s.sync_required(env)?;
-    }
-    // A controller removal already rotated the vault and every epoch in install_law.
-    if !rotated && !done.ends.is_empty() {
-        let action = s.engine.account().begin_rekey(
-            &done.ends,
-            std::slice::from_ref(&me),
-            crate::host::fresh()?,
-        )?;
-        s.act(action)?;
-        s.sync_required(env)?;
-    }
-    done.rekeyed = !done.ends.is_empty();
+    done.revision = account.law_revision();
     Ok(done)
 }
 
 /// The law acts: sign the statement and the entry with this device's key, store it and sync.
 pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply> {
-    use colophon_core::v05::account::LawChange;
     let me = s.id().to_string();
     let account = s.engine.account();
     let before = account.law_revision();
     if let [cmd, act, args] = rest {
         if cmd == "do" {
             let done = do_act(env, &mut s, act, &read_args(args)?)?;
-            let Done { held, revision: rev, ends, rekeyed, shared: owed } = done;
+            let Done {
+                held,
+                revision: rev,
+                ends,
+                rekeyed,
+                shared: owed,
+            } = done;
             let mut text = if held {
                 format!("{act} is waiting out the law's delay. Run `colophon law enact <proposal>` after it.")
             } else {
@@ -162,11 +210,14 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
         [cmd] if cmd == "cancel" => (LawChange::Cancel, "cancel"),
         [cmd, proposal] if cmd == "enact" => {
             let action = account.begin_law_enact(proposal)?;
-            s.install_law(action)?;
+            s.install_law(action, None)?;
             s.sync_required(env)?;
             let rev = s.engine.account().law_revision();
             if rev <= before || s.engine.account().retiring_vault_namespaces().is_some() {
-                return Err(CliError::refused("unavailable", "the change or its vault rotation is still pending"));
+                return Err(CliError::refused(
+                    "unavailable",
+                    "the change or its vault rotation is still pending",
+                ));
             }
             return Ok(ok(
                 json!({"ok": true, "revision": rev}),

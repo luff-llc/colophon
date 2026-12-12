@@ -415,9 +415,10 @@ pub(crate) const LAYOUT_5: u64 = 2;
 
 impl State {
     pub(crate) fn combined_frozen(&self) -> bool {
-        if self.combined_into.is_none() {
-            return false;
-        }
+        self.combined_into.is_some() && self.frozen_law()
+    }
+
+    fn frozen_law(&self) -> bool {
         let mut frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
         frozen.revision = self.law_revision();
         self.law_in_force() == &frozen
@@ -567,7 +568,9 @@ impl State {
     /// As for a transition without a replacement vault, stop sealing epochs to a seed
     /// the departing controller may already have opened. Keep an earlier retirement anchor.
     pub(super) fn retire_law_slots(&mut self, before: &State, removed: &BTreeSet<String>) {
-        if removed.is_empty() {
+        // A terminal freeze admits no future writes and has no signer left to rotate.
+        // Keep its historical slots so the source can reopen and retry publication.
+        if removed.is_empty() || self.frozen_law() {
             return;
         }
         let slots = &mut self.keyring.slots;

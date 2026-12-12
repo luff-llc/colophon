@@ -381,18 +381,14 @@ impl Session {
     }
 
     fn act_stored(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
-        let signatures = sign_steps(&self.identity, action.steps())?;
-        self.store_action(action, signatures)
-    }
-
-    fn store_action(
-        &mut self,
-        action: PendingAction,
-        signatures: Vec<SignatureResult>,
-    ) -> CliResult<Vec<(String, Vec<u8>)>> {
-        let stores = self.finish_action(action, signatures)?;
+        let stores = self.stage_action(action)?;
         self.replica.store(&stores)?;
         Ok(stores)
+    }
+
+    pub(crate) fn commit_actions(&mut self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
+        self.replica.store(stores)?;
+        self.persist()
     }
 
     /// Like [`Session::act`], with signatures another device gave for the steps this key does
@@ -428,56 +424,14 @@ impl Session {
                     .ok_or_else(|| CliError::local("a signature from another key is missing"))
             })
             .collect::<CliResult<Vec<_>>>()?;
-        let stores = self.store_action(action, signatures)?;
-        self.persist()?;
+        let stores = self.finish_action(action, signatures)?;
+        self.commit_actions(&stores)?;
         Ok(stores)
     }
 
-    /// Sign and record an amendment. True if it also replaced the vault and all epochs.
-    pub(crate) fn adopt(
-        &mut self,
-        evidence: colophon_core::v05::account::LawEvidence,
-    ) -> CliResult<bool> {
-        let signature = SignatureResult {
-            signature: self.sign_raw(&evidence.statement_bytes()),
-            assertion: None,
-        };
-        let action = self.engine.account().begin_law(evidence, vec![signature])?;
-        self.install_law(action)
-    }
-
-    /// Stage the complete rotation before writing any of the removal. In particular,
-    /// never let a host without a passkey silently drop a surviving PRF slot.
-    pub(crate) fn install_law(&mut self, action: PendingAction) -> CliResult<bool> {
-        let already_retiring = self.engine.account().retiring_vault_namespaces().is_some();
-        let mut stores = self.stage_law_action(action)?;
-        let mut rotated = false;
-        if !already_retiring {
-            if let Some(namespaces) = self.engine.account().retiring_vault_namespaces() {
-                rotated = true;
-                let namespaces = namespaces.to_vec();
-                let me = self.id().to_owned();
-                let account = self.engine.account();
-                if account.slots()?.iter().any(|slot| slot.kind != "sealed") {
-                    return Err(CliError::refused(
-                        "unavailable",
-                        "use a device that can confirm the surviving passkey slots to remove this key",
-                    ));
-                }
-                let rotate = account.begin_rotate_vault(&me, fresh()?, None, fresh()?)?;
-                stores.extend(self.stage_law_action(rotate)?);
-                if !namespaces.is_empty() {
-                    let rekey = self.engine.account().begin_rekey(&namespaces, &[me], fresh()?)?;
-                    stores.extend(self.stage_law_action(rekey)?);
-                }
-            }
-        }
-        self.replica.store(&stores)?;
-        self.persist()?;
-        Ok(rotated)
-    }
-
-    fn stage_law_action(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+    /// Prepare signed stores in this session without making a partial change durable.
+    /// Drop the session on any failure before committing the batch.
+    pub(crate) fn stage_action(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         self.finish_action(action, signatures)
     }

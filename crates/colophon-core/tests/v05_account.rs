@@ -4724,7 +4724,7 @@ fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
     law.levels
         .insert("notes.read".into(), colophon_law::Level::Use);
 
-    // A passkey can't give law evidence yet, and is refused before anything is signed.
+    // A passkey needs a verified assertion. A bare signature cannot stand in for it.
     let passkey = f
         .account
         .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.p.clone()])
