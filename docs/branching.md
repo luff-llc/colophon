@@ -2,8 +2,8 @@
 
 This is how Colophon's history is organised, for the people and agents who work on it.
 Releases are driven by [Edition](https://github.com/luff-llc/edition) from
-[`edition.toml`](../edition.toml). Every command below is a dry run that prints its plan.
-Local steps run with `--apply`; a plan that pushes or deploys also needs
+[`edition.toml`](../edition.toml). A release command without `--apply` prints a plan.
+To execute a local change use `--apply`. A push or deploy also needs
 `--confirm <receipt>`, using the receipt its dry run printed (valid once, for 30 minutes,
 and only while the refs and configuration are unchanged).
 
@@ -35,8 +35,8 @@ deployed there without further approval. The production home (`colophon.luff.wor
 ever runs a final tag. Apps that embed the SDK pin the commit of a final tag, so anyone
 can rebuild what shipped from the public repository.
 
-Every staging and prod deploy is appended to `releases/ledger.toml` with the commit, the
-tag, who ran it and the checks that passed. `edition status` reads it to answer "what is
+Edition records deployments in `ledger.toml` on the separate `edition/ledger` branch with
+the commit, tag, operator and checks. `edition status` reads it to answer "what is
 deployed where".
 
 ## Common tasks
@@ -55,21 +55,26 @@ edition deploy staging-home main --apply --confirm <receipt>
 
 **Cut a line at feature freeze**
 
-```sh
-edition cut 0.7                           # creates and pushes release/0.6 from main
-# on release/0.6: edition bump 0.6.0 --apply, commit, merge
-# on main:        edition bump 0.8.0-dev --apply, commit, merge
-```
+For example, when main carries `1.0.0-dev`, preview `edition cut 1.0`. Apply the reviewed
+plan with its receipt. On `release/1.0`, run `edition bump 1.0.0 --apply`. On main, bump
+to the next development version. Run `cargo update --workspace --offline` on each
+branch and review the lockfile together with the version changes.
 
 **Release candidates and the release**
 
+Use a clean checkout of the published release tip. Select a [Concordance runner](../spec/colophon/README.md)
+with chain support and set `CONCORDANCE_BIN` to its absolute path. Run the following
+in the build environment with the required Rust and WebAssembly toolchains.
+
 ```sh
-edition rc 0.6.0                          # v0.6.0-rc.1, then rc.2, ...
-edition tag 0.6.0                         # v0.6.0 on release/0.6
-edition deploy production-home v0.6.0 --approved-by <name>
+edition verify --online
+edition check
+edition rc 1.0.0
 ```
 
-Each pushing command prints a receipt; run it again with `--apply --confirm <receipt>`.
+Review the candidate plan and its receipt. Run `edition check` again if the tip changes.
+Use the same checkout to preview `edition tag 1.0.0` after acceptance. Production deployment
+requires separate approval. The release check alone never publishes a package.
 
 **Hotfix a shipped line**
 

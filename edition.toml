@@ -4,7 +4,6 @@
 product = "colophon"
 remote = "origin"
 main = "main"
-ledger = "releases/ledger.toml"
 
 [release]
 # `edition check` runs this on the line's tip; `edition rc` and `edition tag` refuse a commit
@@ -14,7 +13,7 @@ check = ["bash", "scripts/release-check.sh"]
 [tags]
 final = "v{version}"
 prerelease = "v{version}-rc.{n}"
-# Version files carry 0.6.0 at every 0.6.0-rc.N tag; only the tag name changes.
+# Release candidates keep the final version in the version files.
 prerelease_files = "base"
 
 [lines]
@@ -24,6 +23,12 @@ hotfix_branch = "hotfix/{version}"
 
 [verify]
 tags_since = "0.5.0"
+
+# The 0.6 release was frozen at the reviewed commit before its version bump.
+# Keep verifying that exact tree and every other release since 0.5.
+[verify.frozen_tags."v0.6.0"]
+commit = "1a7a68090c0fe99fdd83dc5fe91325c32cfd61e2"
+version = "0.6.0-dev"
 
 # Edition verifies these paths on historical tags and release branches too.
 # Newer crates inherit the workspace version and use local path dependencies.
