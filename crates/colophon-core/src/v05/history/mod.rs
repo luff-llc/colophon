@@ -469,7 +469,21 @@ impl Persisted {
         let objects: Objects =
             serde_json::from_value(saved["objects"].clone()).map_err(|_| unknown())?;
         let now_ms = saved["now_ms"].as_i64().ok_or_else(unknown)?;
-        Ok(Self::checkpoint(&objects, &Self::default(), now_ms))
+        let initial = Self::default();
+        let verdict = verify_history(&objects, &initial, now_ms);
+        // Check the accepted branch before rebuilding discards the old checkpoint.
+        if !verdict.set_aside.is_empty() && !saved["state"].is_null() {
+            let accepted: Vec<String> =
+                serde_json::from_value(saved["state"]["digests"].clone()).map_err(|_| unknown())?;
+            verdict.check_home_replay(&accepted, &objects)?;
+        }
+        Ok(Self::from_verdict(
+            merged_objects(&objects, &initial),
+            &initial,
+            now_ms,
+            verdict,
+            false,
+        ))
     }
 
     /// Objects retained for rollback, conflict reconsideration and call-view construction.
@@ -605,6 +619,27 @@ pub struct Verdict {
     pub(crate) required_version: Option<String>,
 }
 impl Verdict {
+    /// A rejected law normally leaves the prefix usable. A home must not serve that
+    /// prefix as current if it had already accepted the very law now set aside.
+    fn check_home_replay(&self, accepted: &[String], objects: &Objects) -> crate::v05::Result<()> {
+        if self.stop.is_some() || self.set_aside.is_empty() {
+            return Ok(());
+        }
+        let Some([lost, ..]) = accepted.strip_prefix(self.branch.as_slice()) else {
+            return Ok(());
+        };
+        if objects.entries.iter().any(|raw| {
+            self.set_aside
+                .contains_key(&crate::v05::encoding::digest(raw))
+                && parse_entry(raw).is_ok_and(|e| e.is_law() && &e.env.digest == lost)
+        }) {
+            return Err(Failure::Unavailable(
+                "the home could not replay a previously accepted law".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Input for a local action builder. The complete set stays held for reporting and replay.
     pub(crate) fn writable_objects<'a>(
         &self,
@@ -1488,6 +1523,22 @@ mod tests {
         let mut expected = before;
         assert!(expected.insert(honest.public().signing));
         assert_eq!(accepted.prepared.points(), expected);
+
+        // Simulate a reader that cannot verify the accepted law anymore. Keep its
+        // exact body digest, but remove the signatures from the retained envelope.
+        let mut stored = serde_json::to_value(&admission.state).unwrap();
+        let mut saved = admission.state.persisted().unwrap();
+        let cp = saved.checkpoint.as_mut().unwrap();
+        let entry = cp.objects.entries.last_mut().unwrap();
+        let body = parse_entry(entry).unwrap().env.body;
+        *entry = write::envelope(&body, None, &[], &[]).unwrap();
+        for version in [CHECKPOINT_VERSION, CHECKPOINT_VERSION - 1] {
+            cp.version = version;
+            stored["checkpoint"] = json!(STANDARD.encode(serde_json::to_vec(&**cp).unwrap()));
+            let replay = home::HomeState::from_bytes(&serde_json::to_vec(&stored).unwrap())
+                .and_then(|home| home.verified_history(now));
+            assert!(matches!(replay, Err(Failure::Unavailable(_))));
+        }
     }
 
     #[test]
@@ -1532,6 +1583,10 @@ mod tests {
         let (verdict, resumed) = replay_resumed(&Objects::default(), &saved, NOW);
         assert!(!resumed);
         assert!(verdict.set_aside.contains_key(&digest(&envelope)));
+        // This envelope was never accepted. The home can still use its saved branch.
+        verdict
+            .check_home_replay(initial.history(), &objects)
+            .unwrap();
         assert!(verdict.state.is_some());
         assert!(verdict.stop.is_none());
     }

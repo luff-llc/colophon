@@ -477,6 +477,10 @@ impl HomeState {
                 seq,
                 failure: Failure::NewerFormat("the home is stopped; update it".into()),
             });
+        } else if let Some(cp) = &p.checkpoint {
+            if let Some(saved) = &cp.state {
+                v.check_home_replay(saved.history(), &cp.objects)?;
+            }
         }
         Ok((p, v))
     }
@@ -497,8 +501,10 @@ impl HomeState {
         let parsed = match Persisted::from_bytes(&state.checkpoint_bytes) {
             Ok(p) => p,
             Err(refused) => {
-                let Ok(p) = Persisted::refold_other_format(&state.checkpoint_bytes) else {
-                    return Err(refused);
+                let p = match Persisted::refold_other_format(&state.checkpoint_bytes) {
+                    Ok(p) => p,
+                    Err(error @ Failure::Unavailable(_)) => return Err(error),
+                    Err(_) => return Err(refused),
                 };
                 state.checkpoint_bytes = p.to_bytes()?;
                 p
