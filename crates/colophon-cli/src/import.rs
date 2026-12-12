@@ -42,7 +42,7 @@ impl<'a> CliHost<'a> {
                 .unwrap_or_else(|| CliError::Usage(format!("{}: {}", e.reason, e.detail)))
         })?;
         report["published"] = if report["wrote"] == true {
-            match self.session.sync(env) {
+            match self.session.sync_active(env) {
                 Ok(_) => json!(true),
                 Err(e) => {
                     env.say(&format!(

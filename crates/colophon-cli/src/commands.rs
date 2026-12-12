@@ -154,10 +154,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
         )),
         Command::Sync => {
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
-            let synced = s.sync(env)?;
-            if let Some(detail) = synced.stopped {
-                return Err(CliError::refused("newerFormat", &detail));
-            }
+            let synced = s.sync_active(env)?;
             for f in &synced.faults {
                 env.say(f);
             }
@@ -240,26 +237,29 @@ pub fn call_tool(
             e
         }
     })?;
-    let mut value = json!({"ok": true, "tool": tool, "result": result});
+    let value = json!({"ok": true, "tool": tool, "result": result});
     let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
     if wrote && publish {
-        if let Err(e) = s.sync(env) {
-            // Stored locally and committed; the next sync publishes it.
-            env.say(&format!(
-                "written on this machine, not yet published: {}",
-                e.detail()
-            ));
-            value["published"] = json!(false);
-            value["sync"] = e.to_json();
-            return Ok(Reply {
-                value,
-                text: None,
-                exit: e.exit_code(),
-            });
-        }
-        value["published"] = json!(true);
+        return Ok(publish_write(env, s, value));
     }
     Ok(Reply::ok(value))
+}
+
+/// The local write is durable even when its publication fails. Keep the receipt
+/// and report the sync error separately for write, call and MCP.
+pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) -> Reply {
+    let result = s.sync_active(env);
+    value["published"] = json!(result.is_ok());
+    let mut reply = Reply::ok(value);
+    if let Err(e) = result {
+        env.say(&format!(
+            "written on this machine, not yet published: {}",
+            e.detail()
+        ));
+        reply.value["sync"] = e.to_json();
+        reply.exit = e.exit_code();
+    }
+    reply
 }
 
 /// A tool by its full name, or by its name alone when one listed tool has it.

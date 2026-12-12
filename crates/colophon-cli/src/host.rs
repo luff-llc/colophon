@@ -643,6 +643,16 @@ impl Session {
         Err(CliError::refused("unavailable", &format!("cannot read blob {namespace}/{digest}")))
     }
 
+    /// A stopped replica can still serve local reads, but cannot confirm publication.
+    /// A warning about one deferred entry does not stop the rest of the exchange.
+    pub(crate) fn sync_active(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let synced = self.sync(env)?;
+        if let Some(detail) = &synced.stopped {
+            return Err(CliError::refused("newerFormat", detail));
+        }
+        Ok(synced)
+    }
+
     /// Sync a step that must finish before a multi-library operation can continue.
     pub(crate) fn sync_required(&mut self, env: &mut Env) -> CliResult<()> {
         let outcome = self.sync(env)?;

@@ -14,7 +14,7 @@
 //!
 //! Software keys are stored in mode-0600 files.
 use crate::args::{default_kinds, Ask};
-use crate::commands::{ok, Reply};
+use crate::commands::{ok, publish_write, Reply};
 use crate::dir::{hex, list_members, lock, MemberDir, Replica};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, identity_of, sign_steps, Env, Session};
@@ -1669,7 +1669,7 @@ fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             Err(denial) => return Err(CliError::refused(&denial.reason, &denial.detail)),
         };
     s.act(action)?;
-    let published = match s.sync(env) {
+    let published = match s.sync_active(env) {
         Ok(_) => true,
         Err(e) => {
             env.say(&format!(
@@ -1711,33 +1711,15 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
     };
     s.act(action)?;
-    // Written on this machine either way; a refused or failed publication exits as `call` does.
-    let (published, sync, exit) = match s.sync(env) {
-        Ok(_) => (true, Value::Null, 0),
-        Err(e) => {
-            env.say(&format!(
-                "written on this machine, not yet published: {}",
-                e.detail()
-            ));
-            (false, e.to_json(), e.exit_code())
-        }
+    let value = json!({"ok": true, "namespace": ns, "kind": kind});
+    let mut reply = publish_write(env, &mut s, value);
+    let suffix = if reply.value["published"] == true {
+        ""
+    } else {
+        " (not yet published)"
     };
-    let mut value = json!({"ok": true, "namespace": ns, "kind": kind, "published": published});
-    if !published {
-        value["sync"] = sync;
-    }
-    Ok(Reply {
-        value,
-        text: Some(format!(
-            "Wrote {kind} in {ns}{}.",
-            if published {
-                ""
-            } else {
-                " (not yet published)"
-            }
-        )),
-        exit,
-    })
+    reply.text = Some(format!("Wrote {kind} in {ns}{suffix}."));
+    Ok(reply)
 }
 
 fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
