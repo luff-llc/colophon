@@ -44,14 +44,15 @@ export COLOPHON_TEST_HOME_PORT="$local_home_port" COLOPHON_PROVISION_TOKEN="$loc
 "$cli" write reading.saved capture '{"id":"a","url":"https://example.com/article","title":"A story"}' >/dev/null
 
 run_chains() {
-  local transport="$1" report="$work/$1.json" result=0
+  local transport="$1" report="$work/$1.json" result=0 evidence=0
   shift
   if [[ -n "${CONCORDANCE_RECORD_DIR:-}" ]]; then
     set -- "$@" --record "$work/$transport.yaml" --by colophon-test-cli --by-kind automation
   fi
   "$runner" chain run "$catalog" --via "$transport" --format json --out "$report" "$@" || result=$?
-  bun scripts/cli-evidence.ts "$transport" "$report" "$work/$transport.yaml" "${CONCORDANCE_RECORD_DIR:-}"
-  return "$result"
+  # A runner error may leave no report. Keep its status even if archiving fails.
+  bun scripts/cli-evidence.ts "$transport" "$report" "$work/$transport.yaml" "${CONCORDANCE_RECORD_DIR:-}" || evidence=$?
+  return "$((result ? result : evidence))"
 }
 run_chains cli --cli "$cli"
 run_chains mcp --chain records.shared-queries --mcp "$cli" --mcp-arg=mcp

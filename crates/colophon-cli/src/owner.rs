@@ -14,9 +14,9 @@
 //!
 //! Software keys are stored in mode-0600 files.
 use crate::args::{default_kinds, Ask};
-use crate::commands::Reply;
+use crate::commands::{ok, Reply};
 use crate::dir::{hex, list_members, lock, MemberDir, Replica};
-use crate::error::{CliError, CliResult};
+use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, identity_of, sign_steps, Env, Session};
 use crate::state::{KeyFile, MemberFile};
 use crate::transport::{home_result, HttpRequest};
@@ -49,18 +49,6 @@ pub const OWNER: &str = "owner";
 pub const DEVICE: &str = "device";
 /// The latest end `--expires` can give: 9999-12-31T23:59:59Z.
 const LAST_MS: i64 = 253_402_300_799_000;
-
-fn usage(s: impl Into<String>) -> CliError {
-    CliError::Usage(s.into())
-}
-
-fn ok(value: Value, text: String) -> Reply {
-    Reply {
-        value,
-        text: Some(text),
-        exit: 0,
-    }
-}
 
 /// Whether an owner command may change the library (and so takes the owner's run lock).
 fn changes_library(name: &str, rest: &[String]) -> bool {
@@ -1001,13 +989,15 @@ pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value)
     let pairing = scanned_request(account.id(), request, permit)
         .map_err(|e| CliError::refused("outOfScope", &format!("the request: {e:?}")))?;
     let me = owner.id().to_string();
-    let action = if terms["import"] == true {
-        account.begin_grant_transition(
+    if terms["import"] == true {
+        let action = account.begin_grant_transition(
             &Change::grant(request, terms),
             &[me],
             TransitionRule::Control,
             pairing,
-        )?
+        )?;
+        owner.act(action)?;
+        Ok(())
     } else {
         // A member comes in by a change of law: one entry carries the grant that says the key
         // belongs, its request, its terms and the epochs sealed to it. The scan above checked
@@ -1015,14 +1005,8 @@ pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value)
         drop(pairing);
         let args = json!({"request": STANDARD.encode(request), "terms": terms});
         let evidence = account.begin_act("member.add", &args, vec![], &[me], Some(fresh()?))?;
-        let signature = colophon_core::v05::write::SignatureResult {
-            signature: owner.sign_raw(&evidence.statement_bytes()),
-            assertion: None,
-        };
-        owner.engine.account().begin_law(evidence, vec![signature])?
-    };
-    owner.act(action)?;
-    Ok(())
+        owner.adopt(evidence)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

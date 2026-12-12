@@ -1,6 +1,6 @@
 //! The command line (docs/agent-access.md §5). Parsed by hand: the grammar is small, and every
 //! rule is tested here.
-use crate::error::{CliError, CliResult};
+use crate::error::{usage, CliError, CliResult};
 use colophon_core::v05::terms::valid_namespace;
 use serde_json::{json, Value};
 
@@ -377,10 +377,6 @@ pub struct Args {
     pub dir: Option<String>,
     /// The command.
     pub command: Command,
-}
-
-fn usage(s: impl Into<String>) -> CliError {
-    CliError::Usage(s.into())
 }
 
 struct Cursor {

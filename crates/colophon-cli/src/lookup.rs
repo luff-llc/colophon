@@ -161,33 +161,9 @@ pub fn covers(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult
             }
         }
     }
-    let mut host = CliHost {
-        session: &mut session,
-        last: None,
-    };
-    let mut report = match lookup::fill(&mut host, &mut EnvFetch(env), &options) {
-        Ok(r) => r,
-        Err(e) => {
-            return Err(host
-                .last
-                .take()
-                .unwrap_or(CliError::Usage(format!("{}: {}", e.reason, e.detail))))
-        }
-    };
-    let mut published = Value::Null;
-    if report["wrote"] == true {
-        published = match session.sync(env) {
-            Ok(_) => json!(true),
-            Err(e) => {
-                env.say(&format!(
-                    "written on this machine, not yet published: {}",
-                    e.detail()
-                ));
-                json!(false)
-            }
-        };
-    }
-    report["published"] = published;
+    let mut host = CliHost::new(&mut session);
+    let result = lookup::fill(&mut host, &mut EnvFetch(env), &options);
+    let report = host.finish(env, result)?;
     let len = |v: &Value| v.as_array().map_or(0, Vec::len);
     let text = format!(
         "{} books looked up ({}): {} {} covers, {} need a look, {} filled covers look doubtful, {} failures.{}",

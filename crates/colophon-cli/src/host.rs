@@ -382,6 +382,14 @@ impl Session {
 
     fn act_stored(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
+        self.store_action(action, signatures)
+    }
+
+    fn store_action(
+        &mut self,
+        action: PendingAction,
+        signatures: Vec<SignatureResult>,
+    ) -> CliResult<Vec<(String, Vec<u8>)>> {
         let written = self.engine.finish_write(action, signatures)?;
         self.replica.store(&written.stores)?;
         let mut stores = written.stores;
@@ -425,13 +433,7 @@ impl Session {
                     .ok_or_else(|| CliError::local("a signature from another key is missing"))
             })
             .collect::<CliResult<Vec<_>>>()?;
-        let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        let mut stores = written.stores;
-        for w in self.engine.record_due()? {
-            self.replica.store(&w.stores)?;
-            stores.extend(w.stores);
-        }
+        let stores = self.store_action(action, signatures)?;
         self.persist()?;
         Ok(stores)
     }
@@ -519,8 +521,7 @@ impl Session {
         self.identity.sign(bytes).to_vec()
     }
 
-    /// Sign an action whose result is an envelope for someone else (a member-link proof), not a
-    /// write to this account: the envelope's bytes.
+    /// Sign and persist an action that returns an envelope, such as a proof or service call.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
@@ -582,13 +583,7 @@ impl Session {
             fresh()?,
             target,
         )?;
-        let signatures = sign_steps(&self.identity, action.steps())?;
-        let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        self.persist()?;
-        written
-            .artifact
-            .ok_or_else(|| CliError::local("the call returned no envelope"))
+        self.sign_artifact(action)
     }
 
     /// Settle reservations whose records the replica now holds, and release those whose

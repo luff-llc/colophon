@@ -15,9 +15,9 @@
 //! The wire contract (paths, headers, the `marginalia-sealed-v1` sealing and the pairing proof)
 //! is the relay's (luff-mcp-relay, first written for the JavaScript CLI); its names are
 //! protocol constants, not words a person reads.
-use crate::commands::Reply;
+use crate::commands::{ok, Reply};
 use crate::dir::{hex, select_member};
-use crate::error::{CliError, CliResult};
+use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use crate::mcp::{Called, MemberTools, Server, Surface};
 use colophon_core::domain::{Effect, Spec};
@@ -33,10 +33,6 @@ use std::path::{Path, PathBuf};
 const DAY_MS: i64 = 86_400_000;
 /// A pairing's end when none is given.
 pub const DEFAULT_DAYS: i64 = 30;
-
-fn usage(s: impl Into<String>) -> CliError {
-    CliError::Usage(s.into())
-}
 
 fn cli(e: GatewayError) -> CliError {
     match e.reason.as_str() {
@@ -232,14 +228,6 @@ fn member_end(dir: &crate::dir::MemberDir) -> Option<i64> {
         .standing?
         .get("expires_ms")?
         .as_i64()
-}
-
-fn ok(value: Value, text: String) -> Reply {
-    Reply {
-        value,
-        text: Some(text),
-        exit: 0,
-    }
 }
 
 /// Run a pairing command.

@@ -735,19 +735,6 @@ mod tests {
         assert!(parse_invite(&format!("{a} https://home.example extra")).is_err());
         let spaced = format!("{{\"home\": \"{h}\"}}");
         assert_eq!(parse_invite(&spaced).unwrap().home, h);
-        let place = format!("https://home.example/v1/libraries/{a}");
-        assert_eq!(address(&a, &place), format!("{a} https://home.example"));
-        assert_eq!(address(&a, h), format!("{a} {h}"));
-        assert_eq!(
-            parse_invite(&format!("{} https://home.example/", a.to_uppercase())).unwrap(),
-            Invite {
-                home: place.clone(),
-                account: Some(a.clone()),
-                head: None
-            }
-        );
-        assert_eq!(parse_invite(&address(&a, h)).unwrap().home, h);
-        assert!(parse_invite(&format!("{a} https://home.example extra")).is_err());
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"account\":\"x\"}}")).is_err());
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"seq\":0,\"head\":\"{d}\"}}")).is_err());
         assert!(parse_invite("{\"home\":\"ftp://x\"}").is_err());

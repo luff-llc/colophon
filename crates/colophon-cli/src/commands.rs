@@ -20,6 +20,10 @@ pub struct Reply {
     pub exit: i32,
 }
 
+pub(crate) fn ok(value: Value, text: String) -> Reply {
+    Reply::ok(value).with_text(text)
+}
+
 impl Reply {
     fn ok(value: Value) -> Self {
         Self {

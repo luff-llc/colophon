@@ -18,11 +18,46 @@ use serde_json::{json, Value};
 /// `exports::Host` over this directory's session; keeps the last CLI error so a failure the
 /// import can't go on from is reported as the CLI would report it.
 pub(crate) struct CliHost<'a> {
-    pub(crate) session: &'a mut Session,
-    pub(crate) last: Option<CliError>,
+    session: &'a mut Session,
+    last: Option<CliError>,
 }
 
-impl CliHost<'_> {
+impl<'a> CliHost<'a> {
+    pub(crate) fn new(session: &'a mut Session) -> Self {
+        Self {
+            session,
+            last: None,
+        }
+    }
+
+    /// A local write survives a failed publication. Both book commands report
+    /// that distinction, and neither publishes a preview or an unchanged batch.
+    pub(crate) fn finish(
+        self,
+        env: &mut Env,
+        result: Result<Value, HostError>,
+    ) -> CliResult<Value> {
+        let mut report = result.map_err(|e| {
+            self.last
+                .unwrap_or_else(|| CliError::Usage(format!("{}: {}", e.reason, e.detail)))
+        })?;
+        report["published"] = if report["wrote"] == true {
+            match self.session.sync(env) {
+                Ok(_) => json!(true),
+                Err(e) => {
+                    env.say(&format!(
+                        "written on this machine, not yet published: {}",
+                        e.detail()
+                    ));
+                    json!(false)
+                }
+            }
+        } else {
+            Value::Null
+        };
+        Ok(report)
+    }
+
     fn keep(&mut self, e: CliError) -> HostError {
         let out = HostError {
             reason: e.reason().to_string(),
@@ -99,36 +134,13 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
         exports::parse(&std::fs::read(&path)?)
     }
     .map_err(CliError::Usage)?;
-    let mut host = CliHost {
-        session: &mut session,
-        last: None,
-    };
+    let mut host = CliHost::new(&mut session);
     let options = Options {
         dry_run,
         ..Options::default()
     };
-    let mut report = match exports::apply(&mut host, &parsed, &options) {
-        Ok(r) => r,
-        Err(e) => {
-            return Err(host
-                .last
-                .take()
-                .unwrap_or(CliError::Usage(format!("{}: {}", e.reason, e.detail))))
-        }
-    };
-    let mut published = Value::Null;
-    if report["wrote"] == true {
-        published = match session.sync(env) {
-            Ok(_) => json!(true),
-            Err(e) => {
-                env.say(&format!(
-                    "written on this machine, not yet published: {}",
-                    e.detail()
-                ));
-                json!(false)
-            }
-        };
-    }
+    let result = exports::apply(&mut host, &parsed, &options);
+    let mut report = host.finish(env, result)?;
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     let len = |v: &Value| v.as_array().map_or(0, Vec::len);
     let word = if dry_run { "would add" } else { "added" };
@@ -145,7 +157,6 @@ pub fn run(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult<Re
     );
     let exit = if report["ok"] == true { 0 } else { 1 };
     report["file"] = json!(path);
-    report["published"] = published;
     if let Some(o) = report.as_object_mut() {
         o.remove("wrote");
         o.remove("outcomes");

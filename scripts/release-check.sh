@@ -8,15 +8,14 @@ export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
 
 step() { printf '\n== %s\n' "$*"; }
 
-step "home module (wasm)"
-cargo build --locked --target wasm32-unknown-unknown --release -p colophon-home-wasm
+# test-cli starts the reference home, building this module for the workspace too.
 export COLOPHON_HOME_WASM="${CARGO_TARGET_DIR:-$PWD/target}/wasm32-unknown-unknown/release/colophon_home_wasm.wasm"
 export COLOPHON_REQUIRE_RELAY=1
 export CONCORDANCE_RECORD_DIR="${CONCORDANCE_RECORD_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/colophon/checks}"
 step "CLI, relay journeys and Concordance"
 scripts/test-cli.sh
-step "Rust workspace (CLI already tested with ignored relay cases)"
-cargo test --locked --workspace --exclude colophon-cli
+step "Rust workspace (CLI and law have dedicated checks)"
+cargo test --locked --workspace --exclude colophon-cli --exclude colophon-law
 step "core without default features"
 cargo test --locked -p colophon-core --no-default-features
 step "law"

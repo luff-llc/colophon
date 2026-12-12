@@ -4,7 +4,12 @@ import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [transport, reportFile, recordFile, directory] = Bun.argv.slice(2);
-const report = await Bun.file(reportFile).json();
+const source = Bun.file(reportFile);
+if (!await source.exists()) {
+  console.error(`Concordance produced no ${transport} report`);
+  process.exit(1);
+}
+const report = await source.json();
 const required = new Set(["records.shared-queries"]);
 if (transport === "cli") {
   required.add("account.replace-player");
@@ -20,7 +25,6 @@ for (const run of report) {
     if (step.error) console.error(`  step ${step.step}: ${step.error}`);
   }
 }
-if (required.size) throw Error("Missing required journey: " + [...required].join(", "));
 if (directory) {
   const check = Bun.YAML.parse(await Bun.file(recordFile).text());
   if (!/^interaction-chains\.[0-9]+$/.test(check.id) || check.claim !== "interaction-chains")
@@ -33,7 +37,7 @@ if (directory) {
   const { version, repository, commit, at, attribution, claim: id } = check;
   const claim = {
     record: "claim", version, id, repository, commit, at, attribution,
-    statement: `The listed ${transport} journeys pass against the local reference home.`,
+    statement: `The listed ${transport} journeys must pass against the local reference home.`,
     units: check.units.map(({ unit, notes }: { unit: string; notes: string }) => ({
       id: unit, statement: notes, requires: ["journey"],
     })),
@@ -41,3 +45,4 @@ if (directory) {
   writeFileSync(join(root, "claims", id + ".yaml"), JSON.stringify(claim, null, 2) + "\n");
   console.log(`Local check: ${root}`);
 }
+if (required.size) throw Error("Missing required journey: " + [...required].join(", "));

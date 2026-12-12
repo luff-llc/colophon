@@ -53,6 +53,10 @@ pub enum CliError {
     },
 }
 
+pub(crate) fn usage(s: impl Into<String>) -> CliError {
+    CliError::Usage(s.into())
+}
+
 impl CliError {
     /// A refusal, sorted into a standing problem when the reason is one.
     pub fn refused(reason: &str, detail: &str) -> Self {

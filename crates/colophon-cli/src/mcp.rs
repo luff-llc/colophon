@@ -70,14 +70,13 @@ impl Surface for MemberTools<'_> {
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
-        if !Account::has_tool(&crate::modules(), tool) {
+        // The member catalog includes tools from declared kinds. A built-in tool
+        // outside the grant still reaches the dispatcher for an outOfScope reply.
+        let effect = self.session.effect_of(tool);
+        if effect.is_none() && !Account::has_tool(&crate::modules(), tool) {
             return Called::Unknown;
         }
-        let read = self
-            .session
-            .tools()
-            .iter()
-            .any(|t| t.name == tool && t.effect == Some(colophon_core::domain::Effect::Read));
+        let read = effect == Some(colophon_core::domain::Effect::Read);
         let now = self.env.now();
         let fresh = read && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
         if !fresh {

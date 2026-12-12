@@ -3,24 +3,12 @@
 //! draft for warnings and preview what a draft would newly allow and refuse, for every key this
 //! library knows. `law adopt|propose <file>`, `law cancel` and `law enact <proposal>` are the
 //! law acts, signed by this device's key.
-use crate::commands::Reply;
-use crate::error::{CliError, CliResult};
+use crate::commands::{ok, Reply};
+use crate::error::{usage, CliError, CliResult};
 use crate::host::{Env, Session};
 use colophon_law::file::{parse_json, parse_law};
 use colophon_law::Law;
 use serde_json::{json, Value};
-
-fn usage(s: impl Into<String>) -> CliError {
-    CliError::Usage(s.into())
-}
-
-fn ok(value: Value, text: String) -> Reply {
-    Reply {
-        value,
-        text: Some(text),
-        exit: 0,
-    }
-}
 
 /// `colophon law show|graph|check|preview`: the views the core draws (`Account::law_*`).
 pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply> {
@@ -36,8 +24,9 @@ pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply>
         [cmd, file] if cmd == "check" => account.law_check(&read_draft(file)?)?,
         [cmd, file] if cmd == "preview" => account.law_preview(&read_draft(file)?)?,
         [cmd, act, args] if cmd == "try" => {
-            let mut view = account.act_preview(act, &read_args(args)?)?;
-            let ends = account.act_ends_reading(act, &read_args(args)?)?;
+            let args = read_args(args)?;
+            let mut view = account.act_preview(act, &args)?;
+            let ends = account.act_ends_reading(act, &args)?;
             if !ends.is_empty() {
                 view.text.push_str(&format!(
                     "Takes a reader away from: {}. Each gets a new key afterwards.\n",
@@ -76,19 +65,13 @@ pub struct Done {
 /// written next.
 pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliResult<Done> {
     use colophon_core::v05::account::LawChange;
-    use colophon_core::v05::write::SignatureResult;
     let me = s.id().to_string();
     let account = s.engine.account();
     let ends = account.act_ends_reading(act, args)?;
     let evidence =
         account.begin_act(act, args, vec![], std::slice::from_ref(&me), Some(crate::host::fresh()?))?;
     let held = matches!(evidence.change(), LawChange::Propose(_));
-    let signature = SignatureResult {
-        signature: s.sign_raw(&evidence.statement_bytes()),
-        assertion: None,
-    };
-    let action = s.engine.account().begin_law(evidence, vec![signature])?;
-    s.act(action)?;
+    s.adopt(evidence)?;
     s.sync(env)?;
     let revision = s.engine.account().law_revision();
     let mut done = Done { held, revision, ends, rekeyed: false, shared: Default::default() };
@@ -130,7 +113,6 @@ pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliRes
 /// The law acts: sign the statement and the entry with this device's key, store it and sync.
 pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply> {
     use colophon_core::v05::account::LawChange;
-    use colophon_core::v05::write::SignatureResult;
     let me = s.id().to_string();
     let account = s.engine.account();
     let before = account.law_revision();
@@ -184,12 +166,7 @@ pub fn write(env: &mut Env, mut s: Session, rest: &[String]) -> CliResult<Reply>
         _ => return Err(usage(USE)),
     };
     let evidence = account.begin_law_evidence(action, vec![], &[me])?;
-    let signature = SignatureResult {
-        signature: s.sign_raw(&evidence.statement_bytes()),
-        assertion: None,
-    };
-    let action = s.engine.account().begin_law(evidence, vec![signature])?;
-    s.act(action)?;
+    s.adopt(evidence)?;
     s.sync(env)?;
     let rev = s.engine.account().law_revision();
     let text = match done {
