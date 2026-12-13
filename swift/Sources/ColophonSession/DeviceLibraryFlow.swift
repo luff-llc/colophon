@@ -1311,7 +1311,10 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    private func performLaunch(settingAside: Bool = false, quietPasskey: Bool = true, expires: Duration? = nil) async {
+    /// `checking`: the waiting screen asks whether this device was let in. The screen stays as it is until the answer
+    /// arrives, and a check that can't reach the home leaves it waiting.
+    private func performLaunch(settingAside: Bool = false, quietPasskey: Bool = true, expires: Duration? = nil,
+                               checking: Bool = false) async {
         let previous = state
         isWorking = true
         notice = nil
@@ -1327,12 +1330,19 @@ public struct ExistingLibrary: Sendable {
                 }
                 asideLibraries = nil
             }
-            state = .starting
+            if !checking { state = .starting }
             try await launch(tryQuietPasskey: quietPasskey && !settingAside && expires == nil, expires: expires)
+            if checking, case .waiting = state { waitingCheckedAt = settings.now() }
         } catch {
             Self.log.error("launch failed: \(Self.kind(of: error), privacy: .public)")
             Self.trace(error)
             let kind = Self.notice(for: error)
+            if checking, case .waiting = previous, Self.problem(for: error) == nil || kind == .passkeyCancelled {
+                // Offline, busy or interrupted: still waiting. The code stays on screen, and the check runs again.
+                state = previous
+                if kind == .notSyncing { notice = LibraryNotice(kind: .waitingOffline) }
+                return
+            }
             // `.starting` and `.signingIn` are never states the flow rests in: a cancel there is a failure like another.
             let resting = previous != .starting && previous != .signingIn
             if kind == .passkeyCancelled, resting { state = previous }
@@ -2226,9 +2236,13 @@ public struct ExistingLibrary: Sendable {
 
     /// After `useLibrary(address:)`: opens the library once the request was approved, or stays in `.waiting`.
     public func checkAgain() async {
-        guard case .waiting = state, !isWorking else { return unavailableAction() }
-        await performLaunch(quietPasskey: false)
+        guard case .waiting = state else { return unavailableAction() }
+        // A check already running answers this one too.
+        guard !isWorking else { return }
+        await performLaunch(quietPasskey: false, checking: true)
     }
+    /// When the waiting screen last heard from the home that this device is still waiting.
+    public private(set) var waitingCheckedAt: Date?
 
     /// Gives up on the library this device asked to join; the app opens a new library of its own on this device.
     public func stopWaiting() async {

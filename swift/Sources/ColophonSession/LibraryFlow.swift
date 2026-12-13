@@ -147,6 +147,8 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case passkeyCancelledMadeLibrary
         /// At first open the passkey's library could not be reached, so the app made a new library on this device instead.
         case passkeyLibraryNotReached
+        /// While waiting to be let in, the home couldn't be reached. The request stays; the check runs again.
+        case waitingOffline
         /// The chosen passkey opens no library (another app's, or made before libraries had IDs).
         case passkeyNotForLibrary
         /// The chosen passkey opens a different library than the one on this device.
@@ -394,6 +396,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Asks a device that has the library to let this one in: ends in `.waiting`.
     func askAnotherDevice() async
     func checkAgain() async
+    /// When the last check while waiting reached the home; nil before the first.
+    var waitingCheckedAt: Date? { get }
     func stopWaiting() async
 
     /// Reads a code or link another device shows. Nil when it is not a request for this library.
@@ -434,6 +438,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 
 public extension LibraryFlow {
     var testLibraryEnds: Date? { nil }
+    var waitingCheckedAt: Date? { nil }
     var combinedInto: LibrarySuccessor? { nil }
     @discardableResult func openKeptLibrary() async -> LibraryState { state }
     var combineState: LibraryCombineState { .idle }

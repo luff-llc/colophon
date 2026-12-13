@@ -170,6 +170,12 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public func waitingFor(_ approvers: [String]) -> String {
         approvers.isEmpty ? "Waiting for your other device" : "Waiting for \(Self.list(approvers))"
     }
+    /// Under the code: when the waiting screen last heard from the home.
+    public func waitingChecked(_ at: Date?, now: Date = Date()) -> String? {
+        guard let at else { return nil }
+        if now.timeIntervalSince(at) < 60 { return "Checked just now" }
+        return "Checked " + Self.when(at, now: now)
+    }
     public var codeLabel: String { "Code for \(thisDevice)’s request" }
 
     public enum Controls {
@@ -226,6 +232,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .passkeyCancelled: return "No passkey was used. Nothing changed."
         case .passkeyCancelledMadeLibrary:
             return "No passkey was used, so \(appName) made a new library on \(thisDevice). To open your other library instead, go to Settings > Library > \(Page.useExisting)."
+        case .waitingOffline: return "Not connected. \(appName) checks again when \(thisDevice) is online; your request stays here."
         case .passkeyLibraryNotReached:
             return "Your passkey’s library couldn’t be reached, so \(appName) made a new library on \(thisDevice). You can open your other library later from Settings > Library > \(Page.useExisting)."
         case .passkeyNotForLibrary: return "That passkey belongs to another app’s library, so it can’t open this one. Choose another, or set this library aside."
