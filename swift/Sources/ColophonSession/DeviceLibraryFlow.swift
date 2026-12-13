@@ -2898,14 +2898,18 @@ public struct ExistingLibrary: Sendable {
     private func switchLibrary(to target: (account: String, home: URL)) async {
         var aside: (records: SetAsideRecords, library: String)?
         await manage { session in
+            // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a
+            // failed join selects it again, and the earlier library's records come back where the journey reads them.
             guard target.account != session.libraryID, let account = session.libraryID,
-                  try app.keychain.account()?.account == account else { throw SessionError.destinationChanged }
+                  let selected = try app.keychain.account()?.account, target.account != selected,
+                  selected == account || asideLibraries == LibraryPair(source: account, kept: selected)
+            else { throw SessionError.destinationChanged }
             await session.lock()
             let keychain = app.keychain
             let records: SetAsideRecords
             do {
                 records = try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
-                    try keychain.deselect(account)
+                    try keychain.deselect(selected)
                 }
             } catch {
                 await session.unlock()
@@ -2915,7 +2919,7 @@ public struct ExistingLibrary: Sendable {
             pendingApproval = nil
             home = nil
             state = .starting
-            aside = (records, account)
+            aside = (records, selected)
         }
         guard let aside else { return }
         isWorking = true
