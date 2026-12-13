@@ -45,8 +45,7 @@ extension DeviceLibraryFlow {
             }
         } catch {
             isWorking = false
-            Self.trace(error)
-            notice = LibraryNotice(kind: Self.notice(for: error))
+            notice = failed(error)
             return
         }
         isWorking = false
@@ -71,8 +70,7 @@ extension DeviceLibraryFlow {
             if FileManager.default.fileExists(atPath: stored.path) { try FileManager.default.removeItem(at: stored) }
             try await launch(tryQuietPasskey: false, expires: nil)
         } catch {
-            Self.trace(error)
-            notice = LibraryNotice(kind: Self.notice(for: error))
+            notice = failed(error)
         }
     }
 

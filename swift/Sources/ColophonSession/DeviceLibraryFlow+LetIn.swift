@@ -92,8 +92,7 @@ extension DeviceLibraryFlow {
             } catch HomeInbox.Failure.refused(status: 409, code: _) {
                 continue
             } catch {
-                Self.trace(error)
-                notice = LibraryNotice(kind: Self.notice(for: error))
+                notice = failed(error)
                 return
             }
         }
