@@ -2430,6 +2430,145 @@ import ColophonKeys
         }
     }
 
+    /// End to end against the colophon CLI on a loopback reference home, on a library shaped like one a person already
+    /// has: made by the CLI with an expiry and a one-hour recovery delay, its law adopted with no amend delay, and three
+    /// members besides its computer (this app's device, a read-only server member on an older CLI, an agent that
+    /// writes). A stand-in phone walks "Keys for <library>": it becomes a key by the card's command, makes a passkey
+    /// and retires the computer's key. Then every member syncs, reads a record written after the change, and the agent
+    /// writes one the phone reads.
+    ///
+    /// Opt-in: `KEYS_E2E_CLI` is a `colophon` built with `--features test-hooks`; `KEYS_E2E_OLD_CLI` an older CLI for
+    /// the server member (the current one when unset). The older CLI must have the same test hooks to reach the test
+    /// home: 0.7.0 at 4f7e01d1 has none, so it can't run here.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
+    func keysForALibraryMadeByTheCLIEndToEnd() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let current = try #require(env["KEYS_E2E_CLI"])
+        let older = env["KEYS_E2E_OLD_CLI"] ?? current
+        let fixture = try Fixture()
+        let relay = RelayHome(base: "https://home.test/v1/libraries/home", wallClock: true)
+        try relay.start(account: String(repeating: "1", count: 64),
+                        provision: #"{"enabled":true,"gate":"open","prefix":"https://home.test/v1/libraries/"}"#)
+        defer { relay.stop() }
+        @discardableResult
+        func cli(_ dir: String, _ args: [String], binary: String? = nil, expect: Int32 = 0) throws -> [String: Any] {
+            relay.touch()
+            let root = fixture.root.appendingPathComponent("cli").appendingPathComponent(dir)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let p = Process()
+            let out = Pipe(), err = Pipe()
+            p.executableURL = URL(fileURLWithPath: binary ?? current)
+            p.arguments = ["--dir", root.path, "--json"] + args
+            // The test home stands in for staging: a library with an expiry is made only there.
+            p.environment = ["COLOPHON_TEST_HOME_PORT": String(relay.port), "HOME": root.path,
+                             "COLOPHON_STAGING_PREFIX": "https://home.test/v1/libraries"]
+            p.standardOutput = out
+            p.standardError = err
+            try p.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            let problem = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
+            let value = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            if p.terminationStatus != expect {
+                Issue.record("colophon \(args.prefix(2).joined(separator: " ")) in \(dir) exited \(p.terminationStatus): \(String(decoding: data, as: UTF8.self).prefix(600)) \(problem.prefix(400))")
+                throw SessionError.notReady
+            }
+            return value
+        }
+        func text(_ value: [String: Any]) -> String {
+            String(decoding: (try? JSONSerialization.data(withJSONObject: value)) ?? Data(), as: UTF8.self)
+        }
+
+        // The computer makes the library, with an expiry and a one-hour recovery delay, and adopts its law with no
+        // amend delay.
+        // An expiring library is made at the home's origin: its slot is its library ID.
+        let created = try cli("computer", ["create", "--home", "https://home.test", "--expires", "1d", "--recovery-delay", "1h",
+                                           "--namespaces", "reading.saved,notes", "--label", "Reading library"])
+        let account = try #require(created["account"] as? String)
+        let base = "https://home.test/v1/libraries/\(account)"
+        var law = try #require(try cli("computer", ["law", "show"])["law"] as? [String: Any])
+        law["amendDelay"] = 0
+        let lawFile = fixture.root.appendingPathComponent("law.json")
+        try JSONSerialization.data(withJSONObject: law).write(to: lawFile)
+        let adopted = try cli("computer", ["law", "adopt", lawFile.path])
+        #expect(adopted["revision"] != nil, "\(text(adopted))")
+
+        // A read-only server member on the older CLI, and an agent that writes saved links.
+        let serverAsk = try cli("server", ["request", "--account", account, "--home", base, "--role", "agent",
+                                           "--label", "Server", "--read", "reading.saved"], binary: older)
+        let serverLine = try #require(serverAsk["request"] as? String ?? serverAsk["line"] as? String, "\(text(serverAsk))")
+        try cli("computer", ["approve", serverLine, "--read", "reading.saved", "--expires", "7d", "--yes"])
+        let agentAsk = try cli("agent", ["request", "--account", account, "--home", base, "--role", "agent",
+                                         "--label", "Agent", "--read", "reading.saved", "--write", "reading.saved"])
+        let agentLine = try #require(agentAsk["request"] as? String ?? agentAsk["line"] as? String, "\(text(agentAsk))")
+        try cli("computer", ["approve", agentLine, "--read", "reading.saved", "--write", "reading.saved", "--expires", "7d", "--yes"])
+
+        // The phone asks to join as a device; the computer lets it in.
+        let transport = relay.slotTransport(base: base, slot: account)
+        var phone = fixture.app("Phone", items: MemoryKeychainItems(), transport: transport)
+        phone.deviceLabel = "iPhone"
+        let place = try #require(URL(string: base))
+        guard case .waiting(let ask) = try await ColophonDevice.join(phone, account: account, home: place, homeLabel: "Home")
+        else { Issue.record("Expected the phone to ask to join"); return }
+        try cli("computer", ["approve", ask.request.base64EncodedString(), "--yes"])
+
+        let passkey = TestPasskey(rp: "example.org")
+        let flow = fixture.flow(phone, named: "Reader", ceremonies: FlowPasskey(passkey: passkey, handle: nil))
+        await flow.start()
+        defer { flow.session?.stopSync() }
+        let session = try #require(flow.session, "\(flow.state)")
+        #expect(session.libraryID == account)
+
+        // 1. Only the computer holds a key: the card's command, run on the computer, makes the phone one.
+        var setup = try #require(flow.keySetup)
+        #expect(setup.next == .makeThisDeviceAKey, "\(setup)")
+        await flow.makeThisDeviceAKey()
+        let card = try #require(flow.keyApproval)
+        let words = card.command.split(separator: " ").map(String.init)
+        try #require(words.count == 4 && words[0] == "colophon" && words[1] == "keys" && words[2] == "add", "\(card.command)")
+        let added = try cli("computer", ["keys", "add", words[3], "--yes"])
+        print("KEYS_E2E keys add", text(added).prefix(400))
+        await flow.checkKeys()
+        setup = try #require(flow.keySetup)
+        #expect(setup.next == .makePasskey, "\(setup) notice \(String(describing: flow.notice))")
+
+        // 2. A fresh passkey for the library.
+        await flow.addPasskey()
+        let passkeyID = try await KeyCustody.keyID(of: passkey)
+        _ = await session.syncNow()
+        #expect(session.libraryKeys.contains { $0.id == passkeyID && $0.hasSlot && !$0.provisional },
+                "\(session.libraryKeys.map { ($0.label, $0.hasSlot, $0.provisional) }) notice \(String(describing: flow.notice))")
+        setup = try #require(flow.keySetup)
+        #expect(setup.next == .done, "\(setup)")
+        let computerKeys = setup.retirable.map(\.id)
+        #expect(computerKeys.count == 1, "\(setup)")
+
+        // 3. Retire the computer's key.
+        await flow.retireComputerKeys()
+        _ = await session.syncNow()
+        #expect(!session.libraryKeys.contains { computerKeys.contains($0.id) },
+                "\(session.libraryKeys.map(\.label)) notice \(String(describing: flow.notice))")
+        // The computer's own key no longer opens the library; the computer goes on as its device.
+        try cli("computer", ["keys"], expect: 3)
+
+        // 4. The phone writes after the change; the computer (now only a device), the server and the agent read it.
+        let link = try #require(URL(string: "https://example.org/after-the-keys-changed"))
+        _ = try await session.perform(.saveLink(url: link, title: "After the keys changed"), observed: session.observedRevision)
+        try #require(await session.syncNow())
+        for (dir, binary, member) in [("computer", current, ["--as", "\(account)/device"]), ("server", older, []), ("agent", current, [])] {
+            let read = try cli(dir, member + ["read", "reading.saved"], binary: binary)
+            #expect(text(read).contains("after-the-keys-changed"), "\(dir) didn't read the new record: \(text(read).prefix(300))")
+        }
+        try cli("computer", ["--as", "\(account)/device", "write", "reading.saved", "capture",
+                             #"{"id":"computer-after","url":"https://example.org/computer-after","title":"From the computer"}"#])
+        try cli("agent", ["write", "reading.saved", "capture", #"{"id":"agent-after","url":"https://example.org/agent-after","title":"From the agent"}"#])
+        try #require(await session.syncNow())
+        let saved = try await session.view(namespace: "reading.saved")
+        #expect(saved.range(of: Data("From the agent".utf8)) != nil)
+        #expect(saved.range(of: Data("From the computer".utf8)) != nil)
+    }
+
     private final class Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let items = MemoryKeychainItems()
