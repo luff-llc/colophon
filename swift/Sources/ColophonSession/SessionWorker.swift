@@ -1176,10 +1176,12 @@ actor SessionWorker {
 
     /// The full-scope reader `withCombineReader` opened last, kept while this worker is unlocked so the next call
     /// (the journey's poll, a preview, the copy) refreshes it instead of loading and decrypting the whole library again.
-    /// Taken out while a caller uses it; a second caller meanwhile opens its own. Dropped by `lock()`.
+    /// Taken out while a caller uses it; a second caller meanwhile opens its own. Dropped by `lock()`, and by
+    /// `dropCombineReader()` when the app leaves the foreground or the bring-in ends: it holds the whole library
+    /// decrypted, and a session that stays open no longer locks on background.
     private var heldCombineReader: CombineSigningSession?
 
-    private func dropCombineReader() async {
+    func dropCombineReader() async {
         guard let held = heldCombineReader else { return }
         heldCombineReader = nil
         await held.engine.lock()
