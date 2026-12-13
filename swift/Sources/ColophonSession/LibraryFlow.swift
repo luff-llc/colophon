@@ -242,8 +242,6 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case passkeyCancelledMadeLibrary
         /// At first open the passkey's library could not be reached, so the app made a new library on this device instead.
         case passkeyLibraryNotReached
-        /// While waiting to be let in, the home couldn't be reached. The request stays; the check runs again.
-        case waitingOffline
         /// The home answered and refused this device's changes; they stay on the device.
         case homeRefusedChanges(LibraryRefusal)
         /// A home asked to keep the library needs paid access first (`notSubscribed`).

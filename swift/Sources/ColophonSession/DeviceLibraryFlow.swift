@@ -1362,10 +1362,11 @@ public struct ExistingLibrary: Sendable {
             Self.log.error("launch failed: \(Self.kind(of: error), privacy: .public)")
             Self.trace(error)
             let kind = Self.notice(for: error)
-            if checking, case .waiting = previous, Self.problem(for: error) == nil || kind == .passkeyCancelled {
-                // Offline, busy or interrupted: still waiting. The code stays on screen, and the check runs again.
-                state = previous
-                if kind == .notSyncing { notice = LibraryNotice(kind: .waitingOffline) }
+            if checking, case .waiting(var waiting) = previous, Self.problem(for: error) == nil || kind == .passkeyCancelled {
+                // Offline, busy or interrupted: still waiting. The code stays on screen, its line says the home can't
+                // be reached, and the check runs again.
+                waiting.cannotReachHome = kind != .passkeyCancelled
+                state = .waiting(waiting)
                 return
             }
             if kind != .passkeyCancelled, Self.isRemoval(error), let note = try? app.keychain.account(), let member = note.memberID,
@@ -1851,6 +1852,7 @@ public struct ExistingLibrary: Sendable {
     }
     public var canSignInWithPasskey: Bool {
         guard allowsDeviceLibraryActions else { return false }
+        if case .waiting(let waiting) = state { return waiting.canUsePasskey }
         // With no library open, a passkey opens a library only on a device that holds no library of its own yet:
         // one that knows its library (offline, or can't open it) opens that one, or leaves it first.
         guard let session else { return (try? app.keychain.account()) == nil }
@@ -2331,11 +2333,19 @@ public struct ExistingLibrary: Sendable {
     }
     public func askAnotherDevice() async { unavailableAction() }
 
-    /// After `useLibrary(address:)`: opens the library once the request was approved, or stays in `.waiting`.
+    /// After `useLibrary(address:)`: opens the library once the request was approved, or stays in `.waiting`. A check
+    /// that can't reach the home keeps the code up and says so; a request past its end stops being checked.
     public func checkAgain() async {
-        guard case .waiting = state else { return unavailableAction() }
+        guard case .waiting(var waiting) = state else { return unavailableAction() }
         // A check already running answers this one too.
         guard !isWorking else { return }
+        if waiting.hasEnded { return }
+        if let ends = waiting.ends, ends <= settings.now() {
+            // Past its end no device allows the request: the screen offers Ask Again and Stop Asking instead.
+            waiting.hasEnded = true
+            state = .waiting(waiting)
+            return
+        }
         await performLaunch(quietPasskey: false, checking: true)
     }
     /// When the waiting screen last heard from the home that this device is still waiting.

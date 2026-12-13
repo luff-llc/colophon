@@ -206,7 +206,7 @@ import Testing
                       words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation("Agent").message]
         for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish,
                                          .needsHomeFirst, .notAvailableYet, .keyPending, .passkeyCancelledMadeLibrary,
-                                         .passkeyLibraryNotReached, .waitingOffline, .homeRefusedChanges(.homeFull),
+                                         .passkeyLibraryNotReached, .homeRefusedChanges(.homeFull),
                                          .homeRefusedChanges(.notPaidFor), .homeRefusedChanges(.accessEnded),
                                          .homeRefusedChanges(.other), .homeNeedsAccess, .homeAccessEnded, .purchaseUsedElsewhere,
                                          .homeFull, .hostedLookupUnreachable, .noPurchaseHere, .setupCodeUsed, .notALibraryAddress,

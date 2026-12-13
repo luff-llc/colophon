@@ -601,5 +601,192 @@
         "then": "Nothing is added and a notice says a device that can change the library's keys adds them"
       }
     ]
+  },
+  {
+    "id": "ways-in.join-keeps-library",
+    "title": "Asking to join never loses the library on this device",
+    "summary": "Every way to another library (address, purchase, passkey) first confirms what the library on this device holds, in every LUFF app on it, then sets it aside. A join that fails, or that the person stops, puts it back as it was and says so. Sweep 02 G1-G3, 13 Dec 2026.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Use a Library You Already Have > Ask to Join, Find My Library or Sign in; then a failure, or Stop Asking on the waiting screen",
+        "result": "The library on this device comes back, with a notice that says what failed and that it is as it was"
+      }
+    ],
+    "states": [
+      "confirm set aside",
+      "failed and put back",
+      "stopped and put back",
+      "stopped with nothing to put back"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library records",
+        "device note"
+      ],
+      "writes": [
+        "library records"
+      ]
+    },
+    "copy": [
+      "Set aside the library on this iPhone?",
+      "Couldn’t reach that library’s home. Check the address, or try again later. Your library on this iPhone is as it was.",
+      "Stopped asking. Your library on this iPhone is back as it was.",
+      "Stop asking to join?"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.useExisting.confirmSetAside",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.address"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#switchLibrary",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#stopWaiting",
+          "swift/Sources/ColophonSession/LibraryRecords.swift#putBack",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#contentsIfSetAside"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#aFailedOrStoppedJoinPutsBackTheLibraryThisDeviceHad"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A device with a library of its own",
+        "when": "It asks to join a library its home doesn't hold",
+        "then": "The join fails with a notice naming the home, and the device's own library is open again"
+      },
+      {
+        "given": "A device waiting to be let in after setting its library aside",
+        "when": "The person chooses Stop Asking",
+        "then": "Its own library is open again and the notice says it is back"
+      },
+      {
+        "given": "The library on this device holds anything",
+        "when": "The person picks any way to another library",
+        "then": "A confirmation names its parts and the other apps that close it too, before anything moves"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.request-ends",
+    "title": "A request to join ends, and says when",
+    "summary": "A device's request to join can be allowed for seven days after it was made (core JOIN_REQUEST_LIFETIME_MS; the Swift flow's requestLifetime). The waiting screen shows the end, stays up with its code while offline, and after the end offers Ask Again and Stop Asking. Let a Device In and `colophon approve` refuse an ended request with its date. A removed or ended device gets its own screen. Sweep 02 G4, G11, G12, 13 Dec 2026.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Wait on Bring your library here past the request's end, or offline",
+        "result": "The screen says the request ended and offers a new one; offline it keeps the code and says it keeps asking"
+      }
+    ],
+    "states": [
+      "waiting with an end",
+      "offline while waiting",
+      "ended"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library records",
+        "device note"
+      ],
+      "writes": [
+        "library records"
+      ]
+    },
+    "copy": [
+      "This request ends on 20 Dec, 21:40.",
+      "Not online. This iPhone keeps asking when it’s back.",
+      "Your other device didn’t let this iPhone in",
+      "Ask Again",
+      "Stop Asking"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.waiting.askAgain",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.address"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/v05/members.rs#join_ends_ms"
+        ],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#requestEnd",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#checkAgain",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#askAgain"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#aFailedOrStoppedJoinPutsBackTheLibraryThisDeviceHad"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/owner.rs#approve"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A device asked to join a week ago",
+        "when": "Its code is scanned or given to colophon approve",
+        "then": "It is refused with the date it ended, and the device offers Ask Again"
+      }
+    ]
   }
 ]
