@@ -1900,7 +1900,29 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if o.get("--review").is_some() {
         return Err(usage("--review needs --import-for"));
     }
-    let (owner, _) = dirs(env, wanted)?;
+    // A device's request to join ends a week after it was made; the device then asks again with a new one.
+    if let Ok(request) = colophon_core::v05::members::Request::parse(&raw, false) {
+        if let Some(end) = request.join_ends_ms().filter(|_| request.join_ended(env.now())) {
+            return Err(CliError::Refused {
+                reason: "requestEnded".into(),
+                detail: format!(
+                    "that request ended {} unanswered. On \"{}\", choose Ask Again and approve the new request it shows",
+                    colophon_core::v05::write::format_date(end),
+                    info.label
+                ),
+            });
+        }
+    }
+    let (owner, _) = dirs(env, wanted).map_err(|e| match e {
+        CliError::Standing { reason, .. } if reason == "noOwnerController" => CliError::standing(
+            "noOwnerController",
+            "this computer doesn't hold a key that changes that library's keys, so it can't let the device in. \
+             On a device that can (the one that made the library, or one with its passkey), open Library > \
+             Let a Device In and scan or paste the request. If the library was made with `colophon create` \
+             elsewhere, pass that directory with --dir",
+        ),
+        other => other,
+    })?;
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
     let now = s.engine.account().now_ms();
