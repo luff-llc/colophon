@@ -73,6 +73,8 @@ public actor ChatGateway {
         public let state: String
         /// Shown while pending, for the person to match.
         public let code: String?
+        /// When a pending request lapses, as the core formats it (ISO 8601).
+        public let expires: String?
         public let mayPropose: Bool
         /// The end, as the core formats it (ISO 8601), while approved.
         public let ends: String?
@@ -136,7 +138,7 @@ public actor ChatGateway {
         return list.map {
             Pairing(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "",
                     client: $0["client"] as? String ?? "", state: $0["state"] as? String ?? "",
-                    code: $0["code"] as? String, mayPropose: $0["propose"] as? Bool ?? false,
+                    code: $0["code"] as? String, expires: $0["expires"] as? String, mayPropose: $0["propose"] as? Bool ?? false,
                     ends: $0["ends"] as? String, lastUsed: $0["lastUsed"] as? String)
         }
     }

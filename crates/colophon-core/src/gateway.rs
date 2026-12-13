@@ -399,6 +399,9 @@ impl<'s> Pairings<'s> {
                     json!({"id": id, "name": p["name"], "client": p["client"], "state": state});
                 if state == "pending" {
                     v["code"] = p["code"].clone();
+                    v["expires"] = p["expires"]
+                        .as_i64()
+                        .map_or(Value::Null, |e| json!(format_date(e)));
                 } else {
                     v["propose"] = json!(d["propose"] == true);
                     v["ends"] = d["ends"]

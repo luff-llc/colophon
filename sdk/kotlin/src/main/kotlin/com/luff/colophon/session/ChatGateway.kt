@@ -106,6 +106,8 @@ class ChatGateway @JvmOverloads constructor(
         val state: String,
         /** Shown while pending, for the person to match. */
         val code: String?,
+        /** When a pending request lapses, as the core formats it (ISO 8601). */
+        val expires: String? = null,
         val mayPropose: Boolean,
         /** The end, as the core formats it (ISO 8601), while approved. */
         val ends: String?,
@@ -156,7 +158,7 @@ class ChatGateway @JvmOverloads constructor(
             Pairing(
                 id = it["id"] as? String ?: "", name = it["name"] as? String ?: "",
                 client = it["client"] as? String ?: "", state = it["state"] as? String ?: "",
-                code = it["code"] as? String, mayPropose = it["propose"] as? Boolean ?: false,
+                code = it["code"] as? String, expires = it["expires"] as? String, mayPropose = it["propose"] as? Boolean ?: false,
                 ends = it["ends"] as? String, lastUsed = it["lastUsed"] as? String,
             )
         }
