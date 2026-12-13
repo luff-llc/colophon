@@ -99,7 +99,10 @@ public struct LibraryApproval: Sendable, Equatable {
 public struct LibraryWait: Sendable, Equatable {
     /// When the records can come in.
     public var due: Date
-    public init(due: Date) { self.due = due }
+    /// Who finishes after the wait. Empty: this device does it by itself (it is a key of the kept library). Otherwise
+    /// the devices holding the kept library's key, where the same approval runs once more after `due`.
+    public var finishOn: [String]
+    public init(due: Date, finishOn: [String] = []) { self.due = due; self.finishOn = finishOn }
 }
 
 /// A journey step that could not finish, with what the person can do next.

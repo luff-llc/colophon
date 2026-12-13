@@ -73,6 +73,8 @@ import Observation
     @ObservationIgnored private var batchNeedsRefresh = false
     @ObservationIgnored private var syncPaused = false
     private var suspended = false
+    /// True while the background exchange is stopped (`stopSync()`), for tests.
+    var isSyncPaused: Bool { syncPaused }
     @ObservationIgnored private var lockTask: Task<Void, Never>?
     @ObservationIgnored private var lockGeneration: UInt64 = 0
     @ObservationIgnored private(set) var checkpointTask: Task<Void, Never>?
@@ -115,7 +117,8 @@ import Observation
             if canPublish(lease, generation) {
                 // Cancellation cannot restore an engine the audit already discarded.
                 if case ColophonError.integrity = error, phase == .ready { fail(error) }
-                else if !Task.isCancelled, !(error is CancellationError) { lastError = error.localizedDescription }
+                else if !Task.isCancelled, !(error is CancellationError),
+                        !(error as? StorageError == .busy && LockActivity.isStopping) { lastError = error.localizedDescription }
             }
             throw error
         }
@@ -1258,6 +1261,9 @@ import Observation
     }
     private func fail(_ error: any Error) {
         if suspended || error is CancellationError { return }
+        // The app is being suspended and refused the lock: nothing failed. The content stays, and the next foreground
+        // entry (`unlock()`) or refresh redoes the work.
+        if error as? StorageError == .busy, LockActivity.isStopping { return }
         // A stopped account refuses every write (`newerFormat`) and every call (`unavailable`): that is the stopped phase
         // the person already sees, not a new fault, so the phase and the readable content stay.
         if phase.isStopped, let colophon = error as? ColophonError, colophon.isNewerFormat || colophon.code.hasPrefix("unavailable") { return }

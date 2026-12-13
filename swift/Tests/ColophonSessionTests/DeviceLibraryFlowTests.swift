@@ -97,6 +97,8 @@ import ColophonKeys
             oldMemberID: try #require(source.memberID), sourceSession: source) { _, _ in
                 Issue.record("Not Now must not adopt the earlier library into the device.")
             }
+        // The app hands over a session whose exchange it paused: the flow must start it once it works on that library.
+        source.stopSync()
         var reader = earlierApp
         reader.keychain = keptApp.keychain
         reader.homeTransport = home
@@ -119,6 +121,7 @@ import ColophonKeys
         #expect(flow.state == .open(.returning))
         let opened = try #require(flow.session)
         #expect(opened.libraryID == id)
+        #expect(!opened.isSyncPaused, "The earlier library works fully after Not Now: it must sync, not show Not Syncing")
         #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Reading".utf8)) != nil)
         _ = try await opened.perform(.saveLink(url: try #require(URL(string: "https://example.org/after")), title: "After"),
                                      observed: opened.observedRevision)
@@ -1849,6 +1852,8 @@ import ColophonKeys
         func launch() async -> DeviceLibraryFlow {
             let flow = fixture.flow(phone, named: "Reader")
             await flow.start()
+            // The journey's read runs after launch, in the background: wait for it to see its step.
+            await flow.journeyRefreshFinished()
             return flow
         }
         let pair = LibraryPair(source: earlier, kept: keptID)
@@ -1935,6 +1940,8 @@ import ColophonKeys
             Issue.record("Expected the safety period, got \(String(describing: flow.journey?.step))"); return
         }
         #expect(wait.due > clock.date)
+        // The Mac finishes after the wait (the phone isn't a key): the wait screen says where.
+        #expect(wait.finishOn == ["MacBook"], "\(wait.finishOn)")
         #expect(flow.session?.libraryID == earlier)
         // The app keeps working on its earlier library through the wait, before and after a restart.
         func save(_ title: String, at path: String) async throws {
@@ -2066,6 +2073,8 @@ import ColophonKeys
         func launch() async -> DeviceLibraryFlow {
             let flow = fixture.flow(phone, named: "Reader")
             await flow.start()
+            // The journey's read runs after launch, in the background: wait for it to see its step.
+            await flow.journeyRefreshFinished()
             return flow
         }
         // A relaunch after Bring Them In from the gate opens the earlier library, never the gate again: the gate draws
@@ -2085,6 +2094,13 @@ import ColophonKeys
             let flow = fixture.flow(phone, named: "Reader")
             let member = try await KeyCustody.keyID(of: phone.keychain.keys)
             await flow.adopt(ExistingLibrary(account: earlier, home: nil, homeLabel: "Home", oldMemberID: member) { _, _ in })
+            // Adoption returns once the library is open: the journey's read of both libraries comes after, in the
+            // background (build 71 made launch wait for it).
+            switch flow.journey?.step {
+            case .approval, .waiting: Issue.record("\(moment): adopt waited for the journey's read")
+            default: break
+            }
+            await flow.journeyRefreshFinished()
             #expect(flow.session?.libraryID == earlier, "\(moment): \(String(describing: flow.session?.libraryID))")
             if case .otherLibrary = flow.state { Issue.record("\(moment): adoption showed the gate, step \(String(describing: flow.journey?.step))") }
             return flow
@@ -2132,6 +2148,8 @@ import ColophonKeys
             Issue.record("Expected the safety period after the phone allowed itself, got \(String(describing: flow.journey?.step))")
             return
         }
+        // The phone is a key: it finishes by itself after the wait.
+        #expect(wait.finishOn.isEmpty, "\(wait.finishOn)")
         #expect(wait.due > clock.date)
         #expect(flow.session?.libraryID == earlier)
         flow = await relaunch(flow, "waiting")

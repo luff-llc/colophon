@@ -270,9 +270,13 @@ actor SessionWorker {
     }
     func enter() async { if occupied { await withCheckedContinuation { waiters.append($0) } } else { occupied = true } }
     func exit() { if waiters.isEmpty { occupied = false } else { waiters.removeFirst().resume() } }
+    /// Every worker operation runs whole under one background activity (`LockActivity`), so its record locks never
+    /// each start one that the system may refuse.
     private func gated<T: Sendable>(_ body: () async throws -> T) async throws -> T {
         await enter(); defer { exit() }
         try Task.checkCancellation()
+        let activity = LockActivity.hold("Colophon library")
+        defer { activity.release() }
         return try await body()
     }
 
@@ -1044,6 +1048,8 @@ actor SessionWorker {
         defer { close(fd) }
         let activity = LockActivity.hold("Colophon pairing ledger lock")
         defer { activity.release() }
+        try LockActivity.admitLock()
+        defer { LockActivity.releaseLock() }
         while flock(fd, LOCK_EX) != 0 { guard errno == EINTR else { throw SessionError.notReady } }
         defer { flock(fd, LOCK_UN) }
         var limiter: PairingFailureLimiter
@@ -1143,6 +1149,16 @@ actor SessionWorker {
     // MARK: Owner operations
 
     /// Read the full scope of this device's verified access without changing the app's open scope.
+    /// A read-only look through this session's own open engine, for a bring-in's preview: the session was just synced,
+    /// and nothing else runs on its worker meanwhile (the gate), so the preview needs no second engine loaded from disk.
+    func withPlanReader<T: Sendable>(_ body: @Sendable (AccountEngine) async throws -> T) async throws -> T {
+        try await gated {
+            let engine = try await requireOpenEngine()
+            let account = try await engine.run { $0 }
+            return try await body(account)
+        }
+    }
+
     func withCombineReader<T: Sendable>(_ body: @Sendable (CombineSigningSession) async throws -> T) async throws -> T {
         let reader = try await gated {
             let member = try await requireOpenEngine()
@@ -2433,6 +2449,8 @@ actor SessionWorker {
         let fd = repeatable ? open(file.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600) : -1
         defer { if fd >= 0 { close(fd) }; activity?.release() }
         var saved: Data?
+        if repeatable { try LockActivity.admitLock() }
+        defer { if repeatable { LockActivity.releaseLock() } }
         if repeatable {
             guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw SessionError.notReady }
             do {

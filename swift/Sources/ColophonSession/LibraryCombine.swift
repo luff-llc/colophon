@@ -57,6 +57,23 @@ struct CombineSigningSession: Sendable {
 
     static func bringInPlan(from source: ColophonSession, into kept: ColophonSession, spaces: [String],
                             importer: SessionWorker? = nil) async throws -> CombinePlan {
+        // A preview only reads. The earlier library's reader session already opens every collection, exactly what a
+        // second engine loaded from disk would see, so the preview looks through it. The kept side keeps its own reader:
+        // the open session there sees only this app's collections, and the plan must be the one the copy checks.
+        guard source.worker.configuration.openedNamespaces.isEmpty else {
+            return try await bringInPlanWithReaders(from: source, into: kept, spaces: spaces, importer: importer)
+        }
+        return try await source.worker.withPlanReader { from in
+            try await (importer ?? kept.worker).withCombineReader { keptReader in
+                let into = try await keptReader.engine.run { $0 }
+                let json = try from.bringInPlanJson(into: into, spaces: spaces)
+                return try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))
+            }
+        }
+    }
+
+    static func bringInPlanWithReaders(from source: ColophonSession, into kept: ColophonSession, spaces: [String],
+                                       importer: SessionWorker? = nil) async throws -> CombinePlan {
         try await withReaders(source: source, kept: importer ?? kept.worker) { from, into in
             let json = try from.bringInPlanJson(into: into, spaces: spaces)
             return try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))

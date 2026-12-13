@@ -38,6 +38,57 @@ pub fn default_root() -> CliResult<PathBuf> {
     Ok(PathBuf::from(home).join(".colophon"))
 }
 
+/// The folders on this computer that hold the owner key of `account`: the default root, and the
+/// per-library folders people keep under `~/.config/colophon/projects/<name>/` (one level down
+/// too, for an owner folder such as `<name>/owner-rust`). A folder qualifies when
+/// `<folder>/<account>/owner/key.json` exists. Read only; nothing is opened for writing.
+pub fn roots_holding(account: &str) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    roots_holding_in(default_root().ok(), home, account)
+}
+
+fn roots_holding_in(default: Option<PathBuf>, home: Option<PathBuf>, account: &str) -> Vec<PathBuf> {
+    if !valid_account_dir(account) {
+        return Vec::new();
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    candidates.extend(default);
+    if let Some(home) = home {
+        let projects = home.join(".config/colophon/projects");
+        for entry in sorted_dirs(&projects) {
+            candidates.push(entry.clone());
+            candidates.extend(sorted_dirs(&entry));
+        }
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for root in candidates {
+        let key = root.join(account).join("owner").join("key.json");
+        if std::fs::symlink_metadata(&key).is_ok_and(|m| m.is_file()) && !found.contains(&root) {
+            found.push(root);
+        }
+    }
+    found
+}
+
+fn valid_account_dir(account: &str) -> bool {
+    !account.is_empty()
+        && account.len() <= 128
+        && account
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn sorted_dirs(path: &Path) -> Vec<PathBuf> {
+    let Ok(read) = std::fs::read_dir(path) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = read
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
 /// A member name: what `--as` takes, and the directory's name.
 pub fn valid_name(s: &str) -> bool {
     let b = s.as_bytes();
@@ -962,5 +1013,34 @@ mod tests {
         assert_eq!(select_member(&root, Some("c")).unwrap_err().exit_code(), 3);
         assert_eq!(list_members(&root).unwrap().len(), 3);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod roots_tests {
+    use super::*;
+
+    fn key(at: &Path) {
+        std::fs::create_dir_all(at).unwrap();
+        std::fs::write(at.join("key.json"), b"{}").unwrap();
+    }
+
+    #[test]
+    fn finds_the_project_folder_that_holds_the_librarys_owner_key() {
+        let home = std::env::temp_dir().join(format!("colophon-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let default = home.join(".colophon");
+        key(&default.join("other").join("owner"));
+        let owner = home.join(".config/colophon/projects/mine/owner-rust");
+        key(&owner.join("lib1").join("owner"));
+        let found = roots_holding_in(Some(default.clone()), Some(home.clone()), "lib1");
+        assert_eq!(found, vec![owner.clone()]);
+        assert!(roots_holding_in(Some(default.clone()), Some(home.clone()), "nothing").is_empty());
+        // A second folder with the same library's key: both listed, nobody guesses.
+        key(&default.join("lib1").join("owner"));
+        let both = roots_holding_in(Some(default.clone()), Some(home.clone()), "lib1");
+        assert_eq!(both, vec![default, owner]);
+        assert!(roots_holding_in(None, Some(home.clone()), "../x").is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

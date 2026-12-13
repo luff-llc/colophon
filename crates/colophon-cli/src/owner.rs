@@ -2101,6 +2101,35 @@ fn ensure_catalog(
     Ok(())
 }
 
+/// The library an `approve` names, from its one request line or a phone's bring-in code, for
+/// finding the folder that holds that library's key when `--dir` is not given. `None` when the
+/// arguments don't parse; `approve` itself then says what is wrong.
+pub fn approve_library(rest: &[String]) -> Option<String> {
+    let o = Opts::parse(
+        rest,
+        &[
+            "--read",
+            "--propose",
+            "--write",
+            "--expires",
+            "--service",
+            "--purposes",
+            "--import-for",
+            "--review",
+        ],
+        &["--yes", "-y", "--dry-run"],
+    )
+    .ok()?;
+    let [line] = o.positionals.as_slice() else { return None };
+    let request = match bring_in_code(line) {
+        Some((request, _)) => request,
+        None => line.clone(),
+    };
+    let raw = read_request_line(&request).ok()?;
+    let parsed = colophon_core::v05::members::Request::parse(&raw, false).ok()?;
+    Some(parsed.account.as_str().to_string())
+}
+
 fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,

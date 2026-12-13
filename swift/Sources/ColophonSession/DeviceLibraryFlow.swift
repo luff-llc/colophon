@@ -17,6 +17,13 @@ import os
             oldValue?.onVerifiedRemoval = nil
             session?.onVerifiedRemoval = { [weak self] in self?.memberWasRemoved() }
             if oldValue !== session { watchKeys() }
+            // Once the app works on the kept library, its session is what a preview reads: the kept reader goes. (The
+            // earlier library's reader stays: it opens every collection, which the app's own session doesn't.)
+            if let id = session?.libraryID, id == asideLibraries?.kept, let held = asideReaders.removeValue(forKey: id),
+               held !== session {
+                held.stopSync()
+                Task { await held.lock() }
+            }
         }
     }
     public internal(set) var isWorking = false
@@ -92,8 +99,43 @@ import os
                 reviewedAside = nil
                 confirmedRemoval = nil
                 importedReview = nil
+                dropAsideReaders()
             }
         }
+    }
+    /// The libraries read for a bring-in (the earlier one with every collection, the kept one when it is not open), kept
+    /// open while their pair stands so a preview, the watch every 30 seconds and the copy each load them once, not every
+    /// time. Locked by `lockAsideReaders()` when the app leaves the foreground; unlocked again on next use.
+    @ObservationIgnored private var asideReaders: [String: ColophonSession] = [:]
+    /// The journey's read after a launch or an adoption: runs after the library is open, never before.
+    @ObservationIgnored private var journeyRefresh: Task<Void, Never>?
+
+    private func dropAsideReaders() {
+        let readers = asideReaders.values
+        asideReaders = [:]
+        for reader in readers {
+            reader.stopSync()
+            Task { await reader.lock() }
+        }
+    }
+
+    /// Locks the libraries held for a bring-in and stops the journey's background read: call it when the app enters the
+    /// background, beside locking the open library (`LibraryFlowGate` does both).
+    public func lockAsideReaders() async {
+        journeyRefresh?.cancel()
+        journeyRefresh = nil
+        for reader in asideReaders.values { await reader.lock() }
+    }
+
+    /// A held reader for `id`, unlocked if the app locked it, or nil when none is held or it can't be used any more.
+    private func heldReader(_ id: String) async -> ColophonSession? {
+        guard let reader = asideReaders[id] else { return nil }
+        if reader.phase == .locked { await reader.unlock() }
+        guard reader.libraryID == id, reader.hasUsableContent || reader.combinedInto != nil else {
+            asideReaders[id] = nil
+            return nil
+        }
+        return reader
     }
     public var importedLibraries: LibraryPair? {
         guard let pair = asideLibraries, importedReview != nil, session?.libraryID == pair.kept else { return nil }
@@ -176,17 +218,29 @@ import os
         retryTask?.cancel()
         retryTask = nil
         await performLaunch(quietPasskey: quiet, expires: testLibraryExpiry)
-        await refreshRestoredJourney()
+        scheduleRestoredJourneyRefresh()
         if state != .unreachable { retryDelay = 30 }
     }
 
     /// A journey restored at launch past Found reads both libraries once, whether or not a journey screen is open: an
-    /// interrupted copy resumes, and approval or the safety period shows its real step instead of the restored one.
-    private func refreshRestoredJourney() async {
+    /// interrupted copy resumes, and approval or the safety period shows its real step instead of the restored one. It
+    /// runs after the library is open, in the background, so launch never waits for it (build 71 read both libraries
+    /// before the app showed anything). The journey's step shows when the read finishes.
+    private func scheduleRestoredJourneyRefresh() {
         guard let pair = journey?.pair, journeyRecord(pair)?.choice == .bringIn else { return }
-        await refreshJourney()
+        journeyRefresh?.cancel()
+        journeyRefresh = Task { [weak self] in
+            // One background activity for the whole read, so its many short locks don't each ask for one.
+            let activity = LockActivity.hold("Colophon library journey")
+            defer { activity.release() }
+            guard !Task.isCancelled else { return }
+            await self?.refreshJourney()
+        }
     }
     @ObservationIgnored private var quietPasskeyTried = false
+
+    /// Waits for the journey's background read after a launch or an adoption, for tests and hosts that must see its step.
+    public func journeyRefreshFinished() async { await journeyRefresh?.value }
 
     private var testLibraryExpiry: Duration? {
         #if DEBUG
@@ -304,6 +358,19 @@ import os
     }
 
     private func openAsideSource(_ id: String, localOnly: Bool = false) async throws -> ColophonSession {
+        if let held = await heldReader(id) {
+            if !localOnly {
+                do { try await Self.syncForCombine(held) }
+                catch CombineFailure.homeRequired { throw EarlierHomeUnreachable() }
+            }
+            return held
+        }
+        let source = try await openAsideSourceAnew(id, localOnly: localOnly)
+        if asideLibraries?.source == id { asideReaders[id] = source }
+        return source
+    }
+
+    private func openAsideSourceAnew(_ id: String, localOnly: Bool) async throws -> ColophonSession {
         let note = try originalApp.keychain.savedLibrary(id)
         let credentials = adoptedEarlier?.account == id ? adoptedEarlier?.session.worker.configuration : nil
         if credentials == nil, try !originalApp.keychain.hasMemberKey() { throw SessionError.notReady }
@@ -357,6 +424,16 @@ import os
             try await Self.syncForCombine(session)
             return session
         }
+        if let held = await heldReader(id) {
+            try await Self.syncForCombine(held)
+            return held
+        }
+        let library = try await openAsideKeptAnew(id)
+        if asideLibraries?.kept == id { asideReaders[id] = library }
+        return library
+    }
+
+    private func openAsideKeptAnew(_ id: String) async throws -> ColophonSession {
         let kept = try keptApp(id)
         var owner: any AsyncKeyProvider
         if let descriptor = try kept.keychain.account()?.ownerPasskey {
@@ -579,7 +656,11 @@ import os
         if let request = plan.importRequest {
             switch request.state {
             case .pending:
-                if let due = request.due, due > now { return .waiting(LibraryWait(due: due)) }
+                if let due = request.due, due > now {
+                    // A key here finishes by itself after the wait; otherwise the key's device runs the approval again.
+                    let finishOn = facts.thisDeviceIsKey || facts.passkeyIsKey ? [] : facts.keyDevices
+                    return .waiting(LibraryWait(due: due, finishOn: finishOn))
+                }
                 return approval(request)
             case .needsOwner, .finishing: return approval(request)
             case .ended: return approval(request, expired: true)
@@ -1053,6 +1134,9 @@ import os
         home = address.map { LibraryHome(name: note?.homeLabel ?? pendingAdoption?.homeLabel ?? ($0.host() ?? ""), address: $0, isDefault: false) }
         loadNudge(for: pair.source)
         session = candidate
+        // The earlier library is now the one the app works on: it syncs like any open library. A session handed over by
+        // the app, or one an earlier step paused, would otherwise stay paused and show Not Syncing.
+        candidate.startSync()
         state = .open(.returning)
     }
 
@@ -1130,7 +1214,7 @@ import os
 
     /// The step the record gives before both libraries are read: the person's choice, and Bringing only when a copy
     /// really started (a screen resumes it). After Bring Them In, until the first read, the journey stands at Found,
-    /// which the open library shows nothing for; `refreshRestoredJourney` gives approval, the safety period or the copy.
+    /// which the open library shows nothing for; `scheduleRestoredJourneyRefresh` gives approval, the safety period or the copy.
     nonisolated static func restoredStep(_ record: JourneyRecord) -> LibraryJourney.Step {
         switch record.choice {
         case .notNow: .notNow
@@ -1245,7 +1329,7 @@ import os
         pendingAdoption = nil
         adoptedEarlier = nil
         await performAdoption(existing)
-        await refreshRestoredJourney()
+        scheduleRestoredJourneyRefresh()
     }
 
     private func performAdoption(_ existing: ExistingLibrary) async {
