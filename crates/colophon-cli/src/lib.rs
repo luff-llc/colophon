@@ -8,6 +8,7 @@
 #![deny(missing_docs)]
 
 pub mod args;
+mod changes;
 mod combine;
 mod copy;
 pub mod commands;

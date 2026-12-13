@@ -305,6 +305,9 @@ pub struct StateFile {
     pub last_sync_ms: Option<i64>,
     /// The home asked us not to call before then.
     pub backoff_until_ms: Option<i64>,
+    /// The newest change `colophon changes` has shown (spec §17.5's marker).
+    #[serde(default)]
+    pub shown_seq: u64,
 }
 
 /// Read the state file; none yet is an empty state.

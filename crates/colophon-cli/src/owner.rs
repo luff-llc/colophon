@@ -56,6 +56,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         "approve" | "revoke" | "access" | "keys" | "kinds" | "accept" | "decline" | "namespace"
         | "write" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
         "members" => first == Some("link"),
+        "changes" => first == Some("refuse"),
         "home" => first != Some("list"),
         "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
         "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
@@ -126,6 +127,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "access" => access(env, wanted, rest),
         "keys" => keys_command(env, wanted, rest),
         "proposals" => proposals(env, wanted, rest),
+        "changes" => crate::changes::cli(env, wanted, rest),
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
         "mcp" => crate::relay::serve(env, wanted, rest),
         "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => {

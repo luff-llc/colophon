@@ -40,6 +40,9 @@ a library's owner (in its own --dir):
   proposals [--namespace <namespace>]
                       what agents suggested, and how each was answered
   accept|decline --namespace <namespace> <proposal>...
+  changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
+                      when each takes effect, and what changed that no key here signed
+  changes refuse <id> say no to a waiting change of keys or homes, before its deadline
   namespace add <name> --kinds <file>
                       declare a namespace with your own record kinds (a JSON array of kind
                       documents); this machine's device gets write access to it
@@ -483,7 +486,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
-        | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
+        | "proposals" | "changes" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
         | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
