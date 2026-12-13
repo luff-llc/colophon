@@ -50,3 +50,33 @@ extension DomainCommand {
         return try Self(namespace: "library.purchases", kind: "purchase", payloadJSON: try JSONSerialization.data(withJSONObject: payload))
     }
 }
+
+extension LibraryPurchaseProof {
+    /// The most proofs a paid service takes at once (the relay and the checker share this limit).
+    public static let sendLimit = 4
+
+    /// When the purchase's period ends, as the transaction says (nil for a purchase that doesn't end). Read without
+    /// checking the signature: it only chooses which proofs to send; the paid service checks each one.
+    public var expires: Date? { Self.claim("expiresDate", in: jws) }
+    /// When the store signed the transaction.
+    public var signed: Date? { Self.claim("signedDate", in: jws) }
+
+    /// The proofs worth sending to a paid service: live ones (or in a billing grace period, when a renewal proof is
+    /// kept), newest first, at most `sendLimit`. An expired proof without a renewal only gets the library refused.
+    public static func toSend(_ proofs: [LibraryPurchaseProof], now: Date = .now) -> [LibraryPurchaseProof] {
+        proofs.filter { proof in proof.renewal != nil || (proof.expires.map { $0 > now } ?? true) }
+            .sorted { ($0.signed ?? .distantPast) > ($1.signed ?? .distantPast) }
+            .prefix(sendLimit).map { $0 }
+    }
+
+    private static func claim(_ name: String, in jws: String) -> Date? {
+        let parts = jws.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var text = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        text += String(repeating: "=", count: (4 - text.count % 4) % 4)
+        guard let data = Data(base64Encoded: text),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ms = object[name] as? Double else { return nil }
+        return Date(timeIntervalSince1970: ms / 1000)
+    }
+}
