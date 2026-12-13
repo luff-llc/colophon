@@ -1045,6 +1045,11 @@ fn a_second_key_cosigns_an_import_grant_so_nothing_waits() {
 /// write on it, in the same one command that approves the phone's Bring In code.
 #[test]
 fn a_phones_bring_in_code_is_approved_in_one_command() {
+    approve_phone_import(false);
+    approve_phone_import(true);
+}
+
+fn approve_phone_import(interrupt: bool) {
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use base64::Engine as _;
     let rig = Rig::at(LOOPBACK_ORIGIN);
@@ -1117,6 +1122,28 @@ fn a_phones_bring_in_code_is_approved_in_one_command() {
     assert_eq!(colophon_cli::owner::approve_library(&strs(&[request])).as_deref(), Some(kept.as_str()));
     assert_eq!(colophon_cli::owner::approve_library(&strs(&["not-a-code"])), None);
     rig.clock.set(rig.clock.get() + 5 * SEC);
+    let declared_before = cli(&["--as", &owner, "namespaces"]);
+    assert_eq!(cli(&["approve", &code, "--dry-run"])["dryRun"], true);
+    let review = cli(&["--as", &owner, "approve", request, "--import-for", &device]);
+    let token = review["review"].as_str().unwrap();
+    for flags in [vec!["--review", token], vec!["--dry-run", "--review", token], vec!["--dry-run", "--yes", "--review", token]] {
+        let mut args = vec!["approve", &code];
+        args.extend(flags);
+        let err = rig.owner(&args).expect_err("a review cannot replace confirmation");
+        assert!(err.detail().contains("--yes"), "{err}");
+    }
+    assert_eq!(cli(&["--as", &owner, "namespaces"]), declared_before);
+    if interrupt {
+        // No reply from the second key. Catalog setup survives, but import must wait.
+        let stopped = rig.owner(&["approve", &code, "--yes"]).expect_err("missing signature");
+        assert!(stopped.detail().contains("were saved separately"), "{stopped}");
+        assert!(stopped.detail().contains("not approved"), "{stopped}");
+        assert!(!stopped.detail().contains("nothing changed"));
+        assert_ne!(cli(&["--as", &owner, "namespaces"]), declared_before);
+        let status = cli(&["--as", &owner, "approve", request, "--import-for", &device]);
+        assert!(status["pending"].is_null() && status["expiresMs"].is_null(), "{status}");
+        rig.clock.set(rig.clock.get() + 5 * SEC);
+    }
     let approved = colophon_cli::commands::run(
         &mut signs(&rig, phone.clone(), "grant"),
         &args::parse(&strs(&["approve", &code, "--yes"])).unwrap(),
@@ -1128,8 +1155,12 @@ fn a_phones_bring_in_code_is_approved_in_one_command() {
     for ns in ["connections", "library", "library.purchases", "reading.projects"] {
         assert!(declared.contains(&format!("\"{ns}\"")), "{ns}: {declared}");
     }
-    let members = cli(&["--as", &owner, "members"]).to_string();
-    assert!(members.contains("library.purchases"), "{members}");
+    let members = cli(&["--as", &owner, "members"]);
+    let writer = members["members"].as_array().unwrap().iter()
+        .find(|m| m["member"]["id"] == device).expect("the phone's device");
+    for ns in ["connections", "library", "library.purchases", "reading.projects"] {
+        assert!(writer["writable"].as_array().unwrap().iter().any(|value| value == ns), "{writer}");
+    }
 }
 
 /// A test library can have a short safety period, so a walk on a loopback home reaches what comes after a

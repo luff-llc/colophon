@@ -25,6 +25,8 @@ cleanup() {
   rm -r -- "$work"
 }
 trap cleanup EXIT
+# Strict validation alone accepts entries missing a platform required by the parity report.
+"$runner" report "$catalog" --require-roots --out "$work/parity.md"
 export COLOPHON_HOME="$work/shared"
 start_local_home "$work/home" 0
 export COLOPHON_HOME_WASM="$target/wasm32-unknown-unknown/release/colophon_home_wasm.wasm"
