@@ -2198,7 +2198,15 @@ import os
     /// Declares the shared catalog (`LibraryCatalog`) once this device holds the library's own key as a device key: the
     /// first LUFF app to open a library that lacks it adds it, so one app's data can point at another's. In the
     /// background; a failure is logged and tried again on the next open.
+    ///
+    /// Only a key of this library declares it. A device that holds an owner key of its own earlier library (a phone after
+    /// a bring-in) is a device here: the catalog is the kept library's keys' to add (`colophon approve` adds it with the
+    /// bring-in), so the device doesn't try and fail with `ownerRequired`.
     private func declareCatalog(in session: ColophonSession) {
+        guard session === self.session, canChangeKeys else {
+            Self.log.notice("catalog left to a key of this library: this device can't change its keys")
+            return
+        }
         Task { [weak session] in
             guard let session else { return }
             do { try await session.ensureCatalog() }
