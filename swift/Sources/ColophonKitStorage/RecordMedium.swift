@@ -48,6 +48,9 @@ public protocol RecordMedium: Sendable {
     func listing(prefix: String) throws -> [MediumEntry]
     /// The exact bytes at `path`. Missing or unreadable throws `StorageError.unavailable`.
     func read(_ path: String) throws -> Data
+    /// The bytes at each of `paths` that can be read now, in one pass where the medium can (one lock, one check of
+    /// the folder): a path missing or unreadable is left out, and reading it alone gives its error.
+    func read(_ paths: [String]) throws -> [String: Data]
     /// A blob chunk's ciphertext; empty means "not held here" (the engine fetches it from a home).
     func readBlob(_ path: String) throws -> Data
     /// Stores every write, in order, or none: a failure removes what this call created and restores
@@ -62,6 +65,11 @@ public protocol RecordMedium: Sendable {
 public extension RecordMedium {
     func listing(prefix: String) throws -> [MediumEntry] {
         try listing().filter { $0.path.hasPrefix(prefix) }
+    }
+    func read(_ paths: [String]) throws -> [String: Data] {
+        var found: [String: Data] = [:]
+        for path in paths { if let bytes = try? read(path) { found[path] = bytes } }
+        return found
     }
 }
 

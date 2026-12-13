@@ -121,6 +121,25 @@ struct FolderMediumTests {
         #expect(throws: StorageError.self) { _ = try medium.listing() }
     }
 
+    /// Many paths read in one pass give what reading each alone gives, and nothing a single read would refuse: a
+    /// linked file, a file under a linked directory, an iCloud placeholder or an invalid path is left out.
+    @Test func readingManyPathsAtOnceKeepsEveryCheck() throws {
+        let root = try folder(), outside = try folder()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: outside) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let good = ["ops/a/n/1.json", "ops/a/n/2.json", "ops/b/n/1.json", "authority/00000001.json"]
+        try medium.write(good.map { MediumWrite(path: $0, bytes: Data($0.utf8)) })
+        try Data([7]).write(to: outside.appendingPathComponent("target.json"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("ops/a/n/3.json"),
+                                                   withDestinationURL: outside.appendingPathComponent("target.json"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("ops/c"), withDestinationURL: outside)
+        try Data().write(to: root.appendingPathComponent("ops/a/n/.4.json.icloud"))
+        let asked = good + ["ops/a/n/3.json", "ops/c/target.json", "ops/a/n/4.json", "ops/a/n/missing.json", "../x.json"]
+        let found = try medium.read(asked)
+        #expect(Set(found.keys) == Set(good))
+        for path in good { #expect(found[path] == (try medium.read(path)), "\(path)") }
+    }
+
     @Test func anICloudPlaceholderIsUnavailableNeverAbsent() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let library = root.appendingPathComponent("library")

@@ -156,6 +156,37 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         return bytes
     }
 
+    /// Every path under one shared lock, after one availability and journal check: each file still has its own
+    /// placeholder, link and size checks. A path that fails them, or isn't there, is left out.
+    public func read(_ paths: [String]) throws -> [String: Data] {
+        let valid = paths.filter { (try? RecordPaths.validate($0)) != nil }
+        guard !valid.isEmpty else { return [:] }
+        let found = try reading { root -> [String: Data] in
+            var found: [String: Data] = [:]
+            // Each directory is resolved (and checked) once for the paths in it, not once per file.
+            var parents: [Substring: DirectoryHandle?] = [:]
+            for path in valid {
+                guard let slash = path.lastIndex(of: "/") else {
+                    if let bytes = try? readFile(root, path, maximumBytes: RecordPaths.maximumBytes) { found[path] = bytes }
+                    continue
+                }
+                let directory = path[..<slash]
+                let leaf = String(path[path.index(after: slash)...])
+                if parents[directory] == nil {
+                    parents[directory] = .some((try? resolveParent(root, path, create: false))?.0 ?? nil)
+                }
+                guard let parent = parents[directory] ?? nil else { continue }
+                let bytes = try? autoreleasepool(invoking: { () throws -> Data? in
+                    try checkPlaceholder(parent, leaf, path)
+                    return try readRecord(parent, leaf, path, maximumBytes: RecordPaths.maximumBytes)
+                })
+                if let bytes = bytes ?? nil { found[path] = bytes }
+            }
+            return found
+        }
+        return found ?? [:]
+    }
+
     public func readBlob(_ path: String) throws -> Data {
         guard RecordPaths.isBlob(path) else { throw StorageError.invalidPath(path) }
         try RecordPaths.validate(path)

@@ -151,7 +151,7 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
             await flow.session?.lock()
             try await Task.sleep(for: .milliseconds(300))
             let locked = Self.footprintMB()
-            print("OPENSPEED N=\(size) memory#\(round) heap \(holding) MB; the bring-in's readers (both libraries, each with its held combine reader) \(holding - asideLocked) MB; then the open session \(asideLocked - locked) MB")
+            print("OPENSPEED N=\(size) memory#\(round) heap \(holding) MB; the bring-in's readers \(holding - asideLocked) MB; then the open session \(asideLocked - locked) MB")
             await timed(size, "foreground#\(round) (unlock, then the poll)") {
                 await flow.session?.unlock()
                 await flow.refreshJourney()

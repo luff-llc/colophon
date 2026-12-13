@@ -1027,6 +1027,19 @@ import os
         } catch {
             journey?.failure = journeyFailed(error)
         }
+        if case .waiting(let wait) = journey?.step, wait.due > settings.now() { await releaseForWait(pair) }
+    }
+
+    /// While the safety period runs only the kept library can move the step, and the poll reads it alone
+    /// (`journeyUnchanged`): the earlier library's reader and every held whole-library reader are let go, each about as
+    /// large as the library. The read when the wait ends opens them again from their checkpoints.
+    private func releaseForWait(_ pair: LibraryPair) async {
+        if let earlier = asideReaders.removeValue(forKey: pair.source) {
+            earlier.stopSync()
+            await earlier.lock()
+        }
+        for reader in asideReaders.values { await reader.worker.dropCombineReader() }
+        await session?.worker.dropCombineReader()
     }
 
     /// Checks again every `interval` while the journey waits for approval elsewhere, for the safety period, or for a

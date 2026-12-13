@@ -35,26 +35,33 @@ public enum StorageLocation: Sendable {
 public actor CheckpointCache {
     private let folder: URL
     public init(privateContainer: URL) { folder = privateContainer.appendingPathComponent("Checkpoints") }
-    public func load(libraryID: String) throws -> Data? {
-        let url = try location(libraryID)
+    /// `part` names a second saved state of one library (the whole-library reader a narrower session opens for a
+    /// bring-in); nil is the session's own.
+    public func load(libraryID: String, part: String? = nil) throws -> Data? {
+        let url = try location(libraryID, part: part)
         do { return try AtomicFile.read(url, maximumBytes: 64 * 1024 * 1024) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
     }
-    public func save(_ bytes: Data, libraryID: String) throws {
+    public func save(_ bytes: Data, libraryID: String, part: String? = nil) throws {
         guard bytes.count <= 64 * 1024 * 1024 else { throw StorageError.limitExceeded }
-        let url = try location(libraryID)
+        let url = try location(libraryID, part: part)
         try AtomicFile.write(bytes, to: url)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         var mutable = url
         try mutable.setResourceValues(values)
     }
+    /// Removes every saved state of the library.
     public func remove(libraryID: String) throws {
-        let url = try location(libraryID)
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        for part in [nil, Self.readerPart] {
+            let url = try location(libraryID, part: part)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
     }
-    private func location(_ id: String) throws -> URL {
+    public static let readerPart = "reader"
+    private func location(_ id: String, part: String?) throws -> URL {
         guard id.count == 64, id.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { throw StorageError.invalidPath(id) }
-        return folder.appendingPathComponent(id + ".checkpoint")
+        guard part == nil || part == Self.readerPart else { throw StorageError.invalidPath(part ?? "") }
+        return folder.appendingPathComponent(id + (part.map { "." + $0 } ?? "") + ".checkpoint")
     }
 }
