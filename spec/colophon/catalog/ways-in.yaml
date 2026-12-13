@@ -788,5 +788,233 @@
         "then": "It is refused with the date it ended, and the device offers Ask Again"
       }
     ]
+  },
+  {
+    "id": "ways-in.home-inbox",
+    "title": "A device asking to join waits at the library's home, and hears Don't Allow",
+    "summary": "A device asking to join posts its signed request to the library's home. Every device of the library sees it in Let a Device In and as a notice on the Library page (who asks, what for, when it asked, when it ends) without scanning; one that can change the library's keys offers Allow and Don't Allow. Don't Allow is kept at the home, so the asking device shows \"Not let in on <date>\" with Ask Again and Start Over. The inbox holds no secret, takes only requests for its library signed by the key they name, is capped and rate limited, and forgets a request when it ends (seven days) or its device is let in. The code and copied text still work. Sweep 02 G4, G11 and 03 G10, 13 Dec 2026.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Ask to join a library from a new device",
+        "result": "The library's devices list it in Let a Device In and the Library page shows a notice"
+      },
+      {
+        "trigger": "Don't Allow on a waiting request, or `colophon requests decline <id>`",
+        "result": "The asking device shows Not let in on <date>, with Ask Again and Start Over"
+      },
+      {
+        "trigger": "`colophon requests`, or the MCP tool library_requests",
+        "result": "The waiting devices, with what each asks for and when its request ends"
+      }
+    ],
+    "states": [
+      "waiting at the home",
+      "declined",
+      "no inbox at the home (code only)"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "home inbox"
+      ],
+      "writes": [
+        "home inbox"
+      ]
+    },
+    "copy": [
+      "Asking to join",
+      "“Sam’s iPad” is asking to join your library.",
+      "Asked at 09:14. The request ends on 20 Dec, 09:14.",
+      "Not let in on 13 Dec",
+      "Ask Again",
+      "Start Over",
+      "Don’t Allow"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.letIn.waiting.<id>",
+      "notes": [
+        "library.letIn.waiting.<id>.allow, library.letIn.waiting.<id>.dontAllow, library.page.joinRequests, library.waiting.startOver"
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.request-ends"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/v05/inbox.rs#Inbox",
+          "crates/colophon-core/src/v05/inbox.rs#may_answer_requests",
+          "crates/colophon-home-wasm/src/ops.rs#inbox",
+          "relay/home.js#handleRequests"
+        ],
+        "tests": [
+          "crates/colophon-core/src/v05/inbox/tests.rs",
+          "crates/colophon-home-wasm/tests/v05_home_inbox.rs",
+          "crates/colophon-home-wasm/tests/v05_relay_inbox.rs"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/HomeInbox.swift#HomeInbox",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#askAtHome",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#refreshRequests",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#dontAllow"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/requests.rs#run",
+          "crates/colophon-cli/src/mcp.rs#library_requests"
+        ],
+        "tests": [
+          "crates/colophon-cli/tests/requests_relay.rs"
+        ]
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A new device asked to join",
+        "when": "A device of the library opens Let a Device In",
+        "then": "The request is listed with its name, what it asks for, when it asked and when it ends"
+      },
+      {
+        "given": "A request waiting at the home",
+        "when": "A device that can change the keys chooses Don't Allow",
+        "then": "The asking device shows Not let in on that date; replaying the same request does not undo it"
+      },
+      {
+        "given": "A request signed by another key, for another library, from an app or agent, or ended",
+        "when": "It is posted to the home",
+        "then": "The home refuses it and lists nothing"
+      },
+      {
+        "given": "An app, a stranger or the asking device",
+        "when": "It lists or declines requests",
+        "then": "The home refuses"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.short-code",
+    "title": "From Another Device: a short code instead of a scan",
+    "summary": "In Use a Library You Already Have, From Another Device shows a short code (eight letters and digits, ten minutes) and waits. On a device of the library, Let a Device In > Enter a Code takes it: that device tells the new one which library this is through the home's meeting place, the new one asks to join, and its request appears there to Allow without scanning. The meeting place keeps no secret: a library ID, a home address and the signed request. Each code is answered once, and the meeting place is rate limited. Sweep 03 G10, 13 Dec 2026.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Use a Library You Already Have > From Another Device",
+        "result": "A short code with when it ends, and Cancel"
+      },
+      {
+        "trigger": "Let a Device In > Enter a Code on a device of the library",
+        "result": "The new device asks to join and its request shows for Allow or Don't Allow"
+      }
+    ],
+    "states": [
+      "showing a code",
+      "code ended",
+      "waiting for the request",
+      "code not found",
+      "home not reached"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "meeting place"
+      ],
+      "writes": [
+        "meeting place"
+      ]
+    },
+    "copy": [
+      "From Another Device",
+      "The code ends at 09:24.",
+      "Show a New Code",
+      "Enter a Code",
+      "No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.useExisting.anotherDevice.code",
+      "notes": [
+        "library.letIn.code, library.letIn.code.continue, library.useExisting.anotherDevice.newCode, library.useExisting.anotherDevice.cancel"
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.home-inbox"
+    ],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/v05/inbox.rs#Meetings",
+          "crates/colophon-core/src/v05/inbox.rs#meeting_id",
+          "relay/relay.js#meeting"
+        ],
+        "tests": [
+          "crates/colophon-core/src/v05/inbox/tests.rs",
+          "crates/colophon-home-wasm/tests/v05_relay_inbox.rs"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#askAnotherDevice",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#watchAnotherDevice",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#letIn"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A new device showing a code",
+        "when": "A device of the library enters it",
+        "then": "The new device asks to join that library and the request appears for Allow"
+      },
+      {
+        "given": "A code already answered",
+        "when": "Another device enters it",
+        "then": "It is refused; the new device stays with the first answer"
+      }
+    ]
   }
 ]
