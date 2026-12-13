@@ -66,7 +66,9 @@ struct CombineSigningSession: Sendable {
         return try await source.worker.withPlanReader { from in
             try await (importer ?? kept.worker).withCombineReader { keptReader in
                 let into = try await keptReader.engine.run { $0 }
+                let started = ContinuousClock.now
                 let json = try from.bringInPlanJson(into: into, spaces: spaces)
+                OpenTiming.note("plan.core", since: started, detail: "\(json.utf8.count) bytes")
                 return try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))
             }
         }

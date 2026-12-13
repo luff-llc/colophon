@@ -1168,7 +1168,7 @@ actor SessionWorker {
             // Look at what a reader opened now would: every file on disk (another session of this library may have
             // written since this engine's last pass) at the current time (an import grant may have ended since).
             try await OpenTiming.measure("plan.refreshEarlier") { try await refresh(engine, listing: listed(try storage().listing())) }
-            try await advance(engine, to: nowMs)
+            try await OpenTiming.measure("plan.advanceEarlier") { try await advance(engine, to: nowMs) }
             let account = try await engine.run { $0 }
             return try await body(account)
         }

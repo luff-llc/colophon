@@ -476,3 +476,43 @@ fn cost_of_a_live_write_with_1000_and_2000_slots() {
     live(1_000);
     live(2_000);
 }
+
+/// One library of `n` notes written by a member engine, keys distinct per `v`.
+fn filled_library(v: u8, n: usize) -> (Fixture, Host, MemSource, Engine<MemSource>) {
+    let mut f = create_v(&[NS], v);
+    let _home = appoint_home(&mut f);
+    let writer = f.host.identity(31 + v);
+    admit(&mut f, &writer, "Writer", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    let mut host = std::mem::replace(&mut f.host, Host::new());
+    let mut e = member_engine(&f, &host, &src, &writer, NOW);
+    for i in 0..n {
+        engine_write(&mut e, &mut host, &src, NS, "createNotebook",
+            json!({"id": format!("n{v}-{i}"), "title": format!("Notebook {i}")}));
+    }
+    (f, host, src, e)
+}
+
+/// What a bring-in plan costs for an earlier library and a kept library of N records each (`COST_SIZES`), the
+/// preview the phone's journey reads: opt in, like the rest of this file.
+#[test]
+#[ignore]
+fn cost_of_a_bring_in_plan_for_the_sizes_asked() {
+    let sizes: Vec<usize> = std::env::var("COST_SIZES")
+        .unwrap_or_else(|_| "1000".into())
+        .split(',')
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
+    for n in sizes {
+        let (_fa, _ha, _sa, earlier) = filled_library(1, n);
+        let (_fb, _hb, _sb, kept) = filled_library(2, n);
+        let spaces = vec![NS.to_owned()];
+        for round in 1..=2 {
+            let t = Instant::now();
+            let plan = colophon_core::v05::account::Account::bring_in_plan(earlier.account(), kept.account(), &spaces).unwrap();
+            println!("N = {n} bring-in plan #{round}: {:.1} ms (already imported {}, review {})",
+                t.elapsed().as_secs_f64() * 1e3, plan.already_imported, plan.review.is_some());
+        }
+    }
+}

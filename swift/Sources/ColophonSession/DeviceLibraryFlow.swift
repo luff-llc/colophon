@@ -595,15 +595,15 @@ public struct ExistingLibrary: Sendable {
         _ body: (CombinePlan, SessionWorker?, [String]) async throws -> T
     ) async throws -> T {
         let spaces = originalApp.namespaces
-        let device = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces)
+        let device = try await OpenTiming.measure("plan.bringIn") { try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces) }
         let requested = device.importAccessNamespaces
-        guard let grant = try await importKey(pair, kept: kept, for: requested),
+        guard let grant = try await OpenTiming.measure("plan.importKey", { try await importKey(pair, kept: kept, for: requested) }),
               try await kept.worker.importAccessReady(member: grant.id, spaces: requested) else {
             var review = device
             let scope = importerScope(pair, namespaces: requested.sorted())
             if !requested.isEmpty, try originalApp.keychain.hasCombineKey(for: scope) {
                 let key = originalApp.keychain.combineKey(for: scope)
-                review.importRequest = try await kept.worker.importRequest(key: key, spaces: requested)
+                review.importRequest = try await OpenTiming.measure("plan.importRequest") { try await kept.worker.importRequest(key: key, spaces: requested) }
             }
             return try await body(review, nil, spaces)
         }
