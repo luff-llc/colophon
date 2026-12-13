@@ -13,12 +13,15 @@ extension DeviceLibraryFlow {
         }.map(\.home))
         let unreachable = Set(session.homeIssues.map(\.home)).subtracting(outdated)
         let defaultBase = SessionWorker.base(settings.defaultHomeBase.absoluteString)
-        return session.homes.filter { $0.status != .unknown }.compactMap { listed -> LibraryHome? in
+        let listedHomes = session.homes.filter { $0.status != .unknown }
+        // A library's only home is its main one, whether or not the history marks it: there is nothing to choose.
+        let onlyOne = listedHomes.count == 1
+        return listedHomes.compactMap { listed -> LibraryHome? in
             guard let first = listed.endpoints.first, let address = URL(string: first) else { return nil }
             let isDefault = SessionWorker.base(first).hasPrefix(defaultBase)
             let name = isDefault ? settings.defaultHomeLabel : (listed.label.isEmpty ? (address.host() ?? first) : listed.label)
             var home = LibraryHome(id: listed.id, name: name, address: address, isDefault: isDefault,
-                                   isMain: listed.primary, unreachable: unreachable.contains(listed.id))
+                                   isMain: listed.primary || onlyOne, unreachable: unreachable.contains(listed.id))
             home.needsUpdate = outdated.contains(listed.id)
             return home
         }
