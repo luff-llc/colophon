@@ -341,10 +341,15 @@ class DeviceLibraryFlow(
                 bytes
             }, transport = app.homeTransport)
         }
-        val registered = passkeys.register(account, passkeyName())
-        when (ColophonDevice.addPasskey(app, session, registered.key, passkeyName(), home)) {
+        // A passkey registered by an earlier try that did not finish is used again, so a retry never leaves a second
+        // passkey for one library in the person's password manager.
+        val pending = File(app.privateDirectory, "library-passkey-$account.pending")
+        val descriptor = pending.takeIf { it.isFile }?.readBytes()
+            ?: passkeys.register(account, passkeyName()).descriptor.also { store(pending, it) }
+        when (ColophonDevice.addPasskey(app, session, passkeys.restore(descriptor), passkeyName(), home)) {
             is HomesAppointment.Done -> {
-                storeDescriptor(registered.descriptor)
+                storeDescriptor(descriptor)
+                pending.delete()
                 session.syncNow()
                 _state.value = LibraryFlowState.Open(session, hasPasskey = true)
             }
