@@ -1635,6 +1635,155 @@ import ColophonKeys
         }
     }
 
+    /// The library journey end to end on simulated homes: two libraries on one device, Not Now keeps the app on its own
+    /// library (writable, not asked again), Bring In asks the kept library's key elsewhere, the safety period runs with
+    /// the app still on its own library, and the records come in by themselves after it, with a relaunch at each step.
+    @Test func theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive() async throws {
+        let fixture = try Fixture()
+        let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
+        let home = FlowHome(clock: clock)
+        var phone = fixture.app("Phone", folder: true, transport: home)
+        phone.now = { clock.date }
+        let earlierPlace = fixture.homeBase.appendingPathComponent("earlier")
+        let earlierHome = HomeConfiguration(endpoint: earlierPlace, label: "Home", request: { id in
+            try await home.request(account: id, address: earlierPlace)
+        }, transport: home)
+        let made = try await ColophonDevice.create(phone, home: earlierHome, owner: phone.keychain.ownerKeys)
+        let earlier = try #require(made.libraryID)
+        try await made.ensureCatalog()
+        let first = try #require(URL(string: "https://example.org/first"))
+        _ = try await made.perform(.saveLink(url: first, title: "Saved before"), observed: made.observedRevision)
+        try #require(await made.syncNow())
+        await made.lock()
+
+        // The kept library's only key is on another device (the computer that made it).
+        var mac = fixture.app("Mac", items: MemoryKeychainItems(), transport: home)
+        mac.deviceLabel = "MacBook"
+        mac.now = { clock.date }
+        let keptPlace = fixture.homeBase.appendingPathComponent("kept")
+        let keptHome = HomeConfiguration(endpoint: keptPlace, label: "Home", request: { id in
+            try await home.request(account: id, address: keptPlace)
+        }, transport: home)
+        let kept = try await ColophonDevice.create(mac, home: keptHome, owner: mac.keychain.ownerKeys)
+        defer { kept.stopSync() }
+        try await kept.ensureCatalog()
+        try #require(await kept.syncNow())
+        let keptID = try #require(kept.libraryID)
+
+        // The device joins the kept library for its other apps: this app's records stay those of its earlier library.
+        try phone.keychain.deselect(earlier)
+        var joining = phone
+        joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(keptID)
+        joining.records = .privateContainer(joining.privateContainer)
+        guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: keptID, home: keptPlace, homeLabel: "Home")
+        else { Issue.record("Expected the phone to ask to join the kept library"); return }
+        let scanned = try await kept.scanRequest(ask.request)
+        try await kept.approve(scanned.request, pairing: scanned.pairing)
+        try #require(await kept.syncNow())
+        guard case .opened(let joined) = try await ColophonDevice.open(joining) else { Issue.record("Not admitted"); return }
+        joined.stopSync()
+        await joined.lock()
+
+        func launch() async -> DeviceLibraryFlow {
+            let flow = fixture.flow(phone, named: "Reader")
+            await flow.start()
+            return flow
+        }
+        let pair = LibraryPair(source: earlier, kept: keptID)
+
+        // 1. Found: the gate, both libraries named, nothing written.
+        var flow = await launch()
+        guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
+        #expect(flow.journey?.pair == pair)
+        #expect(flow.journey?.step == .found)
+        #expect(flow.journey?.keptName == "Your library")
+        #expect(flow.journey?.earlierName.hasPrefix("Reader’s library from ") == true)
+
+        // 3. Not Now: the app works on its earlier library, read-write.
+        await flow.continueWithoutCombining()
+        #expect(flow.notice == nil)
+        #expect(flow.session?.libraryID == earlier)
+        #expect(flow.state == .open(.returning))
+        #expect(flow.journey?.step == .notNow)
+        #expect(flow.journey?.working == .earlier)
+        let working = try #require(flow.session)
+        let during = try #require(URL(string: "https://example.org/during"))
+        _ = try await working.perform(.saveLink(url: during, title: "Saved while waiting"), observed: working.observedRevision)
+        await working.lock()
+
+        // A relaunch stays on the earlier library and does not ask again.
+        flow = await launch()
+        #expect(flow.session?.libraryID == earlier)
+        #expect(flow.journey?.step == .notNow)
+
+        // 5 and 6. Review, then Bring Them In: the kept library's key is elsewhere, so the device asks it.
+        let review = try await flow.previewCombineAside(pair)
+        #expect(!review.canBringIn)
+        #expect(review.countsByCollection["reading.saved"] == 2)
+        await flow.bringIn(pair)
+        #expect(flow.journey?.failure == nil)
+        guard case .approval(let approval) = flow.journey?.step else {
+            Issue.record("Expected the approval step, got \(String(describing: flow.journey?.step))"); return
+        }
+        #expect(approval.route == .anotherDevice(names: ["MacBook"]), "\(approval.route)")
+        let code = try #require(approval.request)
+        #expect(approval.command == "colophon approve \(code)")
+        #expect(flow.session?.libraryID == earlier)
+
+        // The one command on the Mac reads the request and this device out of the code.
+        let wrapped = try #require(DeviceLibraryFlow.requestEnvelope(code))
+        let fields = try #require(try JSONSerialization.jsonObject(with: wrapped) as? [String: Any])
+        #expect(fields["bringIn"] as? Int == 1)
+        #expect(fields["for"] as? String == joined.memberID)
+        let raw = try #require((fields["request"] as? String).flatMap(DeviceLibraryFlow.requestEnvelope))
+        await flow.session?.lock()
+
+        // A relaunch restores the approval step from the kept library's history.
+        flow = await launch()
+        #expect(flow.session?.libraryID == earlier)
+        await flow.refreshJourney()
+        guard case .approval(let again) = flow.journey?.step else { Issue.record("Lost the approval step"); return }
+        #expect(again.request == code)
+
+        // 7. The Mac approves: the safety period runs, with its date, and the app stays on its own library.
+        await #expect(throws: CombineFailure.pendingAccess) {
+            try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces)
+        }
+        try #require(await kept.syncNow())
+        await flow.refreshJourney()
+        guard case .waiting(let wait) = flow.journey?.step else {
+            Issue.record("Expected the safety period, got \(String(describing: flow.journey?.step))"); return
+        }
+        #expect(wait.due > clock.date)
+        #expect(flow.session?.libraryID == earlier)
+        await flow.session?.lock()
+        flow = await launch()
+        await flow.refreshJourney()
+        #expect(flow.journey?.step == .waiting(wait))
+
+        // 8. After the safety period the Mac finishes with the same command, and the records come in by themselves.
+        clock.set(Int64(wait.due.timeIntervalSince1970 * 1_000) + 1_000)
+        _ = try await kept.worker.recordDue()
+        try #require(await kept.syncNow())
+        try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces)
+        try #require(await kept.syncNow())
+        await flow.refreshJourney()
+        #expect(flow.journey?.step == .broughtIn)
+        #expect(flow.journey?.working == .kept)
+        let arrived = try #require(flow.session)
+        #expect(arrived.libraryID == keptID)
+        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved while waiting".utf8)) != nil)
+        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved before".utf8)) != nil)
+        await arrived.lock()
+
+        // From now on the app opens the kept library.
+        flow = await launch()
+        #expect(flow.session?.libraryID == keptID)
+        #expect(flow.journey?.step == .broughtIn)
+        #expect(flow.importedLibraries == pair)
+        await flow.session?.lock()
+    }
+
     private actor FlowHome: HomeTransport {
         private var homes: [String: SimHome] = [:]
         var isReady: Bool { !homes.isEmpty }
