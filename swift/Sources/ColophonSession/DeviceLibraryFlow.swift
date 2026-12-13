@@ -2807,7 +2807,6 @@ public struct ExistingLibrary: Sendable {
     }
 
     /// Only a key that changes the library's keys admits a device (`approve` signs with the owner).
-    public var canLetDevicesIn: Bool { canChangeKeys }
 
     /// Puts back the library a join set aside, and selects it again. False when it could not be put back: its records
     /// stay in the set-aside folder, untouched.

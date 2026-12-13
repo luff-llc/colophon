@@ -532,8 +532,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var testLibraryEnds: Date? { get }
     /// Every home the library names, the main one first. Empty while the library lives on this device only.
     var homes: [LibraryHome] { get }
-    /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent to
-    /// name this library. Nil without an open library and a home.
+    /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent
+    /// (`colophon request --account <ID> --home <address>`) to name this library. Nil without an open library and a home.
     var libraryAddress: String? { get }
     /// The kept library named by the verified history.
     var combinedInto: LibrarySuccessor? { get }
@@ -579,7 +579,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func keptKeyRequest(named name: String) async -> String?
     /// Devices asking to open this library now, for a prompt the key's device shows unasked.
     var devicesAsking: [LibraryDeviceRequest] { get }
-    /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`).
+    /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`): while no other
+    /// device, app or agent uses the library open here. Every way to another library confirms first
+    /// (`contentsIfSetAside()`).
     /// A requirement, not only an extension member: screens hold `any LibraryFlow`, and an extension-only member
     /// would always answer the default there.
     var canUseAnotherLibrary: Bool { get }
@@ -696,8 +698,12 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func setAsideAndContinue() async
     /// Leaves the library on this device. Records that never reached a home are kept aside.
     func leave() async
-    /// Asks to join the library named by `address`; see the extension's documentation.
+    /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
+    /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
+    /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
     func useLibrary(address: String) async
+    /// Finds the library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and asks
+    /// to join it, as `useLibrary(address:)` does.
     func findHostedLibrary(setupCode: String?) async
     /// This device's request to become a key of the library, as one line; see `DeviceLibraryFlow.keyRequest(named:)`.
     func keyRequest(named name: String) async -> String?
@@ -705,6 +711,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func signKeyChange(_ line: String) async -> String?
 }
 
+/// What `PreviewLibraryFlow` does not act out. `DeviceLibraryFlow` implements every requirement itself; a default here
+/// that both flows implement is dead and goes.
 public extension LibraryFlow {
     var testLibraryEnds: Date? { nil }
     var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
@@ -732,38 +740,22 @@ public extension LibraryFlow {
     func stopBringingInHere() async {}
     func keptKeyRequest(named name: String) async -> String? { nil }
     var devicesAsking: [LibraryDeviceRequest] { [] }
-    var waitingRequests: [LibraryJoinRequest] { [] }
     func refreshRequests() async {}
     func watchRequests(every interval: Duration) async {}
-    func dontAllow(_ request: LibraryJoinRequest) async {}
-    var anotherDevice: AnotherDeviceCode? { nil }
     func watchAnotherDevice(every interval: Duration) async {}
-    func stopAskingAnotherDevice() async {}
-    func letIn(shortCode: String) async -> DeviceAsking? { nil }
-    var awaitingCodeFrom: String? { nil }
 
     #if DEBUG
     func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws { throw SessionError.notReady }
     #endif
-    /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent
-    /// (`colophon request --account <ID> --home <address>`) to name this library. Nil without an open library and a home.
     var libraryAddress: String? { nil }
-    /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`): only while the
-    /// library open here is this device's own new one, with nothing written in it yet.
     var canUseAnotherLibrary: Bool { false }
     var canChangeKeys: Bool { true }
     var canFindHostedLibrary: Bool { false }
     var canLetDevicesIn: Bool { canChangeKeys }
-    var letInProblem: LetInProblem? { nil }
     func contentsIfSetAside() async -> LibraryContents? { nil }
     var signInNeedsLeaveFirst: Bool { false }
     func askAgain() async {}
-    /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
-    /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
-    /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
     func useLibrary(address: String) async {}
-    /// Finds the library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and asks
-    /// to join it, as `useLibrary(address:)` does.
     func findHostedLibrary(setupCode: String?) async {}
     func keyRequest(named name: String) async -> String? { nil }
     var pendingKey: LibraryPendingKey? { nil }
@@ -775,8 +767,4 @@ public extension LibraryFlow {
     func suggestions() async -> [LibrarySuggestion] { [] }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}
-    var homes: [LibraryHome] { home.map { [$0] } ?? [] }
-    func addHome(address: URL, setupCode: String?) async {}
-    func makeMainHome(_ id: String) async {}
-    func removeHome(_ id: String) async {}
 }
