@@ -191,6 +191,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     // MARK: Notices
 
+    public func cause(_ cause: LibraryNotice.Cause) -> String {
+        switch cause {
+        case .libraryDidNotOpen: "The library on \(thisDevice) didn’t open. Your items are still there."
+        case .changedMeanwhile: "The libraries changed while this ran. Try again."
+        case .homeUnreachable: "Your home couldn’t be reached. Check the connection and try again."
+        }
+    }
+
     public func notice(_ kind: LibraryNotice.Kind, now: Date = Date()) -> String {
         switch kind {
         case .notSyncing: return "Not syncing. Changes stay on \(thisDevice) until your home answers."
