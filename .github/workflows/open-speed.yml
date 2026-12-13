@@ -54,6 +54,19 @@ jobs:
       - name: Attach the timings
         if: always()
         run: |
-          for f in bench build; do [ -f "$RUNNER_TEMP/$f.log" ] || continue
-            python3 -c "import sys; t=[l for l in open(sys.argv[1], errors='replace').read().splitlines() if any(k in l for k in ('OPENSPEED','error','issue','Expectation','✘','failed'))][-150:] or open(sys.argv[1], errors='replace').read().splitlines()[-60:]; m='\n'.join(t).replace('%','%25').replace('\r','%0D').replace('\n','%0A'); print('::notice title=$f::'+m)" "$RUNNER_TEMP/$f.log"
-          done
+          [ -f "$RUNNER_TEMP/build.log" ] && ! grep -q "OPENSPEED" "$RUNNER_TEMP/bench.log" 2>/dev/null && \
+            python3 -c "import sys; t=open(sys.argv[1], errors='replace').read().splitlines()[-40:]; print('::notice title=build::'+'%0A'.join(l.replace('%','%25') for l in t))" "$RUNNER_TEMP/build.log"
+          [ -f "$RUNNER_TEMP/bench.log" ] || exit 0
+          # One notice per side and size (a notice keeps only a few kilobytes), and one for failures.
+          python3 - "$RUNNER_TEMP/bench.log" <<'PY'
+          import sys, re, collections
+          lines = open(sys.argv[1], errors='replace').read().splitlines()
+          groups = collections.OrderedDict()
+          for l in lines:
+              m = re.match(r'OPENSPEED (\w+) N=(\d+) (.*)', l)
+              if m: groups.setdefault(f"{m.group(1)} N={m.group(2)}", []).append(m.group(3))
+          for title, rows in groups.items():
+              print(f"::notice title={title}::" + '%0A'.join(r.replace('%', '%25') for r in rows))
+          bad = [l for l in lines if any(k in l for k in ('error:', 'issue', 'Expectation failed', '✘'))][-30:]
+          if bad: print("::notice title=problems::" + '%0A'.join(l.replace('%', '%25')[:300] for l in bad))
+          PY

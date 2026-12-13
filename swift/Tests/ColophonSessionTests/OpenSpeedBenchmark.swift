@@ -33,9 +33,9 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
     }
 
     private func report(_ size: Int, _ moment: String, _ total: Duration, _ stages: [OpenTiming.Stage]) {
-        let ms = Double(total.components.seconds) * 1_000 + Double(total.components.attoseconds) / 1e15
-        print("OPENSPEED N=\(size) \(moment) total \(Int(ms.rounded())) ms")
-        // Sum repeated stages, in the order each first ran.
+        func ms(_ value: Double) -> String { String(Int(value.rounded())) }
+        let totalMs = Double(total.components.seconds) * 1_000 + Double(total.components.attoseconds) / 1e15
+        // One line per moment: the total, then each stage summed over its runs, in the order each first ran.
         var order: [String] = []
         var sums: [String: (ms: Double, count: Int, details: Set<String>)] = [:]
         for stage in stages {
@@ -43,13 +43,16 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
             var entry = sums[stage.name] ?? (0, 0, [])
             entry.ms += stage.milliseconds
             entry.count += 1
-            if !stage.detail.isEmpty { entry.details.insert(stage.detail) }
+            if !stage.detail.isEmpty { entry.details.insert(stage.detail.prefix(24).description) }
             sums[stage.name] = entry
         }
-        for name in order {
+        let parts = order.map { name -> String in
             let entry = sums[name] ?? (0, 0, [])
-            print("OPENSPEED N=\(size) \(moment)   \(name) \(Int(entry.ms.rounded())) ms x\(entry.count) \(entry.details.sorted().joined(separator: "; "))")
+            let times = entry.count > 1 ? " x\(entry.count)" : ""
+            let detail = entry.details.isEmpty ? "" : " (\(entry.details.sorted().joined(separator: "/")))"
+            return "\(name) \(ms(entry.ms))\(times)\(detail)"
         }
+        print("OPENSPEED N=\(size) \(moment): \(ms(totalMs)) ms | \(parts.joined(separator: ", "))")
     }
 
     private func timed<T>(_ size: Int, _ moment: String, _ body: () async throws -> T) async rethrows -> T {
@@ -136,17 +139,17 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
         // The measured moments, twice each so the second shows a warm process.
         for round in 1...2 {
             flow = fixture.flow(phone, named: "Reader")
-            await timed(size, "launch#\(round) (until the app can show its library)") {
+            await timed(size, "launch#\(round)") {
                 await flow.start()
                 #expect(flow.session?.libraryID == earlier)
             }
-            await timed(size, "launch#\(round) background read") { await flow.journeyRefreshFinished() }
-            await timed(size, "poll#\(round) (watchJourney, every 30 s while waiting)") { await flow.refreshJourney() }
+            await timed(size, "afterLaunch#\(round)") { await flow.journeyRefreshFinished() }
+            await timed(size, "poll#\(round)") { await flow.refreshJourney() }
             let stillWaiting: Bool = if case .waiting = flow.journey?.step { true } else { false }
             #expect(stillWaiting)
             await flow.lockAsideReaders()
             await flow.session?.lock()
-            await timed(size, "foreground#\(round) (unlock, then the poll)") {
+            await timed(size, "foreground#\(round)") {
                 await flow.session?.unlock()
                 await flow.refreshJourney()
             }
