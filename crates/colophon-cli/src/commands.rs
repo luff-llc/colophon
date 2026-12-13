@@ -284,33 +284,122 @@ fn resolve_short_tool(s: &Session, tool: &str) -> CliResult<(String, Option<Effe
     )))
 }
 
-fn status(env: &Env) -> CliResult<Reply> {
+/// Where one key on this computer stands, in a state code (for `--json`) and a sentence:
+/// what it may do and until when, or what it waits for and where, or why it ended.
+pub(crate) fn access_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (&'static str, String) {
+    use crate::words::{parts, when};
+    if !m.joined {
+        return ("awaitingApproval", crate::join::awaiting_text(m));
+    }
+    if m.controller {
+        return (
+            "joined",
+            format!("\"{}\" is the library's own key: it can let others in and change keys and homes.", m.label),
+        );
+    }
+    let standing = st.standing.clone().unwrap_or(Value::Null);
+    let expires = standing["expires_ms"].as_i64();
+    if standing["member"]["revokedAt"].is_u64() {
+        return (
+            "revoked",
+            format!(
+                "\"{}\" was removed from the library. Ask the person who keeps the library to let \
+                 it in again (`colophon request`), or delete this key with `colophon leave`.",
+                m.label
+            ),
+        );
+    }
+    if let Some(end) = expires.filter(|e| *e < now) {
+        return (
+            "expired",
+            format!(
+                "Access for \"{}\" ended {}. Ask the person who keeps the library to give it a \
+                 later end: `colophon access {} --expires 30d` on their computer.",
+                m.label,
+                when(end),
+                &m.member[..m.member.len().min(16)]
+            ),
+        );
+    }
+    let grant = &standing["member"]["grant"];
+    let mut by_level: Vec<(&str, Vec<String>)> = Vec::new();
+    for (ns, level) in grant["namespaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(grant["access"].as_array().into_iter().flatten())
+    {
+        let level = match level.as_str() {
+            Some("write") => "change",
+            Some("propose") => "suggest changes to",
+            _ => "read",
+        };
+        let ns = ns.as_str().unwrap_or_default().to_string();
+        match by_level.iter_mut().find(|(l, _)| *l == level) {
+            Some((_, list)) => list.push(ns),
+            None => by_level.push((level, vec![ns])),
+        }
+    }
+    let can = if by_level.is_empty() {
+        "use the library".to_string()
+    } else {
+        crate::words::and_list(
+            &by_level
+                .iter()
+                .map(|(l, list)| format!("{l} {}", parts(list)))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut text = format!(
+        "\"{}\" can {can}{}.",
+        m.label,
+        match expires {
+            Some(end) => format!(" until {}", when(end)),
+            None => String::new(),
+        }
+    );
+    if let Some(budget) = grant["writeBudget"].as_u64() {
+        let left = budget.saturating_sub(standing["member"]["writes"].as_u64().unwrap_or(0));
+        text.push_str(&format!(" {left} of its {budget} changes are left."));
+    }
+    match st.last_sync_ms {
+        Some(at) => text.push_str(&format!(" Last caught up {}.", when(at))),
+        None => text.push_str(" It hasn't caught up with the library's home yet."),
+    }
+    if let Some(until) = st.backoff_until_ms.filter(|u| *u > now) {
+        text.push_str(&format!(" The home asked it to wait until {}.", when(until)));
+    }
+    ("joined", text)
+}
+
+fn status(env: &mut Env) -> CliResult<Reply> {
     let mut members = Vec::new();
     let mut lines = Vec::new();
     for d in list_members(&env.root)? {
-        let Ok(m) = MemberFile::load(&d) else {
+        let Ok(mut m) = MemberFile::load(&d) else {
             members.push(json!({"member": d.name, "account": d.account, "damaged": true}));
+            lines.push(format!(
+                "`{}`: this computer's files for it are damaged; delete them with `colophon leave --as {}/{}`.",
+                d.name, d.account, d.name
+            ));
             continue;
         };
+        if !m.joined {
+            // Let in since the last command? Look, quietly: status still answers offline.
+            if crate::join::open(env, d.clone()).is_ok() {
+                m = MemberFile::load(&d)?;
+            }
+        }
         let st = state::load(&d).unwrap_or_default();
         let standing = st.standing.clone().unwrap_or(Value::Null);
         let expires = standing["expires_ms"].as_i64();
-        let state_word = if !m.joined {
-            "awaitingApproval"
-        } else if standing["member"]["revokedAt"].is_u64() {
-            "revoked"
-        } else if expires.is_some_and(|e| e < env.now()) {
-            "expired"
-        } else {
-            "joined"
-        };
+        let (state_word, sentence) = access_words(&m, &st, env.now());
         lines.push(format!(
-            "{}/{}  {}  \"{}\"  {}",
+            "{} (library {}, `{}`):\n  {}",
+            m.label,
             &m.account[..8],
             m.name,
-            state_word,
-            m.label,
-            m.home
+            sentence.replace('\n', "\n  ")
         ));
         members.push(json!({
             "member": m.name, "memberId": m.member, "account": m.account, "home": m.home,
@@ -324,7 +413,9 @@ fn status(env: &Env) -> CliResult<Reply> {
         }));
     }
     let text = if lines.is_empty() {
-        "No members on this machine.".to_string()
+        "This computer has no keys for any library yet. Ask to be let in with `colophon request`, \
+         or make a library with `colophon create`."
+            .to_string()
     } else {
         lines.join("\n")
     };
