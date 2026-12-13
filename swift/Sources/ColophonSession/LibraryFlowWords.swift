@@ -353,7 +353,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .letInNotSent(let name):
             return "Allowed. \(name) can open your library once \(thisDevice) is online and syncs."
         case .cannotLetIn:
-            return "Only a device that can change your library’s keys, or one with its passkey, can let another device in."
+            return Page.onlyKeysLetIn
         case .hostedLookup(let failure):
             switch failure {
             case .notFound: return "No library was found for that purchase. Try your library’s passkey. On a device that has your library, open Library and tap Copy Library Address, then paste it here."
@@ -428,7 +428,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let signInLeaveFirst = "This library is kept at a home, so it can’t be set aside here. To use another library with a passkey, leave this one first (Library > Leave This Library)."
         /// Instead of Copy Library Address while the library has no home.
         public static let noAddressYet = "To use this library on another device, add a passkey first. It keeps a locked copy at LUFF that your other devices can reach. Then choose Let a Device In."
-        public static let letInOnlyOwners = "Only a device that can change your library’s keys, or one with its passkey, can let another device in. Make this device a key first."
+        /// Who can let a device in: the notice after Allow from a device that can't, and the start of `letInOnlyOwners`.
+        static let onlyKeysLetIn = "Only a device that can change your library’s keys, or one with its passkey, can let another device in."
+        public static let letInOnlyOwners = onlyKeysLetIn + " Make this device a key first."
         public static let byDevice = "From Another Device"
         public static let byDeviceLine = "A device that has your library lets this one in."
         public static let byAddress = "By Its Address"
