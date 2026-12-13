@@ -20,6 +20,28 @@ pub struct Reply {
     pub exit: i32,
 }
 
+/// What a read of the library finds (`homes`, `changes`, `requests`, `purchases`, `conflicts`):
+/// the facts for a script and the words for a person. The CLI prints it as a [`Reply`]; the MCP
+/// server's `library_*` tools return the facts with the words as `detail`.
+pub(crate) struct Report {
+    pub value: Value,
+    pub text: String,
+}
+
+impl Report {
+    /// The facts, with the words as `detail` (an MCP tool's answer).
+    pub(crate) fn detailed(mut self) -> Value {
+        self.value["detail"] = Value::String(self.text);
+        self.value
+    }
+}
+
+impl From<Report> for Reply {
+    fn from(r: Report) -> Self {
+        ok(r.value, r.text)
+    }
+}
+
 pub(crate) fn ok(value: Value, text: String) -> Reply {
     Reply::ok(value).with_text(text)
 }
@@ -287,7 +309,7 @@ fn resolve_short_tool(s: &Session, tool: &str) -> CliResult<(String, Option<Effe
 /// Where one key on this computer stands, in a state code (for `--json`) and a sentence:
 /// what it may do and until when, or what it waits for and where, or why it ended.
 pub(crate) fn access_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (&'static str, String) {
-    use crate::words::{parts, when};
+    use crate::words::when;
     if !m.joined {
         return ("awaitingApproval", crate::join::awaiting_text(m));
     }
@@ -322,34 +344,15 @@ pub(crate) fn access_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (
         );
     }
     let grant = &standing["member"]["grant"];
-    let mut by_level: Vec<(&str, Vec<String>)> = Vec::new();
-    for (ns, level) in grant["namespaces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .zip(grant["access"].as_array().into_iter().flatten())
-    {
-        let level = match level.as_str() {
-            Some("write") => "change",
-            Some("propose") => "suggest changes to",
-            _ => "read",
-        };
-        let ns = ns.as_str().unwrap_or_default().to_string();
-        match by_level.iter_mut().find(|(l, _)| *l == level) {
-            Some((_, list)) => list.push(ns),
-            None => by_level.push((level, vec![ns])),
-        }
-    }
-    let can = if by_level.is_empty() {
-        "use the library".to_string()
-    } else {
-        crate::words::and_list(
-            &by_level
-                .iter()
-                .map(|(l, list)| format!("{l} {}", parts(list)))
-                .collect::<Vec<_>>(),
-        )
-    };
+    let can = crate::words::abilities(
+        grant["namespaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .zip(grant["access"].as_array().into_iter().flatten())
+            .map(|(ns, level)| (level.as_str().unwrap_or_default(), ns.as_str().unwrap_or_default())),
+    );
+    let can = if can.is_empty() { "use the library".to_string() } else { crate::words::and_list(&can) };
     let mut text = format!(
         "\"{}\" can {can}{}.",
         m.label,

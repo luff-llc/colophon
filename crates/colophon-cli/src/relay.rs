@@ -42,25 +42,6 @@ const DAY_MS: i64 = 86_400_000;
 /// A pairing's end when none is given.
 pub const DEFAULT_DAYS: i64 = 30;
 
-/// A day as a person reads it ("12 Jan 2027"), from milliseconds.
-pub fn day(ms: i64) -> String {
-    day_of(&colophon_core::v05::write::format_date(ms))
-}
-
-/// A day as a person reads it, from the core's ISO 8601 text.
-fn day_of(iso: &str) -> String {
-    let part = |r: std::ops::Range<usize>| iso.get(r).and_then(|t| t.parse::<i64>().ok());
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    match (part(0..4), part(5..7), part(8..10)) {
-        (Some(y), Some(m), Some(d)) if (1..=12).contains(&m) => {
-            format!("{d} {} {y}", MONTHS[(m - 1) as usize])
-        }
-        _ => iso.to_string(),
-    }
-}
-
 fn cli(e: GatewayError) -> CliError {
     match e.reason.as_str() {
         "usage" => CliError::Usage(e.detail),
@@ -324,7 +305,7 @@ pub fn command(
                             "{}  {}  until {}{}",
                             p["name"].as_str().unwrap_or("?"),
                             p["id"].as_str().unwrap_or("?"),
-                            p["ends"].as_str().map(day_of).unwrap_or_else(|| "?".into()),
+                            p["ends"].as_str().map(crate::words::day_text).unwrap_or_else(|| "?".into()),
                             if p["propose"] == true {
                                 ", may suggest changes"
                             } else {
@@ -376,7 +357,7 @@ pub fn command(
                 format!(
                     "Let \"{}\" in until {}.",
                     v["name"].as_str().unwrap_or("?"),
-                    v["ends"].as_str().map(day_of).unwrap_or_else(|| "?".into())
+                    v["ends"].as_str().map(crate::words::day_text).unwrap_or_else(|| "?".into())
                 )
             } else {
                 format!("Didn't let \"{}\" in.", v["name"].as_str().unwrap_or("?"))
@@ -405,7 +386,7 @@ pub fn command(
                     } else {
                         "not connected, "
                     },
-                    v["since"].as_str().map(day_of).unwrap_or_else(|| "?".into()),
+                    v["since"].as_str().map(crate::words::day_text).unwrap_or_else(|| "?".into()),
                     access["words"]
                         .as_str()
                         .map(|w| format!(" {w}"))
@@ -816,7 +797,7 @@ impl Served {
             let n = pairings.core().clamp(None, now).unwrap_or(0);
             if !self.ended || n > 0 {
                 let when = match (revoked, end) {
-                    (false, Some(e)) => format!("ended on {}", day(e)),
+                    (false, Some(e)) => format!("ended on {}", crate::words::day(e)),
                     _ => "was removed".to_string(),
                 };
                 eprintln!(
@@ -834,7 +815,7 @@ impl Served {
                 if n > 0 {
                     eprintln!(
                         "colophon mcp: this agent's access now ends on {}; {n} chat apps that had longer now end with it.",
-                        day(e)
+                        crate::words::day(e)
                     );
                 }
             }
@@ -852,7 +833,7 @@ fn access_words(a: &ChatAccess) -> String {
     };
     match a.state {
         AccessState::Covered => match a.until {
-            Some(u) => format!("Chat apps are paid for through {}{by}.", day(u)),
+            Some(u) => format!("Chat apps are paid for through {}{by}.", crate::words::day(u)),
             None => format!("Chat apps are paid for{by}."),
         },
         AccessState::Free => "This relay doesn't charge for chat apps (a development relay).".into(),

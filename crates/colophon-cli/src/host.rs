@@ -701,13 +701,11 @@ impl Session {
             return Ok(out);
         }
         if let Some(until) = self.state.backoff_until_ms.filter(|u| *u > now) {
-            return Err(CliError::Transport {
-                detail: format!(
-                    "The library's home asked this computer to wait. {}",
-                    crate::words::try_after(now, ((until - now) as u64).div_ceil(1000))
-                ),
-                retry_after: Some(((until - now) as u64).div_ceil(1000)),
-            });
+            return Err(CliError::wait(
+                ASKED_TO_WAIT,
+                now,
+                ((until - now) as u64).div_ceil(1000),
+            ));
         }
         let homes: Vec<String> = self
             .engine
@@ -876,17 +874,8 @@ impl Session {
                         self.abort(home);
                         self.state.backoff_until_ms = Some(env.now() + secs as i64 * 1000);
                         let _ = self.persist();
-                        return Err(CliError::Transport {
-                            detail: format!(
-                                "{} {}",
-                                refusal
-                                    .as_deref()
-                                    .and_then(crate::words::reason)
-                                    .unwrap_or("The library's home asked this computer to wait."),
-                                crate::words::try_after(env.now(), secs)
-                            ),
-                            retry_after: Some(secs),
-                        });
+                        let why = refusal.as_deref().and_then(crate::words::reason);
+                        return Err(CliError::wait(why.unwrap_or(ASKED_TO_WAIT), env.now(), secs));
                     }
                 }
             }
@@ -1009,6 +998,9 @@ pub fn standing_json(s: &Standing) -> Option<Value> {
         Standing::Controller(_) => None,
     }
 }
+
+/// What a sync says while the home's own wait runs.
+const ASKED_TO_WAIT: &str = "The library's home asked this computer to wait.";
 
 fn describe(f: &Fault) -> String {
     match f {

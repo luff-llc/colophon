@@ -36,6 +36,29 @@ pub fn parts<S: AsRef<str>>(namespaces: &[S]) -> String {
     and_list(&namespaces.iter().map(|n| part(n.as_ref())).collect::<Vec<_>>())
 }
 
+/// What a level of access lets a key do to a part (`write`, `propose`, anything else `read`).
+pub fn level(access: &str) -> &'static str {
+    match access {
+        "write" => "change",
+        "propose" => "suggest changes to",
+        _ => "read",
+    }
+}
+
+/// What a key may do, from `(access, namespace)` pairs, one phrase per level in the order each
+/// level first appears: `["change books and notes", "read saved articles"]`.
+pub fn abilities<'a>(grants: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+    let mut by_level: Vec<(&'static str, Vec<&str>)> = Vec::new();
+    for (access, ns) in grants {
+        let level = level(access);
+        match by_level.iter_mut().find(|(l, _)| *l == level) {
+            Some((_, list)) => list.push(ns),
+            None => by_level.push((level, vec![ns])),
+        }
+    }
+    by_level.into_iter().map(|(level, list)| format!("{level} {}", parts(&list))).collect()
+}
+
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -43,21 +66,24 @@ const MONTHS: [&str; 12] = [
 /// A moment, for a person: `16 Dec 2026, 14:05 UTC`. The CLI has no time zone database, so
 /// it says UTC rather than guess the reader's.
 pub fn when(ms: i64) -> String {
-    let secs = ms.div_euclid(1000);
-    let days = secs.div_euclid(86_400);
-    let of_day = secs.rem_euclid(86_400);
-    let (y, m, d) = civil(days);
-    format!(
-        "{d} {} {y}, {:02}:{:02} UTC",
-        MONTHS[(m - 1) as usize],
-        of_day / 3600,
-        (of_day % 3600) / 60
-    )
+    let of_day = ms.div_euclid(1000).rem_euclid(86_400);
+    format!("{}, {:02}:{:02} UTC", day(ms), of_day / 3600, (of_day % 3600) / 60)
+}
+
+/// A day, for a person: `16 Dec 2026` (UTC), for an end that is a day rather than a moment.
+pub fn day(ms: i64) -> String {
+    let (y, m, d) = civil(ms.div_euclid(86_400_000));
+    format!("{d} {} {y}", MONTHS[(m - 1) as usize])
 }
 
 /// An ISO date (`2026-12-16T14:05:00Z`) for a person, or the text itself when it is not one.
 pub fn when_text(iso: &str) -> String {
     colophon_core::v05::encoding::parse_date(iso).map_or_else(|| iso.to_string(), when)
+}
+
+/// An ISO date as a day for a person (`16 Dec 2026`), or the text itself when it is not one.
+pub fn day_text(iso: &str) -> String {
+    colophon_core::v05::encoding::parse_date(iso).map_or_else(|| iso.to_string(), day)
 }
 
 /// How long a wait is: `3 days`, `2 hours`, `15 minutes`, `40 seconds`.
@@ -157,10 +183,13 @@ mod tests {
         // 2026-12-16T14:05:00Z
         assert_eq!(when(1_797_429_900_000), "16 Dec 2026, 14:05 UTC");
         assert_eq!(when(0), "1 Jan 1970, 00:00 UTC");
+        assert_eq!(day(1_797_429_900_000), "16 Dec 2026");
         assert_eq!(span(86_400 * 3), "3 days");
         assert_eq!(span(3_600), "1 hour");
         assert_eq!(span(90), "2 minutes");
         assert_eq!(parts(&["reading.books", "reading.saved"]), "books and saved articles");
         assert_eq!(and_list(&["a", "b", "c"]), "a, b and c");
+        let can = abilities([("write", "reading.books"), ("read", "notes"), ("write", "reading.saved")]);
+        assert_eq!(can, ["change books and saved articles", "read notes"]);
     }
 }

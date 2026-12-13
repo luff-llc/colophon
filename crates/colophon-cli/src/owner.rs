@@ -132,7 +132,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "changes" => crate::changes::cli(env, wanted, rest),
         "purchases" => {
             no_more(rest)?;
-            crate::purchases::cli(&acting(env, wanted)?)
+            crate::purchases::report(&acting(env, wanted)?).map(Reply::from)
         }
         "conflicts" => {
             let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
@@ -508,13 +508,11 @@ fn provision(
         let code = home_result(&answer).unwrap_or_else(|| format!("status {}", answer.status));
         let reason = code.trim_start_matches("refused:");
         if let Some(secs) = crate::transport::retry_after(&answer).filter(|_| answer.status == 429) {
-            return Err(CliError::Transport {
-                detail: format!(
-                    "This home is busy and didn't make a place for the library. {}",
-                    crate::words::try_after(env.now(), secs)
-                ),
-                retry_after: Some(secs),
-            });
+            return Err(CliError::wait(
+                "This home is busy and didn't make a place for the library.",
+                env.now(),
+                secs,
+            ));
         }
         let why = match (answer.status, crate::words::reason(reason)) {
             (507, _) => "This home has no room for another library.".to_string(),
@@ -828,13 +826,12 @@ fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let mut s = Session::open(env, owner)?;
     // A home that is down must not hide the list: show what this machine last verified.
     let fault = s.sync(env).err();
-    let (value, text) = homes_report(&s, fault.as_ref());
-    Ok(ok(value, text))
+    Ok(homes_report(&s, fault.as_ref()).into())
 }
 
 /// The library's homes as a session sees them, with a change to them that waits and its date.
 /// `fault` is why the last catch-up failed, if it did.
-pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, String) {
+pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> crate::commands::Report {
     let homes = s.engine.account().homes();
     // The home that orders history: the law's main home, the policy's, or the first.
     let main_id = s.engine.account().main_home();
@@ -864,7 +861,7 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, Str
                 .into(),
         );
     }
-    let waiting = waiting_appointment(s, "");
+    let waiting = waiting_appointment(s);
     let due = waiting.as_ref().and_then(|p| p.due_ms);
     if let Some(p) = &waiting {
         text.push(match p.due_ms {
@@ -881,11 +878,11 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, Str
             f.detail()
         ));
     }
-    (
-        json!({"ok": true, "homes": list, "syncFault": fault.map(ToString::to_string),
-               "waiting": waiting.is_some(), "dueAt": due.map(format_date)}),
-        text.join("\n"),
-    )
+    crate::commands::Report {
+        value: json!({"ok": true, "homes": list, "syncFault": fault.map(ToString::to_string),
+                      "waiting": waiting.is_some(), "dueAt": due.map(format_date)}),
+        text: text.join("\n"),
+    }
 }
 
 /// The one home `target` names: its address (or the start of it, with or without
@@ -950,7 +947,7 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
     let address = home.endpoints.first().cloned().unwrap_or_else(|| home.id.clone());
     let account = s.engine.account();
     let is_main = account.main_home().as_deref() == Some(home.id.as_str());
-    if let Some(p) = waiting_appointment(&s, "") {
+    if let Some(p) = waiting_appointment(&s) {
         let at = p
             .due_ms
             .map_or_else(|| "once the homes record it".to_string(), |d| format!("at {}", crate::words::when(d)));
@@ -1009,7 +1006,7 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
         let act = if main { "home.main" } else { "home.remove" };
         let done = crate::law::do_act(env, &mut s, act, &json!({"home": home.id}))?;
         if let Some(proposal) = done.proposal {
-            return Ok(held_reply(value, &what, &proposal, held_due(&s)));
+            return Ok(held(&s, value, &what, &proposal));
         }
     } else {
         let change = if main {
@@ -1048,23 +1045,19 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
             },
         ));
     }
-    let due = waiting_appointment(&s, "").and_then(|p| p.due_ms);
-    let text = match due {
-        Some(at) => format!(
-            "Waiting: {what} at {}. With one key, a change to the homes waits the library's recovery \
-             delay, so a lost or stolen key can't move your library unseen; a device with a passkey \
-             (Library > Homes in an app) makes it take effect at once. `colophon changes` shows it, \
-             and your other keys can refuse it until then.",
-            crate::words::when(at)
-        ),
-        None => format!(
-            "Waiting: {what} once the library's homes record the change. Run `colophon homes` later."
-        ),
-    };
-    let mut value = value;
-    value["waiting"] = json!(true);
-    value["dueAt"] = json!(due.map(format_date));
-    Ok(Reply { value, text: Some(text), exit: 0 })
+    Ok(pending_reply(
+        value,
+        waiting_appointment(&s).and_then(|p| p.due_ms),
+        |when| {
+            format!(
+                "Waiting: {what} at {when}. With one key, a change to the homes waits the library's \
+                 recovery delay, so a lost or stolen key can't move your library unseen; a device \
+                 with a passkey (Library > Homes in an app) makes it take effect at once. \
+                 `colophon changes` shows it, and your other keys can refuse it until then."
+            )
+        },
+        format!("Waiting: {what} once the library's homes record the change. Run `colophon homes` later."),
+    ))
 }
 
 /// `home add <https://host>`: asks that home for a place for this library
@@ -1102,8 +1095,8 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         ));
     }
     // An appointment of this home already waiting: report it rather than sign a second one.
-    if let Some(p) = waiting_appointment(&s, &home) {
-        return Ok(waiting_reply(&home, &account, p.due_ms));
+    if let Some(p) = waiting_appointment(&s) {
+        return Ok(home_waiting(&home, &account, p.due_ms));
     }
     let (request, _) = provision(env, &origin, &slot, &home, &account)?;
     let me = s.id().to_string();
@@ -1127,8 +1120,8 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         }
     }
     if !added {
-        let due = waiting_appointment(&s, &home).and_then(|p| p.due_ms);
-        return Ok(waiting_reply(&home, &account, due));
+        let due = waiting_appointment(&s).and_then(|p| p.due_ms);
+        return Ok(home_waiting(&home, &account, due));
     }
     Ok(ok(
         json!({"ok": true, "home": home, "homes": s.engine.account().homes().len()}),
@@ -1138,10 +1131,7 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
 
 /// A change to this library's homes that is waiting to take effect, if any. (One at a time is
 /// enough: a second would only wait as long.)
-fn waiting_appointment(
-    s: &Session,
-    _home: &str,
-) -> Option<colophon_core::v05::account::PendingTransition> {
+fn waiting_appointment(s: &Session) -> Option<colophon_core::v05::account::PendingTransition> {
     s.engine
         .account()
         .pending()
@@ -1149,26 +1139,32 @@ fn waiting_appointment(
         .find(|p| p.components.iter().any(|c| c == "homes"))
 }
 
-/// A home whose appointment waits: with only the library's one key, a change to the homes is
-/// not a full set (spec §8.7) and waits the library's recovery delay. A device and a passkey
-/// together (an app's Library > Homes > Add a Home) make it take effect at once.
-fn waiting_reply(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
-    let when = due_ms.map(colophon_core::v05::write::format_date);
-    let text = match &when {
-        Some(w) => format!(
-            "{home} becomes a home of library {account} at {w}. With one key, a new home waits the \
-             library's recovery delay; adding it from an app with the device and a passkey takes \
-             effect at once."
-        ),
-        None => format!(
-            "{home} is waiting to become a home of library {account}: run `colophon homes` later."
-        ),
-    };
-    Reply {
-        value: json!({"ok": true, "home": home, "waiting": true, "dueAt": when}),
-        text: Some(text),
-        exit: 0,
-    }
+/// The reply for a change to the library's keys or homes that waits the library's recovery delay:
+/// with only one key such a change is not a full set (spec §8.7), so a lost or stolen key can't
+/// make it unseen. `value` gains `waiting` and `dueAt`; `at` says what happens on the date,
+/// `later` what to do while the date is not known yet.
+fn pending_reply(mut value: Value, due_ms: Option<i64>, at: impl FnOnce(&str) -> String, later: String) -> Reply {
+    value["waiting"] = json!(true);
+    value["dueAt"] = json!(due_ms.map(format_date));
+    let text = due_ms.map_or(later, |due| at(&crate::words::when(due)));
+    ok(value, text)
+}
+
+/// A home whose appointment waits. A device and a passkey together (an app's Library > Homes >
+/// Add a Home) make it take effect at once.
+fn home_waiting(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
+    pending_reply(
+        json!({"ok": true, "home": home}),
+        due_ms,
+        |when| {
+            format!(
+                "{home} becomes a home of library {account} at {when}. With one key, a new home waits \
+                 the library's recovery delay; adding it from an app with the device and a passkey \
+                 takes effect at once."
+            )
+        },
+        format!("{home} is waiting to become a home of library {account}: run `colophon homes` later."),
+    )
 }
 
 /// A device member for this machine with write on `spaces`, let in by the library's key and
@@ -1332,30 +1328,33 @@ pub(crate) fn approve_request(
     }
 }
 
-/// A change the library's rules hold for their delay, for a person and a script: when it can
-/// take effect, the one command that then finishes it, and how to call it off before then.
-/// `what` names the change ("Letting \"Sam's iPhone\" in"). The JSON carries `held`,
-/// `proposal` and `dueAt`.
-pub(crate) fn held(s: &Session, proposal: &str, what: &str) -> (Value, String) {
-    let account = s.engine.account();
-    let due = account
+/// A change the library's law holds for its delay, for a person and a script: when it can take
+/// effect, the one command that then finishes it, and how to call it off before then. `what`
+/// names the change ("letting \"Sam's iPhone\" in"). `value` gains `held`, `proposal` and `dueAt`.
+pub(crate) fn held(s: &Session, mut value: Value, what: &str, proposal: &str) -> Reply {
+    let due = s
+        .engine
+        .account()
         .law_waiting()
         .into_iter()
         .find(|w| w.id == proposal)
         .map(|w| w.due_ms);
-    let when = due.map_or_else(
-        || "the library's rules allow it".to_string(),
-        crate::words::when,
-    );
-    let text = format!(
-        "{what} waits until {when}: this library's rules hold every change of access for a while,          so a lost or stolen key can't make one unseen. Nothing has changed yet.\n\
-         After {when}, run `colophon law enact {proposal}` to finish it.\n\
-         To call it off before then: `colophon law cancel` (this calls off every waiting change).\n\
-         `colophon changes` lists what is waiting."
-    );
-    (
-        json!({"held": true, "proposal": proposal, "dueAt": due.map(format_date)}),
-        text,
+    value["held"] = json!(true);
+    value["proposal"] = json!(proposal);
+    value["dueAt"] = json!(due.map(format_date));
+    let (wait, after) = match due.map(crate::words::when) {
+        Some(when) => (format!("Waiting until {when}"), format!("After {when}")),
+        None => ("Waiting".to_string(), "Once the library's waiting period ends".to_string()),
+    };
+    ok(
+        value,
+        format!(
+            "{wait}: {what}. This library's rules hold changes like this for a while, so a lost or \
+             stolen key can't make one unseen. Nothing has changed yet.\n\
+             {after}, run `colophon law enact {proposal}` to finish it.\n\
+             To call it off before then: `colophon law cancel` (this calls off every waiting change).\n\
+             `colophon changes` lists what is waiting."
+        ),
     )
 }
 
@@ -2244,12 +2243,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let waiting = approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
     if let Some(id) = waiting {
-        let (mut value, text) = held(&s, &id, &format!("Letting \"{}\" in", info.label));
-        value["ok"] = json!(true);
-        value["label"] = json!(info.label);
-        value["role"] = json!(info.kind);
-        value["granted"] = terms;
-        return Ok(ok(value, text));
+        let value = json!({"ok": true, "label": info.label, "role": info.kind, "granted": terms});
+        return Ok(held(&s, value, &format!("letting \"{}\" in", info.label), &id));
     }
     Ok(ok(
         json!({"ok": true, "approved": info.member, "label": info.label, "role": info.kind,
@@ -2422,18 +2417,16 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
             )?;
             if let Some(id) = done.proposal {
                 // The library keeps it now; this machine's device waits for the law's delay.
-                let (mut value, text) = self::held(
+                let mut reply = self::held(
                     &owner,
+                    json!({"ok": true, "namespace": name, "device": new_member}),
+                    &format!("letting this computer's device change {}", crate::words::part(name)),
                     &id,
-                    &format!("Letting this computer's device change {}", crate::words::part(name)),
                 );
-                value["ok"] = json!(true);
-                value["namespace"] = json!(name);
-                value["device"] = json!(new_member);
-                return Ok(ok(
-                    value,
-                    format!("This library keeps {} now.\n{text}", crate::words::part(name)),
-                ));
+                reply.text = reply
+                    .text
+                    .map(|text| format!("This library keeps {} now.\n{text}", crate::words::part(name)));
+                return Ok(reply);
             }
         }
         drop(owner);
@@ -3081,11 +3074,11 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     // namespaces it read get a new key. What it wrote before stays.
     let done = crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
     if let Some(id) = done.proposal {
-        return Ok(held_reply(
+        return Ok(held(
+            &s,
             json!({"ok": true, "label": m.member.label}),
             &format!("\"{}\" loses its access", m.member.label),
             &id,
-            held_due(&s),
         ));
     }
     let members = s.engine.members();
@@ -3102,15 +3095,6 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     ))
 }
 
-/// What a level is called: 0 read, 1 suggest changes to, 2 change.
-fn level_words(rank: u8) -> &'static str {
-    match rank {
-        0 => "read",
-        1 => "suggest changes to",
-        _ => "change",
-    }
-}
-
 fn level_name(rank: u8) -> &'static str {
     match rank {
         0 => "read",
@@ -3121,13 +3105,9 @@ fn level_name(rank: u8) -> &'static str {
 
 /// What a scope lets a key do, in words: "change books and read notes".
 fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> String {
-    let mut by: Vec<String> = Vec::new();
-    for rank in [2u8, 1, 0] {
-        let parts: Vec<&String> = scope.iter().filter(|(_, r)| **r == rank).map(|(ns, _)| ns).collect();
-        if !parts.is_empty() {
-            by.push(format!("{} {}", level_words(rank), crate::words::parts(&parts)));
-        }
-    }
+    let mut ranked: Vec<(&String, &u8)> = scope.iter().collect();
+    ranked.sort_by_key(|(_, rank)| std::cmp::Reverse(**rank));
+    let by = crate::words::abilities(ranked.into_iter().map(|(ns, r)| (level_name(*r), ns.as_str())));
     if by.is_empty() {
         "nothing".into()
     } else {
@@ -3309,7 +3289,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         "expires": after_end.filter(|at| *at != LAST_MS).map(format_date), "narrowed": limit});
     let what = format!("\"{label}\" may {}, {}", scope_words(&want), end_text(after_end));
     if let Some(p) = proposals.last() {
-        return Ok(held_reply(value, &what, p, held_due(&s)));
+        return Ok(self::held(&s, value, &what, p));
     }
     Ok(ok(value, format!("{what} now.")))
 }
@@ -3542,10 +3522,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             &json!({"key": controller, "standing": standing}),
         )?;
         if let Some(proposal) = done.proposal {
-            let mut reply = key_waiting(&label, &id, None);
-            reply.value["proposal"] = json!(proposal);
-            reply.text = Some(format!("{label} is waiting to become a key. After the delay, run `colophon law enact {proposal}`."));
-            return Ok(reply);
+            return Ok(held(
+                &s,
+                json!({"ok": true, "key": id, "label": label, "waiting": true}),
+                &format!("\"{label}\" becomes a key of this library"),
+                &proposal,
+            ));
         }
         // In force now: give it its own way in, in the same command, so the device has nothing left to wait for.
         s.sync(env)?;
@@ -3644,51 +3626,18 @@ fn describe_roles(roles: &[String]) -> String {
 }
 
 fn key_waiting(label: &str, id: &str, due_ms: Option<i64>) -> Reply {
-    let when = due_ms.map(format_date);
-    let text = match &when {
-        Some(w) => format!(
-            "\"{label}\" becomes a key of this library at {w}. With one key, adding another waits \
-             the library's recovery delay, so a lost or stolen key can't add keys unseen. Run \
-             this command again after that to let it open the library on its own."
-        ),
-        None => format!(
-            "\"{label}\" is waiting to become a key of this library: run this command again later."
-        ),
-    };
-    Reply {
-        value: json!({"ok": true, "key": id, "label": label, "waiting": true, "dueAt": when}),
-        text: Some(text),
-        exit: 0,
-    }
-}
-
-/// When a change the law in force holds now can be enacted: the law's delay from now, or
-/// nil when changes take effect at once.
-fn held_due(s: &Session) -> Option<i64> {
-    let account = s.engine.account();
-    let delay = account.law_amend_delay_ms();
-    (delay > 0).then(|| account.now_ms().saturating_add(delay))
-}
-
-/// The reply for a change the library's law holds for its delay: what will happen, when, and the
-/// command that makes it happen then. `value` gains `held`, `proposal` and `dueAt`.
-fn held_reply(mut value: Value, what: &str, proposal: &str, due_ms: Option<i64>) -> Reply {
-    let when = due_ms.map(format_date);
-    value["held"] = json!(true);
-    value["proposal"] = json!(proposal);
-    value["dueAt"] = json!(when);
-    let at = when
-        .as_deref()
-        .map(|w| format!(" at {w}"))
-        .unwrap_or_else(|| " once the library's waiting period ends".to_string());
-    Reply {
-        value,
-        text: Some(format!(
-            "Proposed: {what}{at}. This library's rules make changes wait, so a lost or stolen key \
-             can't change it unseen. Then run `colophon law enact {proposal}`."
-        )),
-        exit: 0,
-    }
+    pending_reply(
+        json!({"ok": true, "key": id, "label": label}),
+        due_ms,
+        |when| {
+            format!(
+                "\"{label}\" becomes a key of this library at {when}. With one key, adding another \
+                 waits the library's recovery delay, so a lost or stolen key can't add keys unseen. \
+                 Run this command again after that to let it open the library on its own."
+            )
+        },
+        format!("\"{label}\" is waiting to become a key of this library: run this command again later."),
+    )
 }
 
 /// What a key is, in the words a person uses.
@@ -3815,11 +3764,11 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     if s.engine.account().law_installed() {
         let done = crate::law::do_act(env, &mut s, "key.remove", &json!({"key": key.id}))?;
         if let Some(proposal) = done.proposal {
-            return Ok(held_reply(
+            return Ok(held(
+                &s,
                 json!({"ok": true, "key": key.id, "label": label, "removed": false}),
                 &format!("\"{label}\" stops being a key"),
                 &proposal,
-                held_due(&s),
             ));
         }
     } else {
@@ -3866,22 +3815,18 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
         .into_iter()
         .find(|p| p.removes.iter().any(|r| r == &key.id))
         .and_then(|p| p.due_ms);
-    let when = due.map(format_date);
-    let text = match &when {
-        Some(at) => format!(
-            "\"{label}\" stops being a key at {at}. Removing a key waits the library's recovery \
-             delay, so a stolen key can't remove your others unseen; your other devices can stop \
-             it before then."
-        ),
-        None => format!(
-            "\"{label}\" is being removed. Run `colophon keys` later to see it gone."
-        ),
-    };
-    Ok(Reply {
-        value: json!({"ok": true, "key": key.id, "label": label, "removed": false, "waiting": true, "dueAt": when}),
-        text: Some(text),
-        exit: 0,
-    })
+    Ok(pending_reply(
+        json!({"ok": true, "key": key.id, "label": label, "removed": false}),
+        due,
+        |when| {
+            format!(
+                "\"{label}\" stops being a key at {when}. Removing a key waits the library's \
+                 recovery delay, so a stolen key can't remove your others unseen; your other \
+                 devices can stop it before then."
+            )
+        },
+        format!("\"{label}\" is being removed. Run `colophon keys` later to see it gone."),
+    ))
 }
 
 // ---------------------------------------------------------------------------------------------

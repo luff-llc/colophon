@@ -35,7 +35,7 @@
 //!   (the devices waiting at the home to be let in), `library_purchases` (no receipts) and `library_conflicts`, all reads. None lets a key in
 //!   or changes keys.
 //! - Standard output carries only protocol messages. Diagnostics go to standard error.
-use crate::commands::call_tool;
+use crate::commands::{call_tool, Report};
 use crate::dir::{select_member, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::state::MemberFile;
@@ -215,50 +215,25 @@ impl LocalTools<'_> {
         if fault.is_none() {
             *synced_ms = Some(env.now());
         }
-        let mut value = match tool {
-            "library_status" => status_of(env, session),
-            "library_changes" => {
-                let keys = match crate::changes::local_keys(env, &session.dir.account) {
-                    Ok(k) => k,
-                    Err(e) => return Some(Called::Failed(e.to_json())),
-                };
-                let (mut value, text, _) = crate::changes::report(session, &keys, session.state.shown_seq);
-                value["detail"] = Value::String(text);
-                value
-            }
-            "library_homes" => {
-                let (mut value, text) = crate::owner::homes_report(session, None);
-                value["detail"] = Value::String(text);
-                value
-            }
-            "library_requests" => match crate::requests::report(env, session) {
-                Ok((mut value, text)) => {
-                    value["detail"] = Value::String(text);
-                    value
-                }
-                Err(e) => return Some(Called::Failed(e.to_json())),
-            },
-            "library_purchases" | "library_conflicts" => {
-                let report = if tool == "library_purchases" {
-                    crate::purchases::report(session)
-                } else {
-                    crate::conflicts::report(session)
-                };
-                match report {
-                    Ok((mut value, text)) => {
-                        value["detail"] = Value::String(text);
-                        value
-                    }
-                    Err(e) => return Some(Called::Failed(e.to_json())),
-                }
-            }
+        let answer = match tool {
+            "library_status" => Ok(status_of(env, session)),
+            "library_changes" => crate::changes::local_keys(env, &session.dir.account)
+                .map(|keys| crate::changes::report(session, &keys, session.state.shown_seq).0.detailed()),
+            "library_homes" => Ok(crate::owner::homes_report(session, None).detailed()),
+            "library_requests" => crate::requests::report(env, session).map(Report::detailed),
+            "library_purchases" => crate::purchases::report(session).map(Report::detailed),
+            "library_conflicts" => crate::conflicts::report(session).map(Report::detailed),
             _ => {
                 let mut all = Vec::new();
                 for n in &session.member.namespaces {
                     all.extend(session.engine.account().proposals(n));
                 }
-                serde_json::json!({"ok": true, "proposals": all})
+                Ok(serde_json::json!({"ok": true, "proposals": all}))
             }
+        };
+        let mut value = match answer {
+            Ok(value) => value,
+            Err(e) => return Some(Called::Failed(e.to_json())),
         };
         if let Some(e) = fault {
             value["syncFault"] = e.to_json();

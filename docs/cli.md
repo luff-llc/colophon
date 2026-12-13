@@ -139,9 +139,8 @@ when it was added, whether it can change the library's keys, and the date a wait
 effect. `colophon keys remove <name or the start of its ID>` removes a lost one after asking. The
 last key that can change keys, and the computer's own, can't be removed. A key that unlocks the
 library alongside passkeys is removed on a device (Library > Keys), where the passkeys can agree
-to the new lock. When the library's rules hold a change (`revoke`, `access`, `keys add`, `keys
-remove` under a law with a delay), the reply says it is proposed, when it can take effect, and
-the `colophon law enact <id>` to run then.
+to the new lock. Under a law with a delay, `keys add` and `keys remove` are held like every
+change of access (see "Changes that wait").
 
 ## Before reducing an app’s access
 
@@ -526,12 +525,13 @@ with `reading.books__book` and its notes with `reading.books__bookNotes`, or sea
 `reading.saved__items` (its `query` filters and pages) and `reading.saved__item`, with counts in
 `reading.saved__readingCounts`. Messages are in `notes__notes`.
 
-Beside those, `colophon mcp` on standard input offers six reads about the library itself:
+Beside those, `colophon mcp` on standard input offers seven reads about the library itself:
 `library_status` (what this key may do and until when, changes left, last catch-up, whether
 the library keeps purchases and this key reads them), `library_changes` (what waits to change
 and when, as `colophon changes`), `library_homes` (which is main, and a change that waits),
-`library_proposals` (suggestions and how each was answered), `library_purchases` (as
-`colophon purchases`, with no receipts) and `library_conflicts` (as `colophon conflicts`). No
+`library_proposals` (suggestions and how each was answered), `library_requests` (as
+`colophon requests`), `library_purchases` (as `colophon purchases`, with no receipts) and
+`library_conflicts` (as `colophon conflicts`). No
 MCP tool lets a key in or changes keys. A key that is still waiting to be let in, has ended or was removed still
 gets a server: it lists only `library_status`, which says what it waits for, since when and
 where a person approves it (with the request line), and every other call is an error with
@@ -707,10 +707,13 @@ asks. A part the library does not keep yet is refused with the exact `namespace 
 ### Changes that wait
 
 A library whose rules hold changes for a delay (after `law adopt` of a law with one) does
-not let a device in, give access or add a part at once. `approve` and `namespace add` then
-say "... waits until 16 Dec 2026, 14:05 UTC", the `colophon law enact <id>` that
-finishes it after that, and `colophon law cancel` to call it off before; with `--json`,
-`held: true`, `proposal` and `dueAt`. `colophon changes` lists everything waiting with its date.
+not let a device in, give or narrow access, add a part, change keys or change homes at once.
+`approve`, `namespace add`, `revoke`, `access`, `keys add`, `keys remove` and `homes main|remove`
+then all say the same thing: "Waiting until 16 Dec 2026, 14:05 UTC: ...", the
+`colophon law enact <id>` that finishes it after that, and `colophon law cancel` to call it off
+before; with `--json`, `held: true`, `proposal` and `dueAt`. A change to keys or homes that waits
+the recovery delay instead (one key, no law) says when it takes effect, with `waiting: true` and
+`dueAt`. `colophon changes` lists everything waiting with its date.
 
 ### Exit codes
 

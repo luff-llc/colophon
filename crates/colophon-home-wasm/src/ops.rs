@@ -2707,12 +2707,9 @@ fn inbox_refused(r: &InboxRefusal) -> Value {
 /// needs the slot's `state`). An answer that changed the inbox carries `inbox`.
 fn inbox_op(req: &Value) -> R<Value> {
     let now = i64_of(req, "now")?;
-    let mut held = match Inbox::parse(req.get("inbox").and_then(Value::as_str)) {
-        Ok(i) => i,
-        Err(e) => return Err(format!("{e:?}")),
-    };
+    let mut held = Inbox::parse(req.get("inbox").and_then(Value::as_str)).map_err(|e| format!("{e:?}"))?;
     let mut changed = held.prune(now);
-    let out = match str_of(req, "action")? {
+    let mut out = match str_of(req, "action")? {
         "post" => {
             let l = load(req)?;
             if l.home.is_none() {
@@ -2756,7 +2753,6 @@ fn inbox_op(req: &Value) -> R<Value> {
         }
         other => return Err(format!("inbox: unknown action {other}")),
     };
-    let mut out = out;
     if changed {
         out["inbox"] = json!(held.to_json());
     }
@@ -2774,7 +2770,8 @@ fn meeting_op(req: &Value) -> R<Value> {
     if !inbox::is_meeting_id(id) {
         return answer(404);
     }
-    let result = match str_of(req, "action")? {
+    let action = str_of(req, "action")?;
+    let result = match action {
         "open" => held.open(id, str_of(req, "label")?, now).map(|m| m.view()),
         "read" => held.get(id, now).map(|m| m.view()).ok_or(InboxRefusal::NotFound),
         "answer" => held
@@ -2790,7 +2787,6 @@ fn meeting_op(req: &Value) -> R<Value> {
         }
         other => return Err(format!("meeting: unknown action {other}")),
     };
-    let action = str_of(req, "action")?;
     let mut out = match result {
         Ok(view) => {
             changed |= action != "read";

@@ -1,14 +1,14 @@
 //! `colophon changes`: what is waiting to change in the library and what changed that no key on
 //! this computer signed (spec §17.5), with dates, and `changes refuse <id>` to say no to a
 //! waiting change of keys or homes. The MCP server answers the same report (`library_changes`).
-use crate::commands::{ok, Reply};
+use crate::commands::{ok, Reply, Report};
 use crate::dir::{list_members, MemberDir};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::state::MemberFile;
 use crate::words::{and_list, when};
 use colophon_core::v05::write::format_date;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::BTreeMap;
 
 /// The IDs of every key and device kept on this computer for `account`.
@@ -67,7 +67,7 @@ fn what_changes(components: &[String], adds: &str, removes: &str) -> String {
 
 /// The report: waiting changes, waiting changes of the rules, and changes since `shown_seq`
 /// that no key in `keys` signed. Also the newest of those, to mark them seen.
-pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Value, String, u64) {
+pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Report, u64) {
     let account = s.engine.account();
     let names = labels(s);
     let notices = account.notices(shown_seq, &Default::default(), keys);
@@ -174,12 +174,9 @@ pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Value, St
              with `colophon home add <url>`.",
         );
     }
-    (
-        json!({"ok": true, "waiting": waiting, "rules": rules, "unseen": unseen,
-               "noHome": notices.no_home}),
-        text,
-        newest,
-    )
+    let value = json!({"ok": true, "waiting": waiting, "rules": rules, "unseen": unseen,
+                       "noHome": notices.no_home});
+    (Report { value, text }, newest)
 }
 
 /// The session `changes` reads as: the library's key when this computer keeps it, else the
@@ -215,12 +212,12 @@ fn list(env: &mut Env, wanted: Option<&str>, mark: bool) -> CliResult<Reply> {
         ));
     }
     let keys = local_keys(env, &s.dir.account)?;
-    let (value, text, newest) = report(&s, &keys, s.state.shown_seq);
+    let (report, newest) = report(&s, &keys, s.state.shown_seq);
     if mark && newest > s.state.shown_seq {
         s.state.shown_seq = newest;
         crate::state::commit(&s.dir, &s.state)?;
     }
-    Ok(ok(value, text))
+    Ok(report.into())
 }
 
 fn refuse(env: &mut Env, wanted: Option<&str>, id: &str) -> CliResult<Reply> {

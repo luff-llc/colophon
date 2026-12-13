@@ -4,14 +4,13 @@
 //! (`colophon_core::v05::inbox`). `requests` lists them with a `colophon.home.read` call by a key
 //! or device of the library on this computer; `requests decline <id>` answers one with "Don't
 //! Allow", which the asking device then shows with its date; `approve <id>` lets one in.
-use crate::commands::{ok, Reply};
+use crate::commands::{ok, Reply, Report};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{Env, Session};
-use crate::transport::{home_result, retry_after, HttpRequest};
-use colophon_core::v05::engine::exchange::Response;
+use crate::transport::{busy, home_result, HttpRequest};
 use colophon_core::v05::account::request_info;
 use colophon_core::v05::encoding::{decode_base64, encode_base64url};
-use colophon_core::v05::engine::exchange::Method;
+use colophon_core::v05::engine::exchange::{Method, Response};
 use colophon_core::v05::ids::is_key_id;
 use colophon_core::v05::inbox::INBOX_REQUEST_BYTES;
 use serde_json::{json, Value};
@@ -33,8 +32,8 @@ pub(crate) struct Waiting {
 /// Run `requests` with its own options, acting as `session` (a key or device of the library).
 pub(crate) fn run(env: &mut Env, session: &mut Session, rest: &[String]) -> CliResult<Reply> {
     match rest {
-        [] => list(env, session),
-        [list] if list == "list" => self::list(env, session),
+        [] => report(env, session).map(Reply::from),
+        [list] if list == "list" => report(env, session).map(Reply::from),
         [decline, id] if decline == "decline" => self::decline(env, session, id),
         [help] if help == "help" || help == "--help" => Ok(ok(json!({"ok": true, "usage": HELP}), HELP.into())),
         _ => Err(usage(HELP)),
@@ -56,11 +55,7 @@ fn send(env: &mut Env, s: &mut Session, method: Method, path: &str) -> CliResult
     })?;
     match r.status {
         200 => Ok(r),
-        404 if path != "/requests" => Err(CliError::refused(
-            "notFound",
-            "no device is waiting with that ID: it was let in, its request ended, or the ID is mistyped. \
-             Run `colophon requests` to see who is waiting",
-        )),
+        404 if path != "/requests" => Err(not_waiting()),
         // An older home keeps no inbox.
         404 | 405 => Err(CliError::refused(
             "unavailable",
@@ -72,13 +67,7 @@ fn send(env: &mut Env, s: &mut Session, method: Method, path: &str) -> CliResult
             "only a key of the library, or one of its devices, sees who asks to join. Run this where the library's \
              key is (the directory `colophon create` made), or pass it with --dir",
         )),
-        429 | 503 => Err(CliError::Transport {
-            detail: format!(
-                "The library's home is busy. {}",
-                crate::words::try_after(env.now(), retry_after(&r).unwrap_or(5))
-            ),
-            retry_after: Some(retry_after(&r).unwrap_or(5)),
-        }),
+        429 | 503 => Err(busy(env.now(), &r)),
         s => Err(CliError::refused(
             home_result(&r).as_deref().map_or("unavailable", |c| c.trim_start_matches("refused:")),
             &crate::words::home_status(s),
@@ -112,7 +101,7 @@ pub(crate) fn waiting(env: &mut Env, s: &mut Session) -> CliResult<Vec<Waiting>>
 }
 
 /// The listing as `library_requests` (MCP) and `colophon requests` give it.
-pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<(Value, String)> {
+pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<Report> {
     let all = waiting(env, s)?;
     let rows: Vec<Value> = all
         .iter()
@@ -139,12 +128,7 @@ pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<(Value, String
         }
         lines.join("\n")
     };
-    Ok((json!({"ok": true, "requests": rows}), text))
-}
-
-fn list(env: &mut Env, s: &mut Session) -> CliResult<Reply> {
-    let (value, text) = report(env, s)?;
-    Ok(ok(value, text))
+    Ok(Report { value: json!({"ok": true, "requests": rows}), text })
 }
 
 fn decline(env: &mut Env, s: &mut Session, id: &str) -> CliResult<Reply> {
@@ -168,11 +152,13 @@ pub(crate) fn request_of(env: &mut Env, s: &mut Session, id: &str) -> CliResult<
         .into_iter()
         .find(|w| w.id == id)
         .map(|w| w.raw)
-        .ok_or_else(|| {
-            CliError::refused(
-                "notFound",
-                "no device is waiting with that ID: it was let in, its request ended, or the ID is mistyped. \
-                 Run `colophon requests` to see who is waiting",
-            )
-        })
+        .ok_or_else(not_waiting)
+}
+
+fn not_waiting() -> CliError {
+    CliError::refused(
+        "notFound",
+        "no device is waiting with that ID: it was let in, its request ended, or the ID is mistyped. \
+         Run `colophon requests` to see who is waiting",
+    )
 }
