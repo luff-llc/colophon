@@ -34,16 +34,18 @@ import ColophonKeys
         #expect(successor.label == nil)
     }
 
-    /// The catch-up's decision: the journey switches only when everything is in. A record written after the review
-    /// that the kept library refuses, or one still waiting, keeps the app on its earlier library.
     /// A library that declares nothing reads as an empty set; an answer that doesn't parse is a failed read.
     @Test func declaredCollectionsTellAbsentFromUnreadable() throws {
         #expect(try SessionWorker.declaredNames("[]").isEmpty)
+        #expect(throws: (any Error).self) { try SessionWorker.declaredNames(#"[{"namespace":"other"},{}]"#) }
+        #expect(throws: (any Error).self) { try SessionWorker.declaredNames(#"[{"namespace":""}]"#) }
         #expect(try SessionWorker.declaredNames(#"[{"namespace":"library"}]"#) == ["library"])
         #expect(throws: (any Error).self) { try SessionWorker.declaredNames("not json") }
         #expect(throws: (any Error).self) { try SessionWorker.declaredNames(#"{"namespace":"library"}"#) }
     }
 
+    /// The catch-up's decision: the journey switches only when everything is in. A record written after the review
+    /// that the kept library refuses, or one still waiting, keeps the app on its earlier library.
     @Test func theSwitchWaitsForABlockedCatchUp() throws {
         func plan(imported: Int, blocked: String = "") throws -> CombinePlan {
             let json = #"{"operations":{"reading.saved":{"capture":3}},"review":"r","alreadyImported":\#(imported)"#
@@ -1855,7 +1857,25 @@ import ColophonKeys
         // 9. Take Them Out Again: the records leave the kept library and the app goes back to its own.
         let removal = try await flow.previewRemoveImported(pair)
         #expect(removal["reading.saved"] ?? 0 > 0)
-        try await flow.removeImported(pair)
+        // Let the local removal land, but interrupt its upload. Opening the app again must
+        // remember the confirmed return. It must not sign another removal from an empty plan.
+        await #expect(throws: SessionError.destinationChanged) { try await flow.finishReturn(pair) }
+        await home.blockUploads(at: keptPlace)
+        await #expect(throws: (any Error).self) { try await flow.removeImported(pair) }
+        let interruptedKept = try #require(flow.session)
+        #expect(interruptedKept.libraryID == keptID)
+        #expect(try await interruptedKept.worker.importedReview(from: earlier) == nil)
+        await interruptedKept.lock()
+        flow = await launch()
+        #expect(flow.session?.libraryID == keptID)
+        try #require(flow.journey?.step == .broughtIn)
+        #expect(flow.journey?.returnPending == true)
+        await #expect(throws: SessionError.destinationChanged) { try await flow.removeImported(pair) }
+        await home.blockUploads(at: nil)
+        #expect(try await flow.previewRemoveImported(pair).isEmpty)
+        await #expect(throws: SessionError.destinationChanged) { try await flow.removeImported(pair) }
+        try await flow.finishReturn(pair)
+        #expect(flow.journey?.returnPending == false)
         #expect(flow.session?.libraryID == earlier)
         #expect(flow.journey?.step == .notNow)
         await flow.session?.lock()
@@ -1881,10 +1901,16 @@ import ColophonKeys
             return request
         }
 
+        private var blockedUploads: String?
+        func blockUploads(at address: URL?) { blockedUploads = address?.absoluteString }
+
         private var blockedAuthority: String?
         func blockAuthority(at address: URL?) { blockedAuthority = address?.appendingPathComponent("authority").absoluteString }
 
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            if request.method == .put, let blockedUploads, request.url.hasPrefix(blockedUploads + "/records/ops/") {
+                throw HomeTransportError.offline("")
+            }
             if request.method == .post, request.url == blockedAuthority { throw HomeTransportError.offline("") }
             guard let home = homes.first(where: { request.url == $0.key || request.url.hasPrefix($0.key + "/") })?.value
             else { throw HomeTransportError.offline("") }

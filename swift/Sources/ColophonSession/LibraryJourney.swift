@@ -51,6 +51,8 @@ public struct LibraryJourney: Sendable, Equatable {
     public var keptHome: String?
     /// The last preview, for the review screen and the done screen.
     public var plan: CombinePlan?
+    /// A confirmed removal still needs to finish syncing or opening the earlier library.
+    public internal(set) var returnPending = false
     /// A failure of the last journey action, in words a person reads, with the next step. Nil when the last one worked.
     public var failure: LibraryJourneyFailure?
 
