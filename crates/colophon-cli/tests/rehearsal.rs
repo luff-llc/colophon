@@ -1197,6 +1197,46 @@ fn a_bring_in_code_approved_again_after_the_wait_finishes_at_once() {
     assert_eq!(again["ok"], true, "the rerun after the wait finishes it: {again}");
 }
 
+/// A library whose shared collections another device already declared still gives them to the phone that brings its
+/// data in: the bring-in widens the phone's access to every catalog collection it can't write yet, so its app points at
+/// other apps' data in the kept library as it did in its own.
+#[test]
+fn a_bring_in_reaches_the_shared_collections_already_declared() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&[
+        "create", "--home", LOOPBACK_ORIGIN, "--namespaces", "listening.podcasts", "--expires", "1d", "--recovery-delay", "1h",
+    ]);
+    let kept = made["account"].as_str().unwrap().to_string();
+    let spaces = made["namespaces"].to_string();
+    assert!(spaces.contains("\"library\""), "the catalog is declared at create: {spaces}");
+    let home = made["home"].as_str().unwrap();
+    // The phone joined the kept library as a device that writes only its app's collection.
+    let joined = rig.agent_ok(&[
+        "--as", "phone", "request", "--account", &kept, "--home", home,
+        "--role", "device", "--label", "Phone", "--write", "listening.podcasts",
+    ]);
+    let let_in = rig.owner_ok(&["approve", joined["request"].as_str().unwrap(), "--yes"]);
+    let device = let_in["approved"].as_str().expect("the phone's member").to_string();
+    let request = rig.agent_ok(&[
+        "--as", "phone-import", "request", "--account", &kept, "--home", home,
+        "--role", "device", "--label", "Phone import", "--write", "listening.podcasts",
+    ]);
+    let request = request["request"].as_str().unwrap();
+    let code = URL_SAFE_NO_PAD.encode(json!({"bringIn": 1, "request": request, "for": device}).to_string());
+    rig.clock.set(rig.clock.get() + 5 * SEC);
+    let first = rig.owner(&["approve", &code, "--yes"]).expect("the approval starts").value;
+    assert_eq!(first["reason"], "importPending", "{first}");
+    let member = colophon_cli::dir::select_member(&rig.owner_root, Some(&format!("{kept}/owner"))).unwrap();
+    let session = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), member).unwrap();
+    let members = session.engine.members();
+    let phone = members.iter().find(|m| m.member.id == device).expect("the bringing device");
+    for namespace in colophon_core::catalog::default_namespaces().map(|n| n.namespace) {
+        assert!(phone.writable.iter().any(|w| w == namespace), "the phone writes {namespace}: {:?}", phone.writable);
+    }
+}
+
 /// A test library can have a short safety period, so a walk on a loopback home reaches what comes after a
 /// single-key wait (a bring-in's copy) in an hour instead of three days. Only for a library that ends, and never
 /// below the hour a library with a home needs.

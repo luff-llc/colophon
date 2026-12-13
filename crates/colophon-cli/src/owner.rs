@@ -2074,10 +2074,23 @@ fn approve_bring_in(
         let mut s = Session::open(env, key.clone())?;
         s.sync_required(env)?;
     }
-    let (head, missing) = {
+    // `missing`: catalog collections the library hasn't declared. `unreached`: declared ones the bringing device can't
+    // write (a library whose catalog another device declared). Both are given with the bring-in, so the phone's app can
+    // point at other apps' data in the kept library as it did in its own.
+    let (head, missing, unreached) = {
         let s = Session::open_snapshot(env, key.clone())?;
         let account = s.engine.account();
-        (account.head(), colophon_core::catalog::missing(&account.declared_namespaces()))
+        let missing = colophon_core::catalog::missing(&account.declared_namespaces());
+        let members = s.engine.members();
+        let writes: Vec<String> = members
+            .iter()
+            .find(|m| m.member.id == device && m.member.revoked_at.is_none())
+            .map(|m| m.writable.clone())
+            .unwrap_or_default();
+        let unreached: Vec<_> = colophon_core::catalog::default_namespaces()
+            .filter(|n| !missing.contains(n) && !writes.iter().any(|w| w == n.namespace))
+            .collect();
+        (account.head(), missing, unreached)
     };
     let first = approve_import(env, Some(&actor), &pass(&[])?, device, info.clone())?;
     if first.value["review"].is_null() {
@@ -2094,12 +2107,17 @@ fn approve_bring_in(
         "{} asks to bring its {} into library {account}.{}\n{}",
         info.label,
         crate::words::parts(&names),
-        if missing.is_empty() {
+        if missing.is_empty() && unreached.is_empty() {
             String::new()
+        } else if missing.is_empty() {
+            format!(
+                "\nThat device may also change the shared collections apps use ({}).",
+                unreached.iter().map(|n| n.namespace).collect::<Vec<_>>().join(", ")
+            )
         } else {
             format!(
                 "\nThe library also gets the shared collections apps use ({}), and that device may change them.",
-                missing.iter().map(|n| n.namespace).collect::<Vec<_>>().join(", ")
+                missing.iter().chain(unreached.iter()).map(|n| n.namespace).collect::<Vec<_>>().join(", ")
             )
         },
         if others == 1 {
@@ -2118,7 +2136,7 @@ fn approve_bring_in(
             .ok_or_else(|| CliError::local("the import preview gave no review"))?;
         approve_import(env, Some(&actor), &pass(&["--yes", "--review", review])?, device, info.clone())
     };
-    if missing.is_empty() {
+    if missing.is_empty() && unreached.is_empty() {
         return confirm(env, &first).map_err(|e| {
             if e.reason() == "conflict" {
                 e.with_detail(|d| format!("{d}. Review the phone request again before approving"))
@@ -2132,7 +2150,7 @@ fn approve_bring_in(
     if owner.engine.account().head() != head {
         return Err(CliError::refused("conflict", "the library changed. Review the phone request again"));
     }
-    ensure_catalog(env, &mut owner, device, &missing)?;
+    ensure_catalog(env, &mut owner, device, &missing, &unreached)?;
     drop(owner);
     env.say("The shared collections and this device’s access are saved. Import approval is separate.");
     let preview = approve_import(env, Some(&actor), &pass(&[])?, device, info.clone()).map_err(|e| {
@@ -2158,18 +2176,22 @@ fn ensure_catalog(
     owner: &mut Session,
     device: &str,
     missing: &[colophon_core::catalog::CatalogNamespace],
+    unreached: &[colophon_core::catalog::CatalogNamespace],
 ) -> CliResult<()> {
     let me = owner.id().to_string();
-    let declarations: Vec<_> = missing.iter().map(|n| n.declaration()).collect();
-    let action = owner
-        .engine
-        .account()
-        .begin_add_namespaces(&declarations, std::slice::from_ref(&me), fresh()?)?;
-    owner.act(action)?;
-    owner.sync_required(env).map_err(|e| e.with_detail(|d| {
-        format!("{d}. The catalog was saved locally. Publication is unconfirmed. Check device access before retrying.")
-    }))?;
-    let records: Vec<Value> = missing
+    if !missing.is_empty() {
+        let declarations: Vec<_> = missing.iter().map(|n| n.declaration()).collect();
+        let action = owner
+            .engine
+            .account()
+            .begin_add_namespaces(&declarations, std::slice::from_ref(&me), fresh()?)?;
+        owner.act(action)?;
+        owner.sync_required(env).map_err(|e| e.with_detail(|d| {
+            format!("{d}. The catalog was saved locally. Publication is unconfirmed. Check device access before retrying.")
+        }))?;
+    }
+    let given: Vec<_> = missing.iter().chain(unreached.iter()).copied().collect();
+    let records: Vec<Value> = given
         .iter()
         .map(|n| json!({"namespace": n.namespace, "access": "write"}))
         .collect();
@@ -2189,7 +2211,7 @@ fn ensure_catalog(
     let members = owner.engine.members();
     let writer = members.iter().find(|m| m.member.id == device);
     if !writer.is_some_and(|m| !m.provisional && m.member.revoked_at.is_none()
-        && missing.iter().all(|n| m.writable.iter().any(|name| name == n.namespace))) {
+        && given.iter().all(|n| m.writable.iter().any(|name| name == n.namespace))) {
         return Err(CliError::refused("notGranted",
             "the catalog is saved. This device still needs access. Import approval did not start"));
     }
