@@ -108,7 +108,7 @@
   {
     "id": "ways-in.web-join",
     "title": "A browser joins an existing library",
-    "summary": "One set of web screens for every LUFF web app (mountWebLibrary): the person pastes the library address, the browser shows its signed request as text and a code with where to approve it (Let a Device In on a device that has the library, or colophon approve on a computer) and when it was asked, checks every few seconds, and opens the library once let in. Every gate state has its buttons; errors are words chosen by kind, never the error's text.",
+    "summary": "One set of web screens for every LUFF web app (mountWebLibrary): the person pastes the library address, the browser shows its signed request as text and a code with where to approve it (Let a Device In on a device that has the library, or colophon approve on a computer) and when it was asked, checks every few seconds, and opens the library once let in. Every gate state has its buttons; errors are words chosen by kind, never the error's text. The screens are drawn by the renderer the app gives (Typecase Web's libraryRenderer), so the words and the flow stay here. Once open, a quiet line says until when this browser has access and when a test library ends; a test library past its signed end shows its own screen with Start Over. The Library section (WebLibraryHandle.page) shows the address, the devices and access the library has, read-only because a browser's key can't change them, with where to change them, and Leave Library, which asks first.",
     "surfaces": [
       "library"
     ],
@@ -128,6 +128,10 @@
       {
         "trigger": "Leave Library",
         "result": "The browser gives up its access, deletes what it kept and shows the first screen"
+      },
+      {
+        "trigger": "Leave Library in the Library section",
+        "result": "The page asks first; Leave gives up this browser's access and shows the first screen, Cancel keeps it"
       }
     ],
     "states": [
@@ -140,7 +144,11 @@
       "access ended",
       "locked",
       "failed",
-      "different library in this browser"
+      "different library in this browser",
+      "test library ending",
+      "test library ended",
+      "library section",
+      "confirm leaving"
     ],
     "settings": [],
     "data": {
@@ -161,13 +169,18 @@
       "Start Over",
       "Try Again",
       "Ask Again",
-      "Open Library"
+      "Open Library",
+      "Copy Address",
+      "Devices and access",
+      "Leave Library",
+      "Leave",
+      "Cancel"
     ],
     "accessibility": {
       "label": "",
       "identifier": "join.address",
       "notes": [
-        "join.request, join.copy, join.check, join.startOver, join.retry, library.<action>"
+        "join.request, join.copy, join.check, join.startOver, join.retry, library.<action>, library.status, library.page, library.copyAddress, library.leave, library.leave.confirm, library.leave.cancel, library.member.<id>"
       ]
     },
     "design": [],
@@ -195,12 +208,14 @@
         "status": "partial",
         "source": [
           "js/src/session/web-library.ts#mountWebLibrary",
-          "js/src/session/gate.ts#gateContent"
+          "js/src/session/gate.ts#gateContent",
+          "js/src/session/gate.ts#TestLibraryWords",
+          "js/src/session/worker.ts#testLibraryEnd"
         ],
         "tests": [
           "js/test05/unit.test.ts#the gate"
         ],
-        "gap": "Not run in a browser against a home in this change. A refused request looks like a waiting one: Swift's refuse publishes nothing for the browser to read."
+        "gap": "Not run in a browser against a home in this change. A refused request still looks like a waiting one: Swift's refuse only drops its pairing and publishes nothing a browser can read, so noticing a no needs a published refusal (core and home)."
       },
       "cli": {
         "status": "not-applicable",
@@ -223,6 +238,11 @@
         "given": "Any library state other than open",
         "when": "It is shown",
         "then": "It has a way forward or a way out, and no engine text"
+      },
+      {
+        "given": "A test library whose signed end has passed",
+        "when": "The browser opens it",
+        "then": "\"This test library ended on <day>\" with Start Over, not a sync error"
       }
     ]
   },

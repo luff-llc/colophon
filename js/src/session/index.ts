@@ -21,4 +21,4 @@ export { ColophonEngine } from './engine.js';
 export type { ExchangeResult } from './worker.js';
 export { narrowedTerms } from './worker.js';
 export { signRequest, type RequestToSign } from './request.js';
-export { mountWebLibrary, requestText, webLibraryWords, type WebButtonVariant, type WebLibraryContent, type WebLibraryHandle, type WebLibraryOptions } from './web-library.js';
+export { mountWebLibrary, requestText, webLibraryWords, type WebButtonVariant, type WebLibraryAction, type WebLibraryContent, type WebLibraryHandle, type WebLibraryMember, type WebLibraryOptions, type WebLibraryPage, type WebLibraryRenderer, type WebLibraryScreen, type WebLibraryStatus, type WebLibraryTone } from './web-library.js';

@@ -7,20 +7,76 @@
  */
 import { libraryAddress, parseAddress } from './address.js';
 import { HomeTransportError, KeyCustodyError } from './errors.js';
-import { dayWords, gateContent, GateActionWords, momentWords, type GateAction } from './gate.js';
+import { dayWords, gateContent, GateActionWords, momentWords, TestLibraryWords, type GateAction } from './gate.js';
 import { IndexedDBMedium, IndexedDBPrivateStore, WebCryptoDeviceSecrets, WebCryptoKeyStore } from './indexeddb.js';
 import { WebCryptoKeyProvider } from './keys.js';
 import { ColophonSession } from './session.js';
 import { glue, init, isAccountFault } from './wasm.js';
 
-export type WebButtonVariant = 'prominent' | 'tinted' | 'plain';
+export type WebButtonVariant = 'prominent' | 'tinted' | 'plain' | 'destructive';
 export interface WebLibraryContent { root: HTMLElement; refresh(): void | Promise<void>; dispose(): void }
 /** What the app's content can do with the library besides reading it (a Library section in its settings). */
 export interface WebLibraryHandle {
   /** The library's address, as an app's Library page shows it. */
   readonly address: string;
+  /**
+   * The Library section for the app's settings: the address, this browser's access and a test library's end, the
+   * devices and access the library has (read-only: a browser's key can't change them) and Leave Library. The same
+   * element on every call, kept current by these screens; the app places it.
+   */
+  page(): HTMLElement;
   /** This browser leaves the library: its access is given up, what it keeps is deleted, and the first screen shows. */
   leave(): Promise<void>;
+}
+
+/** A button on a library screen: its words, its look, its test identifier and what it does. */
+export interface WebLibraryAction { label: string; variant: WebButtonVariant; id: string; run(): void }
+/** What kind of moment a screen is, for its mark: a renderer never infers it from the words. */
+export type WebLibraryTone = 'welcome' | 'working' | 'waiting' | 'ended' | 'locked' | 'problem';
+/** A full screen in place of the app's content: the address, the request, waiting, and every gate state. */
+export interface WebLibraryScreen {
+  /** The test identifier of the screen (`join.landing`, `join.waiting`, `library.denied`, …). */
+  id: string;
+  tone: WebLibraryTone;
+  title: string;
+  /** Sentences, in order; the first says what is happening. */
+  lines: string[];
+  /** Something is under way and the screen changes by itself. */
+  busy: boolean;
+  /** The first screen's form. `onSubmit` gets the text as typed; this module parses it and answers in `notice`. */
+  address?: { label: string; hint: string; inputId: string; inputTestId: string; submit: string; submitId: string; onSubmit(text: string): void };
+  /** The signed request, as text to copy and, when the app draws one, a code to scan. */
+  request?: { text: string; label: string; testId: string; code?: Node };
+  actions: WebLibraryAction[];
+  /** A live line (`role="status"`) these screens update after drawing ("Checking…"). Place it once, as it is. */
+  notice: HTMLElement;
+  /** What went wrong in the engine's terms: for a support line, never the message. */
+  detail?: string;
+}
+/** The quiet line over the open library: a phase's status, this browser's access end, a test library's end. */
+export interface WebLibraryStatus { lines: string[]; actions: WebLibraryAction[] }
+/** One device, app, agent or home in the library, as the Library section lists it. */
+export interface WebLibraryMember { id: string; name: string; detail: string; isThisDevice: boolean }
+/** The Library section in the app's settings. Read-only but for Leave: a browser's key can't change the library. */
+export interface WebLibraryPage {
+  title: string;
+  address: { label: string; value: string; copy: WebLibraryAction };
+  /** This browser's access end and a test library's end, when there are any. */
+  lines: string[];
+  members: { heading: string; note: string; rows: WebLibraryMember[] };
+  /** Leave Library; while it asks to confirm, `confirm` is the question and these are Leave and Cancel. */
+  actions: WebLibraryAction[];
+  confirm?: string;
+  notice: HTMLElement;
+}
+/**
+ * Draws the library screens in the app's look. Each call returns a fresh element for the view; these screens put it
+ * in place and replace it when the view changes. Typecase Web's `patterns/library.js` is the one LUFF renderer.
+ */
+export interface WebLibraryRenderer {
+  screen(view: WebLibraryScreen): HTMLElement;
+  status(view: WebLibraryStatus): HTMLElement;
+  page(view: WebLibraryPage): HTMLElement;
 }
 export interface WebLibraryOptions {
   /** The app's name, as the person knows it ("Sepia"). */
@@ -32,10 +88,8 @@ export interface WebLibraryOptions {
   itemsWords: string;
   /** Where the built wasm is served. */
   wasm: URL;
-  /** A card in the app's look, with `id` as its test identifier. */
-  card(id: string, children: Node[]): HTMLElement;
-  /** A button in the app's look; `action` absent means a form's submit button. */
-  button(label: string, action: (() => void) | undefined, variant: WebButtonVariant, id: string): HTMLElement;
+  /** Draws every screen (Typecase Web's `libraryRenderer`). */
+  renderer: WebLibraryRenderer;
   /** Draws the request as a code another device scans; absent, the request is shown as text only. */
   requestCode?(text: string): Node;
   content(session: ColophonSession, library: WebLibraryHandle): WebLibraryContent;
@@ -81,9 +135,25 @@ export function webLibraryWords(appName: string, items: string) {
     keyUnavailableTitle: 'This browser’s key is unavailable',
     keyUnavailableMessage: `Allow this site to keep data, or leave private browsing, then try again. ${appName} needs its key to open your library.`,
     savingFailed: `${appName} couldn’t keep the request in this browser. Allow this site to keep data, then try again.`,
+    copyFailed: 'This browser didn’t allow copying. Select the request and copy it.',
     tryAgain: GateActionWords.retry,
     startOver: GateActionWords.cancelPairing,
-    leaveFailed: `${appName} couldn’t leave the library. Try again.`,
+    pageTitle: 'Library',
+    copyAddress: 'Copy Address',
+    membersHeading: 'Devices and access',
+    membersNote: `This browser can see who uses your library, but its key can’t change that. To let a device in, change what it can open or remove it, use ${appName} or another LUFF app on a device that has your library’s key: Settings › Library.`,
+    thisBrowser: 'This browser',
+    memberKind: (kind: number): string => ({
+      [glue.AccountMemberKind.Device]: 'Device', [glue.AccountMemberKind.App]: 'App',
+      [glue.AccountMemberKind.Agent]: 'Agent', [glue.AccountMemberKind.Server]: 'Home',
+    } as Record<number, string>)[kind] ?? 'Device',
+    memberUntil: (ms: bigint) => `Access until ${dayWords(ms)}`,
+    leave: 'Leave Library',
+    leaveConfirm: `Leave your library in this browser? ${appName} gives up this browser’s access and deletes what it kept here. Your library stays on your other devices.`,
+    leaveYes: 'Leave',
+    leaveNo: 'Cancel',
+    leaving: 'Leaving…',
+    leaveFailed: `${appName} couldn’t leave the library. Check that this browser is online, then try again.`,
   };
 }
 
@@ -100,29 +170,33 @@ function failureWords(words: ReturnType<typeof webLibraryWords>, error: unknown)
   return isAccountFault(error) ? words.notAtAddress : words.cannotReach;
 }
 
-const text = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, content = ''): HTMLElementTagNameMap[K] => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  node.textContent = content;
-  return node;
-};
-const row = (...children: Node[]) => { const node = text('div', 'actions tc-cluster'); node.append(...children); return node; };
+/** The mark a gate screen carries, by its identifier. */
+function gateTone(id: string): WebLibraryTone {
+  switch (id) {
+    case 'library.opening': case 'library.creating': case 'library.downloading': return 'working';
+    case 'library.waiting': return 'waiting';
+    case 'library.denied': case 'library.testEnded': return 'ended';
+    case 'library.locked': return 'locked';
+    case 'library.none': return 'welcome';
+    default: return 'problem';
+  }
+}
 
 /** Mounts the library screens in `main`, then the app's content once the library is open. */
 export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOptions): Promise<void> {
+  const { renderer } = options;
   const words = webLibraryWords(options.appName, options.itemsWords);
   const locatorKey = `${options.storagePrefix}.library`;
   const discardedKey = `${options.storagePrefix}.discarded`;
   const database = (id: string, store: typeof stores[number]) => `${options.storagePrefix}-${id}-${store}`;
-  const notice = text('p', 'form-message');
+  const notice = document.createElement('p');
   notice.setAttribute('role', 'status');
+  const action = (label: string, run: () => void, variant: WebButtonVariant, id: string): WebLibraryAction => ({ label, run, variant, id });
 
-  const screen = (id: string, title: string, lines: string[], ...controls: Node[]) => {
+  const screen = (view: Omit<WebLibraryScreen, 'notice' | 'busy' | 'actions'> & Partial<Pick<WebLibraryScreen, 'busy' | 'actions'>>) => {
     notice.textContent = '';
-    main.replaceChildren(options.card(id, [text('h2', '', title),
-      ...lines.filter(Boolean).map(line => text('p', 'tc-text-secondary', line)), ...controls, notice]));
+    main.replaceChildren(renderer.screen({ busy: false, actions: [], ...view, lines: view.lines.filter(Boolean), notice }));
   };
-
   const savedLocator = (): Locator | undefined => {
     try {
       const value = JSON.parse(localStorage.getItem(locatorKey) ?? 'null') as Partial<Locator> | null;
@@ -162,11 +236,11 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     if (savedLocator()?.id === locator.id) localStorage.removeItem(locatorKey);
     location.reload();
   };
-  const startOverButton = (locator: Locator, stop?: () => void) =>
-    options.button(words.startOver, () => discard(locator, stop), 'plain', 'join.startOver');
+  const startOver = (locator: Locator, stop?: () => void) =>
+    action(words.startOver, () => discard(locator, stop), 'plain', 'join.startOver');
 
   async function open(locator: Locator) {
-    screen('join.opening', words.opening, []);
+    screen({ id: 'join.opening', tone: 'working', title: words.opening, lines: [], busy: true });
     const session = new ColophonSession({
       memberLabel: `${options.appName} on the web`, memberKind: glue.AccountMemberKind.App,
       namespaces: options.records.map(r => r.namespace),
@@ -190,12 +264,6 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
   }
 
   function waiting(session: ColophonSession, locator: Locator, request: string) {
-    const area = text('textarea', 'join-request');
-    area.readOnly = true;
-    area.rows = 6;
-    area.value = request;
-    area.dataset.testid = 'join.request';
-    area.setAttribute('aria-label', words.requestLabel);
     let checking = false;
     let discarded = false;
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -218,44 +286,93 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       } finally { checking = false; }
     };
     const stop = () => { discarded = true; clearInterval(timer); session.shutdown(); };
-    const controls: Node[] = [];
+    let code: Node | undefined;
     if (options.requestCode) {
       try {
-        const code = options.requestCode(request);
+        code = options.requestCode(request);
         if (code instanceof Element) { code.setAttribute('role', 'img'); code.setAttribute('aria-label', words.codeLabel); }
-        controls.push(code);
       } catch { /* A request too long for one code is still pasteable. */ }
     }
-    controls.push(area, row(
-      options.button(words.copy, () => {
-        void navigator.clipboard.writeText(request).then(
-          () => { if (!discarded) notice.textContent = words.copied; },
-          () => { area.select(); },
-        );
-      }, 'prominent', 'join.copy'),
-      options.button(words.check, () => { void check(false); }, 'tinted', 'join.check'),
-      startOverButton(locator, stop),
-    ));
-    screen('join.waiting', words.waitingTitle,
-      [...words.waitingSteps, locator.asked === undefined ? '' : words.asked(locator.asked)], ...controls);
+    screen({
+      id: 'join.waiting', tone: 'waiting', title: words.waitingTitle, busy: true,
+      lines: [...words.waitingSteps, locator.asked === undefined ? '' : words.asked(locator.asked)],
+      request: { text: request, label: words.requestLabel, testId: 'join.request', ...(code ? { code } : {}) },
+      actions: [
+        action(words.copy, () => {
+          void navigator.clipboard.writeText(request).then(
+            () => { if (!discarded) notice.textContent = words.copied; },
+            () => { if (!discarded) notice.textContent = words.copyFailed; },
+          );
+        }, 'prominent', 'join.copy'),
+        action(words.check, () => { void check(false); }, 'tinted', 'join.check'),
+        startOver(locator, stop),
+      ],
+    });
     timer = setInterval(() => { void check(true); }, 5000);
   }
 
   function show(session: ColophonSession, locator: Locator) {
-    const status = text('p', 'library-status');
-    status.setAttribute('role', 'status');
     let content: ReturnType<WebLibraryOptions['content']> | undefined;
     let revision = -1;
     let phase = '';
-    const handle: WebLibraryHandle = {
-      get address() { return libraryAddress(locator.account, locator.home); },
-      async leave() {
-        try { await session.leave(); } catch { notice.textContent = words.leaveFailed; status.textContent = words.leaveFailed; return; }
-        discard(locator, () => session.shutdown());
-      },
+    let status: HTMLElement | undefined;
+    // The Library section is one element the app places; its insides are drawn again when anything on it changes.
+    const pageRoot = document.createElement('div');
+    pageRoot.dataset.testid = 'library.page';
+    const pageNotice = document.createElement('p');
+    pageNotice.setAttribute('role', 'status');
+    let confirmingLeave = false;
+    let leaving = false;
+    const address = libraryAddress(locator.account, locator.home);
+    const ownEnd = () => session.members.find(m => m.id === session.memberId)?.expiresMs;
+    const dateLines = () => {
+      const ends = ownEnd();
+      const test = session.testLibraryEndsMs;
+      return [ends === undefined ? '' : words.accessUntil(ends), test === undefined ? '' : TestLibraryWords.ends(test)].filter(Boolean);
     };
-    const act = (action: GateAction): (() => void) | undefined => {
-      switch (action) {
+    const leave = async () => {
+      if (leaving) return;
+      leaving = true;
+      pageNotice.textContent = words.leaving;
+      try { await session.leave(); } catch {
+        leaving = false;
+        pageNotice.textContent = words.leaveFailed;
+        if (status) status.replaceWith(status = renderer.status({ lines: [words.leaveFailed], actions: [] }));
+        return;
+      }
+      discard(locator, () => session.shutdown());
+    };
+    const drawPage = () => {
+      const rows: WebLibraryMember[] = session.members.filter(m => m.revokedAt === undefined && !m.provisional).map(m => ({
+        id: m.id, name: m.label, isThisDevice: m.id === session.memberId,
+        detail: [words.memberKind(m.kind), m.id === session.memberId ? words.thisBrowser : '', m.expiresMs === undefined ? '' : words.memberUntil(m.expiresMs)]
+          .filter(Boolean).join(' · '),
+      }));
+      const actions = confirmingLeave
+        ? [action(words.leaveYes, () => { void leave(); }, 'destructive', 'library.leave.confirm'),
+          action(words.leaveNo, () => { confirmingLeave = false; drawPage(); }, 'plain', 'library.leave.cancel')]
+        : [action(words.leave, () => { confirmingLeave = true; pageNotice.textContent = ''; drawPage(); }, 'destructive', 'library.leave')];
+      pageRoot.replaceChildren(renderer.page({
+        title: words.pageTitle,
+        address: {
+          label: words.addressLabel, value: address,
+          copy: action(words.copyAddress, () => {
+            void navigator.clipboard.writeText(address).then(() => { pageNotice.textContent = words.copied; }, () => { pageNotice.textContent = words.copyFailed; });
+          }, 'tinted', 'library.copyAddress'),
+        },
+        lines: dateLines(),
+        members: { heading: words.membersHeading, note: words.membersNote, rows },
+        actions, ...(confirmingLeave ? { confirm: words.leaveConfirm } : {}),
+        notice: pageNotice,
+      }));
+    };
+    const handle: WebLibraryHandle = {
+      address,
+      page: () => { if (!pageRoot.hasChildNodes()) drawPage(); return pageRoot; },
+      leave,
+    };
+    const act = (gateAction: GateAction): (() => void) | undefined => {
+      switch (gateAction) {
         case 'retry': return () => { void session.retry(); };
         case 'unlock': return () => { void session.unlock(); };
         case 'checkAgain': return () => { void session.syncNow().then(() => session.refresh()); };
@@ -264,29 +381,35 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         case 'create': case 'join': return undefined;
       }
     };
+    const actions = (list: GateAction[]): WebLibraryAction[] => list.flatMap(gateAction => {
+      const run = act(gateAction);
+      return run ? [action(GateActionWords[gateAction], run, gateAction === 'retry' || gateAction === 'unlock' ? 'prominent' : 'plain', `library.${gateAction}`)] : [];
+    });
     const render = () => {
       const gate = gateContent(session.state, session.hasUsableContent);
       if (gate.kind !== 'content') {
         content?.dispose();
         content = undefined;
-        const controls = gate.actions.flatMap(action => {
-          const run = act(action);
-          return run ? [options.button(GateActionWords[action], run, action === 'retry' || action === 'unlock' ? 'prominent' : 'plain', `library.${action}`)] : [];
-        });
-        screen(gate.id, gate.title, [gate.message], ...(controls.length ? [row(...controls)] : []));
+        status = undefined;
+        screen({ id: gate.id, tone: gateTone(gate.id), title: gate.title, lines: [gate.message], busy: gate.busy,
+          actions: actions(gate.actions), ...(gate.detail ? { detail: gate.detail } : {}) });
         return;
       }
+      const next = renderer.status({ lines: [gate.status ?? '', ...dateLines()].filter(Boolean), actions: actions(gate.actions) });
+      next.dataset.testid = 'library.status';
       if (!content) {
         content = options.content(session, handle);
-        main.replaceChildren(status, content.root);
+        main.replaceChildren(next, content.root);
         revision = -1;
-      }
-      const ends = session.members.find(m => m.id === session.memberId)?.expiresMs;
-      status.textContent = gate.status ?? (ends === undefined ? '' : words.accessUntil(ends));
+      } else status?.replaceWith(next);
+      status = next;
+      if (pageRoot.hasChildNodes()) drawPage();
       if (revision !== session.revision || phase !== session.phase.kind) {
         revision = session.revision;
         phase = session.phase.kind;
-        void Promise.resolve(content.refresh()).catch(() => { status.textContent = words.refreshFailed; });
+        void Promise.resolve(content.refresh()).catch(() => {
+          status?.replaceWith(status = renderer.status({ lines: [words.refreshFailed], actions: actions(['retry']) }));
+        });
       }
     };
     session.subscribe(render);
@@ -294,39 +417,33 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
   }
 
   function landing() {
-    const address = text('textarea', '');
-    address.rows = 3;
-    address.maxLength = 1024;
-    address.required = true;
-    address.autocomplete = 'off';
-    address.spellcheck = false;
-    address.dataset.testid = 'join.address';
-    address.id = `${options.storagePrefix}-library-address`;
-    const label = text('label', '', words.addressLabel);
-    label.htmlFor = address.id;
-    const hint = text('p', 'tc-text-secondary', words.addressHint);
-    const form = document.createElement('form');
-    form.append(label, address, hint, options.button(words.ask, undefined, 'prominent', 'join.ask'));
-    form.addEventListener('submit', event => {
-      event.preventDefault();
-      const parsed = parseAddress(address.value);
-      if (!parsed) { notice.textContent = words.addressInvalid; return; }
-      const locator: Locator = { id: crypto.randomUUID(), account: parsed.libraryId, home: parsed.home };
-      try { save(locator); } catch { notice.textContent = words.savingFailed; return; }
-      void open(locator).catch(error => failed(locator, error));
+    screen({
+      id: 'join.landing', tone: 'welcome', title: words.landingTitle, lines: [words.landingMessage],
+      address: {
+        label: words.addressLabel, hint: words.addressHint, inputId: `${options.storagePrefix}-library-address`, inputTestId: 'join.address',
+        submit: words.ask, submitId: 'join.ask',
+        onSubmit: text => {
+          const parsed = parseAddress(text);
+          if (!parsed) { notice.textContent = words.addressInvalid; return; }
+          const locator: Locator = { id: crypto.randomUUID(), account: parsed.libraryId, home: parsed.home };
+          try { save(locator); } catch { notice.textContent = words.savingFailed; return; }
+          void open(locator).catch(error => failed(locator, error));
+        },
+      },
     });
-    screen('join.landing', words.landingTitle, [words.landingMessage], form);
   }
 
   function failed(locator: Locator, cause: unknown) {
-    const startOver = startOverButton(locator);
-    if (cause === 'otherLibrary') return screen('join.failed', words.otherLibraryTitle, [words.otherLibraryMessage], row(startOver));
+    const way = startOver(locator);
+    if (cause === 'otherLibrary') {
+      return screen({ id: 'join.failed', tone: 'problem', title: words.otherLibraryTitle, lines: [words.otherLibraryMessage], actions: [way] });
+    }
     const keys = cause instanceof KeyCustodyError;
     const why = keys ? words.keyUnavailableMessage
       : isAccountFault(cause) ? words.notAtAddress
       : cause instanceof HomeTransportError || cause instanceof TypeError ? `${words.offline} ${words.failedMessage}` : words.failedMessage;
-    screen('join.failed', keys ? words.keyUnavailableTitle : words.failedTitle, [why],
-      row(options.button(words.tryAgain, () => location.reload(), 'prominent', 'join.retry'), startOver));
+    screen({ id: 'join.failed', tone: 'problem', title: keys ? words.keyUnavailableTitle : words.failedTitle, lines: [why],
+      actions: [action(words.tryAgain, () => location.reload(), 'prominent', 'join.retry'), way] });
   }
 
   await init(options.wasm);
