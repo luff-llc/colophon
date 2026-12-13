@@ -8,7 +8,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { appendLines, writeAll } from './files.js';
 import { failingChecks, healthChecks } from './health.js';
-import { carriesNoBody, HomeKey, HomeModule, HomeSlot, ModuleError, RateLimit, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
+import { carriesNoBody, HomeKey, HomeModule, HomeSlot, JOIN_REQUEST_BYTES, ModuleError, RateLimit, SUSPENSION_FILE, inboxRefusal, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
 import { streamOptions } from './stream.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
@@ -1348,7 +1348,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     let fields = {};
     if (action === 'open' || action === 'answer' || action === 'deliver') {
       if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
-      const body = await readBody(req, 16 * 1024);
+      const body = await readBody(req, JOIN_REQUEST_BYTES);
       if (action === 'deliver') fields = { body: body.toString('base64') };
       else {
         let parsed;
@@ -1362,10 +1362,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     }
     const r = homeModule.call({ op: 'meeting', action, id, meetings, now: clock(), ...fields });
     if (typeof r.meetings === 'string') meetings = r.meetings;
-    if (!r.allowed) {
-      const headers = r.retryAfter ? { 'retry-after': String(r.retryAfter) } : {};
-      throw new HttpError(r.status ?? 404, r.error ?? 'Not found', headers, r.result ? { result: r.result } : undefined);
-    }
+    if (!r.allowed) throw inboxRefusal(HttpError, r);
     if (action === 'close') { res.writeHead(204, { 'cache-control': 'no-store' }); res.end(); return undefined; }
     return send(res, action === 'open' ? 201 : 200, r.meeting, { 'cache-control': 'no-store' });
   }

@@ -83,8 +83,15 @@ export function retainedAt(at, now, retentionMs) {
 }
 
 const ROUTE_BODY_BYTES = 4096;
-/** The largest join request the inbox takes (the module's bound, `inbox::INBOX_REQUEST_BYTES`). */
-const JOIN_REQUEST_BYTES = 16 * 1024;
+/** The largest join request the inbox or a meeting takes (the module's bound, `inbox::INBOX_REQUEST_BYTES`). */
+export const JOIN_REQUEST_BYTES = 16 * 1024;
+
+/** The error for an inbox or meeting answer the module refused (`{allowed: false, status,
+ * result, error, retryAfter}`), with its `Retry-After` and result code. */
+export function inboxRefusal(HttpError, r) {
+  const headers = r.retryAfter ? { 'retry-after': String(r.retryAfter) } : {};
+  return new HttpError(r.status ?? 404, r.error ?? 'Not found', headers, r.result ? { result: r.result } : undefined);
+}
 /** The directories the history's own files (§13.4) lie in, by the module's path grammar
  * (authority, pending and receipt files): a read under one is judged and selected
  * under the slot's lock, as the history pages are. A path there that is not a history file is
@@ -1323,10 +1330,7 @@ export class HomeSlot {
           await this.writeJson('inbox.json', { inbox: r.inbox });
           this.inbox = r.inbox;
         }
-        if (!r.allowed) {
-          const headers = r.retryAfter ? { 'retry-after': String(r.retryAfter) } : {};
-          throw new HttpError(r.status ?? 404, r.error ?? 'Not found', headers, r.result ? { result: r.result } : undefined);
-        }
+        if (!r.allowed) throw inboxRefusal(HttpError, r);
         const nostore = { 'cache-control': 'no-store' };
         if (action === 'list') send(res, 200, { requests: r.requests }, nostore);
         else if (action === 'post') send(res, r.created ? 201 : 200, { id: r.id, ...r.status }, nostore);
