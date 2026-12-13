@@ -100,6 +100,12 @@ public struct LibrarySuccessor: Decodable, Equatable, Sendable {
     public let address: String
     public let at: String
     public let label: String?
+
+    /// When the library was combined, read from `at` with or without fractional seconds (the core writes both).
+    public var combinedAt: Date? {
+        let iso = Date.ISO8601FormatStyle()
+        return (try? Date(at, strategy: iso)) ?? (try? Date(at, strategy: iso.time(includingFractionalSeconds: true)))
+    }
 }
 
 /// How the person arrived at an open library. Each value is reported once.
