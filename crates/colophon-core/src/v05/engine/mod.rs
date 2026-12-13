@@ -24,7 +24,7 @@
 //! account's walk from its last state, and a merge of earlier records walks again without
 //! repeating any signature check or decryption (`v05::records::JudgeCache`). The result equals
 //! a full judgement; `tests/v05_account_engine.rs` shows it over shuffled arrival orders.
-pub use crate::engine::RecordSource;
+pub use crate::engine::{AuditReadError, RecordSource};
 use crate::model::{Denial, LedgerEntry, OperationView, Outcome};
 use crate::v05::account::{Account, Changes, Identity, Incoming, Status};
 use crate::v05::history::Objects;
@@ -187,6 +187,29 @@ pub struct VerificationProgress {
     /// Paths left in this pass; after zero the next call starts a new pass.
     pub remaining: usize,
 }
+
+/// Failure to finish a batch of integrity checks.
+#[derive(Debug)]
+pub enum VerifyBatchError {
+    /// Storage refused to attempt a read. The batch can be retried.
+    Suspended,
+    /// The engine could not perform the audit or found a record no longer verifiable.
+    Failed(Failure),
+}
+impl From<Failure> for VerifyBatchError {
+    fn from(error: Failure) -> Self {
+        Self::Failed(error)
+    }
+}
+impl std::fmt::Display for VerifyBatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Suspended => f.write_str("storage suspended the audit read"),
+            Self::Failed(error) => std::fmt::Display::fmt(error, f),
+        }
+    }
+}
+impl std::error::Error for VerifyBatchError {}
 
 /// What the host stores after a write: exact bytes at paths, in order. The account's `finish`
 /// ran the verifier over exactly these bytes before the engine returned them.
@@ -1922,7 +1945,11 @@ impl<S: RecordSource> Engine<S> {
     /// returns the exact bytes (digest) and, for a record, its signature still verifies under
     /// its author's key as the verified state has it. A change or a missing path is a sticky
     /// integrity error (0.3 §7.1): queries and writes fail until the host opens a fresh engine.
-    pub fn verify_batch(&mut self, limit: usize) -> Result<VerificationProgress> {
+    /// A suspended read leaves the engine and the batch cursor intact.
+    pub fn verify_batch(
+        &mut self,
+        limit: usize,
+    ) -> std::result::Result<VerificationProgress, VerifyBatchError> {
         self.check_ready()?;
         let all: Vec<String> = self.ix.have.keys().cloned().collect();
         if self.verify_cursor >= all.len() {
@@ -1932,18 +1959,21 @@ impl<S: RecordSource> Engine<S> {
         let end = start.saturating_add(limit).min(all.len());
         for p in &all[start..end] {
             let want = self.ix.have[p].sha;
-            let bytes = match self.source.read(p) {
+            let bytes = match self.source.read_for_audit(p) {
                 Ok(b) => b,
-                Err(e) => {
-                    return Err(self.poison(Failure::Unavailable(format!(
-                        "integrity: {p} is no longer readable: {}",
-                        e.0
-                    ))))
+                Err(AuditReadError::Suspended) => return Err(VerifyBatchError::Suspended),
+                Err(AuditReadError::Unreadable(e)) => {
+                    return Err(self
+                        .poison(Failure::Unavailable(format!(
+                            "integrity: {p} is no longer readable: {}",
+                            e.0
+                        )))
+                        .into());
                 }
             };
             self.stats.records_read += 1;
             if sha(&bytes) != want {
-                return Err(self.poison(Failure::Refused(Reason::Fork)));
+                return Err(self.poison(Failure::Refused(Reason::Fork)).into());
             }
             if matches!(paths::classify(p), Some(Kind::Op { .. })) {
                 self.audit_signature(p, &bytes)?;

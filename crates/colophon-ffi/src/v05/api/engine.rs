@@ -21,7 +21,7 @@ use colophon_core::v05::account::{
 use colophon_core::v05::engine::blobs::BlobAvailability as CoreAvail;
 use colophon_core::v05::engine::exchange::{Fault, Method, Report as CoreReport, Response, Step};
 use colophon_core::v05::engine::live::PendingLive;
-use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode as CoreOpen, Saved};
+use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode as CoreOpen, Saved, VerifyBatchError};
 use colophon_core::v05::live::LiveVerdict as CoreLive;
 use colophon_core::v05::records::{HeldRecord, Level};
 use colophon_core::v05::slots::PrfInput;
@@ -1653,7 +1653,10 @@ impl AccountEngine {
     pub fn verify_batch(&self, limit: u64) -> Result<VerifyProgress, AccountError> {
         let l = usize::try_from(limit).map_err(|_| AccountError::bound("limit"))?;
         self.run(|e| {
-            let p = e.verify_batch(l)?;
+            let p = e.verify_batch(l).map_err(|error| match error {
+                VerifyBatchError::Suspended => AccountError::storage_suspended(),
+                VerifyBatchError::Failed(error) => error.into(),
+            })?;
             Ok(VerifyProgress {
                 checked: p.checked as u64,
                 remaining: p.remaining as u64,

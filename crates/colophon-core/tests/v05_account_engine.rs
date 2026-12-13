@@ -5,12 +5,16 @@
 mod support;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{Account, Finished, Identity};
-use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode, Saved};
+use colophon_core::v05::engine::{
+    AuditReadError, Engine, EngineOptions, OpenMode, RecordSource, Saved, VerifyBatchError,
+};
 use colophon_core::v05::history::Objects;
 use colophon_core::v05::records::{
     judge_records, HeldRecord, Level, Outcome as Admission, RecordAuthority,
 };
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Arc;
 use support::*;
 
 const DEVICE_KEY: [u8; 32] = [0x77; 32];
@@ -436,6 +440,50 @@ fn different_bytes_at_an_immutable_path_fail_closed() {
     // Sticky: the engine answers nothing more until the host opens a fresh one.
     assert!(e.view("notes").is_err());
     assert!(e.refresh(src2.listing()).is_err());
+}
+
+#[test]
+fn a_suspended_audit_read_can_be_retried_from_the_same_cursor() {
+    struct SuspendAfter {
+        inner: MemSource,
+        reads: AtomicUsize,
+    }
+    impl RecordSource for SuspendAfter {
+        fn read(&self, path: &str) -> colophon_core::Result<Vec<u8>> {
+            self.inner.read(path)
+        }
+        fn read_for_audit(&self, path: &str) -> Result<Vec<u8>, AuditReadError> {
+            if self.reads.fetch_add(1, Relaxed) == 1 {
+                return Err(AuditReadError::Suspended);
+            }
+            self.inner.read_for_audit(path)
+        }
+    }
+    let w = world(2);
+    let src = Arc::new(SuspendAfter {
+        inner: w.src.clone(),
+        reads: AtomicUsize::new(0),
+    });
+    let mut e = Engine::open(
+        src.clone(),
+        w.src.listing(),
+        Identity::Member(w.member.clone()),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
+        None,
+        w.f.account.now_ms(),
+    )
+    .unwrap();
+    let steps = e.begin_unlock_epochs();
+    e.finish_unlock_epochs(w.f.host.answer_epochs(&w.member, steps))
+        .unwrap();
+    let held = e.stats().held_paths;
+    assert!(held > 1);
+    assert!(matches!(e.verify_batch(held), Err(VerifyBatchError::Suspended)));
+    assert!(e.view("notes").is_ok());
+    let retry = e.verify_batch(held).unwrap();
+    assert_eq!(retry.checked, held);
+    assert_eq!(retry.remaining, 0);
 }
 
 #[test]

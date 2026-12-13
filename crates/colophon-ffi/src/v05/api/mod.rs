@@ -75,7 +75,8 @@ use std::sync::{Arc, Mutex};
 #[uniffi::export(callback_interface)]
 pub trait HostSource: Send + Sync {
     /// The exact stored bytes at `path`. An error means the path cannot be read now; its
-    /// message reaches the caller as `Host`.
+    /// message reaches the caller as `Host`. An `Unavailable` with code `storageSuspended`
+    /// means the host declined to attempt the read; an integrity audit can retry it.
     fn read(&self, path: String) -> Result<Vec<u8>, AccountError>;
     /// A blob chunk's stored bytes: an empty vector means not held here (missing); an error
     /// means inaccessible.
@@ -162,6 +163,21 @@ impl colophon_core::engine::RecordSource for Source {
         self.host.read(path.to_string()).map_err(|e| {
             self.note(&e);
             colophon_core::Error(e.detail_text())
+        })
+    }
+    fn read_for_audit(
+        &self,
+        path: &str,
+    ) -> Result<Vec<u8>, colophon_core::engine::AuditReadError> {
+        use colophon_core::engine::AuditReadError;
+        let _in = InHost::enter(&self.busy);
+        self.host.read(path.to_string()).map_err(|e| {
+            if e.is_storage_suspended() {
+                AuditReadError::Suspended
+            } else {
+                self.note(&e);
+                AuditReadError::Unreadable(colophon_core::Error(e.detail_text()))
+            }
         })
     }
     fn content_version(&self, path: &str) -> colophon_core::Result<Option<String>> {

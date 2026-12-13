@@ -11,7 +11,7 @@ struct LockAdmissionTests {
         admission.release()
         admission.expire()
         let refused = #expect(throws: StorageError.self) { try admission.admit() }
-        #expect(refused == .busy)
+        #expect(refused == .suspended)
         #expect(admission.isStopping)
         admission.grant()
         try admission.admit()
