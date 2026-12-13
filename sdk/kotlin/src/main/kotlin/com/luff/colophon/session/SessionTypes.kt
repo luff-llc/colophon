@@ -4,6 +4,7 @@ import com.luff.colophon.AccessKind
 import com.luff.colophon.AccountMember
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountPairing
+import com.luff.colophon.Controller
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.Home
 import com.luff.colophon.Notices
@@ -296,4 +297,8 @@ data class SessionState(
     val homeFaults: List<HomeFault> = listOf(),
     val homeIssues: List<HomeIssue> = listOf(),
     val combinedInto: LibrarySuccessor? = null,
+    /** The library's keys, as its verified history names them (passkeys, security keys, device keys). */
+    val libraryKeys: List<Controller> = listOf(),
+    /** The slots that open the library and hold a key that changes keys, each as its keys' IDs. */
+    val libraryOwnerSlots: List<Set<String>> = listOf(),
 )

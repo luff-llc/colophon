@@ -16,6 +16,7 @@ import com.luff.colophon.AddMode
 import com.luff.colophon.AuthorityObjects
 import com.luff.colophon.ByteString
 import com.luff.colophon.CallNeed
+import com.luff.colophon.Controller
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.ControllerSpec
 import com.luff.colophon.CreateParams
@@ -44,6 +45,7 @@ import com.luff.colophon.SeenActivation
 import com.luff.colophon.SignForm
 import com.luff.colophon.Signature
 import com.luff.colophon.SignerNeed
+import com.luff.colophon.SlotInfo
 import com.luff.colophon.SlotPlan
 import com.luff.colophon.Standing
 import com.luff.colophon.StandingKind
@@ -82,6 +84,10 @@ internal data class SessionSnapshot(
     val homes: List<Home> = listOf(),
     val duties: HostDuties = HostDuties(),
     val combinedInto: LibrarySuccessor? = null,
+    /** The library's keys (controllers), as the verified history names them. */
+    val controllers: List<Controller> = listOf(),
+    /** The slots that open the library with keys still in it, each the set of its keys' IDs, holding a key that changes keys. */
+    val ownerSlots: List<Set<String>> = listOf(),
 ) {
     val usable: Boolean get() = phase.usable
 }
@@ -322,10 +328,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     private fun snapshot(phase: SessionPhase, members: List<AccountMember> = listOf(), requests: List<AccessRequest> = listOf(),
                          notices: SessionNotices = SessionNotices.empty, revisions: Map<String, ULong> = mapOf(), homes: List<Home> = listOf(),
-                         duties: HostDuties = HostDuties(), combinedInto: LibrarySuccessor? = null): SessionSnapshot {
+                         duties: HostDuties = HostDuties(), combinedInto: LibrarySuccessor? = null,
+                         controllers: List<Controller> = listOf(), ownerSlots: List<Set<String>> = listOf()): SessionSnapshot {
         if (phase != lastPhase || revisions != lastRevisions) revision++
         lastPhase = phase; lastRevisions = revisions
-        return SessionSnapshot(phase, revision, revisions, accountId, memberId, members, requests, notices, homes, duties, combinedInto)
+        return SessionSnapshot(phase, revision, revisions, accountId, memberId, members, requests, notices, homes, duties, combinedInto,
+            controllers, ownerSlots)
     }
 
     /**
@@ -385,7 +393,18 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val head = engine.run { it.headSeq() }
         if (phase == SessionPhase.Ready) revisions["colophon.authority"] = head
         val duties = hostDuties(notices, homes)
-        return snapshot(phase, members, pending, notices, if (phase == SessionPhase.Ready) revisions else mapOf(), homes, duties, successor)
+        val controllers = engine.run { it.controllers() }
+        val ownerSlots = usableOwnerSlots(controllers, engine.run { it.slots() })
+        return snapshot(phase, members, pending, notices, if (phase == SessionPhase.Ready) revisions else mapOf(), homes, duties, successor,
+            controllers, ownerSlots)
+    }
+
+    /** Slots whose keys are all still in the library and that hold a key that changes keys: what removing a key keeps. */
+    private fun usableOwnerSlots(controllers: List<Controller>, slots: List<SlotInfo>): List<Set<String>> {
+        val active = controllers.filter { !it.suspended && !it.provisional }
+        val activeIds = active.map { it.id }.toSet()
+        val owners = active.filter { ControllerRole.CONTROL in it.roles }.map { it.id }.toSet()
+        return slots.map { s -> s.controllers.map { it.id }.toSet() }.filter { activeIds.containsAll(it) && it.any(owners::contains) }
     }
 
     private suspend fun ownerId(): String? = try { KeyCustody.keyId(configuration.ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
@@ -819,6 +838,44 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             sign(owner, custody, ownerId, inputs)
         }
     }
+    /**
+     * Removes one key of the library (`key.remove` where the library has rules of its own, else a keyring change that
+     * rotates the vault). [keeping] are the library's other passkeys and security keys, asked for to rebuild their slots.
+     * Refused when no slot that changes keys would be left.
+     */
+    suspend fun removeLibraryKey(id: String, keeping: List<AsyncKeyProvider>): SessionSnapshot = gated {
+        if (engine == null) reconcile()
+        val engine = engine ?: throw SessionError.NotReady()
+        val ownerSlots = usableOwnerSlots(engine.run { it.controllers() }, engine.run { it.slots() })
+        if (ownerSlots.none { id !in it }) throw SessionError.InvalidCommand("Removing this key would leave no key that changes keys.")
+        val removing = engine.run { it.pending() }.any { p ->
+            (((pendingChange(p.digest)?.get("keyring") as? Map<*, *>)?.get("remove") as? List<*>)?.contains(id)) == true
+        }
+        if (removing) return@gated reconcile()
+        val retained = KeyCustody.of(keeping)
+        withOwner { owner, ownerCustody, ownerId ->
+            var custody = ownerCustody
+            for ((keyId, provider) in retained.providers) if (keyId !in custody.providers) custody = custody.merging(keyId, provider)
+            val signers = signers(owner, ownerId, SignerNeed.CONTROL)
+            owner.execute(custody, persistOn(owner)) { e -> withEntropy(64) { e.beginRemoveController(listOf(id), listOf(), signers, RuleKind.CONTROL, true, it) } }
+        }
+        reconcile()
+    }
+    /** Gives a member already in a new end for its access (`renew`), signed by the owner key: an access that ended starts again. */
+    suspend fun renew(member: String, expiresMs: Long): SessionSnapshot = gated {
+        if (engine == null) reconcile()
+        withOwner { owner, custody, ownerId ->
+            owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginRenew(member, expiresMs, listOf(ownerId), it) } }
+        }
+        reconcile()
+    }
+    /** How long the library's own rules make a change wait (`amendDelay`), in seconds; zero when changes take effect at once. */
+    suspend fun lawDelaySeconds(): Double = onLane {
+        val law = Json.obj((engine ?: throw SessionError.NotReady()).run { it.lawShowJson() })?.obj("law")
+        (law?.get("amendDelay") as? Number)?.toDouble() ?: 0.0
+    }
+    /** The signed end of a test library, in ms, or null for a library that lasts. */
+    suspend fun testLibraryEndMs(): Long? = onLane { engine?.run { it.testCopyExpiryMs() }?.toLong() }
     /** Removes a member: a change of law (`device.remove`). The namespaces it read get a new key; what it wrote stays. */
     suspend fun revoke(member: String): SessionSnapshot = performAct("device.remove", "{\"key\":${Json.quote(member)}}", requireRemoval = true)
     /** The removal follow-up's one action (§17.5): revokes the members and removes the controllers a removed key admitted. */

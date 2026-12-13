@@ -64,6 +64,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     val requests: List<AccessRequest> get() = _state.value.requests
     val notices: SessionNotices get() = _state.value.notices
     val homes get() = _state.value.homes
+    val libraryKeys: List<com.luff.colophon.Controller> get() = _state.value.libraryKeys
+    val libraryOwnerSlots: List<Set<String>> get() = _state.value.libraryOwnerSlots
     val duties: HostDuties get() = _state.value.duties
     val homeFaults: List<HomeFault> get() = _state.value.homeFaults
     val homeIssues: List<HomeIssue> get() = _state.value.homeIssues
@@ -324,6 +326,21 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** Collect published work before signing locally. The next sync sends the removal. */
     suspend fun revoke(memberId: String) = syncMutex.withLock { owner { worker.revoke(memberId) } }
     /** Leaves locally; does not revoke the member or delete the person's records. */
+    /**
+     * Removes the library key [id]. [keeping]: the library's other passkeys and security keys, so their slots are kept
+     * when the vault is rotated. A removal the library holds waits; it shows in `notices.pending`.
+     */
+    suspend fun removeLibraryKey(id: String, keeping: List<AsyncKeyProvider> = listOf()) = syncMutex.withLock { owner { worker.removeLibraryKey(id, keeping) } }
+
+    /** Gives [memberId] a new end for its access (`renew`): later than it had, or again after it ended. */
+    suspend fun renewAccess(memberId: String, untilMs: Long) = owner { worker.renew(memberId, untilMs) }
+
+    /** How long this library's rules make a change wait before it takes effect, in seconds; zero when at once. */
+    suspend fun changeDelaySeconds(): Double = facade { restore(); try { worker.lawDelaySeconds() } catch (e: CancellationException) { throw e } catch (_: Exception) { 0.0 } }
+
+    /** The signed end of a test library (ms), or null for a library that lasts. */
+    suspend fun testLibraryEndMs(): Long? = facade { try { worker.testLibraryEndMs() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
+
     suspend fun leave() = facade {
         restore(); worker.leave(); stopSync(); invalidateContext(); set { copy(phase = SessionPhase.NoLibrary) }
     }
@@ -690,14 +707,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         set {
             copy(phase = s.phase, revision = s.revision, namespaceRevisions = s.namespaceRevisions,
                 libraryId = s.libraryId ?: libraryId, memberId = s.memberId ?: memberId, members = s.members, requests = s.requests, combinedInto = s.combinedInto,
-                notices = s.notices, homes = s.homes, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
+                notices = s.notices, homes = s.homes, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
         }
         usable = !lost
         if (!lost) scheduleCheckpoint()
     }
     private fun invalidateContext() {
         usable = false
-        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty) }
+        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
     }
     private fun handleCommandError(e: Exception) {
         when (e) {
