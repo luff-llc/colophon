@@ -3,6 +3,7 @@
 #![deny(missing_docs)]
 
 pub mod blobs;
+pub mod catalog;
 pub mod crypto;
 pub mod domain;
 pub mod engine;
