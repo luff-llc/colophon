@@ -299,7 +299,13 @@ export class SessionWorker {
     this.lastPhase = phase; this.lastRevisions = revisions;
     return { phase, revision: this.revision, namespaceRevisions: revisions, libraryId: this.accountId, memberId: this.memberId,
       members: more.members ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
-      setupPending: this.journal.setupPending };
+      setupPending: this.journal.setupPending, testLibraryEndsMs: more.testLibraryEndsMs };
+  }
+
+  /** The signed end of a test library in the history `engine` verified (core `test_copy_expiry`), if it has one. */
+  private testLibraryEnd(engine: ColophonEngine): number | undefined {
+    const ms = engine.run(e => e.test_copy_expiry_ms());
+    return ms === undefined ? undefined : Number(ms);
   }
 
   /**
@@ -320,7 +326,7 @@ export class SessionWorker {
       if (Object.keys(revisions).length > 0) revisions['colophon.authority'] = engine.run(e => e.head_seq());
     }
     const phase: SessionPhase = stop.layout === undefined ? { kind: 'stopped', seq: Number(stop.seq) } : { kind: 'stopped', seq: Number(stop.seq), layout: Number(stop.layout) };
-    return this.snapshot(phase, { members, namespaceRevisions: revisions, homes });
+    return this.snapshot(phase, { members, namespaceRevisions: revisions, homes, testLibraryEndsMs: this.testLibraryEnd(engine) });
   }
 
   private async build(): Promise<SessionSnapshot> {
@@ -358,7 +364,7 @@ export class SessionWorker {
     }
     const notices = await this.currentNotices();
     const duties = await this.hostDuties(notices, homes);
-    return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties });
+    return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties, testLibraryEndsMs: this.testLibraryEnd(engine) });
   }
 
   private async ownerId(): Promise<string | undefined> {

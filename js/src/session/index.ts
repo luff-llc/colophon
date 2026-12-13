@@ -16,7 +16,7 @@ export { FetchHomeTransport, HomeLimits, HomeWords, homeRefusal, isResultCode, t
 export * from './types.js';
 export { ColophonSession } from './session.js';
 export { blobAvailability, blobData, downloadRequiredBlobs, prefetchBlob, putBlob, setBlobReference, type BlobAvailabilityState, type ColophonBlob } from './blobs.js';
-export { attachPageLifecycle, dayWords, gateContent, GateActionWords, momentWords, performGateAction, StoppedWords, WaitingWords, type GateAction, type GateContent, type PageLifecycleOptions } from './gate.js';
+export { attachPageLifecycle, dayWords, gateContent, GateActionWords, momentWords, performGateAction, StoppedWords, TestLibraryWords, WaitingWords, type GateAction, type GateContent, type PageLifecycleOptions } from './gate.js';
 export { ColophonEngine } from './engine.js';
 export type { ExchangeResult } from './worker.js';
 export { narrowedTerms } from './worker.js';

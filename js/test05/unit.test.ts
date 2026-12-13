@@ -360,6 +360,15 @@ describe('the gate', () => {
     expect((gateContent({ phase: { kind: 'unavailable', reason: 'refused:revoked' } }, false) as { message: string }).message).not.toContain('refused');
     expect(gateContent({ phase: { kind: 'updateRequired' } }, false)).toMatchObject({ id: 'library.updateRequired', actions: [] });
   });
+  test('a test library past its signed end says so and offers Start Over; before it, the library shows', () => {
+    const ends = Date.UTC(2026, 11, 14, 18);
+    expect(gateContent({ phase: { kind: 'ready' }, testLibraryEndsMs: ends }, true, ends - 1)).toEqual({ kind: 'content', actions: [] });
+    const ended = gateContent({ phase: { kind: 'ready' }, testLibraryEndsMs: ends }, true, ends);
+    expect(ended).toMatchObject({ kind: 'screen', id: 'library.testEnded', actions: ['cancelPairing'] });
+    expect((ended as { title: string }).title).toContain('This test library ended on');
+    // A locked library stays locked: unlocking comes first.
+    expect(gateContent({ phase: { kind: 'locked' }, testLibraryEndsMs: ends }, false, ends + 1)).toMatchObject({ id: 'library.locked' });
+  });
 });
 
 describe('the page lifecycle', () => {

@@ -81,6 +81,8 @@ export class ColophonSession {
   get requests(): AccessRequest[] { return this.current.requests; }
   get notices(): SessionNotices { return this.current.notices; }
   get homes(): Home[] { return this.current.homes; }
+  /** When this test library ends (ms since the epoch), or undefined for a lasting library. */
+  get testLibraryEndsMs(): number | undefined { return this.current.testLibraryEndsMs; }
   get duties(): HostDuties { return this.current.duties; }
   get homeFaults(): HomeFault[] { return this.current.homeFaults; }
   get homeIssues(): HomeIssue[] { return this.current.homeIssues; }
@@ -615,14 +617,14 @@ export class ColophonSession {
     this.set({
       phase: s.phase, revision: s.revision, namespaceRevisions: s.namespaceRevisions, libraryId: s.libraryId ?? this.current.libraryId,
       memberId: s.memberId ?? this.current.memberId, members: s.members, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
-      duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
+      testLibraryEndsMs: s.testLibraryEndsMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
     });
     this.usable = !lost;
     if (!lost) this.scheduleCheckpoint();
   }
   private invalidateContext(): void {
     this.usable = false;
-    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices });
+    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
   }
   private handleCommandError(error: unknown): void {
     if (isAccountFault(error) && error.kind === 'Denied') {

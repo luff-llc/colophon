@@ -41,6 +41,14 @@ export const dayWords = (ms: number | bigint, locale?: string): string =>
 export const momentWords = (ms: number | bigint, locale?: string): string =>
   new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(Number(ms)));
 
+/** The words for a test library (one made with an end: `colophon create --expires`, a rehearsal copy). */
+export const TestLibraryWords = {
+  /** The quiet line over an open test library, and on its Library page. */
+  ends: (ms: number, locale?: string) => `Test library: ends ${momentWords(ms, locale)}. After that it no longer syncs.`,
+  endedTitle: (ms: number, locale?: string) => `This test library ended on ${dayWords(ms, locale)}`,
+  endedMessage: 'It no longer syncs, and nothing more can be added to it. Start over to use another library here.',
+} as const;
+
 /** The words a web page shows while it waits to be let in: where to approve it, on which device, and how. */
 export const WaitingWords = {
   title: 'Waiting for your library',
@@ -57,10 +65,15 @@ function ownAccessEnd(state: Partial<Pick<SessionState, 'members' | 'memberId'>>
 
 /**
  * The engine's phase as a screen. Content is shown only while the session says it is usable. Pass the whole
- * `session.state` so an ended access can say when it ended.
+ * `session.state` so an ended access can say when it ended, and a test library past its end says so.
  */
-export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<SessionState, 'members' | 'memberId'>>, usable: boolean): GateContent {
+export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<SessionState, 'members' | 'memberId' | 'testLibraryEndsMs'>>, usable: boolean, nowMs: number = Date.now()): GateContent {
   const phase: SessionPhase = state.phase;
+  // A test library past its signed end no longer syncs: say so, rather than "Not syncing" for ever.
+  const ends = state.testLibraryEndsMs;
+  if (ends !== undefined && ends <= nowMs && phase.kind !== 'locked') {
+    return screen('library.testEnded', TestLibraryWords.endedTitle(ends), TestLibraryWords.endedMessage, ['cancelPairing']);
+  }
   if (usable) {
     if (phase.kind === 'ready' || phase.kind === 'refreshing') return { kind: 'content', actions: [] };
     if (phase.kind === 'retry') return { kind: 'content', status: 'Not syncing. Changes stay on this device until your home answers.', actions: ['retry'] };
