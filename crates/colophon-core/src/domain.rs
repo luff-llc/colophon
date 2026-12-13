@@ -63,7 +63,8 @@ pub trait DomainModule: Send + Sync {
     fn write_phrase(&self, kind: &str) -> Option<&'static str>;
     /// Singular and plural names for a preserved contribution, grouped by payload ID.
     fn contribution_names(&self, kind: &str) -> (&'static str, &'static str);
-    /// Supported operations and their input contracts.
+    /// Supported operations and their input contracts. Read once per module type and namespace and kept for the
+    /// process (`cached_operations`): the list must depend on nothing else.
     fn operations(&self) -> Vec<Spec>;
     /// Read-only queries.
     fn queries(&self) -> Vec<Spec>;
@@ -77,6 +78,12 @@ pub trait DomainModule: Send + Sync {
     /// Validate the input against a published operation or query schema.
     fn validate_input(&self, schema: &Value, input: &Value) -> bool {
         validate_input(schema, input)
+    }
+
+    /// Names the module's type for the contracts cache. Leave the default.
+    #[doc(hidden)]
+    fn contracts_type(&self) -> &'static str {
+        std::any::type_name::<Self>()
     }
 
     /// Whether a create tool can generate the payload ID when omitted.
@@ -257,7 +264,7 @@ impl std::fmt::Debug for ModuleRegistry {
 }
 
 impl dyn DomainModule + '_ {
-    /// This module's operation contracts, built once per process.
+    /// This module's operation contracts, built once per process for each module type and namespace.
     ///
     /// A module's contracts never change, but building them (JSON schemas for every
     /// operation) can cost far more than the check that reads them: bringing in a few
@@ -265,10 +272,11 @@ impl dyn DomainModule + '_ {
     /// Every per-operation lookup goes through here.
     pub fn cached_operations(&self) -> &'static [Spec] {
         use std::sync::{Mutex, OnceLock};
-        type Cache = BTreeMap<(usize, &'static str), &'static [Spec]>;
+        type Cache = BTreeMap<(&'static str, &'static str), &'static [Spec]>;
         static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-        // Modules are registered as statics, so the address and namespace name one module.
-        let key = (std::ptr::from_ref(self).cast::<()>() as usize, self.namespace());
+        // Not the address: the built-in modules are zero-sized, so every one of them sits at the same address, and a
+        // second module of one namespace (a newer version, a test double) would read the first one's contracts.
+        let key = (self.contracts_type(), self.namespace());
         let cache = CACHE.get_or_init(Default::default);
         if let Some(specs) = cache
             .lock()
@@ -830,5 +838,43 @@ mod agent_policy_tests {
                 }
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod operation_cache_tests {
+    use super::*;
+
+    /// Two modules of one namespace with different kinds, as a newer module beside an older one (or a test double)
+    /// in one process. Both are zero-sized, like every built-in module, so their addresses say nothing.
+    macro_rules! module {
+        ($name:ident, $kind:literal) => {
+            struct $name;
+            impl DomainModule for $name {
+                fn namespace(&self) -> &'static str { "example.cache" }
+                fn display_name(&self) -> &'static str { "Example" }
+                fn write_phrase(&self, _: &str) -> Option<&'static str> { None }
+                fn contribution_names(&self, _: &str) -> (&'static str, &'static str) { ("item", "items") }
+                fn operations(&self) -> Vec<Spec> {
+                    vec![Spec { name: $kind.into(), description: String::new(), input_schema: serde_json::json!({"type": "object"}), effect: None }]
+                }
+                fn queries(&self) -> Vec<Spec> { Vec::new() }
+                fn fold(&self, _: &[OperationView]) -> Value { Value::Null }
+                fn new_state(&self) -> Box<dyn ModuleState> { unimplemented!() }
+                fn restore_state(&self, _: Value) -> crate::Result<Box<dyn ModuleState>> { unimplemented!() }
+            }
+        };
+    }
+    module!(Older, "add");
+    module!(Newer, "addWithTags");
+
+    #[test]
+    fn each_module_reads_its_own_contracts() {
+        let older: &dyn DomainModule = &Older;
+        let newer: &dyn DomainModule = &Newer;
+        assert!(older.operation_spec("add").is_some());
+        assert!(newer.operation_spec("addWithTags").is_some(), "the newer module got the older one's contracts");
+        assert!(newer.operation_spec("add").is_none());
+        assert!(older.operation_spec("addWithTags").is_none());
     }
 }
