@@ -783,7 +783,14 @@ fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     // A home that is down must not hide the list: show what this machine last verified.
-    let fault = s.sync(env).err().map(|e| e.to_string());
+    let fault = s.sync(env).err();
+    let (value, text) = homes_report(&s, fault.as_ref());
+    Ok(ok(value, text))
+}
+
+/// The library's homes as a session sees them, with a change to them that waits and its date.
+/// `fault` is why the last catch-up failed, if it did.
+pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, String) {
     let homes = s.engine.account().homes();
     // With no `primaryHome` in the policy (a library made with one home), its one home orders
     // history: it is the main home.
@@ -802,16 +809,34 @@ fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             } else {
                 " (being removed)"
             };
-            format!("{}{main}{state}  {}", h.endpoints.join(" "), h.id)
+            format!("{}{main}{state}", h.endpoints.join(" "))
         })
         .collect();
-    if let Some(f) = &fault {
-        text.push(format!("Not every home answered just now: {f}"));
+    if text.is_empty() {
+        text.push("This library has no home yet. Add one with `colophon home add <https://host>`.".into());
     }
-    Ok(ok(
-        json!({"ok": true, "homes": list, "syncFault": fault}),
+    let waiting = waiting_appointment(s, "");
+    let due = waiting.as_ref().and_then(|p| p.due_ms);
+    if let Some(p) = &waiting {
+        text.push(match p.due_ms {
+            Some(at) => format!(
+                "A change to the homes waits until {}; `colophon changes` shows it.",
+                crate::words::when(at)
+            ),
+            None => "A change to the homes is waiting for the homes to record it; `colophon changes` shows it.".into(),
+        });
+    }
+    if let Some(f) = fault {
+        text.push(format!(
+            "This is what this computer last saw; the homes didn't all answer just now. {}",
+            f.detail()
+        ));
+    }
+    (
+        json!({"ok": true, "homes": list, "syncFault": fault.map(ToString::to_string),
+               "waiting": waiting.is_some(), "dueAt": due.map(format_date)}),
         text.join("\n"),
-    ))
+    )
 }
 
 /// `home add <https://host>`: asks that home for a place for this library

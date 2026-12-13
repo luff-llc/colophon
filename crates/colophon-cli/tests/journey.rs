@@ -1653,3 +1653,53 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     assert_eq!(new["currentReading"]["status"], "wantToRead", "{new}");
     assert_eq!(new["extensions"]["source"]["added"], "December 1, 2026");
 }
+
+#[test]
+fn a_waiting_agent_gets_a_server_that_says_what_it_waits_for() {
+    let rig = Rig::new();
+    let join = [
+        "join", BASE, "--accept-unpinned", "--label", "Assistant", "--ask",
+        "reading.books:write", "--as", "helper",
+    ];
+    let r = rig.cli(&join).unwrap();
+    let request = r.value["request"].as_str().unwrap().to_string();
+    let session = |rig: &Rig| -> Vec<Value> {
+        let input = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                   "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                              "clientInfo": {"name": "journey", "version": "1"}}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                   "params": {"name": "library_status", "arguments": {}}}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                   "params": {"name": "reading.books__addBook", "arguments": {"id": "b1", "title": "Dune"}}}),
+        ]
+        .iter()
+        .map(|v| v.to_string() + "\n")
+        .collect::<String>();
+        let mut out = Vec::new();
+        let mut env = rig.env();
+        colophon_cli::mcp::serve(&mut env, Some("helper"), std::io::Cursor::new(input), &mut out).unwrap();
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    };
+    // Waiting: the server answers, lists only the status, and says where to approve.
+    let waiting = session(&rig);
+    let names: Vec<&str> = waiting[1]["result"]["tools"].as_array().unwrap().iter()
+        .filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["library_status"]);
+    let status = &waiting[2]["result"]["structuredContent"];
+    assert_eq!(status["state"], "awaitingApproval", "{status}");
+    assert!(status["detail"].as_str().unwrap().contains("Give an App or Agent Access"), "{status}");
+    assert!(status["request"].is_string());
+    assert_eq!(waiting[3]["result"]["isError"], true);
+    assert_eq!(waiting[3]["result"]["structuredContent"]["reason"], "awaitingApproval");
+    // Let in: the same server command now serves the member's tools and its status.
+    rig.later(30 * SEC);
+    rig.approve(&request, "write");
+    rig.later(5 * SEC);
+    let open = session(&rig);
+    let names: Vec<&str> = open[1]["result"]["tools"].as_array().unwrap().iter()
+        .filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"reading.books__addBook") && names.contains(&"library_changes"), "{names:?}");
+    assert_eq!(open[2]["result"]["structuredContent"]["state"], "joined", "{}", open[2]);
+}
