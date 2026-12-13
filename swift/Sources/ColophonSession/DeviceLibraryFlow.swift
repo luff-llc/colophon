@@ -2701,6 +2701,8 @@ public struct ExistingLibrary: Sendable {
     }
 
     private func keyRequestLine(account: String, named name: String) async -> String? {
+        // The request names this device's member in the open library as the key's holder.
+        guard let session else { return nil }
         do {
             let descriptor = try await app.keychain.ownerKeys.keyDescriptor()
             requestedDeviceKey = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
@@ -2979,7 +2981,7 @@ public struct ExistingLibrary: Sendable {
     /// How long a device's request to join can be allowed after it was made. The `colophon` CLI keeps the same rule
     /// (`colophon_core::v05::members::JOIN_REQUEST_LIFETIME_MS`): a device allows no request older than this, and the
     /// waiting device shows when its request ends and offers to ask again.
-    public static let requestLifetime: TimeInterval = 7 * 86_400
+    public nonisolated static let requestLifetime: TimeInterval = 7 * 86_400
 
     /// When a device's request to join (an envelope) stops being one a device allows: its `created` plus
     /// `requestLifetime`. Nil for an app's or agent's request, which keeps no such end.
@@ -3384,7 +3386,10 @@ public struct ExistingLibrary: Sendable {
             }
             await leaving?.lock()
             // A library this device selected but never received holds nothing to keep aside.
-            let nothingHere = stuck != nil && (try? await LibraryRecords.inspect(app.records, now: settings.now()).hasRecords) != true
+            var nothingHere = false
+            if stuck != nil {
+                nothingHere = (try? await LibraryRecords.inspect(app.records, now: settings.now()).hasRecords) != true
+            }
             do {
                 if nothingHere { try keychain.deselect(account) }
                 else {

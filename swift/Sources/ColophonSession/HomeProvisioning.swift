@@ -176,11 +176,15 @@ public extension LibraryFlowSettings {
     /// Settings whose default home is a reference home at `home.origin`, provisioned through its own API.
     init(appName: String, home: HomeProvisioning, homeLabel: String, relyingParty: String, otherApps: [String] = [],
          itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil) {
+        // Only an app that sells access (it hands over its purchase) offers to find a library by it.
+        var findHosted: (@Sendable (_ setupCode: String?) async throws -> (account: String, home: URL)?)?
+        if home.entitlement != nil {
+            findHosted = { code in try await home.find(setupCode: code).library() }
+        }
         self.init(appName: appName, defaultHomeBase: home.libraries, defaultHomeLabel: homeLabel,
                   relyingParty: relyingParty, otherApps: otherApps, itemCount: itemCount,
                   homeRequest: { account, url in try await home.request(account: account, home: url) },
                   locate: { account in await home.locate(account: account) },
-                  // Only an app that sells access (it hands over its purchase) offers to find a library by it.
-                  findHosted: home.entitlement == nil ? nil : { code in try await home.find(setupCode: code).library() })
+                  findHosted: findHosted)
     }
 }
