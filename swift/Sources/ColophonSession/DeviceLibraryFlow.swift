@@ -251,9 +251,12 @@ public struct ExistingLibrary: Sendable {
         // raise it again: signing in stays one tap away in Use a Library You Already Have.
         let quiet = !quietPasskeyTried
         quietPasskeyTried = true
+        retryTask?.cancel()
+        retryTask = nil
         await performLaunch(quietPasskey: quiet, expires: testLibraryExpiry)
         // A confirmed bring-in that a relaunch interrupted resumes here, whether or not a journey screen is open.
         if case .bringing = journey?.step { await refreshJourney() }
+        if state != .unreachable { retryDelay = 30 }
     }
     @ObservationIgnored private var quietPasskeyTried = false
 
@@ -1335,8 +1338,28 @@ public struct ExistingLibrary: Sendable {
             else { state = Self.problem(for: error).map(LibraryState.cannotOpen) ?? .unreachable }
             // A screen with no open library has no changes to keep: it says itself why, with no sync notice over it.
             notice = kind == .notSyncing && session == nil ? nil : LibraryNotice(kind: kind)
+            if state == .unreachable {
+                let at = scheduleRetry()
+                if case .homeBusy = kind { notice = LibraryNotice(kind: .homeBusy(retryAt: at)) }
+            }
         }
     }
+
+    /// While the home doesn't answer, the flow tries again by itself: after 30 seconds, then twice as long each time,
+    /// at most every 5 minutes. Returns when the next try is.
+    private func scheduleRetry() -> Date {
+        retryTask?.cancel()
+        let seconds = retryDelay
+        retryDelay = min(retryDelay * 2, 300)
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, self.state == .unreachable else { return }
+            await self.start()
+        }
+        return settings.now().addingTimeInterval(TimeInterval(seconds))
+    }
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var retryDelay = 30
 
     /// A launch that found the library but can't open it, for a reason it names.
     private struct LaunchProblem: Error { let problem: LibraryProblem }

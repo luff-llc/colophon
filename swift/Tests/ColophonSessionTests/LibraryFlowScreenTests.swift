@@ -162,7 +162,7 @@ import Testing
 
     @Test func noticesSayWhenAndDeviceNounsFollowThePlatform() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        #expect(words.notice(.homeBusy(retryAt: nil), now: now) == "Your home is busy. Tawny will try again in a moment.")
+        #expect(words.notice(.homeBusy(retryAt: nil), now: now) == "Your home is busy. Try again in a few minutes.")
         #expect(words.notice(.homeBusy(retryAt: now.addingTimeInterval(600)), now: now).hasPrefix("Your home is busy. Tawny will try again at "))
         #expect(words.notice(.passkeyNotHere) == "No passkey for a library is on this iPhone.")
         let mac = LibraryFlowWords(appName: "Sepia", collection: "notes", items: "notes", device: "Mac")

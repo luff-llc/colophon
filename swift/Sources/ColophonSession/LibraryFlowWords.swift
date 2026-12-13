@@ -244,7 +244,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .homeRefused: return "That home didn’t accept the request. Check the address and setup code."
         case .homeCannotRemove: return "Make another home the main home before removing this one."
         case .homeBusy(let at):
-            guard let at, at > now else { return "Your home is busy. \(appName) will try again in a moment." }
+            guard let at, at > now else { return "Your home is busy. Try again in a few minutes." }
             return "Your home is busy. \(appName) will try again \(Self.when(at, now: now))."
         }
     }
