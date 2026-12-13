@@ -676,9 +676,12 @@ public struct ExistingLibrary: Sendable {
         do {
             var plan = try await previewCombineAside(pair)
             // This device is a key of the kept library: once the safety period ends it finishes the permission itself.
+            // Also when it became a key mid-approval: its earlier request, made for a key elsewhere, then reads as one
+            // this device has yet to allow (no `importRequest`), and it allows it now. A passkey asks for Face ID, so
+            // only a request it already started continues by itself; otherwise the screen's button asks.
             if case .approval(let approval) = journey?.step, approval.route == .thisDevice || approval.route == .passkey,
-               approval.request == nil,
-               journeyRecord(pair)?.choice == .bringIn, let request = plan.importRequest, request.state != .ended {
+               approval.request == nil, journeyRecord(pair)?.choice == .bringIn, !plan.importAccessNamespaces.isEmpty,
+               plan.importRequest.map({ $0.state != .ended }) ?? (approval.route == .thisDevice) {
                 try await requestImportAccess(pair)
                 plan = try await previewCombineAside(pair)
             }

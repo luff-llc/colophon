@@ -1894,6 +1894,105 @@ import ColophonKeys
         await flow.session?.lock()
     }
 
+    /// Taupe's loopback walk (Dec 13): the device asks as a device, becomes a key of the kept library mid-approval
+    /// (Make This iPhone a Key, added on the Mac), and the journey then allows the request itself, waits out the safety
+    /// period and brings the records in. Before, it showed "it allows itself" with nothing running, for ever.
+    @Test func aDeviceThatBecomesAKeyMidApprovalAllowsItsOwnRequest() async throws {
+        let fixture = try Fixture()
+        let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
+        let home = FlowHome(clock: clock)
+        var phone = fixture.app("Phone", folder: true, transport: home)
+        phone.now = { clock.date }
+        let earlierPlace = fixture.homeBase.appendingPathComponent("earlier")
+        let earlierHome = HomeConfiguration(endpoint: earlierPlace, label: "Home", request: { id in
+            try await home.request(account: id, address: earlierPlace)
+        }, transport: home)
+        let made = try await ColophonDevice.create(phone, home: earlierHome, owner: phone.keychain.ownerKeys)
+        let earlier = try #require(made.libraryID)
+        try await made.ensureCatalog()
+        let first = try #require(URL(string: "https://example.org/first"))
+        _ = try await made.perform(.saveLink(url: first, title: "Saved before"), observed: made.observedRevision)
+        try #require(await made.syncNow())
+        await made.lock()
+
+        var mac = fixture.app("Mac", items: MemoryKeychainItems(), transport: home)
+        mac.deviceLabel = "MacBook"
+        mac.now = { clock.date }
+        let keptPlace = fixture.homeBase.appendingPathComponent("kept")
+        let keptHome = HomeConfiguration(endpoint: keptPlace, label: "Home", request: { id in
+            try await home.request(account: id, address: keptPlace)
+        }, transport: home)
+        let kept = try await ColophonDevice.create(mac, home: keptHome, owner: mac.keychain.ownerKeys)
+        defer { kept.stopSync() }
+        try await kept.ensureCatalog()
+        try #require(await kept.syncNow())
+        let keptID = try #require(kept.libraryID)
+
+        try phone.keychain.deselect(earlier)
+        var joining = phone
+        joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(keptID)
+        joining.records = .privateContainer(joining.privateContainer)
+        guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: keptID, home: keptPlace, homeLabel: "Home")
+        else { Issue.record("Expected the phone to ask to join the kept library"); return }
+        let scanned = try await kept.scanRequest(ask.request)
+        try await kept.approve(scanned.request, pairing: scanned.pairing)
+        try #require(await kept.syncNow())
+        guard case .opened(let joined) = try await ColophonDevice.open(joining) else { Issue.record("Not admitted"); return }
+        joined.stopSync()
+        await joined.lock()
+
+        let flow = fixture.flow(phone, named: "Reader")
+        await flow.start()
+        let pair = LibraryPair(source: earlier, kept: keptID)
+        guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
+
+        // Review, then Bring Them In as a device: the key is elsewhere, so the screen shows the Mac's command.
+        _ = try await flow.previewCombineAside(pair)
+        await flow.bringIn(pair)
+        guard case .approval(let asked) = flow.journey?.step else {
+            Issue.record("Expected the approval step, got \(String(describing: flow.journey?.step))"); return
+        }
+        #expect(asked.route == .anotherDevice(names: ["MacBook"]), "\(asked.route)")
+        #expect(asked.request != nil)
+
+        // Make This iPhone a Key: the Mac adds the phone's key. With the library's one key that waits the safety
+        // period; after it the Mac gives the key its own slot.
+        let phoneKey = try await KeyCustody.keyID(of: phone.keychain.ownerKeys)
+        _ = try await kept.appointHomes([], adding: (key: phone.keychain.ownerKeys, label: "iPhone",
+                                                     roles: [.approve, .control, .recover]))
+        try #require(await kept.syncNow())
+        clock.set(clock.now + 259_200_000 + 60_000)
+        _ = try await kept.worker.recordDue()
+        try #require(await kept.syncNow())
+        _ = try await kept.appointHomes([], adding: (key: phone.keychain.ownerKeys, label: "iPhone",
+                                                     roles: [.approve, .control, .recover]))
+        try #require(await kept.syncNow())
+        #expect(kept.libraryKeys.contains { $0.id == phoneKey && $0.hasSlot && !$0.provisional }, "the phone is a key with its slot")
+
+        // One check later the phone is the key that allows its request: it signs the import permission itself, and
+        // the safety period runs with its date. Nothing waits on another device.
+        await flow.refreshJourney()
+        #expect(flow.journey?.failure == nil, "\(String(describing: flow.journey?.failure))")
+        guard case .waiting(let wait) = flow.journey?.step else {
+            Issue.record("Expected the safety period after the phone allowed itself, got \(String(describing: flow.journey?.step))")
+            return
+        }
+        #expect(wait.due > clock.date)
+        #expect(flow.session?.libraryID == earlier)
+
+        // After the safety period the records come in by themselves and the app opens the kept library.
+        clock.set(Int64(wait.due.timeIntervalSince1970 * 1_000) + 1_000)
+        _ = try await kept.worker.recordDue()
+        try #require(await kept.syncNow())
+        await flow.refreshJourney()
+        if flow.journey?.step != .broughtIn { await flow.refreshJourney() }
+        #expect(flow.journey?.step == .broughtIn, "\(String(describing: flow.journey?.step))")
+        let arrived = try #require(flow.session)
+        #expect(arrived.libraryID == keptID)
+        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved before".utf8)) != nil)
+        await arrived.lock()
+    }
+
     private actor FlowHome: HomeTransport {
         private var homes: [String: SimHome] = [:]
         var isReady: Bool { !homes.isEmpty }
