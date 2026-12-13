@@ -61,6 +61,13 @@ impl Account {
         view.value["everyday"] = json!(self.everyday_writes());
         // Under a law the library installed, a key comes in by a change of law.
         view.value["installed"] = json!(self.law_installed());
+        // The changes of law signed and waiting out its delay, so a device can say what it waits for and until when
+        // (a key it asked to become, before it can let a device in).
+        view.value["waiting"] = json!(self
+            .law_waiting()
+            .iter()
+            .map(|w| json!({"id": w.id, "dueMs": w.due_ms}))
+            .collect::<Vec<_>>());
         if let Some(successor) = self.combined_into() {
             view.value["combinedInto"] = json!(successor);
             view.value["combinedFrozen"] = json!(self.is_combined_frozen());

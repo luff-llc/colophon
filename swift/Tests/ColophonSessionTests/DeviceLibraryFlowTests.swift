@@ -2756,6 +2756,93 @@ import ColophonKeys
         #expect(saved.range(of: Data("From the computer".utf8)) != nil)
     }
 
+    /// Wave 4d: after Make This iPhone a Key, the library's own rules make the new key wait. Letting a device in then
+    /// says the key still waits and until when, before anything is signed or sent (it said "That didn't finish").
+    /// The computer's key is a computer's by what the tool wrote; nothing else is.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
+    func letInWhileThisDevicesKeyWaits() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let current = try #require(env["KEYS_E2E_CLI"])
+        let older = env["KEYS_E2E_OLD_CLI"] ?? current
+        let fixture = try Fixture()
+        let relay = RelayHome(base: "https://home.test/v1/libraries/home", wallClock: true)
+        try relay.start(account: String(repeating: "1", count: 64),
+                        provision: #"{"enabled":true,"gate":"open","prefix":"https://home.test/v1/libraries/"}"#)
+        defer { relay.stop() }
+        @discardableResult
+        func cli(_ dir: String, _ args: [String], binary: String? = nil, expect: Int32 = 0) throws -> [String: Any] {
+            relay.touch()
+            let root = fixture.root.appendingPathComponent("cli").appendingPathComponent(dir)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let p = Process()
+            let out = Pipe(), err = Pipe()
+            p.executableURL = URL(fileURLWithPath: binary ?? current)
+            p.arguments = ["--dir", root.path, "--json"] + args
+            // The test home stands in for staging: a library with an expiry is made only there.
+            p.environment = ["COLOPHON_TEST_HOME_PORT": String(relay.port), "HOME": root.path,
+                             "COLOPHON_STAGING_PREFIX": "https://home.test/v1/libraries"]
+            p.standardOutput = out
+            p.standardError = err
+            try p.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            let problem = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
+            let value = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            if p.terminationStatus != expect {
+                Issue.record("colophon \(args.prefix(2).joined(separator: " ")) in \(dir) exited \(p.terminationStatus): \(String(decoding: data, as: UTF8.self).prefix(600)) \(problem.prefix(400))")
+                throw SessionError.notReady
+            }
+            return value
+        }
+        func text(_ value: [String: Any]) -> String {
+            String(decoding: (try? JSONSerialization.data(withJSONObject: value)) ?? Data(), as: UTF8.self)
+        }
+
+        let created = try cli("computer", ["create", "--home", "https://home.test", "--expires", "1d", "--recovery-delay", "1h",
+                                           "--namespaces", "reading.saved,notes"])
+        let account = try #require(created["account"] as? String)
+        let base = "https://home.test/v1/libraries/\(account)"
+        let transport = relay.slotTransport(base: base, slot: account)
+        let place = try #require(URL(string: base))
+        var phone = fixture.app("Phone", items: MemoryKeychainItems(), transport: transport)
+        phone.deviceLabel = "iPhone"
+        guard case .waiting(let ask) = try await ColophonDevice.join(phone, account: account, home: place, homeLabel: "Home")
+        else { Issue.record("Expected the phone to ask to join"); return }
+        try cli("computer", ["approve", ask.request.base64EncodedString(), "--yes"])
+        let flow = fixture.flow(phone, named: "Reader", ceremonies: FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: nil))
+        await flow.start()
+        defer { flow.session?.stopSync() }
+        let session = try #require(flow.session, "\(flow.state)")
+        #expect(flow.keySetup?.keys.contains { $0.kind == .computer } == true, "\(String(describing: flow.keySetup))")
+
+        // Then the library takes a law that makes key changes wait an hour.
+        var law = try #require(try cli("computer", ["law", "show"])["law"] as? [String: Any])
+        law["amendDelay"] = 3600
+        let lawFile = fixture.root.appendingPathComponent("law.json")
+        try JSONSerialization.data(withJSONObject: law).write(to: lawFile)
+        try cli("computer", ["law", "adopt", lawFile.path])
+        await flow.makeThisDeviceAKey()
+        let words = try #require(flow.keyApproval).command.split(separator: " ").map(String.init)
+        let added = try cli("computer", ["keys", "add", words[3], "--yes"])
+        _ = await session.syncNow()
+        #expect(added["waiting"] as? Bool == true, "the key took effect at once: \(text(added).prefix(400))")
+        let dueAt = try #require((added["dueAt"] as? String).flatMap(DeviceLibraryFlow.coreDate), "\(text(added))")
+
+        // Another device asks; this one reads its request and allows it.
+        var tablet = fixture.app("Tablet", items: MemoryKeychainItems(), transport: transport)
+        tablet.deviceLabel = "iPad"
+        guard case .waiting(let other) = try await ColophonDevice.join(tablet, account: account, home: place, homeLabel: "Home")
+        else { Issue.record("Expected the tablet to ask to join"); return }
+        let asking = await flow.read(code: SessionWorker.base64url(other.request))
+        let read = try #require(asking, "problem \(String(describing: flow.letInProblem))")
+        await flow.allow(read)
+        guard case .waitsForKeyChange(let due)? = flow.notice?.kind else {
+            Issue.record("Expected the waiting key's notice, got \(String(describing: flow.notice))"); return
+        }
+        #expect(abs(due.timeIntervalSince(dueAt)) < 1, "\(due) \(dueAt)")
+    }
+
     // MARK: Bringing records into a library whose key is on a computer
 
     /// A library the `colophon` CLI made on a computer (its key the library's only key, a one-hour delay, its law

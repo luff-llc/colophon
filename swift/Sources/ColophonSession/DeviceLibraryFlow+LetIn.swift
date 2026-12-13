@@ -137,6 +137,17 @@ extension DeviceLibraryFlow {
         anotherDevice?.hasEnded = true
     }
 
+    /// When this device's own key, still being added after the library's wait (Make This iPhone a Key), takes effect.
+    /// Until then the device signs as a key it isn't yet, so it can't let a device in (Wave 4d: Sepia stopped here,
+    /// before anything reached the home, with "That didn't finish"). Nil when no such change waits.
+    func ownKeyWaits(in session: ColophonSession) async -> Date? {
+        let mine = Set([deviceOwnerID, deviceKeyID].compactMap { $0 })
+        guard !mine.isEmpty, !session.libraryKeys.contains(where: { mine.contains($0.id) && !$0.provisional }) else { return nil }
+        // Without a law the key comes in by a transition that waits; under one, by a change of law that waits its delay.
+        if let due = session.notices.pending.first(where: { !Set($0.adds).isDisjoint(with: mine) })?.dueMs { return Self.date(due) }
+        return await session.lawWaitingDue()
+    }
+
     public func stopAskingAnotherDevice() async {
         if let meeting { await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport) }
         meeting = nil
@@ -145,6 +156,10 @@ extension DeviceLibraryFlow {
 
     public func letIn(shortCode: String) async -> DeviceAsking? {
         guard allowsDeviceLibraryActions, !isWorking, let session, let account = session.libraryID, let home else { return nil }
+        if let due = await ownKeyWaits(in: session) {
+            notice = LibraryNotice(kind: .waitsForKeyChange(due: due))
+            return nil
+        }
         guard canLetDevicesIn else {
             notice = LibraryNotice(kind: .cannotLetIn)
             return nil
@@ -243,6 +258,10 @@ extension DeviceLibraryFlow {
     /// Allows the request read by `read(code:)`. `asking.ends` may be earlier than the end the request asked for, never
     /// later and never removed when it asked for one; the access then ends at that time (`terms.expires`).
     public func allow(_ asking: DeviceAsking) async {
+        if let session, let due = await ownKeyWaits(in: session) {
+            notice = LibraryNotice(kind: .waitsForKeyChange(due: due))
+            return
+        }
         guard canLetDevicesIn else {
             notice = LibraryNotice(kind: .cannotLetIn)
             return

@@ -511,6 +511,11 @@ import Observation
             throw error
         }
     }
+    /// When the first waiting change of the library's rules takes effect; nil when none waits.
+    func lawWaitingDue() async -> Date? {
+        await restore()
+        return try? await worker.lawWaitingDue()
+    }
     /// How long this library's rules make a change wait before it takes effect; zero when changes take effect at once.
     public func changeDelay() async -> TimeInterval {
         await restore()

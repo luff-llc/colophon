@@ -1711,6 +1711,19 @@ actor SessionWorker {
         let draft = try Self.actJSON(act, arguments: arguments, change: false)
         return Data(try await engine.run { try $0.lawPreviewJson(draftJson: draft) }.utf8)
     }
+    /// When the first change of law signed and waiting out its delay takes effect; nil when none waits. A key a device
+    /// asked to become comes in by such a change (the law names keys by role, so the change doesn't list it apart).
+    func lawWaitingDue() async throws -> Date? {
+        guard let engine else { throw SessionError.notReady }
+        struct Shown: Decodable {
+            struct Waiting: Decodable { let dueMs: Int64 }
+            let waiting: [Waiting]?
+        }
+        let shown = try JSONDecoder().decode(Shown.self, from: Data(try await engine.run { try $0.lawShowJson() }.utf8))
+        return shown.waiting?.map(\.dueMs).min()
+            .map { Date(timeIntervalSince1970: Double($0) / 1000) }
+    }
+
     /// How long the law in force makes a change wait between its proposal and its effect (`amendDelay`), in seconds.
     /// Zero when changes take effect at once, and for a library with no law of its own.
     func lawDelay() async throws -> TimeInterval {

@@ -117,7 +117,7 @@ import os
     /// The libraries read for a bring-in (the earlier one with every collection, the kept one when it is not open), kept
     /// open while their pair stands so a preview, the watch every 30 seconds and the copy each load them once, not every
     /// time. Locked by `lockAsideReaders()` when the app leaves the foreground; unlocked again on next use.
-    @ObservationIgnored var asideReaders: [String: ColophonSession] = [:]
+    @ObservationIgnored private var asideReaders: [String: ColophonSession] = [:]
     /// The journey's read after a launch or an adoption: runs after the library is open, never before.
     @ObservationIgnored private var journeyRefresh: Task<Void, Never>?
 
@@ -1509,6 +1509,18 @@ import os
         if try await resumeJourney(pair) { return }
         setJourney(pair, working: .earlier, step: .found)
         state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
+        // Found only when the earlier library holds something the kept one lacks. With nothing to bring (an empty
+        // earlier library, or everything already in), the kept library opens quietly, the earlier one stays aside and
+        // the question isn't asked (Wave 4d: Sepia showed Found with nothing in it after a join).
+        if let plan = try? await previewCombineAside(pair), !Self.hasSomethingToBring(plan) {
+            await choose(.separate, working: .kept)
+        }
+    }
+
+    /// Whether a bring-in would bring anything: the earlier library holds items and not all are in the kept one.
+    nonisolated static func hasSomethingToBring(_ plan: CombinePlan) -> Bool {
+        let items = plan.items.values.reduce(0) { $0 + $1.values.reduce(0, +) }
+        return items > 0 && !plan.everythingIn
     }
 
     /// The device's records belong to `pair.source` while its key note names `pair.kept`. A journey the person already
@@ -2167,8 +2179,17 @@ import os
     nonisolated static func keyChangeDue(in error: any Error) -> Date? {
         let text = String(describing: error)
         guard let marker = text.range(of: "the transition is due at ") else { return nil }
-        let rest = text[marker.upperBound...].prefix(20)
-        return try? Date(String(rest), strategy: .iso8601)
+        let rest = text[marker.upperBound...].prefix { !$0.isWhitespace && $0 != ";" && $0 != ")" && $0 != "\"" }
+        return coreDate(String(rest))
+    }
+
+    /// A time as the core writes it: `2026-12-13T19:02:27Z`, with or without milliseconds.
+    nonisolated static func coreDate(_ text: String) -> Date? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = format.date(from: text) { return date }
+        format.formatOptions = [.withInternetDateTime]
+        return format.date(from: text)
     }
 
     static func notice(for error: any Error) -> LibraryNotice.Kind {
