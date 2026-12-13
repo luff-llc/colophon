@@ -313,6 +313,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func cancelBringIn() async
     /// This device's request to become a key of the kept library, inside the approval step.
     func keptKeyRequest(named name: String) async -> String?
+    /// Devices asking to open this library now, for a prompt the key's device shows unasked.
+    var devicesAsking: [LibraryDeviceRequest] { get }
     /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`).
     /// A requirement, not only an extension member: screens hold `any LibraryFlow`, and an extension-only member
     /// would always answer the default there.
@@ -417,6 +419,7 @@ public extension LibraryFlow {
     func watchJourney(every interval: Duration) async {}
     func cancelBringIn() async {}
     func keptKeyRequest(named name: String) async -> String? { nil }
+    var devicesAsking: [LibraryDeviceRequest] { [] }
 
     #if DEBUG
     func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws { throw SessionError.notReady }

@@ -714,6 +714,20 @@ public struct ExistingLibrary: Sendable {
                 confirmedRemoval = nil
                 try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces,
                                                  reviewed: plan, importer: importer)
+                // Catch-up right before the switch: the app stops writing to its earlier library, and whatever it
+                // wrote during the copy comes in too. Copying is by operation, so only new ones are added.
+                guard let earlier = session, earlier.libraryID == pair.source else { return }
+                await earlier.lock()
+                do {
+                    await source.refresh()
+                    let rest = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
+                    if rest.canBringIn {
+                        try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces, reviewed: rest, importer: importer)
+                    }
+                } catch {
+                    await earlier.unlock()
+                    throw error
+                }
             }
             // The switch: from now on the app opens the kept library on this device.
             try selectKept(pair)
@@ -832,6 +846,18 @@ public struct ExistingLibrary: Sendable {
         await kept.refresh()
         importedReview = nil
         combineState = .idle
+        // Take Them Out Again: the app goes back to its earlier library on this device.
+        try? FileManager.default.removeItem(at: selectionFile(pair))
+        try saveJourney(JourneyRecord(source: pair.source, kept: pair.kept, working: .earlier, choice: .notNow))
+        do {
+            try await openEarlier(pair)
+            setJourney(pair, working: .earlier, step: .notNow)
+        } catch {
+            // The earlier library can't open here: the app stays on the kept one, and the journey says so.
+            Self.trace(error)
+            setJourney(pair, working: .kept, step: .notNow)
+            journey?.failure = .earlierUnreadable
+        }
     }
 
     // MARK: The journey's working library
@@ -2350,6 +2376,15 @@ public struct ExistingLibrary: Sendable {
         await manage { session in
             guard access.contains(where: { $0.id == id }) else { throw SessionError.invalidCommand }
             try await session.revoke(memberID: id, publish: true)
+        }
+    }
+
+    /// Devices asking to open this library right now (an iPad after the records moved here): the key's device shows
+    /// the prompt without being asked. Each `code` goes to `read(code:)`, then `allow` or `refuse`.
+    public var devicesAsking: [LibraryDeviceRequest] {
+        guard allowsDeviceLibraryActions, let session, canChangeKeys else { return [] }
+        return session.requests.filter { $0.kind == .device }.map {
+            LibraryDeviceRequest(id: $0.id, name: $0.label, code: SessionWorker.base64url($0.record))
         }
     }
 
