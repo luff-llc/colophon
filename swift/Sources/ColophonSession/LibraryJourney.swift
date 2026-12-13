@@ -144,6 +144,26 @@ public enum LibraryJourneyWords {
         }
     }
 
+    /// "12 shows, 130 episodes": the records a collection holds, by the categories a person counts, from
+    /// `CombinePlan.items`. Categories that only describe other records (a source, a checkpoint, a queue) are left
+    /// out. Nil when the collection names none of them, so the caller can say what it can instead.
+    public static func things(_ namespace: String, _ categories: [String: Int]) -> String? {
+        let words: [(String, String, String)] = switch namespace {
+        case "listening.podcasts": [("show", "show", "shows"), ("episode", "episode", "episodes"),
+                                    ("playlist", "playlist", "playlists"), ("note", "note", "notes")]
+        case "reading.books": [("book", "book", "books"), ("note", "note", "notes")]
+        case "reading.saved": [("item", "saved article", "saved articles"), ("feed", "feed", "feeds"),
+                               ("annotation", "highlight", "highlights")]
+        case "notes": [("notebook", "notebook", "notebooks"), ("entry", "entry", "entries"), ("cell", "note", "notes")]
+        default: []
+        }
+        let parts = words.compactMap { category, one, many -> String? in
+            guard let count = categories[category], count > 0 else { return nil }
+            return "\(count.formatted()) \(count == 1 ? one : many)"
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
     /// A library without a name of its own: the app that made it and the month, "Taupe's library from November".
     public static func fallbackName(app: String, made: Date?) -> String {
         guard let made else { return "\(app)’s earlier library" }
