@@ -52,8 +52,13 @@ import Testing
 
         let day = try #require(Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 3)))
         let removed = try message(.removed(RemovedDevice(since: day, canStillRead: true)))
-        #expect(removed.title.hasPrefix("This iPhone was removed from the library on "))
+        #expect(removed.title.hasPrefix("This iPhone was removed from your library on "))
         #expect(removed.primary?.action == .askAnotherDevice && removed.secondary?.action == .leave)
+        #expect(removed.secondary?.title == "Start a New Library Here", "leaving opens a new, empty library: the button says so")
+        // A library with a passkey lets the removed device come back with a fresh key of its own.
+        let comeBack = try message(.removed(RemovedDevice(since: day, canStillRead: true, canUsePasskey: true)))
+        #expect(comeBack.primary?.action == .usePasskey && comeBack.primary?.title == "Use Passkey to Come Back")
+        #expect(comeBack.secondary?.action == .leave && comeBack.lines.count == 2)
 
         let unreachable = try message(.unreachable)
         #expect(unreachable.title == "Can’t reach your library yet" && unreachable.primary?.action == .tryAgain)
@@ -213,7 +218,11 @@ import Testing
                                          .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
                                          .joinStopped(restored: true), .joinStopped(restored: false),
                                          .letInNotSent(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
-                                         .hostedLookup(.noPurchase), .hostedLookup(.codeUsed)] {
+                                         .hostedLookup(.noPurchase), .hostedLookup(.codeUsed),
+                                         .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
+                                         .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
+                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
+                                         .noticeActionFailed] {
             sentences.append(words.notice(kind))
         }
         for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other] {

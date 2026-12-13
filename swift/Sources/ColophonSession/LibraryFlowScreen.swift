@@ -87,10 +87,13 @@ public enum LibraryFlowScreen: Equatable, Sendable {
                 alternative: LibraryFlowControl(.setAside(unsent: other.unsentItemsKnown ? other.unsentItems : nil), "Keep Separate", "library.other.keepAside")))
         case .removed(let removed):
             let text = words.removed(removed, canAskAnotherDevice: canAskAnotherDevice)
-            let leave = LibraryFlowControl(.leave, C.leave, "library.removed.leave")
+            // Leaving opens a new, empty library here: the button says so.
+            let leave = LibraryFlowControl(.leave, C.startNewHere, "library.removed.leave")
+            let comeBack = removed.canUsePasskey ? LibraryFlowControl(.usePasskey, C.comeBackWithPasskey, "library.removed.passkey") : nil
+            let ask = canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.askToRejoin, "library.removed.rejoin") : nil
             return .message(LibraryFlowMessage(identifier: "library.removed", symbol: "rectangle.portrait.slash", title: text.title, lines: text.lines,
-                primary: canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.askToRejoin, "library.removed.rejoin") : leave,
-                secondary: canAskAnotherDevice ? leave : nil, alternative: nil))
+                primary: comeBack ?? ask ?? leave, secondary: comeBack == nil && ask == nil ? nil : leave,
+                alternative: comeBack == nil ? nil : ask))
         case .unreachable:
             let text = words.unreachable
             return .message(LibraryFlowMessage(identifier: "library.unreachable", symbol: "wifi.slash", title: text.title, lines: text.lines,

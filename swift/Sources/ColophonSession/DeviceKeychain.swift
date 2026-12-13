@@ -70,6 +70,12 @@ public struct DeviceKeychain: Sendable {
         try items.read(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup)) != nil
     }
 
+    /// A device that was removed from its library comes back with a new key: the removed one stays removed there. The
+    /// next use makes the new key; every app on this device then uses it.
+    func replaceMemberKey() throws {
+        try items.remove(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup))
+    }
+
     func hasOwnerKey() throws -> Bool {
         try items.read(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup)) != nil
     }

@@ -1597,6 +1597,34 @@ actor SessionWorker {
         let draft = try Self.actJSON(act, arguments: arguments, change: false)
         return Data(try await engine.run { try $0.lawPreviewJson(draftJson: draft) }.utf8)
     }
+    /// How long the law in force makes a change wait between its proposal and its effect (`amendDelay`), in seconds.
+    /// Zero when changes take effect at once, and for a library with no law of its own.
+    func lawDelay() async throws -> TimeInterval {
+        guard let engine else { throw SessionError.notReady }
+        struct Shown: Decodable {
+            struct Law: Decodable { let amendDelay: Double? }
+            let law: Law?
+        }
+        let shown = try JSONDecoder().decode(Shown.self, from: Data(try await engine.run { try $0.lawShowJson() }.utf8))
+        return shown.law?.amendDelay ?? 0
+    }
+
+    /// Gives a member already in a new end for its access (`renew`), signed by the owner key: an end that passed starts
+    /// its access again until `expiresMs`.
+    func renew(member: String, expiresMs: Int64) async throws -> SessionSnapshot {
+        try await gated {
+            guard !combining, !locked else { throw SessionError.notReady }
+            if engine == nil { _ = try await reconcile() }
+            try await withOwner { owner, custody, ownerID in
+                let written = try await owner.execute(custody: custody) { engine in
+                    try withEntropy(32) { try engine.beginRenew(member: member, expiresMs: expiresMs, signers: [ownerID], entropy: $0) }
+                }
+                try await persist(written, on: owner)
+            }
+            return try await reconcile()
+        }
+    }
+
     /// The standing `device.add` gives a key that asked for these roles.
     private nonisolated static func standing(_ roles: [ControllerRole]) -> String {
         roles.contains(.control) ? "owner" : roles.contains(.approve) ? "approve" : "use"

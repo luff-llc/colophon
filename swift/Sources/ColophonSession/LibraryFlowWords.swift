@@ -90,9 +90,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public enum SignIn {
         public static let prompt = "Already have a library?"
         public static let action = "Sign in"
-        public static let working = "Looking for your passkey"
-        /// While the library a passkey names is opened from its home.
-        public static let opening = "Opening your library…"
+        /// While the passkey sign-in looks for the passkey and opens the library it names.
+        public static let working = "Opening your library with your passkey…"
         public static let askAnother = "Use Another Device"
     }
     public var noPasskeyHere: String { "No passkey for a library is on \(thisDevice)." }
@@ -126,11 +125,16 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return ("\(appName) has \(items) from another library", lines)
     }
     func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
-        var title = "\(capitalThisDevice) was removed from the library"
-        if let since = removed.since { title += " on \(Self.day(since))" }
+        var title = "\(capitalThisDevice) was removed from your library"
+        if let since = removed.since { title += Self.day(since) == "today" || Self.day(since) == "yesterday" ? " \(Self.day(since))" : " on \(Self.day(since))" }
         var lines: [String] = []
-        if removed.canStillRead { lines.append("What is already here stays on \(thisDevice).") }
-        if canAskAnotherDevice { lines.append("You can ask a device that has your library to let \(thisDevice) back in.") }
+        if removed.canUsePasskey {
+            lines.append("If that was a mistake, use your library’s passkey to come back: \(thisDevice) gets a new key, and the passkey lets it in.")
+        } else if canAskAnotherDevice {
+            lines.append("You can ask a device that has your library to let \(thisDevice) back in.")
+        }
+        let stays = removed.canStillRead ? "What is already here stays on \(thisDevice). " : ""
+        lines.append(stays + "Or start a new, empty library here.")
         return (title, lines)
     }
     var unreachable: (title: String, lines: [String]) {
@@ -218,6 +222,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let setAside = "Set Aside and Start Fresh"
         static let keepAside = "Keep Them Aside and Continue"
         static let askToRejoin = "Ask to Rejoin"
+        public static let comeBackWithPasskey = "Use Passkey to Come Back"
+        public static let startNewHere = "Start a New Library Here"
         static let leave = "Leave"
         static let leaveLibrary = "Leave This Library"
         public static func update(_ appName: String) -> String { "Update \(appName)" }
@@ -280,9 +286,26 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
         case .keyChangeNotForThisDevice: return "That isn’t a change that only adds \(thisDevice) to your library, so nothing was signed."
-        case .noHostedLibraryFound: return "No library was found for that purchase. Try a passkey, or ask a device that has your library."
+        case .noHostedLibraryFound: return "No library was found for that purchase. Try your library’s passkey. On a device that has your library, open Library and tap Copy Library Address, then paste it here."
         case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
-        case .keyPending: return "Your home is still checking the key change. Try again to finish."
+        case .keyPending: return "This change waits your library’s waiting period, so a stolen key can’t make it unseen. Try again after that to finish."
+        case .keyWaiting(let name, let until):
+            guard let until else {
+                return "“\(name)” becomes a key once your home has checked the change. Library > Keys shows it as waiting until then."
+            }
+            if until <= now { return "“\(name)” can become a key now. Open Library > Keys and choose Finish Adding." }
+            return "“\(name)” becomes a key \(Self.when(until, now: now)). Until then it waits, so a lost or stolen key can’t add keys unseen. Come back to Library > Keys then to finish."
+        case .keyRemovalWaiting(let name, let until):
+            guard let until, until > now else { return "Removing “\(name)” waits your library’s waiting period. It shows as being removed in Keys until then." }
+            return "“\(name)” stops being a key \(Self.when(until, now: now)). The removal waits, so a stolen key can’t remove your others unseen."
+        case .changeNeedsProposal(let until):
+            let when = until.map { " It could take effect \(Self.when($0, now: now))." } ?? ""
+            return "Your library’s own rules make this change wait, so it has to be proposed. On the computer that made your library, run colophon keys remove or colophon revoke with its name.\(when)"
+        case .accessWaiting(let name, let until):
+            guard let until else { return "More access for “\(name)” is proposed and takes effect after your library’s waiting period." }
+            return "More access for “\(name)” is proposed. It takes effect \(Self.when(until, now: now)), when the computer that made your library enacts it."
+        case .becameKey: return "\(capitalThisDevice) is a key of your library now. Add a passkey so your library opens anywhere."
+        case .noticeActionFailed: return "That didn’t finish. Nothing changed. Check that \(thisDevice) is online and try again."
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
         case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
         case .homeRefused: return "That home didn’t accept the request. Check the address and setup code."
@@ -383,12 +406,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let byAddress = "By Its Address"
         // This device becomes a key of the library, from the computer that made it.
         public static let becomeKey = "Make This Device a Key"
-        public static let becomeKeyLine = "On the computer that made your library, run colophon keys add with this request. It shows a change: paste it below, and this device checks it only adds itself before signing."
+        public static let becomeKeyLine = "On the computer that made your library, run colophon keys add with this request. If it shows a change, paste it below: this device checks it only adds itself before signing. If it says there is nothing to paste, this device becomes a key when it syncs."
         public static let copyKeyRequest = "Copy Request"
         public static let keyChangeField = "Change from the computer"
         public static let signKeyChange = "Check and Sign"
         public static let copyAnswer = "Copy Answer"
-        public static let keyAnswerLine = "Paste this answer on the computer. With one key, the change takes effect after your library’s waiting period."
+        public static let keyAnswerLine = "Paste this answer on the computer. With one key, the change takes effect after your library’s waiting period, and the computer says when."
+        public static let waitingForKey = "Waiting for this device to become a key. Keep this open, or come back to Keys later."
     }
     /// The Library row: where the library is kept, or what stops it syncing.
     public func rowStatus(_ status: LibrarySyncStatus, home: LibraryHome?) -> String {
@@ -447,6 +471,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let lastKey = "This is your only key. Add another first."
     public static let removeKey = "Remove Key"
     public static let replaceKey = "Replace Key"
+    public static let finishAdding = "Finish Adding"
+    public static let waitingFooter = "A new key waits your library’s waiting period before it takes effect, so a lost or stolen key can’t add keys unseen."
+    public static let keyRequestFailed = "This device’s request couldn’t be made. Try again."
+    public static let tryAgain = "Try Again"
     public func removeKeyConfirmation(_ name: String) -> (title: String, message: String) {
         ("Remove “\(name)”?", "It will no longer open your library.")
     }
@@ -460,7 +488,12 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
 
     public func keyLine(_ key: LibraryKey, now: Date = Date()) -> String {
+        if key.isWaiting {
+            guard let until = key.waitingUntil else { return "Waiting to become a key" }
+            return until <= now ? "Ready to finish adding" : "Waiting: becomes a key \(Self.when(until, now: now))"
+        }
         var parts: [String] = []
+        if key.isBeingRemoved { parts.append(key.removingAt.map { "being removed: gone \(Self.when($0, now: now))" } ?? "being removed") }
         if let made = key.made { parts.append("made \(Self.day(made, now: now))") }
         if let used = key.lastUsed { parts.append("used \(Self.day(used, now: now))") }
         return Self.sentenceCase(parts.joined(separator: " · "))
@@ -470,12 +503,19 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if device.isThisDevice { parts.append(capitalThisDevice) }
         if let added = device.added { parts.append("added \(Self.day(added, now: now))") }
         if !device.isThisDevice, let seen = device.lastSeen { parts.append("seen \(Self.day(seen, now: now))") }
+        if device.keyID != nil { parts.append("a key of your library") }
+        if let ends = device.ends { parts.append(ends > now ? "works until \(Self.day(ends, now: now))" : "stopped \(Self.day(ends, now: now))") }
         return Self.sentenceCase(parts.joined(separator: " · "))
     }
     public static let removeDevice = "Remove"
     public func removeDeviceConfirmation(_ name: String) -> (title: String, message: String) {
-        ("Remove “\(name)”?",
-         "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
+        removeDeviceConfirmation(name, holdsKey: false)
+    }
+    /// `holdsKey`: the device is also a key of the library, and its key is removed with it.
+    public func removeDeviceConfirmation(_ name: String, holdsKey: Bool) -> (title: String, message: String) {
+        let key = holdsKey ? " It is also a key of your library: its key is removed too, so it can’t change your library’s keys." : ""
+        return ("Remove “\(name)”?",
+                "Once removal syncs, it can’t receive updates or change your library.\(key) Files it already downloaded stay on it.")
     }
 
     private static func suggestionLine(_ namespaces: [String]) -> String {
@@ -498,8 +538,37 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let accept = "Accept"
         public static let decline = "Don’t Accept"
         public static func from(_ name: String, part: String) -> String { "From \(name), in \(part)" }
+        /// A suggester the library has no name for.
+        public static let unknownSuggester = "an app or agent you let in"
+        /// A row that can't be accepted, with why.
+        public static let cannotAccept = "This can’t be accepted: the app it names isn’t available. You can decline it."
+        public static func kind(_ kind: String) -> String {
+            switch kind {
+            case "capture": "A saved item"
+            case "default": "Which app opens this kind of item"
+            case "app": "An app to open items with"
+            default: "A change"
+            }
+        }
     }
     public static let removeAccess = "Remove"
+    /// Edit Access: give a device, app or agent more of the library, or a new end.
+    public enum EditAccess {
+        public static let button = "Edit Access"
+        public static let giveAgain = "Give Access Again"
+        public static let title = "Access"
+        public static let reads = "Reads"
+        public static let suggests = "Suggests changes"
+        public static let changes = "Changes"
+        public static let endTitle = "Ends"
+        public static let endNever = "Until you remove it"
+        public static let endMonth = "In 30 days"
+        public static let endYear = "In a year"
+        public static let save = "Save"
+        public static let footer = "You can give more here. To give less, remove it and let it in again with less."
+        public static let none = "Nothing yet"
+    }
+    public func accessHeader(_ name: String) -> String { "What “\(name)” can use" }
     public func removeAccessConfirmation(_ name: String) -> (title: String, message: String) {
         ("Remove access for “\(name)”?", "Once removal syncs, it can’t get new records or change your library. It keeps what it already read.")
     }
@@ -518,7 +587,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let scanLine = "Point this camera at the code on the other device."
         public static let pasteLine = "Copy the code or a picture of it on the other device, then paste it here."
         public static let paste = "Paste Code"
-        public static let notForThisLibrary = "That code is not a request for your library."
+        public static let notForThisLibrary = "Couldn’t read that code as a request for your library. Try again, or copy it on the other device and paste it here."
         public static let otherLibrary = "That code asks to join a different library."
         public static let ownRequest = "That’s this device’s own code. Scan it from the other device."
         public static let keyRequest = "That’s a request to become a key. Run colophon keys add with it on the computer that made your library."
@@ -542,7 +611,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty {
             lines.append("It asks for nothing in your library.")
         }
-        if asking.kind != .device, let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
+        if let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
         return ("Let “\(asking.name)” in?", lines)
     }
     public func letInDone(_ name: String) -> String { "\(name) can now open your library." }

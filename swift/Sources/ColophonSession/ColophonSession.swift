@@ -479,6 +479,23 @@ import Observation
     public func revoke(memberID: String, publish: Bool = false) async throws {
         try await removeMember(memberID, mode: publish ? .revokeAndPublish : .revokeLocally)
     }
+    /// Gives `memberID` a new end for its access (`renew`): later than it had, or again after it ended.
+    public func renewAccess(memberID: String, until end: Date) async throws {
+        await restore()
+        let lease = context, generation = lockGeneration
+        do {
+            let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded(.down)))
+            if canPublish(lease, generation) { apply(snapshot) }
+        } catch {
+            if canPublish(lease, generation) { handleCommandError(error) }
+            throw error
+        }
+    }
+    /// How long this library's rules make a change wait before it takes effect; zero when changes take effect at once.
+    public func changeDelay() async -> TimeInterval {
+        await restore()
+        return (try? await worker.lawDelay()) ?? 0
+    }
     func removeMember(_ memberID: String, mode: SessionWorker.ActMode) async throws {
         let arguments = try JSONEncoder().encode(["key": memberID])
         try await applyAct("device.remove", arguments: arguments, mode: mode)

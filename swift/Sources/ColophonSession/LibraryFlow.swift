@@ -230,7 +230,14 @@ public struct RemovedDevice: Sendable, Equatable {
     public var since: Date?
     /// What is on the device can still be read.
     public var canStillRead: Bool
+    /// The library has a passkey this device could use to come back in (`signInWithPasskey()` from `.removed`): a fresh
+    /// key for this device, let in by the passkey.
+    public var canUsePasskey = false
     public init(since: Date?, canStillRead: Bool) { self.since = since; self.canStillRead = canStillRead }
+    public init(since: Date?, canStillRead: Bool, canUsePasskey: Bool) {
+        self.init(since: since, canStillRead: canStillRead)
+        self.canUsePasskey = canUsePasskey
+    }
 }
 
 /// A sentence for the person when something could not finish. Never an SDK error's text.
@@ -284,6 +291,18 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case hostedLookup(HomeLookupFailure)
         /// Only a device that can change the library's keys, or its passkey, lets another device in.
         case cannotLetIn
+        /// A new key (`name`) waits the library's recovery delay before it takes effect: until `until`, when known.
+        case keyWaiting(name: String, until: Date?)
+        /// Removing a key waits the library's recovery delay: until `until`, when known.
+        case keyRemovalWaiting(name: String, until: Date?)
+        /// The library's own rules make this change wait (a law with a delay): the computer proposes it for `until`.
+        case changeNeedsProposal(until: Date?)
+        /// A change of access the library's rules hold: it takes effect at `until`, when known.
+        case accessWaiting(name: String, until: Date?)
+        /// This device became a key of the library (after Make This Device a Key).
+        case becameKey
+        /// A security notice's button didn't finish: its words, never the error's.
+        case noticeActionFailed
     }
     public var id: UUID
     public var kind: Kind
@@ -303,6 +322,13 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     public var changesKeys: Bool
     /// Removing it would leave no usable key that can change keys, so it cannot be removed.
     public var isLastOwner: Bool
+    /// Added by a change that is still waiting the library's recovery delay: not a key yet.
+    public var isWaiting = false
+    /// When a waiting key becomes a key, when known.
+    public var waitingUntil: Date?
+    /// A removal of this key is waiting; it stops being a key at `removingAt`, when known.
+    public var isBeingRemoved = false
+    public var removingAt: Date?
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
         self.changesKeys = changesKeys; self.isLastOwner = isLastOwner
@@ -315,6 +341,14 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     public var isThisDevice: Bool
     public var added: Date?
     public var lastSeen: Date?
+    /// The key of the library this device holds (it was made a key), removed with it. Nil when it holds none.
+    public var keyID: String?
+    /// The parts it reads, changes and may only suggest changes to.
+    public var reads: [String] = []
+    public var changes: [String] = []
+    public var suggests: [String] = []
+    /// When its access ends, if it was let in for a while.
+    public var ends: Date?
     public init(id: String, name: String, isThisDevice: Bool, added: Date?, lastSeen: Date?) {
         self.id = id; self.name = name; self.isThisDevice = isThisDevice; self.added = added; self.lastSeen = lastSeen
     }
@@ -329,6 +363,8 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     /// The parts where changes need the person's approval.
     public var suggests: [String]
     public var ends: Date?
+    /// Its access ended (`ends` passed): it stays listed so it can be given access again.
+    public var hasEnded = false
     public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes
         self.suggests = suggests; self.ends = ends
@@ -380,6 +416,20 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     }
 }
 
+/// A key this device registered whose addition to the library is not finished: it waits the library's recovery delay
+/// (`until`), or it is ready for this device to finish (`canFinish`, one more passkey or security key prompt). Kept on the
+/// device, so it survives a relaunch.
+public struct LibraryPendingKey: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable { case passkey, securityKey }
+    public var name: String
+    public var kind: Kind
+    public var until: Date?
+    public var canFinish: Bool
+    public init(name: String, kind: Kind, until: Date?, canFinish: Bool) {
+        self.name = name; self.kind = kind; self.until = until; self.canFinish = canFinish
+    }
+}
+
 /// A change an app or agent suggested, waiting for the person: who suggested it (its own name), which part of the
 /// library, what kind of change, and a short line of what it says when the change carries text.
 public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
@@ -392,6 +442,10 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     // proposal for the same name arrives before the person answers.
     var registrationID: String?
     var destination: LibraryApp?
+    /// Whether accepting it can work: a suggestion of an app to open items with needs that app to be available.
+    public var canAccept: Bool {
+        destination != nil || !(namespace == "library" && ["app", "default"].contains(kind))
+    }
     public init(id: String, namespace: String, from: String, kind: String, line: String?) {
         self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
     }
@@ -421,6 +475,12 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var keys: [LibraryKey] { get }
     var devices: [LibraryDevice] { get }
     var access: [LibraryAccess] { get }
+    /// A key this device is still adding (see `LibraryPendingKey`). Nil when none.
+    var pendingKey: LibraryPendingKey? { get }
+    /// The keys this device holds or is adding, for notices to tell the person's own change from another's.
+    var ownKeyIDs: Set<String> { get }
+    /// The parts of the library this app can give a device, app or agent access to, for the Edit Access screen.
+    var accessParts: [String] { get }
     /// Nil while the library lives on this device only.
     var home: LibraryHome? { get }
     /// When the open library ends, for a test library; nil for a library that lasts.
@@ -512,6 +572,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func replaceKey(_ id: String) async
     /// Removes a key. Refused, with a notice, for the last usable owner key.
     func removeKey(_ id: String) async
+    /// Finishes adding `pendingKey` once its wait is over: one more prompt for that key, then it opens the library alone.
+    func finishPendingKey() async
 
     /// Asks a device that has the library to let this one in: ends in `.waiting`.
     func askAnotherDevice() async
@@ -535,8 +597,13 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var signInNeedsLeaveFirst: Bool { get }
     func allow(_ asking: DeviceAsking) async
     func refuse(_ asking: DeviceAsking) async
+    /// Removes a device and, when it holds one, its key of the library.
     func removeDevice(_ id: String) async
     func removeAccess(_ id: String) async
+    /// Gives a device, app or agent more: the parts it may read, suggest to or change (never less; remove it to give
+    /// less), and its end (`nil`: none). Access that ended starts again with a new end. A library whose rules make
+    /// changes wait proposes it, with a notice that says when.
+    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async
     /// What apps and agents with propose access suggested in the parts this app changes, waiting for the person.
     func suggestions() async -> [LibrarySuggestion]
     /// Accept: the change is made, as the suggester's own. Decline: it is not. Either way it stops waiting.
@@ -618,6 +685,11 @@ public extension LibraryFlow {
     /// to join it, as `useLibrary(address:)` does.
     func findHostedLibrary(setupCode: String?) async {}
     func keyRequest(named name: String) async -> String? { nil }
+    var pendingKey: LibraryPendingKey? { nil }
+    var ownKeyIDs: Set<String> { [] }
+    var accessParts: [String] { [] }
+    func finishPendingKey() async {}
+    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async {}
     func signKeyChange(_ line: String) async -> String? { nil }
     func suggestions() async -> [LibrarySuggestion] { [] }
     func accept(_ suggestion: LibrarySuggestion) async {}
