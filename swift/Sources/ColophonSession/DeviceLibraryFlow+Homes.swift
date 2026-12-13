@@ -19,7 +19,7 @@ extension DeviceLibraryFlow {
         return listedHomes.compactMap { listed -> LibraryHome? in
             guard let first = listed.endpoints.first, let address = URL(string: first) else { return nil }
             let isDefault = SessionWorker.base(first).hasPrefix(defaultBase)
-            let name = isDefault ? settings.defaultHomeLabel : (listed.label.isEmpty ? (address.host() ?? first) : listed.label)
+            let name = homeName(address, isDefault: isDefault, label: listed.label)
             var home = LibraryHome(id: listed.id, name: name, address: address, isDefault: isDefault,
                                    isMain: listed.primary || onlyOne, unreachable: unreachable.contains(listed.id))
             home.needsUpdate = outdated.contains(listed.id)

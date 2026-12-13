@@ -1019,6 +1019,41 @@ import ColophonKeys
         await flow.session?.lock()
     }
 
+    /// Add a Key on a device where the system can't make a passkey (Taupe on the simulator, Dec 13: nothing happened,
+    /// nothing was logged). The failure is said plainly and nothing changes; a person's own cancel still reads as one.
+    @Test func aPasskeyTheSystemCannotMakeSaysSoAndChangesNothing() async throws {
+        let fixture = try Fixture()
+        let hosted = FlowHome()
+        let app = fixture.app("First", transport: hosted)
+        let failure = NSError(domain: "com.apple.AuthenticationServices.AuthorizationError", code: 1004,
+                              userInfo: [NSDebugDescriptionErrorKey: "Request failed"])
+        let ceremonies = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: nil, admission: hosted,
+                                     registrationFailure: failure)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies, homeRequest: { account, address in
+            try await hosted.request(account: account, address: address)
+        })
+        await flow.start()
+        let before = flow.keys
+        await flow.addPasskey()
+        #expect(await ceremonies.registrationCount == 1)
+        #expect(flow.notice?.kind == .passkeyNotMade, "\(String(describing: flow.notice))")
+        #expect(LibraryFlowWords(appName: "First", collection: "podcasts", items: "podcasts", device: "iPhone").notice(.passkeyNotMade)
+            == "Couldn’t make a passkey on this iPhone. Nothing changed. Try again on your iPhone.")
+        #expect(flow.keys == before)
+        #expect(flow.protection != .passkey)
+        #expect(flow.lastFailure?.hasPrefix("PasskeyNotMade") == true, "\(String(describing: flow.lastFailure))")
+
+        let cancelled = NSError(domain: "com.apple.AuthenticationServices.AuthorizationError", code: 1001)
+        let declining = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: nil, registrationFailure: cancelled)
+        let other = fixture.flow(fixture.app("Second", transport: hosted), named: "Second", ceremonies: declining,
+                                 homeRequest: { account, address in try await hosted.request(account: account, address: address) })
+        await other.start()
+        await other.addPasskey()
+        #expect(other.notice?.kind == .passkeyCancelled, "\(String(describing: other.notice))")
+        await flow.session?.lock()
+        await other.session?.lock()
+    }
+
     @Test func addsAPasskeyToASilentLibraryAndSignsInOnAFreshDevice() async throws {
         let fixture = try Fixture()
         let hosted = FlowHome()
@@ -1462,6 +1497,11 @@ import ColophonKeys
         await joiner.checkAgain()
         #expect(joiner.session?.libraryID == account)
         if case .open = joiner.state {} else { Issue.record("expected the joined library open, got \(joiner.state)") }
+        // Its line names where it is kept: this home's host, never the app's default home by name (Taupe's walk, Dec 13).
+        #expect(joiner.home?.name == "home.example", "\(String(describing: joiner.home?.name))")
+        let elsewhere = try #require(URL(string: "http://127.0.0.1:8787/v1/libraries/\(account)"))
+        #expect(joiner.homeName(elsewhere, isDefault: false, label: joiner.settings.defaultHomeLabel) == "127.0.0.1")
+        #expect(joiner.homeName(elsewhere, isDefault: false, label: "Mac mini") == "Mac mini")
         // Let in to use the library, not to change its keys (Sepia, Mike's phone, 7 December): no passkey nudge, and Add
         // Passkey says who can.
         #expect(owner.canChangeKeys)
@@ -1718,6 +1758,8 @@ import ColophonKeys
         /// A passkey that also signs changes (a co-signer) is asked without a PRF salt; otherwise every assertion of a
         /// passkey registered here must ask for its slot's secret.
         let signsWithoutPRF: Bool
+        /// The system's answer to a registration that fails (a simulator without the app's domain), if it does.
+        let registrationFailure: NSError?
         /// What a quiet request fails with when no passkey answers it (a simulator gives `presenceFailed`).
         let quietFailure: KeyProviderError
         private(set) var handle: Data?
@@ -1730,8 +1772,10 @@ import ColophonKeys
 
         init(passkey: TestPasskey, handle: Data?, admission: FlowHome? = nil,
              replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false, omitsHandleWhenListed: Bool = false,
-             quietFailure: KeyProviderError = .credentialMissing, signsWithoutPRF: Bool = false) {
+             quietFailure: KeyProviderError = .credentialMissing, signsWithoutPRF: Bool = false,
+             registrationFailure: NSError? = nil) {
             self.signsWithoutPRF = signsWithoutPRF
+            self.registrationFailure = registrationFailure
             self.omitsHandleWhenListed = omitsHandleWhenListed
             self.quietFailure = quietFailure
             self.passkey = passkey
@@ -1744,6 +1788,7 @@ import ColophonKeys
         nonisolated func supportsPRF(kind: CredentialKind) -> Bool { true }
         func register(kind: CredentialKind, rpID: String, userID: Data, userName: String, challenge: Data) async throws -> Registration {
             registrationCount += 1
+            if let registrationFailure { throw registrationFailure }
             let key = replacement ?? passkey
             try #require(kind == .passkey && rpID == key.rp && challenge.count == 32)
             if let admission { try #require(await admission.isReady) }
@@ -2676,18 +2721,21 @@ import ColophonKeys
         var phone: DeviceApp
         var earlier = ""
 
-        @MainActor init(binary: String) async throws {
+        /// `recoveryDelay`: the keyring's wait for a change signed by fewer than every key (`--recovery-delay`).
+        /// `lawRecoveryDelay`: the adopted law's own recovery delay, when set.
+        @MainActor init(binary: String, recoveryDelay: String = "1h", lawRecoveryDelay: Int? = nil) async throws {
             fixture = try Fixture()
             self.binary = binary
             relay = RelayHome(base: "https://home.test/v1/libraries/home", wallClock: true)
             try relay.start(account: String(repeating: "1", count: 64),
                             provision: #"{"enabled":true,"gate":"open","prefix":"https://home.test/v1/libraries/"}"#)
             phone = fixture.app("Phone", folder: true, items: MemoryKeychainItems())
-            let created = try run("computer", ["create", "--home", "https://home.test", "--expires", "1d", "--recovery-delay", "1h",
+            let created = try run("computer", ["create", "--home", "https://home.test", "--expires", "1d", "--recovery-delay", recoveryDelay,
                                                "--namespaces", "reading.saved", "--label", "Reading library"])
             let id = try #require(created["account"] as? String)
             var law = try #require(try run("computer", ["law", "show"])["law"] as? [String: Any])
             law["amendDelay"] = 0
+            if let lawRecoveryDelay { law["recoveryDelay"] = lawRecoveryDelay }
             let lawFile = fixture.root.appendingPathComponent("law.json")
             try JSONSerialization.data(withJSONObject: law).write(to: lawFile)
             try run("computer", ["law", "adopt", lawFile.path])
@@ -2851,6 +2899,22 @@ import ColophonKeys
     func bringInThroughKeysHereAfterAskingFirst() async throws {
         let world = try await CLIBringIn(binary: try #require(ProcessInfo.processInfo.environment["KEYS_E2E_CLI"]))
         defer { world.stop() }
+        try await keysHereAfterAskingFirst(world, wait: 3_600)
+    }
+
+    /// The same journey on mike-library's shape (read Dec 13): one key on the computer, a keyring that waits 3 days for
+    /// a change signed by fewer than every key, and an adopted law with amendDelay 0 and recoveryDelay 0. The law's
+    /// zero delays make the key changes take effect at once; the import permission still follows the keyring's 3 days
+    /// unless every key signs it. So Keep the Keys Here and Sign on Both bring them in at once, and Wait is 3 days.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
+    func bringInOnTheShapeOfMikesLibrary() async throws {
+        let world = try await CLIBringIn(binary: try #require(ProcessInfo.processInfo.environment["KEYS_E2E_CLI"]),
+                                         recoveryDelay: "3d", lawRecoveryDelay: 0)
+        defer { world.stop() }
+        try await keysHereAfterAskingFirst(world, wait: 259_200)
+    }
+
+    @MainActor private func keysHereAfterAskingFirst(_ world: CLIBringIn, wait: TimeInterval) async throws {
         let (flow, review) = try await world.flowAtReview()
         defer { flow.session?.stopSync() }
         #expect(!review.canBringIn)
@@ -2877,11 +2941,13 @@ import ColophonKeys
 
         // 3. Keep the computer's key and wait: signed here alone, it waits the library's delay.
         await flow.bringInAfterTheWait()
-        guard case .waiting(let wait) = flow.journey?.step else {
+        guard case .waiting(let waiting) = flow.journey?.step else {
             Issue.record("Expected the wait, got \(String(describing: flow.journey?.step)) notice \(String(describing: flow.notice))"); return
         }
-        #expect(wait.due > Date().addingTimeInterval(50 * 60))
+        // The wait is the keyring's delay (the law's own recoveryDelay governs law changes only).
+        #expect(abs(waiting.due.timeIntervalSinceNow - wait) < 15 * 60, "\(waiting.due)")
         #expect(flow.journey?.bringInKeys?.pendingDue != nil)
+        #expect(abs((flow.journey?.keptDelay ?? 0) - wait) < 1, "\(String(describing: flow.journey?.keptDelay))")
 
         // 4. Keys Here instead: a passkey, then the computer's key retired, then this phone and the passkey allow it.
         await flow.makePasskeyForBringIn()

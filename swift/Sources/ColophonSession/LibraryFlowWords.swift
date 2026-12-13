@@ -302,6 +302,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         switch kind {
         case .notSyncing: return "Not syncing. Changes stay on \(thisDevice) until your home answers."
         case .passkeyNotHere: return noPasskeyHere
+        case .passkeyNotMade: return "Couldn’t make a passkey on \(thisDevice). Nothing changed. Try again on your iPhone."
         case .passkeyCancelled: return "No passkey was used. Nothing changed."
         case .passkeyCancelledMadeLibrary:
             return "No passkey was used, so \(appName) made a new library on \(thisDevice). To open your other library instead, go to Settings > Library > \(Page.useExisting)."

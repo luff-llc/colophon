@@ -300,6 +300,9 @@ public struct RemovedDevice: Sendable, Equatable {
 public struct LibraryNotice: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
         case notSyncing, passkeyNotHere, passkeyCancelled, homeBusy(retryAt: Date?), couldNotFinish
+        /// The system couldn't make a passkey here (no passkey support for the app's domain on this device, or the
+        /// ceremony failed). Nothing changed.
+        case passkeyNotMade
         /// At first open the person closed a passkey sheet, so the app made a new library on this device instead.
         case passkeyCancelledMadeLibrary
         /// At first open the passkey's library could not be reached, so the app made a new library on this device instead.

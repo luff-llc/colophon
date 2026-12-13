@@ -645,7 +645,7 @@ import os
         let passkeys = keys.filter { $0.form == .webauthn && $0.key.rp == settings.relyingParty && $0.hasSlot }
         facts.keysHereSignAtOnce = facts.thisDeviceIsKey && !passkeys.isEmpty
             && keys.allSatisfy { $0.id == owner || passkeys.contains($0) }
-        facts.recoveryDelay = (try? await kept.worker.recoveryDelay()).map(TimeInterval.init)
+        facts.recoveryDelay = (try? await kept.worker.recoveryDelay()).map { TimeInterval($0) }
         for member in kept.members where member.grant?.import == true {
             if let ms = member.expiresMs { facts.accessEnds[member.id] = Date(timeIntervalSince1970: Double(ms) / 1000) }
         }
@@ -2016,9 +2016,18 @@ import os
     func libraryHome(_ address: URL, account: String, label: String?) -> LibraryHome {
         let expected = settings.defaultHomeBase.appendingPathComponent(account)
         let isDefault = normalizedAddress(address) == normalizedAddress(expected)
-        let given = label.flatMap { $0.isEmpty ? nil : $0 }
-        return LibraryHome(name: isDefault ? settings.defaultHomeLabel : (given ?? address.host() ?? ""), address: address,
-                           isDefault: isDefault)
+        return LibraryHome(name: homeName(address, isDefault: isDefault, label: label), address: address, isDefault: isDefault)
+    }
+
+    /// Where a library is kept, as its line says it: the app's default home by its own name (LUFF) only when it is that
+    /// home; any other by the label the library gives it, else its host. A label that is the default home's name on
+    /// another home is a leftover of how the library was made (Taupe's walk, Dec 13: "Kept at LUFF" on a loopback
+    /// home), so the host is said instead.
+    func homeName(_ address: URL, isDefault: Bool, label: String?) -> String {
+        if isDefault { return settings.defaultHomeLabel }
+        let given = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !given.isEmpty, given != settings.defaultHomeLabel { return given }
+        return address.host() ?? address.absoluteString
     }
 
     private func normalizedAddress(_ url: URL) -> String {
@@ -2090,6 +2099,8 @@ import os
             return .expiryDurationInvalid
         case KeyProviderError.cancelled, is CancellationError:
             return .passkeyCancelled
+        case is PasskeyNotMade:
+            return .passkeyNotMade
         case KeyProviderError.credentialMissing, KeyProviderError.unsupportedHere:
             return .passkeyNotHere
         case PasskeySignInRefusal.notALibraryPasskey:
@@ -2146,6 +2157,8 @@ import os
         } catch { notice = LibraryNotice(kind: .couldNotFinish) }
     }
     public func addPasskey() async {
+        // Never nothing: a tap while the library is busy or not open says so.
+        guard allowsDeviceLibraryActions, !isWorking, session != nil else { return unavailableAction() }
         await manage { session in
             guard let account = session.libraryID else { throw SessionError.notReady }
             guard canChangeKeys else {
@@ -2201,7 +2214,7 @@ import os
                 note.home = address
                 note.homeLabel = settings.defaultHomeLabel
             }
-            home = LibraryHome(name: settings.defaultHomeLabel, address: address, isDefault: true)
+            home = libraryHome(address, account: account, label: settings.defaultHomeLabel)
             if !synced { notice = LibraryNotice(kind: .notSyncing) }
         }
     }
@@ -2225,9 +2238,15 @@ import os
         case anotherLibrary
     }
 
+    /// A passkey the system couldn't make (not a person's cancel): its kind is in the library-flow log.
+    struct PasskeyNotMade: Error { let cause: KeyProviderError }
+
     func registerKey(_ kind: CredentialKind, relyingParty: String, account: String,
                      name: String) async throws -> KeyDescriptor {
-        guard ceremonies.supportsPRF(kind: kind) else { throw KeyProviderError.unsupportedHere }
+        guard ceremonies.supportsPRF(kind: kind) else {
+            Self.log.error("passkey not made: no PRF support here for \(String(describing: kind), privacy: .public)")
+            throw kind == .passkey ? PasskeyNotMade(cause: .unsupportedHere) : KeyProviderError.unsupportedHere
+        }
         let challenge = try withEntropy(32) { $0.withUnsafeBytes { Data($0) } }
         let registration: Registration
         do {
@@ -2236,7 +2255,14 @@ import os
                                                         userID: PasskeyProvider.userID(account: account),
                                                         userName: name, challenge: challenge)
             try Task.checkCancellation()
-        } catch { Self.trace(error); throw KeyProviderError.map(error) }
+        } catch {
+            Self.trace(error)
+            let mapped = KeyProviderError.map(error)
+            guard kind == .passkey, mapped != .cancelled, !(error is CancellationError) else { throw mapped }
+            // Never a silent no-op (Taupe's walk on the simulator, Dec 13): the cause in the log, a plain failure on screen.
+            Self.log.error("passkey not made: \(Self.kind(of: mapped), privacy: .public)")
+            throw PasskeyNotMade(cause: mapped)
+        }
         return try KeyDescriptor(registration: registration, relyingParty: relyingParty)
     }
     public var canSignInWithPasskey: Bool {
@@ -2792,6 +2818,7 @@ import os
     static func kind(of error: any Error) -> String {
         switch error {
         case let error as KeyProviderError: return "KeyProviderError.\(error.rawValue)"
+        case let error as PasskeyNotMade: return "PasskeyNotMade KeyProviderError.\(error.cause.rawValue)"
         case JoinError.refused(let status, let code): return "JoinError.refused \(status) \(code ?? "-")"
         case JoinError.rejected(let code, _): return "JoinError.rejected \(code)"
         case JoinError.otherRequest: return "JoinError.otherRequest"
@@ -2830,6 +2857,7 @@ import os
     }
 
     private func recordFailure(_ error: any Error) {
+        Self.log.error("failed: \(Self.kind(of: error), privacy: .public)")
         Self.trace(error)
         lastFailure = Self.kind(of: error)
     }
