@@ -2703,6 +2703,15 @@ actor SessionWorker {
     }
 
     /// Reads the already-open verifier under the worker gate without reconciling or opening storage.
+    /// The signed end of a test library (`colophon create --expires`, rehearsal copies), or nil for a lasting library.
+    func testLibraryEnd() async -> Date? {
+        let ms: UInt64? = try? await gated {
+            guard let engine else { throw SessionError.notReady }
+            return try await engine.run { try $0.testCopyExpiryMs() }
+        }
+        return ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+    }
+
     func acceptedAuthorityHead() async throws -> AuthorityHead {
         try await gated {
             guard let engine else { throw SessionError.notReady }

@@ -301,6 +301,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var access: [LibraryAccess] { get }
     /// Nil while the library lives on this device only.
     var home: LibraryHome? { get }
+    /// When the open library ends, for a test library; nil for a library that lasts.
+    var testLibraryEnds: Date? { get }
     /// Every home the library names, the main one first. Empty while the library lives on this device only.
     var homes: [LibraryHome] { get }
     /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent to
@@ -431,6 +433,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 }
 
 public extension LibraryFlow {
+    var testLibraryEnds: Date? { nil }
     var combinedInto: LibrarySuccessor? { nil }
     @discardableResult func openKeptLibrary() async -> LibraryState { state }
     var combineState: LibraryCombineState { .idle }

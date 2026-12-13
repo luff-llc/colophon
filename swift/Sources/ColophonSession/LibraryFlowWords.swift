@@ -248,6 +248,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "Your home is busy. \(appName) will try again \(Self.when(at, now: now))."
         }
     }
+    /// The quiet line over an open test library, and on its Library page.
+    public func testLibraryEnds(_ ends: Date, now: Date = Date()) -> String {
+        "Test library: ends \(Self.when(ends, now: now)). After that it no longer syncs."
+    }
     public static let noticeDismiss = "Dismiss"
     public static let notSyncing = "Not syncing"
     public var stopped: String { "Update \(appName) to keep syncing. You can still read what is here." }

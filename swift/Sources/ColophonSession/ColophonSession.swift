@@ -638,6 +638,10 @@ import Observation
     /// for approval. The read waits for initial restoration and does not refresh the record store.
     /// Throws if this verifier is stopped, has seen an authority reorganization, or cannot vouch
     /// for the current branch.
+    /// When this test library ends, as its own signed history says; nil for a library that lasts. A library past its
+    /// end no longer syncs: its home lets the place go.
+    public func testLibraryEnd() async -> Date? { await worker.testLibraryEnd() }
+
     public func acceptedAuthorityHead() async throws -> (account: String, sequence: UInt64, digest: String) {
         try Task.checkCancellation()
         let lease = context

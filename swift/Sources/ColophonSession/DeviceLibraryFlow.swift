@@ -167,6 +167,8 @@ public struct ExistingLibrary: Sendable {
         }
     }
     public private(set) var home: LibraryHome?
+    /// The end of the open test library, while it lasts; nil for a library that lasts.
+    public private(set) var testLibraryEnds: Date?
 
     /// Every home the verified history names, the main one first.
     public var homes: [LibraryHome] {
@@ -1405,6 +1407,7 @@ public struct ExistingLibrary: Sendable {
     }
 
     private func launch(tryQuietPasskey: Bool, expires: Duration?, selectedLibrary: String? = nil) async throws {
+        testLibraryEnds = nil
         let records = try await LibraryRecords.inspect(app.records, now: settings.now())
         let hasKey = try app.keychain.hasMemberKey()
         let note = try hasKey ? app.keychain.account() : nil
@@ -1519,6 +1522,13 @@ public struct ExistingLibrary: Sendable {
                 let isDefault = normalizedAddress(address) == normalizedAddress(expected)
                 home = LibraryHome(name: note.homeLabel, address: address, isDefault: isDefault)
             }
+            // A test library past its end no longer syncs: say so, rather than "Not syncing" for ever.
+            let ends = await candidate.testLibraryEnd()
+            if let ends, ends <= settings.now() {
+                await candidate.lock()
+                throw LaunchProblem(problem: .testLibraryEnded(ends))
+            }
+            testLibraryEnds = ends
             if selectedLibrary != nil {
                 // The kept library's own copy on this device must answer reads before the app is handed it, or the
                 // app's first read fails ("Couldn't open your library").
@@ -1565,6 +1575,7 @@ public struct ExistingLibrary: Sendable {
             deviceOwnerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
             _ = try registerApp(in: account)
             loadNudge(for: account)
+            testLibraryEnds = await candidate.testLibraryEnd()
             session = candidate
             state = .open(.created)
             declareCatalog(in: candidate)
