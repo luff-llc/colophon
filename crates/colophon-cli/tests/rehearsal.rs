@@ -1219,6 +1219,35 @@ fn conflicts_lists_a_plan_changed_twice_and_keeps_one() {
     let alt = rows[0]["alternatives"][0]["operation"].as_str().unwrap().to_string();
     assert_eq!(rows[0]["alternatives"][0]["candidate"]["status"], "paused");
 
+    // The MCP server reads the same, and offers no tool that lets a key in or changes keys.
+    let requests = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"library_conflicts","arguments":{}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"library_purchases","arguments":{}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"library_homes","arguments":{}}}),
+    ]
+    .iter()
+    .map(|v| v.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
+    let mut bytes = Vec::new();
+    colophon_cli::mcp::serve(&mut rig.env(&rig.owner_root), Some(&device), requests.as_bytes(), &mut bytes).unwrap();
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>().map(|v| v.unwrap()).collect();
+    let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap().clone();
+    let names: Vec<String> = by_id(2)["result"]["tools"].as_array().unwrap().iter()
+        .map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    for read in ["library_conflicts", "library_purchases", "library_homes"] {
+        assert!(names.iter().any(|n| n == read), "{read}: {names:?}");
+    }
+    assert!(!names.iter().any(|n| n.contains("approve") || n.contains("keys") || n.contains("access")), "{names:?}");
+    let listed_mcp = &by_id(3)["result"]["structuredContent"];
+    assert_eq!(listed_mcp["conflicts"][0]["component"], "plan", "{listed_mcp}");
+    assert_eq!(by_id(4)["result"]["structuredContent"]["readable"], true);
+    assert_eq!(by_id(5)["result"]["structuredContent"]["homes"][0]["main"], true);
+
     rig.clock.set(rig.clock.get() + SEC);
     let kept = rig.owner_ok(&["--as", &device, "conflicts", "keep", "b", &alt[..12], "--yes"]);
     assert_eq!(kept["settled"], true, "{kept}");
