@@ -332,6 +332,7 @@ fn create_account(
     label: &str,
     namespaces: Vec<String>,
     history: Option<&str>,
+    recovery_delay: Option<u64>,
     now: i64,
     expires: Option<LibraryExpiry>,
 ) -> CliResult<Account> {
@@ -355,9 +356,14 @@ fn create_account(
         count_by_holders: false,
         // Who the home serves the history to: the §18 default (members), or anyone, which a
         // person's library needs for its member links to be checked from another library.
-        policy: history.map(|h| {
+        policy: (history.is_some() || recovery_delay.is_some()).then(|| {
             let mut p = colophon_core::v05::account::default_policy();
-            p["history"] = json!(h);
+            if let Some(h) = history {
+                p["history"] = json!(h);
+            }
+            if let Some(delay) = recovery_delay {
+                p["recoveryDelay"] = json!(delay);
+            }
             p
         }),
         signers: vec![me.clone()],
@@ -510,10 +516,27 @@ fn create(
 ) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
-        &["--home", "--namespaces", "--label", "--history", "--expires"],
+        &["--home", "--namespaces", "--label", "--history", "--expires", "--recovery-delay"],
         &["--no-catalog"],
     )?;
     no_more(&o.positionals)?;
+    // A test library's safety period, so a walk can reach what comes after it (a bring-in's wait) in an hour.
+    // Only for a library that ends (`--expires`, staging or loopback homes); never below the hour the spec
+    // asks of a library with a home.
+    let recovery_delay = o
+        .get("--recovery-delay")
+        .map(|d| -> CliResult<u64> {
+            if o.get("--expires").is_none() {
+                return Err(usage("--recovery-delay is for test libraries: give --expires too"));
+            }
+            let ms = expiry(d, 0).map_err(|_| usage("--recovery-delay is a duration such as 1h or 2h"))?;
+            let secs = (ms / 1000) as u64;
+            if secs < 3_600 {
+                return Err(usage("the shortest safety period for a library with a home is 1h"));
+            }
+            Ok(secs)
+        })
+        .transpose()?;
     let history = o.get("--history");
     if history.is_some_and(|h| h != "public" && h != "members") {
         return Err(usage("--history is public or members"));
@@ -594,7 +617,7 @@ fn create(
     spaces.extend(catalog.iter().map(|d| d.namespace.clone()));
     spaces.sort();
     let deadline = expires.as_ref().map(LibraryExpiry::expires_ms);
-    let account = create_account(&owner_id, &label, initial, history, now, expires)?;
+    let account = create_account(&owner_id, &label, initial, history, recovery_delay, now, expires)?;
     let account_id = account.id().as_str().to_string();
     let home = library_url(&origin, slot.as_deref(), &account_id);
     let slot = slot.unwrap_or_else(|| account_id.clone());

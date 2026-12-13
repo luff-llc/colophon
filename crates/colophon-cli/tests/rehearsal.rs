@@ -1123,3 +1123,25 @@ fn a_phones_bring_in_code_is_approved_in_one_command() {
     let members = cli(&["--as", &owner, "members"]).to_string();
     assert!(members.contains("library.purchases"), "{members}");
 }
+
+/// A test library can have a short safety period, so a walk on a loopback home reaches what comes after a
+/// single-key wait (a bring-in's copy) in an hour instead of three days. Only for a library that ends, and never
+/// below the hour a library with a home needs.
+#[test]
+fn a_test_library_can_have_a_short_safety_period() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let refused = rig.owner(&["create", "--home", LOOPBACK_ORIGIN, "--recovery-delay", "1h"]).err().unwrap();
+    assert!(refused.detail().contains("--expires"), "{refused}");
+    let refused = rig
+        .owner(&["create", "--home", LOOPBACK_ORIGIN, "--expires", "1d", "--recovery-delay", "30m"])
+        .err()
+        .unwrap();
+    assert!(refused.detail().contains("1h"), "{refused}");
+    let made = rig.owner_ok(&[
+        "create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes", "--expires", "1d", "--recovery-delay", "1h",
+    ]);
+    let account = made["account"].as_str().unwrap().to_string();
+    let member = colophon_cli::dir::select_member(&rig.owner_root, Some(&format!("{account}/owner"))).unwrap();
+    let session = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), member).unwrap();
+    assert_eq!(session.engine.account().policy().recovery_delay, 3_600);
+}
