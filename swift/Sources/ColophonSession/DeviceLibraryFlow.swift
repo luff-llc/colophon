@@ -2676,7 +2676,6 @@ public struct ExistingLibrary: Sendable {
             notice = LibraryNotice(kind: .keyRemovalWaiting(name: key.name, until: due))
         }
     }
-    public func askAnotherDevice() async { unavailableAction() }
 
     /// After `useLibrary(address:)`: opens the library once the request was approved, or stays in `.waiting`. A check
     /// that can't reach the home keeps the code up and says so; a request past its end stops being checked.
