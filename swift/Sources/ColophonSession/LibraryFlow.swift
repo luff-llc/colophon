@@ -137,11 +137,12 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         /// The main home, or the only home, cannot be removed; make another home the main one first.
         case homeCannotRemove
     }
+    /// Why it didn't finish, when the flow knows: shown under the notice in plain words.
+    public enum Cause: Sendable, Equatable { case libraryDidNotOpen, changedMeanwhile, homeUnreachable }
     public var id: UUID
     public var kind: Kind
-    /// What went wrong underneath, for a notice that only says it didn't finish: shown small, for a report.
-    public var reason: String?
-    public init(id: UUID = UUID(), kind: Kind, reason: String? = nil) { self.id = id; self.kind = kind; self.reason = reason }
+    public var cause: Cause?
+    public init(id: UUID = UUID(), kind: Kind, cause: Cause? = nil) { self.id = id; self.kind = kind; self.cause = cause }
 }
 
 /// One key that can open the library, as a person would name it.

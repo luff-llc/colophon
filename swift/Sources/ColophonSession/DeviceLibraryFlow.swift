@@ -761,7 +761,7 @@ public struct ExistingLibrary: Sendable {
         } catch {
             Self.trace(error)
             journey?.failure = Self.failure(for: error)
-            notice = LibraryNotice(kind: Self.notice(for: error))
+            notice = failed(error)
         }
     }
 
@@ -1064,37 +1064,38 @@ public struct ExistingLibrary: Sendable {
 
     /// Opens the app's earlier library, read-write, as the library the app works on. The device keeps the kept library
     /// selected for its other apps; this app opens the kept library only to preview, ask for access and copy.
+    /// An app that kept its library before libraries were shared on the device (Taupe 65-68) holds that library with
+    /// its own key, not the device's, and hands that key over in `adopt`. When the device's key doesn't open the
+    /// earlier library, it opens with that session: the same one `adopt` was given, never a second one on the records.
+    private func openAdoptedEarlier(_ pair: LibraryPair, note: DeviceAccount?) async throws -> Bool {
+        guard let adopted = pendingAdoption?.library, adopted.account == pair.source, let candidate = adopted.sourceSession
+        else { return false }
+        let configuration = candidate.worker.configuration
+        let member = try await KeyCustody.keyID(of: configuration.keys)
+        if candidate.phase == .locked { await candidate.unlock() } else if candidate.libraryID != pair.source { await candidate.restore() }
+        guard candidate.libraryID == pair.source, candidate.memberID == member, candidate.hasUsableContent else {
+            Self.trace("adopted earlier library did not open: right library \(candidate.libraryID == pair.source), member matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
+            return false
+        }
+        if let previous = session, previous !== candidate {
+            previous.stopSync()
+            await previous.lock()
+        }
+        app = originalApp
+        deviceOwnerID = nil
+        let address = configuration.homes.first?.endpoint ?? note?.home
+        home = address.map { LibraryHome(name: adopted.homeLabel, address: $0, isDefault: false) }
+        loadNudge(for: pair.source)
+        session = candidate
+        state = .open(.returning)
+        return true
+    }
+
     private func openEarlier(_ pair: LibraryPair, returning: ReturnChoice? = nil) async throws {
         if session?.libraryID == pair.source { return }
         let keychain = originalApp.keychain
         guard try keychain.account()?.account == pair.kept else { throw SessionError.destinationChanged }
         let note = try keychain.savedLibrary(pair.source)
-        // An app that kept its library before libraries were shared on the device (Taupe 65-68) holds that library with
-        // its own key, not the device's: it hands that key over in `adopt`. The earlier library opens with it.
-        if let adopted = pendingAdoption?.library, adopted.account == pair.source,
-           let configuration = adopted.sourceSession?.worker.configuration {
-            let member = try await KeyCustody.keyID(of: configuration.keys)
-            let candidate = ColophonSession(configuration: configuration, expectedAccount: pair.source)
-            await candidate.restore()
-            guard candidate.libraryID == pair.source, candidate.memberID == member, candidate.hasUsableContent else {
-                Self.trace("adopted earlier library did not open: library \(candidate.libraryID ?? "none"), member matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
-                candidate.stopSync()
-                throw SessionError.notReady
-            }
-            guard returning == nil else { candidate.stopSync(); throw SessionError.destinationChanged }
-            if let previous = session, previous !== candidate {
-                previous.stopSync()
-                await previous.lock()
-            }
-            app = originalApp
-            deviceOwnerID = nil
-            let address = configuration.homes.first?.endpoint ?? note?.home
-            home = address.map { LibraryHome(name: adopted.homeLabel, address: $0, isDefault: false) }
-            loadNudge(for: pair.source)
-            session = candidate
-            state = .open(.returning)
-            return
-        }
         let hasOwner = try keychain.hasOwnerKey()
         let owner: any AsyncKeyProvider = hasOwner ? keychain.ownerKeys : NoOwnerHere()
         let member = try await KeyCustody.keyID(of: keychain.keys)
@@ -1106,13 +1107,19 @@ public struct ExistingLibrary: Sendable {
                                             expectedAccount: pair.source)
             await candidate.restore()
             guard candidate.libraryID == pair.source, candidate.memberID == member, candidate.hasUsableContent else {
-                Self.trace("earlier library did not open: library \(candidate.libraryID ?? "none"), member matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
+                Self.trace("earlier library did not open: right library \(candidate.libraryID == pair.source), member matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
                 candidate.stopSync()
                 throw SessionError.notReady
             }
             return candidate
         }
-        var candidate = try await open(note?.home)
+        let first: ColophonSession
+        do { first = try await open(note?.home) }
+        catch SessionError.notReady where returning == nil {
+            if try await openAdoptedEarlier(pair, note: note) { return }
+            throw SessionError.notReady
+        }
+        var candidate = first
         var address = note?.home
         // A note can predate a home another device added: the verified history names it.
         if address == nil, let listed = (candidate.homes.first(where: { $0.primary }) ?? candidate.homes.first)?.endpoints.first,
@@ -1239,7 +1246,7 @@ public struct ExistingLibrary: Sendable {
             try saveJourney(record)
         } catch {
             Self.trace(error)
-            notice = LibraryNotice(kind: Self.notice(for: error), reason: Self.reason(error))
+            notice = failed(error)
         }
     }
 
@@ -1432,7 +1439,7 @@ public struct ExistingLibrary: Sendable {
             keepSession = true
         } catch {
             if pendingAdoption == nil || state == .starting { state = .unreachable }
-            notice = LibraryNotice(kind: Self.notice(for: error))
+            notice = failed(error)
         }
     }
 
@@ -1479,7 +1486,7 @@ public struct ExistingLibrary: Sendable {
             Self.trace(error)
             if Self.notice(for: error) == .passkeyCancelled { state = previous }
             else { state = settingAside && state != .starting ? previous : .unreachable }
-            notice = LibraryNotice(kind: Self.notice(for: error))
+            notice = failed(error)
         }
     }
 
@@ -2283,8 +2290,7 @@ public struct ExistingLibrary: Sendable {
         do {
             if let note = try app.keychain.account() { try app.keychain.deselect(note.account) }
         } catch {
-            Self.trace(error)
-            notice = LibraryNotice(kind: Self.notice(for: error))
+            notice = failed(error)
             return
         }
         await performLaunch(quietPasskey: false)
@@ -2463,7 +2469,7 @@ public struct ExistingLibrary: Sendable {
         } catch {
             Self.trace(error)
             if session == nil { state = .unreachable }
-            notice = LibraryNotice(kind: Self.notice(for: error))
+            notice = failed(error)
         }
         return state
     }
@@ -2824,7 +2830,7 @@ public struct ExistingLibrary: Sendable {
             state = .starting
             // Leaving opens a fresh local library without asking for a passkey.
             await performLaunch(quietPasskey: false)
-        } catch { Self.trace(error); notice = LibraryNotice(kind: Self.notice(for: error)) }
+        } catch { notice = failed(error) }
     }
 
     private func manage(_ action: (ColophonSession) async throws -> Void) async {
@@ -2833,10 +2839,10 @@ public struct ExistingLibrary: Sendable {
         notice = nil
         defer { isWorking = false }
         do { try await action(session) }
-        catch { Self.trace(error); notice = LibraryNotice(kind: Self.notice(for: error)) }
+        catch { notice = failed(error) }
     }
 
-    /// Debug builds only: the error behind a notice, for the developer's console. Never in a release build.
+    /// The kind of each failure, in every build. Its detail goes to the developer's console in debug builds only.
     private static let log = Logger(subsystem: "works.luff.colophon", category: "library-flow")
 
     /// The kind of a failure, for the unified log: a type and case, and a home's status and result code. Never a
@@ -2864,10 +2870,30 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    /// The underlying reason, readable, for a notice that would otherwise only say it didn't finish.
-    static func reason(_ error: any Error) -> String { String(describing: error) }
+    /// The type and case of the last error behind a notice (`SessionError.notReady`), for a support report. No ids,
+    /// keys or detail strings.
+    public private(set) var lastFailure: String?
+
+    /// The notice for a failure, with its cause in plain words. The failure's kind goes to the unified log and
+    /// `lastFailure`, in release builds too.
+    private func failed(_ error: any Error) -> LibraryNotice {
+        Self.trace(error)
+        lastFailure = Self.kind(of: error)
+        return LibraryNotice(kind: Self.notice(for: error), cause: Self.cause(of: error))
+    }
+
+    static func cause(of error: any Error) -> LibraryNotice.Cause? {
+        switch error {
+        case SessionError.notReady: .libraryDidNotOpen
+        case SessionError.destinationChanged, SessionError.staleRevision: .changedMeanwhile
+        case CombineFailure.homeRequired, is HomeTransportError, is JoinError: .homeUnreachable
+        default: nil
+        }
+    }
 
     static func trace(_ error: any Error) {
+        let kind = kind(of: error)
+        log.error("failed: \(kind, privacy: .public)")
         #if DEBUG
         NSLog("LibraryFlow: %@", String(reflecting: error))
         #endif

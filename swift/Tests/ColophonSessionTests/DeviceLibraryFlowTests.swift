@@ -57,6 +57,69 @@ import ColophonKeys
     /// that the kept library refuses, or one still waiting, keeps the app on its earlier library.
     /// A launch restores Bringing only for a copy that really started: the app's screen resumes it. After Bring Them In,
     /// until both libraries are read, the journey stands at Found, which puts nothing over the app.
+    /// Taupe 70 on a phone upgraded through 69: the app's earlier library is held with the app's own earlier key, the
+    /// device belongs to another library, and no journey was saved. Adoption shows Found, Not Now opens the earlier
+    /// library with its items, writes survive the next adoption, and Bring Them In reaches its review.
+    @Test func notNowOpensAnUpgradedEarlierLibraryWithItsOwnKey() async throws {
+        let fixture = try Fixture()
+        let home = fixture.home
+        var keptApp = fixture.app("Kept", items: MemoryKeychainItems(), transport: home)
+        keptApp.deviceLabel = "Kept library"
+        let endpoint = try #require(URL(string: home.base + "/"))
+        let configuration = HomeConfiguration(endpoint: endpoint, request: { id in
+            home.setAccount(id)
+            return try home.memberRequest(account: id, createdMs: Int64(Date().timeIntervalSince1970 * 1_000))
+        }, transport: home)
+        // This device is not a key of the kept library.
+        let kept = try await ColophonDevice.create(keptApp, home: configuration, owner: fixture.keychain(MemoryKeychainItems()).ownerKeys)
+        defer { kept.stopSync() }
+        try #require(await kept.syncNow())
+
+        var earlierApp = fixture.app("Earlier")
+        earlierApp.namespaces = keptApp.namespaces
+        earlierApp.deviceNamespaces = keptApp.deviceNamespaces
+        earlierApp.libraryNamespaces = keptApp.libraryNamespaces
+        let making = fixture.flow(earlierApp, named: "Reader")
+        await making.start()
+        let source = try #require(making.session)
+        defer { source.stopSync() }
+        let id = try #require(source.libraryID)
+        _ = try await source.perform(.saveLink(url: try #require(URL(string: "https://example.org/reading")), title: "Reading"),
+                                     observed: source.observedRevision)
+        let prior = ExistingLibrary(account: id, home: nil, homeLabel: "Earlier",
+            oldMemberID: try #require(source.memberID), sourceSession: source) { _, _ in
+                Issue.record("Not Now must not adopt the earlier library into the device.")
+            }
+        var reader = earlierApp
+        reader.keychain = keptApp.keychain
+        reader.homeTransport = home
+
+        var flow = fixture.flow(reader, named: "Reader")
+        await flow.adopt(prior)
+        let pair = try #require(flow.asideLibraries)
+        guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
+        #expect(flow.journey?.step == .found, "The gate needs a Found journey for Bring Them In")
+
+        await flow.continueWithoutCombining()
+        #expect(flow.notice == nil, "Not Now failed: \(flow.lastFailure ?? "no failure recorded")")
+        #expect(flow.state == .open(.returning))
+        let opened = try #require(flow.session)
+        #expect(opened.libraryID == id)
+        #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Reading".utf8)) != nil)
+        _ = try await opened.perform(.saveLink(url: try #require(URL(string: "https://example.org/after")), title: "After"),
+                                     observed: opened.observedRevision)
+        await opened.lock()
+
+        flow = fixture.flow(reader, named: "Reader")
+        await flow.adopt(prior)
+        #expect(flow.session?.libraryID == id, "relaunch: \(flow.state), \(flow.lastFailure ?? "-")")
+        if case .otherLibrary = flow.state { Issue.record("The relaunch after Not Now showed the gate") }
+        let again = try #require(flow.session)
+        #expect(try await again.view(namespace: "reading.saved").range(of: Data("After".utf8)) != nil)
+        let plan = try await flow.previewCombineAside(pair)
+        #expect(!plan.canBringIn, "This device has no access to bring items in yet")
+    }
+
     @Test func aLaunchRestoresBringingOnlyForAStartedCopy() {
         typealias Record = DeviceLibraryFlow.JourneyRecord
         var asked = Record(source: "e", kept: "k", working: .earlier, choice: .bringIn)
@@ -428,6 +491,8 @@ import ColophonKeys
         await imported.lock()
         // Only saved items have new work. Reopen with the original approval for both collections.
         let later = try #require(URL(string: "https://example.org/later"))
+        // The flow opened the earlier library with this session and locked it when it switched: write through it again.
+        if source.phase == .locked { await source.unlock() }
         _ = try await source.perform(.saveLink(url: later, title: "Later"), observed: source.observedRevision)
         let reopened = fixture.flow(reader, named: "Reader")
         await reopened.adopt(prior)
@@ -443,6 +508,8 @@ import ColophonKeys
         // New work in the same collections must stay reviewable when this grant ends.
         let expiry = try #require(updated.members.first { $0.id == saved.member }?.expiresMs)
         let last = try #require(URL(string: "https://example.org/after"))
+        // The flow opened the earlier library with this session and locked it when it switched: write through it again.
+        if source.phase == .locked { await source.unlock() }
         _ = try await source.perform(.saveLink(url: last, title: "Another item"), observed: source.observedRevision)
         let another = try DomainCommand(namespace: "notes", kind: "createNotebook",
             payloadJSON: Data(#"{"id":"another","title":"Another notebook"}"#.utf8))
