@@ -299,12 +299,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
         // The ways back in, in this order: a passkey, what you bought or rent, another device, and the address last.
         public static let byPasskey = "With a Passkey"
         public static let byPasskeyLine = "Use your library’s passkey. If you run your own home, you can enter its address below."
-        public static let byPurchase = "From Your Purchase or Rented Home"
+        // No rented home is sold yet, so the words name only the purchase. The setup-code field stays out of the
+        // screens until there is a page that gives one.
+        public static let byPurchase = "From Your Purchase"
         public static let findLibrary = "Find My Library"
         /// While Find My Library asks; Cancel stays available.
         public static let findingLibrary = "Looking for the library your purchase pays for…"
         public static let setupCodeField = "Setup code (rented home only)"
-        public static let byPurchaseLine = "Your purchase in this app finds the library it pays for. For a rented home, enter the setup code from the page where you rent it. A device that has your library then lets this one in."
+        public static let byPurchaseLine = "Your purchase in this app finds the library it pays for. A device that has your library then lets this one in."
         public static let byDevice = "From Another Device"
         public static let byDeviceLine = "A device that has your library lets this one in."
         public static let byAddress = "By Its Address"
@@ -493,7 +495,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let homeAddAddressPrompt = "https://home.example.org"
     public static let homeAddCode = "Setup code"
     public static let homeAddCodePrompt = "If your home printed one"
-    public static let homeAddLine = "A home you run or rent. It keeps a copy it cannot read, and learns when your devices sync."
+    public static let homeAddLine = "A home you run. It keeps a copy it cannot read, and learns when your devices sync."
     public static let homeAddButton = "Add Home"
     public static let homeMakeMain = "Make Main Home"
     public static let homeRemove = "Remove"
