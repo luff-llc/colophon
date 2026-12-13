@@ -175,8 +175,12 @@ import ColophonKeys
         #expect(removal == ["reading.saved": 1])
         try await relaunched.removeImported(pair)
         #expect(relaunched.importedLibraries == nil)
+        // Taking them out again puts the app back on its earlier library.
         let afterUndo = try #require(relaunched.session)
-        #expect(try await afterUndo.view(namespace: "reading.saved").range(of: Data("From the earlier library".utf8)) == nil)
+        #expect(afterUndo.libraryID == left)
+        #expect(relaunched.journey?.step == .notNow)
+        try #require(await kept.syncNow())
+        #expect(try await kept.view(namespace: "reading.saved").range(of: Data("From the earlier library".utf8)) == nil)
         await afterUndo.lock()
 
         // The same device can now review the complete set, including the excluded notebook.
@@ -184,7 +188,7 @@ import ColophonKeys
         await complete.start()
         defer { complete.session?.stopSync() }
         #expect(complete.importedLibraries == nil)
-        #expect(complete.session?.libraryID == destination)
+        #expect(complete.session?.libraryID == left)
         #expect(complete.combineState == .idle)
         let full = try await complete.previewCombineAside(pair)
         #expect(full.canBringIn)
@@ -1736,6 +1740,25 @@ import ColophonKeys
         #expect(fields["bringIn"] as? Int == 1)
         #expect(fields["for"] as? String == joined.memberID)
         let raw = try #require((fields["request"] as? String).flatMap(DeviceLibraryFlow.requestEnvelope))
+
+        // The phone co-signs only the one import permission for its own bring-in key and the reviewed collections.
+        let importer = try accountRequestInfo(raw: raw).member
+        let spaces = review.importAccessNamespaces
+        func grant(account: String = keptID, request: Data = raw, spaces: [String] = spaces, access: String = "write",
+                   extra: [String: Any] = [:]) throws -> Data {
+            var change: [String: Any] = ["grant": ["request": request.base64EncodedString(), "terms": [
+                "records": spaces.map { ["namespace": $0, "access": access] }, "import": true, "expires": "2027-01-01T00:00:00Z"]]]
+            change.merge(extra) { first, _ in first }
+            return try JSONSerialization.data(withJSONObject: ["protocol": "colophon/transition/5", "account": account, "change": change])
+        }
+        #expect(DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID, body: try grant()))
+        #expect(!DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID, body: try grant(spaces: spaces + ["notes"])))
+        #expect(!DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID, body: try grant(access: "control")))
+        #expect(!DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID, body: try grant(account: earlier)))
+        #expect(!DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID,
+                                                    body: try grant(extra: ["keyring": ["add": []]])))
+        #expect(!DeviceLibraryFlow.grantsImportOnly(to: String(repeating: "0", count: 32), spaces: spaces, account: keptID,
+                                                    body: try grant()))
         await flow.session?.lock()
 
         // A relaunch restores the approval step from the kept library's history.
@@ -1781,6 +1804,17 @@ import ColophonKeys
         #expect(flow.session?.libraryID == keptID)
         #expect(flow.journey?.step == .broughtIn)
         #expect(flow.importedLibraries == pair)
+
+        // 9. Take Them Out Again: the records leave the kept library and the app goes back to its own.
+        let removal = try await flow.previewRemoveImported(pair)
+        #expect(removal["reading.saved"] ?? 0 > 0)
+        try await flow.removeImported(pair)
+        #expect(flow.session?.libraryID == earlier)
+        #expect(flow.journey?.step == .notNow)
+        await flow.session?.lock()
+        flow = await launch()
+        #expect(flow.session?.libraryID == earlier)
+        #expect(flow.journey?.step == .notNow)
         await flow.session?.lock()
     }
 
