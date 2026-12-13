@@ -395,14 +395,28 @@ public struct ExistingLibrary: Sendable {
             return session
         }
         let kept = try keptApp(id)
-        let owner: any AsyncKeyProvider
+        var owner: any AsyncKeyProvider
         if let descriptor = try kept.keychain.account()?.ownerPasskey {
             owner = PasskeyProvider(descriptor: try KeyDescriptor(stored: descriptor), ceremonies: ceremonies)
         } else {
             owner = try kept.keychain.hasOwnerKey() ? kept.keychain.ownerKeys : NoOwnerHere()
         }
-        guard case .opened(let library) = try await ColophonDevice.open(kept, owner: owner),
+        guard case .opened(var library) = try await ColophonDevice.open(kept, owner: owner),
               library.libraryID == id else { throw SessionError.notReady }
+        // This device is not a key, but a passkey of this app's relying party is (6c): it signs the import permission
+        // with one Face ID, asked only when the person confirms.
+        // Never make an owner key just to compare it.
+        let deviceOwner = (try? kept.keychain.hasOwnerKey()) == true ? try? await KeyCustody.keyID(of: kept.keychain.ownerKeys) : nil
+        let controls = library.libraryKeys.filter { $0.roles.contains(.control) && !$0.suspended && !$0.provisional }
+        if !(owner is PasskeyProvider), !controls.contains(where: { $0.id == deviceOwner }),
+           let passkey = controls.first(where: { $0.form == .webauthn && $0.key.rp == settings.relyingParty }),
+           let descriptor = try? KeyDescriptor(view: passkey.key) {
+            library.stopSync()
+            owner = PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
+            guard case .opened(let reopened) = try await ColophonDevice.open(kept, owner: owner),
+                  reopened.libraryID == id else { throw SessionError.notReady }
+            library = reopened
+        }
         library.stopSync()
         try await Self.syncForCombine(library)
         return library
@@ -534,6 +548,8 @@ public struct ExistingLibrary: Sendable {
         /// What the other keys that are devices call themselves.
         var keyDevices: [String] = []
         var hasPasskey = false
+        /// A passkey of this app's relying party is a key of the kept library: this device confirms with it (6c).
+        var passkeyIsKey = false
         var catalogMissing = false
         /// This device in the kept library.
         var member: String?
@@ -554,6 +570,7 @@ public struct ExistingLibrary: Sendable {
         facts.keyDevices = labels.map(Self.deviceName).contains("the computer that made your library") && !devices.isEmpty
             ? devices : labels.map(Self.deviceName)
         facts.hasPasskey = keys.contains { $0.form == .webauthn }
+        facts.passkeyIsKey = keys.contains { $0.form == .webauthn && $0.key.rp == settings.relyingParty }
         let declared = (try? await kept.worker.declaredNamespaces()) ?? []
         facts.catalogMissing = !LibraryCatalog.defaultNamespaces.allSatisfy { declared.contains($0.namespace) }
         return facts
@@ -584,7 +601,8 @@ public struct ExistingLibrary: Sendable {
         if case .broughtIn = current { return .broughtIn }
         if bringing { return .bringing }
         func approval(_ request: CombinePlan.ImportRequest?, expired: Bool = false) -> LibraryJourney.Step {
-            let route: LibraryApproval.Route = facts.thisDeviceIsKey ? .thisDevice : .anotherDevice(names: facts.keyDevices)
+            let route: LibraryApproval.Route = facts.thisDeviceIsKey ? .thisDevice
+                : facts.passkeyIsKey ? .passkey : .anotherDevice(names: facts.keyDevices)
             return .approval(LibraryApproval(route: route, request: request?.code.flatMap { approvalCode($0, member: facts.member) },
                                              catalogMissing: facts.catalogMissing, expired: expired,
                                              finishing: request?.state == .finishing))
@@ -633,7 +651,8 @@ public struct ExistingLibrary: Sendable {
         do {
             var plan = try await previewCombineAside(pair)
             // This device is a key of the kept library: once the safety period ends it finishes the permission itself.
-            if case .approval(let approval) = journey?.step, approval.route == .thisDevice, approval.request == nil,
+            if case .approval(let approval) = journey?.step, approval.route == .thisDevice || approval.route == .passkey,
+               approval.request == nil,
                journeyRecord(pair)?.choice == .bringIn, let request = plan.importRequest, request.state != .ended {
                 try await requestImportAccess(pair)
                 plan = try await previewCombineAside(pair)

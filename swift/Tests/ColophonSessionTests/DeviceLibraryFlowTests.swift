@@ -310,7 +310,9 @@ import ColophonKeys
         #expect(pair.kept == kept.libraryID)
         let blocked = try await repair.previewCombineAside(pair)
         #expect(!blocked.canBringIn)
-        #expect(blocked.keptLibraryName == "Kept library")
+        // Core names a library only by its own name now; an unnamed one is "Library" to the plan, and the screens use
+        // the journey's names instead.
+        #expect(blocked.keptLibraryName == "Library")
         #expect(blocked.countsByKind == [.init(label: "saved items", count: 1), .init(label: "notes", count: 1)])
         try #require(blocked.importAccessNamespaces == ["notes", "reading.saved"])
         #expect(blocked.importRequest == nil)
