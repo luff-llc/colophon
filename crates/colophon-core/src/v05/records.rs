@@ -678,6 +678,9 @@ pub struct RecordAuthority {
     sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>>,
     revokes: BTreeMap<String, RevokeInfo>,
     member_links: BTreeMap<String, Vec<u64>>,
+    /// Member ID to its index in `state.members()`, the first record for that ID, so that
+    /// finding a record's author does not hash every member's key once per record.
+    member_index: BTreeMap<String, usize>,
 }
 
 fn entry_value(bytes: &[u8]) -> Option<(String, Value)> {
@@ -833,6 +836,10 @@ impl RecordAuthority {
                 }
             }
         }
+        let mut member_index = BTreeMap::new();
+        for (i, m) in state.members().iter().enumerate() {
+            member_index.entry(m.request.member_id()).or_insert(i);
+        }
         Ok(Self {
             modules: Default::default(),
             authority_seq: verdict.branch.len() as u64,
@@ -848,6 +855,7 @@ impl RecordAuthority {
             sealed,
             revokes,
             member_links,
+            member_index,
         })
     }
 
@@ -946,10 +954,9 @@ impl RecordAuthority {
     }
     /// A member by ID (revoked members included).
     pub fn member(&self, id: &str) -> Option<&MemberRecord> {
-        self.state
-            .members()
-            .iter()
-            .find(|m| m.request.member_id() == id)
+        self.member_index
+            .get(id)
+            .and_then(|&i| self.state.members().get(i))
     }
     /// The epoch of `namespace` current at authority seq `seq` (§11.5 step 5): the highest
     /// epoch introduced at or before it. `None` before the first.
@@ -1940,6 +1947,17 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 impl JudgeCache {
+    /// A cache that remembers only which signatures verified (`sha256(bytes || signing key)`):
+    /// no stage answers, no opened plaintext. A derivation rebuilt without keys (a lock) takes
+    /// it so that it does not verify again every signature this account already verified.
+    pub(crate) fn signatures_only(&self) -> JudgeCache {
+        JudgeCache {
+            account: self.account.clone(),
+            verified: self.verified.clone(),
+            totals: self.totals,
+            ..JudgeCache::default()
+        }
+    }
     /// Overwrite the opened plaintexts the cache remembers, and forget them.
     pub(crate) fn wipe_plaintext(&mut self) {
         for v in self.opened.values_mut().flatten() {

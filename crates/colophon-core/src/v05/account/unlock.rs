@@ -339,7 +339,16 @@ impl Account {
     /// are dropped.
     pub fn forget_keys(&mut self) -> Result<Changes> {
         self.seeds.lock();
-        let d = Derived::build(
+        // Rebuilt without keys, the derivation judges every held record again. Which signatures
+        // verified is a function of the bytes and the author's key, not of any key it forgets,
+        // so it is carried; stage answers and opened plaintext are not.
+        let verified = self
+            .d
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .signatures_only();
+        let d = Derived::build_with(
             &Inputs {
                 objects: &self.objects,
                 records: &self.records,
@@ -353,6 +362,7 @@ impl Account {
             },
             None,
             None,
+            Some(std::sync::Arc::new(std::sync::Mutex::new(verified))),
             self.modules(),
         )?;
         self.fold_seed.clear();
