@@ -674,7 +674,8 @@ public struct ExistingLibrary: Sendable {
     /// when one sync of the kept library brings nothing new since the last full read, so the step that read gave still
     /// stands and the full read of both libraries is skipped. While waiting only the kept library's history can move
     /// the step (an approval, a stop, a key added); the earlier library's own writes change counts, not the step. Any
-    /// other step, a wait that has ended, a kept library not held, or a sync that fails reads in full.
+    /// other step, a wait that has ended, a kept library not held, or a sync that fails reads in full. A held reader
+    /// locked in the background is unlocked first, so the first poll back in the foreground stays cheap too.
     private func journeyUnchanged(_ pair: LibraryPair) async -> Bool {
         guard let last = lastJourneyRead, last.pair == pair, let step = journey?.step else { return false }
         switch step {
@@ -683,7 +684,13 @@ public struct ExistingLibrary: Sendable {
         // the kept library doesn't show until a full read, so a skipped poll would keep showing approval.
         default: return false
         }
-        let kept = asideReaders[pair.kept] ?? (session?.libraryID == pair.kept ? session : nil)
+        // A held reader the app locked when it left the foreground opens again from its own checkpoint, which costs
+        // far less than the full read of both libraries a locked reader used to send this poll to.
+        let kept: ColophonSession? = if asideReaders[pair.kept] != nil {
+            await heldReader(pair.kept)
+        } else {
+            session?.libraryID == pair.kept ? session : nil
+        }
         guard let kept, ObjectIdentifier(kept) == last.kept, kept.phase != .locked, kept.libraryID == pair.kept,
               (try? await Self.syncForCombine(kept)) != nil else { return false }
         guard let mark = await Self.journeyMark(kept) else { return false }
