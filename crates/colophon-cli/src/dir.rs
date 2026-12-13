@@ -528,18 +528,75 @@ pub struct MemberLock {
 /// refused rather than queued behind the first.
 pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
     let d = dir.open(true)?;
-    let file = d.lock("lock")?;
+    let mut file = d.lock("lock")?;
     match file.try_lock() {
         Ok(()) => {
             d.sweep_staged()?;
+            // Who holds it, for the next process to name: pid, since when (ms), the command.
+            use std::io::{Seek, Write};
+            let since = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            let _ = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| {
+                write!(file, "{} {since} {}", std::process::id(), running_command())
+            });
             Ok(MemberLock { _file: file })
         }
-        Err(std::fs::TryLockError::WouldBlock) => Err(CliError::local(format!(
-            "member `{}` is in use by another colophon process",
-            dir.name
-        ))),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            use std::io::Read;
+            let mut held = String::new();
+            let _ = (&file).take(256).read_to_string(&mut held);
+            Err(CliError::local(in_use(&dir.name, &held)))
+        }
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
+}
+
+/// The command this process runs (`mcp`, `sync` …), for a lock's holder note.
+fn running_command() -> String {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--as" | "--dir" => {
+                args.next();
+            }
+            s if s.starts_with('-') => {}
+            s => return s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(32).collect(),
+        }
+    }
+    String::new()
+}
+
+/// Why a member can't be opened while another process holds it, with what to do.
+fn in_use(name: &str, held: &str) -> String {
+    let mut parts = held.split_whitespace();
+    let pid = parts.next();
+    let since = parts.next().and_then(|s| s.parse::<i64>().ok());
+    let command = parts.next();
+    let mut who = match command {
+        Some(c) => format!("`colophon {c}`"),
+        None => "Another colophon command".to_string(),
+    };
+    let mut about = Vec::new();
+    if let Some(p) = pid {
+        about.push(format!("process {p}"));
+    }
+    if let Some(t) = since {
+        about.push(format!("since {}", crate::words::when(t)));
+    }
+    if !about.is_empty() {
+        who.push_str(&format!(" ({})", about.join(", ")));
+    }
+    let mut text = format!("{who} is using `{name}` right now, and only one command at a time can.");
+    if command == Some("mcp") {
+        text.push_str(
+            " Use the tools it serves, or stop it and run this again (when it runs as a \
+             background service: `launchctl bootout` it on a Mac, `systemctl --user stop` it on Linux).",
+        );
+    } else {
+        text.push_str(" Wait for it to finish, then run this again.");
+    }
+    text
 }
 
 /// The library's owner-command lock (`run-lock` in the owner's directory), held for a whole owner
@@ -761,7 +818,7 @@ mod tests {
         let d = MemberDir::new(&root, ACCT, "one").unwrap();
         let held = lock(&d).unwrap();
         let again = lock(&d).unwrap_err();
-        assert!(again.detail().contains("in use"), "{again}");
+        assert!(again.detail().contains("is using `one` right now"), "{again}");
         drop(held);
         lock(&d).unwrap();
         let mode = std::fs::metadata(&d.path).unwrap().permissions().mode() & 0o777;
