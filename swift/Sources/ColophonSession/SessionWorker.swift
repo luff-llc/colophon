@@ -1837,7 +1837,7 @@ actor SessionWorker {
         return try await gated {
             if engine == nil { _ = try await reconcile() }
             guard let engine, let member = memberID else { return nil }
-            let declared = Self.declaredNames(try await engine.run { try $0.namespacesJson() })
+            let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
             let current = try await engine.run { try $0.members() }.first { $0.id == member && $0.revokedAt == nil && !$0.provisional }
             guard let current, let grant = current.grant else { return nil }
             let missing = catalog.filter { !declared.contains($0.namespace) }
@@ -1876,10 +1876,13 @@ actor SessionWorker {
     /// The collections this library declares.
     func declaredNamespaces() async throws -> Set<String> {
         let engine = try await requireOpenEngine()
-        return Self.declaredNames(try await engine.run { try $0.namespacesJson() })
+        return try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
     }
-    nonisolated static func declaredNames(_ json: String) -> Set<String> {
-        let list = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] ?? []
+    /// An answer that does not parse is a failed read, never an empty library.
+    nonisolated static func declaredNames(_ json: String) throws -> Set<String> {
+        guard let list = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else {
+            throw CocoaError(.coderReadCorrupt)
+        }
         return Set(list.compactMap { $0["namespace"] as? String })
     }
     nonisolated static func declarationsJSON(_ catalog: [CatalogNamespace]) throws -> String {

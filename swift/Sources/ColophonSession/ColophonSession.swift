@@ -416,6 +416,14 @@ import Observation
         return .saved(operationID: id)
     }
 
+    /// The collections this library declares, read from its verified history. It throws when the read fails (the library
+    /// isn't open, or its answer doesn't parse), so a caller can tell a library that verifiably lacks a collection (an empty
+    /// or partial set) from one it couldn't read (a thrown error: show the failed lookup and Retry, never a fallback).
+    public func declaredNamespaces() async throws -> Set<String> {
+        await restore()
+        return try await worker.declaredNamespaces()
+    }
+
     func propose(_ command: DomainCommand, observed: ObservedRevision, chat: ChatProposal?) async throws -> ProposalReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }

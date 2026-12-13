@@ -19,7 +19,7 @@ name: Home image
     paths-ignore: ['docs/**', '**/*.md']
   pull_request:
     branches: [main, 'release/**']
-    paths: ['relay/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', '.dockerignore', '.github/workflows/home-image.yml']
+    paths: ['relay/**', 'crates/**', 'kinds/*.kinds.json', 'Cargo.toml', 'Cargo.lock', '.dockerignore', '.github/workflows/home-image.yml']
   workflow_dispatch:
 
 permissions:

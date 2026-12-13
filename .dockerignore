@@ -1,9 +1,11 @@
-# Build context for relay/Dockerfile: only the Rust workspace (for the home module) and the
-# relay's sources reach the builder.
+# The home module needs the Rust workspace and the shared catalog. The relay supplies the app files.
 *
 !Cargo.toml
 !Cargo.lock
 !crates/
+!kinds/
+kinds/*
+!kinds/*.kinds.json
 !relay/
 **/target/
 relay/test/

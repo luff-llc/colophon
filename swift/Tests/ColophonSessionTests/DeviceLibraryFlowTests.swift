@@ -36,6 +36,14 @@ import ColophonKeys
 
     /// The catch-up's decision: the journey switches only when everything is in. A record written after the review
     /// that the kept library refuses, or one still waiting, keeps the app on its earlier library.
+    /// A library that declares nothing reads as an empty set; an answer that doesn't parse is a failed read.
+    @Test func declaredCollectionsTellAbsentFromUnreadable() throws {
+        #expect(try SessionWorker.declaredNames("[]").isEmpty)
+        #expect(try SessionWorker.declaredNames(#"[{"namespace":"library"}]"#) == ["library"])
+        #expect(throws: (any Error).self) { try SessionWorker.declaredNames("not json") }
+        #expect(throws: (any Error).self) { try SessionWorker.declaredNames(#"{"namespace":"library"}"#) }
+    }
+
     @Test func theSwitchWaitsForABlockedCatchUp() throws {
         func plan(imported: Int, blocked: String = "") throws -> CombinePlan {
             let json = #"{"operations":{"reading.saved":{"capture":3}},"review":"r","alreadyImported":\#(imported)"#
@@ -1870,6 +1878,20 @@ import ColophonKeys
         flow = await launch()
         #expect(flow.session?.libraryID == keptID)
         #expect(flow.journey?.step == .broughtIn)
+        #expect(flow.importedLibraries == pair)
+
+        // Reopen on the earlier library with the records already copied, as after a stop between the last
+        // operation and saving completion. No new edit should be needed to finish the switch.
+        await flow.session?.lock()
+        let selection = phone.privateContainer.appendingPathComponent("Libraries/\(keptID)/selected-for-source")
+        try FileManager.default.removeItem(at: selection)
+        let interrupted = DeviceLibraryFlow.JourneyRecord(source: earlier, kept: keptID, working: .earlier,
+                                                          choice: .bringIn, bringing: true)
+        let journal = phone.privateContainer.appendingPathComponent("library-journey.json")
+        try JSONEncoder().encode(interrupted).write(to: journal, options: .atomic)
+        flow = await launch()
+        try #require(flow.journey?.step == .broughtIn)
+        #expect(flow.session?.libraryID == keptID)
         #expect(flow.importedLibraries == pair)
 
         // 9. Take Them Out Again: the records leave the kept library and the app goes back to its own.

@@ -876,17 +876,9 @@ public struct ExistingLibrary: Sendable {
                 plan = try await previewCombineAside(pair)
             }
             if case .bringing = journey?.step {
-                if plan.canBringIn { await combineAside(pair) }
-                else if journeyRecord(pair)?.copied == true, plan.everythingIn {
-                    // Both passes finished but the switch did not: finish it now. Without `copied` the copy is
-                    // unfinished and the step stays on Bringing with its Try Again.
-                    isWorking = true
-                    defer { isWorking = false }
-                    let (_, kept) = try await openedPair(pair)
-                    try await switchToKept(pair, kept: kept)
-                    combineState = .done(successor: nil)
+                if plan.canBringIn || journeyRecord(pair)?.canFinish(plan) == true {
+                    await combineAside(pair)
                 } else {
-                    // Blocked: nothing more can come in and the copy is not complete. The earlier library stays.
                     journey?.failure = .couldNotFinish
                 }
             }
@@ -989,7 +981,9 @@ public struct ExistingLibrary: Sendable {
             var record = journeyRecord(pair)
                 ?? JourneyRecord(source: pair.source, kept: pair.kept, working: .earlier, choice: .bringIn)
             try await withImportReader(pair, source: source, kept: kept) { current, importer, spaces in
-                guard current == plan, plan.canBringIn else { throw SessionError.destinationChanged }
+                guard current == plan, plan.canBringIn || record.canFinish(plan) else {
+                    throw SessionError.destinationChanged
+                }
                 try await checkAside(pair)
                 // Record the confirmed bring-in before the first write: an interrupted copy resumes on launch,
                 // on the library the app was using.
@@ -998,8 +992,10 @@ public struct ExistingLibrary: Sendable {
                 try saveJourney(record)
                 setJourney(pair, working: record.working, step: .bringing)
                 confirmedRemoval = nil
-                try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces,
-                                                 reviewed: plan, importer: importer)
+                if plan.canBringIn {
+                    try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces,
+                                                     reviewed: plan, importer: importer)
+                }
                 // Catch-up right before the switch: the app stops writing to its earlier library, and whatever it
                 // wrote during the copy comes in too. Copying is by operation, so only new ones are added.
                 let earlier = session?.libraryID == pair.source ? session : nil
@@ -1013,9 +1009,7 @@ public struct ExistingLibrary: Sendable {
                     // Explicit completion: everything the earlier library holds in these collections is in the kept
                     // one. Anything still blocked keeps the app on its earlier library, writable.
                     let final = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
-                    guard final.everythingIn else { throw JourneyIncomplete() }
-                    record.copied = true
-                    try saveJourney(record)
+                    guard record.canFinish(final) else { throw JourneyIncomplete() }
                 } catch {
                     await earlier?.unlock()
                     throw error
@@ -1026,6 +1020,7 @@ public struct ExistingLibrary: Sendable {
         } catch {
             Self.trace(error)
             combineState = .failed(message: CombineFailure.message(for: error))
+            journey?.failure = Self.failure(for: error)
         }
     }
 
@@ -1160,9 +1155,13 @@ public struct ExistingLibrary: Sendable {
         var choice: Choice
         /// The person confirmed Bring In and copying started: a launch resumes it.
         var bringing = false
-        /// Both passes finished and the kept library held every record the review named, the catch-up included. The
-        /// switch happens only with this set.
-        var copied = false
+
+        /// A stop after the last write can leave no work for the first pass. Only resume a confirmed
+        /// copy with evidence of imported records. Recheck under the earlier library's lock before switching.
+        func canFinish(_ plan: CombinePlan) -> Bool {
+            choice == .bringIn && bringing && plan.alreadyImported > 0 && plan.everythingIn
+        }
+
         var pair: LibraryPair { LibraryPair(source: source, kept: kept) }
     }
 
@@ -1260,22 +1259,21 @@ public struct ExistingLibrary: Sendable {
     private func switchToKept(_ pair: LibraryPair, kept: ColophonSession) async throws {
         // The records reach the home before this device stops using the earlier library and before the import's
         // access narrows: a switch never leaves them only in this device's copy.
-        if kept.homesConfigured, await !kept.syncNow() {
-            if let earlier = session, earlier.libraryID == pair.source { await earlier.unlock() }
-            throw SessionError.syncRequired
-        }
-        try selectKept(pair)
+        var selected = false
         do {
+            if kept.homesConfigured, await !kept.syncNow() { throw SessionError.syncRequired }
+            try await checkAside(pair)
+            try selectKept(pair)
+            selected = true
             guard try await reopenKept(pair) else { throw SessionError.destinationChanged }
         } catch {
-            try? FileManager.default.removeItem(at: selectionFile(pair))
+            if selected { try? FileManager.default.removeItem(at: selectionFile(pair)) }
             if let earlier = session, earlier.libraryID == pair.source { await earlier.unlock() }
             throw error
         }
         if var record = journeyRecord(pair) {
             record.working = .kept
             record.bringing = false
-            record.copied = false
             try saveJourney(record)
         }
         setJourney(pair, working: .kept, step: .broughtIn)
