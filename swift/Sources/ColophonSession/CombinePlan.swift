@@ -60,6 +60,14 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
         public let state: State
     }
 
+    /// Every record the earlier library holds in these collections is already in the kept one: nothing waits and
+    /// nothing is blocked. The journey switches libraries only then.
+    public var everythingIn: Bool {
+        blockers.isEmpty && !operationsBlocked && countsByKind.reduce(0) { $0 + $1.count } <= alreadyImported
+    }
+    /// Some records here could not be checked for the kept library (a catch-up written after the review, say).
+    let operationsBlocked: Bool
+
     /// A new review is needed after import. Signing is still subject to the source library's law.
     public let canCloseSource: Bool
     let review: String?
@@ -101,6 +109,7 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
         let apps = try values.decodeIfPresent([Access].self, forKey: .appAccess) ?? []
         newAccess = Array(Set(keys + devices + apps.map(\.label))).sorted()
         let blocked = try values.decodeIfPresent([Issue].self, forKey: .operationBlockers) ?? []
+        operationsBlocked = !blocked.isEmpty
         conflictsExpected = try values.decodeIfPresent(Int.self, forKey: .conflictsExpected)
             ?? (intoNew && blocked.isEmpty ? 0 : nil)
         review = try values.decodeIfPresent(String.self, forKey: .review)

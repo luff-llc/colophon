@@ -78,7 +78,7 @@ import Observation
     @ObservationIgnored private(set) var checkpointTask: Task<Void, Never>?
     @ObservationIgnored private var usable = false
     @ObservationIgnored private var caches: [UUID: @MainActor (Set<String>, Bool) -> Void] = [:]
-    @ObservationIgnored private var homesConfigured: Bool
+    @ObservationIgnored private(set) var homesConfigured: Bool
     @ObservationIgnored private let syncSignal = SyncSignal()
     @ObservationIgnored private var commandFailureRevision: UInt64 = 0
     /// Counts the refreshes that moved `ready` to `refreshing`; only the latest such refresh puts `ready` back.

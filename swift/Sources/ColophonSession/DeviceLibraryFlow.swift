@@ -660,12 +660,17 @@ public struct ExistingLibrary: Sendable {
             }
             if case .bringing = journey?.step {
                 if plan.canBringIn { await combineAside(pair) }
-                else if journeyRecord(pair)?.bringing == true, plan.alreadyImported > 0, plan.importAccessNamespaces.isEmpty {
-                    // Everything arrived but the switch did not finish: finish it now.
+                else if journeyRecord(pair)?.copied == true, plan.everythingIn {
+                    // Both passes finished but the switch did not: finish it now. Without `copied` the copy is
+                    // unfinished and the step stays on Bringing with its Try Again.
                     isWorking = true
                     defer { isWorking = false }
-                    try await switchToKept(pair)
+                    let (_, kept) = try await openedPair(pair)
+                    try await switchToKept(pair, kept: kept)
                     combineState = .done(successor: nil)
+                } else {
+                    // Blocked: nothing more can come in and the copy is not complete. The earlier library stays.
+                    journey?.failure = .couldNotFinish
                 }
             }
         } catch is CancellationError {
@@ -762,20 +767,26 @@ public struct ExistingLibrary: Sendable {
                                                  reviewed: plan, importer: importer)
                 // Catch-up right before the switch: the app stops writing to its earlier library, and whatever it
                 // wrote during the copy comes in too. Copying is by operation, so only new ones are added.
-                guard let earlier = session, earlier.libraryID == pair.source else { return }
-                await earlier.lock()
+                let earlier = session?.libraryID == pair.source ? session : nil
+                await earlier?.lock()
                 do {
                     await source.refresh()
                     let rest = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
                     if rest.canBringIn {
                         try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces, reviewed: rest, importer: importer)
                     }
+                    // Explicit completion: everything the earlier library holds in these collections is in the kept
+                    // one. Anything still blocked keeps the app on its earlier library, writable.
+                    let final = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
+                    guard final.everythingIn else { throw JourneyIncomplete() }
+                    record.copied = true
+                    try saveJourney(record)
                 } catch {
-                    await earlier.unlock()
+                    await earlier?.unlock()
                     throw error
                 }
             }
-            try await switchToKept(pair)
+            try await switchToKept(pair, kept: kept)
             combineState = .done(successor: nil)
         } catch {
             Self.trace(error)
@@ -914,8 +925,14 @@ public struct ExistingLibrary: Sendable {
         var choice: Choice
         /// The person confirmed Bring In and copying started: a launch resumes it.
         var bringing = false
+        /// Both passes finished and the kept library held every record the review named, the catch-up included. The
+        /// switch happens only with this set.
+        var copied = false
         var pair: LibraryPair { LibraryPair(source: source, kept: kept) }
     }
+
+    /// The catch-up found records it could not bring in: the switch waits.
+    struct JourneyIncomplete: Error {}
 
     private var journeyFile: URL { originalApp.privateContainer.appendingPathComponent("library-journey.json") }
 
@@ -1005,7 +1022,13 @@ public struct ExistingLibrary: Sendable {
     /// The switch at the end of a bring-in: from now on the app opens the kept library on this device, and its earlier
     /// library is not opened here again. If the kept library can't open yet, the app stays on its earlier library and
     /// the next refresh tries the switch again.
-    private func switchToKept(_ pair: LibraryPair) async throws {
+    private func switchToKept(_ pair: LibraryPair, kept: ColophonSession) async throws {
+        // The records reach the home before this device stops using the earlier library and before the import's
+        // access narrows: a switch never leaves them only in this device's copy.
+        if kept.homesConfigured, await !kept.syncNow() {
+            if let earlier = session, earlier.libraryID == pair.source { await earlier.unlock() }
+            throw SessionError.syncRequired
+        }
         try selectKept(pair)
         do {
             guard try await reopenKept(pair) else { throw SessionError.destinationChanged }
@@ -1017,6 +1040,7 @@ public struct ExistingLibrary: Sendable {
         if var record = journeyRecord(pair) {
             record.working = .kept
             record.bringing = false
+            record.copied = false
             try saveJourney(record)
         }
         setJourney(pair, working: .kept, step: .broughtIn)
