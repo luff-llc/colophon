@@ -429,13 +429,28 @@ pub fn request(
         }
     };
     let m = MemberFile::load(&dir)?;
-    let line = encode_base64url(&m.request_bytes()?);
+    let raw = m.request_bytes()?;
+    let line = encode_base64url(&raw);
+    // A device's request also waits at the library's home, where the library's devices see it.
+    let posted = kind == "device" && !m.joined && post_request(env, &m.home, &raw);
     let value = json!({
         "ok": true, "request": line, "member": m.name, "memberId": m.member,
         "account": m.account, "home": m.home, "label": m.label, "terms": m.terms,
-        "joined": m.joined,
+        "joined": m.joined, "atHome": posted,
     });
     Ok((value, line))
+}
+
+/// Post a device's signed request to the library's home inbox (`POST {home}/requests`). Best
+/// effort: an older home keeps no inbox, and the line still works without it.
+pub(crate) fn post_request(env: &mut Env, home: &str, raw: &[u8]) -> bool {
+    let r = env.send(&HttpRequest {
+        method: Method::Post,
+        url: format!("{}/requests", home.trim_end_matches('/')),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: raw.to_vec(),
+    });
+    matches!(r, Ok(r) if r.status == 200 || r.status == 201)
 }
 
 /// Open a member, admitting it first if its request was approved since it was made.

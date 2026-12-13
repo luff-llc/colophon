@@ -25,7 +25,12 @@ keeping a library (in its own --dir):
        [--service <audience> --purposes a,b] [--yes] [--dry-run]
                       let in the app, agent or device that printed <request>: never more than
                       it asked; --read/--propose/--write give it less, --expires gives it an
-                      end; with no terminal to ask on it needs --yes
+                      end; with no terminal to ask on it needs --yes. <request> may be the ID
+                      `requests` shows for a device waiting at the library's home
+  requests            the devices waiting at the library's home to be let in, with what each
+                      asks for, when it asked and when its request ends
+  requests decline <id>
+                      Don't Allow: the device is told it was not let in, with the date
   --as <kept/owner> approve <request> --import-for <kept/device> [--yes --review <review>]
                       review temporary write and import access for a separate device
   members [list]      every device, app and agent let in, with what each can do and until
@@ -503,7 +508,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "changes" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
-        | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
+        | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox" | "requests"
         | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
             name: name.clone(),

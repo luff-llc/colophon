@@ -31,7 +31,8 @@
 //!   when and where a person approves it (with the request line), and every other call is
 //!   `isError` with that reason. Each message looks again, so the tools appear once it is in.
 //! - **Library tools.** Beside the member's own tools: `library_status`, `library_changes`
-//!   (what waits to change and when), `library_homes` and `library_proposals`, all reads.
+//!   (what waits to change and when), `library_homes`, `library_proposals` and `library_requests`
+//!   (the devices waiting at the home to be let in), all reads.
 //! - Standard output carries only protocol messages. Diagnostics go to standard error.
 use crate::commands::call_tool;
 use crate::dir::{select_member, MemberDir};
@@ -163,6 +164,7 @@ const LIBRARY_TOOLS: &[(&str, &str)] = &[
     ("library_changes", "What is waiting to change in the library (keys, homes, access) and when each takes effect, and what changed that no key on this computer signed."),
     ("library_homes", "The library's homes, and a change to them that waits, with its date."),
     ("library_proposals", "The suggestions made in the parts of the library this key reads, and how each was answered."),
+    ("library_requests", "The devices waiting at the library's home to be let in: who asks, what for, when they asked and when each request ends. Read only: a person lets a device in, or doesn't, on a device of the library or with `colophon approve` / `colophon requests decline`."),
 ];
 
 fn library_spec(name: &str, description: &str) -> Spec {
@@ -226,6 +228,13 @@ impl LocalTools<'_> {
                 value["detail"] = Value::String(text);
                 value
             }
+            "library_requests" => match crate::requests::report(env, session) {
+                Ok((mut value, text)) => {
+                    value["detail"] = Value::String(text);
+                    value
+                }
+                Err(e) => return Some(Called::Failed(e.to_json())),
+            },
             _ => {
                 let mut all = Vec::new();
                 for n in &session.member.namespaces {

@@ -53,6 +53,7 @@ const LAST_MS: i64 = 253_402_300_799_000;
 fn changes_library(name: &str, rest: &[String]) -> bool {
     let first = rest.first().map(String::as_str);
     match name {
+        "requests" => first == Some("decline"),
         "approve" | "revoke" | "access" | "keys" | "kinds" | "accept" | "decline" | "namespace"
         | "write" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
         "members" => first == Some("link"),
@@ -167,6 +168,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "say" => say(env, wanted, rest),
         "sign" => sign(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
+        "requests" => {
+            let mut s = requests_session(env, wanted)?;
+            crate::requests::run(env, &mut s, rest)
+        }
         "read" => read_namespace(env, wanted, rest),
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
@@ -1192,8 +1197,14 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if value["joined"] == true {
         env.say("This key is already let in.");
     } else {
+        let at_home = if value["atHome"] == true {
+            "The library's devices see this request in Library > Let a Device In, and `colophon requests` \
+             lists it where the library's key is. "
+        } else {
+            ""
+        };
         env.say(&format!(
-            "Give the line below to the person who keeps the library. {}\nThen run any command \
+            "{at_home}Give the line below to the person who keeps the library. {}\nThen run any command \
              here; it picks up the approval itself.",
             crate::join::where_to_approve(role, "<line>")
         ));
@@ -1891,7 +1902,13 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if let Some((request, device)) = bring_in_code(line) {
         return approve_bring_in(env, wanted, &o, &request, &device);
     }
-    let raw = read_request_line(line)?;
+    // A member ID `colophon requests` listed: the request waiting at the library's home.
+    let raw = if colophon_core::v05::ids::is_key_id(line) {
+        let mut s = requests_session(env, wanted)?;
+        crate::requests::request_of(env, &mut s, line)?
+    } else {
+        read_request_line(line)?
+    };
     let info = request_info(&raw)
         .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
     if let Some(writer) = o.get("--import-for") {
@@ -2228,6 +2245,18 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
 // write and read, for any namespace (kind documents included)
 
 /// The member that acts: `--as`, else the one member here (beside a library's key, its device).
+/// Who reads the requests waiting at the home: the library's key when this directory holds
+/// it (and `--as` names no other), else the member `--as` names or the only one here.
+fn requests_session(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
+    let dir = match dirs(env, wanted) {
+        Ok((owner, _)) if wanted.is_none_or(|w| !w.contains('/') || w.ends_with(&format!("/{OWNER}"))) => owner,
+        _ => crate::dir::select_member(&env.root, wanted)?,
+    };
+    let mut s = Session::open(env, dir)?;
+    s.sync(env)?;
+    Ok(s)
+}
+
 fn acting(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
     let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
     s.sync(env)?;

@@ -554,14 +554,20 @@ impl Session {
 
     /// Sign an empty, generation-bound request to release this test copy's home slot.
     pub fn sign_copy_release(&mut self, path: &str, now: i64) -> CliResult<Vec<u8>> {
+        self.sign_home_call("POST", path, b"", now)
+    }
+
+    /// A call for `method path` at this member's home with exactly `body`, signed by this
+    /// member's key and judged by the home's own rule before it is sent (§14).
+    pub fn sign_home_call(&mut self, method: &str, path: &str, body: &[u8], now: i64) -> CliResult<Vec<u8>> {
         use colophon_core::v05::account::HomeCall;
         use colophon_core::v05::encoding::digest;
         self.engine.advance(now)?;
         let call = HomeCall {
             audience: self.member.home.trim_end_matches('/').to_owned(),
-            method: "POST".into(),
+            method: method.into(),
             path: path.into(),
-            body_sha256: digest(b""),
+            body_sha256: digest(body),
             as_of: None,
         };
         let action = self.engine.account().begin_home_call(
