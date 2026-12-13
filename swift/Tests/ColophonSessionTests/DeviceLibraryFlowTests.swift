@@ -35,6 +35,15 @@ import ColophonKeys
     }
 
     /// A library that declares nothing reads as an empty set; an answer that doesn't parse is a failed read.
+    /// The key request's proof signs the same bytes the CLI checks (`key_request_proof_body`, rehearsal test
+    /// `a_key_request_proves_the_device_holds_its_key`).
+    @Test func aKeyRequestProofSignsWhatTheCLIChecks() {
+        let controller: [String: Any] = ["key": ["form": "raw", "signing": "BAs=", "agreement": "BAg="], "label": "Phone",
+                                         "roles": ["recover", "approve", "control"]]
+        let body = String(decoding: DeviceLibraryFlow.keyRequestProofBody(account: "ab", controller: controller), as: UTF8.self)
+        #expect(body == "colophon/key-request/1\nab\nBAs=\nBAg=\napprove,control,recover\nPhone")
+    }
+
     @Test func declaredCollectionsTellAbsentFromUnreadable() throws {
         #expect(try SessionWorker.declaredNames("[]").isEmpty)
         #expect(throws: (any Error).self) { try SessionWorker.declaredNames(#"[{"namespace":"other"},{}]"#) }

@@ -321,6 +321,12 @@ the import.
 colophon approve "$CODE"
 ```
 
+A key request from Make This Device a Key carries the device's signature with
+the key it asks to add. `colophon keys add` refuses a request signed by any
+other key, and, in a library whose law is in force, a request with no
+signature (from an app made before it): update the app and make a new
+request.
+
 If the phone is also a key of the library (Settings > Library > Make This
 Device a Key, then `colophon keys add`), the command shows a line for the phone
 to check and sign, and asks for the phone's answer. With every key signing,
