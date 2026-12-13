@@ -35,4 +35,5 @@ class AndroidLibraryPasskeys(
     override fun restore(descriptor: ByteArray): AsyncKeyProvider = PasskeyController(PasskeyProvider.restore(descriptor, credentials), origins)
 
     override fun isCancellation(error: Throwable): Boolean = keyOutcome(error) == KeyOutcome.CANCELLED
+    override fun isMissing(error: Throwable): Boolean = keyOutcome(error) == KeyOutcome.CREDENTIAL_MISSING
 }

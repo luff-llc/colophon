@@ -52,9 +52,14 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryAddress.kt#parse",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryAddress.kt#toString"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#noSecondLibraryBehindThePersonsBack"
+        ]
       },
       "js": {
         "status": "implemented",
@@ -218,6 +223,136 @@
         "given": "Any library state other than open",
         "when": "It is shown",
         "then": "It has a way forward or a way out, and no engine text"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.device-first-open",
+    "title": "A device's first LUFF app never makes a second library behind the person's back",
+    "summary": "On Android the shared flow makes nothing by itself on a phone with no library: the person starts a new one, or uses the one they have by its address (passkey, or a request another device lets in). A LUFF app installed here that does not answer stops the flow (nothing is made, so one device never holds two libraries) until it answers or the person chooses a separate library. Apps in different libraries are a choice, not a dead end.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "First open, no LUFF app here is in a library",
+        "result": "Start a New Library, Use Passkey or Ask Another Device"
+      },
+      {
+        "trigger": "A LUFF app here does not answer",
+        "result": "Finding your library: open that app once, then Try Again; or Start a Separate Library"
+      },
+      {
+        "trigger": "LUFF apps here are in different libraries",
+        "result": "Choose your library, each named by the apps in it"
+      },
+      {
+        "trigger": "Ask Another Device with a library address",
+        "result": "The request is shown with where to approve it and when it was asked; Check Now opens the library once let in"
+      },
+      {
+        "trigger": "Removed by another device, or Leave Library",
+        "result": "Removed: Ask to Be Let Back In or Leave; after leaving, the first choice again"
+      }
+    ],
+    "states": [
+      "first open",
+      "apps not answering",
+      "choose library",
+      "waiting",
+      "needs passkey",
+      "removed",
+      "unreachable",
+      "open"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "device note",
+        "sibling apps' notes"
+      ],
+      "writes": [
+        "device note",
+        "this app's request"
+      ]
+    },
+    "copy": [
+      "Start a New Library",
+      "Start a Separate Library",
+      "Use Passkey",
+      "Ask Another Device",
+      "Check Now",
+      "Start Over",
+      "Ask to Be Let Back In",
+      "Leave Library",
+      "Open This Library",
+      "Try Again"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": [
+        "No Compose screens yet: LibraryFlowWords holds the words a screen shows."
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.address"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#start"
+        ],
+        "tests": [],
+        "gap": "Apple makes the library at once after a quiet passkey check, and offers the library you already have from the Library page."
+      },
+      "kotlin": {
+        "status": "partial",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#start",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonDevice.kt#open",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#screen"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#noSecondLibraryBehindThePersonsBack",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#theSharedFlow"
+        ],
+        "gap": "No Compose screens; passkey sign-in needs the address (no discoverable sign-in by user handle); a choice of library names its apps, not the day it was made; leaving does not count unsent changes; removal is noticed when the app calls noticeRemoved or at the next start."
+      },
+      "js": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A new phone with no LUFF library",
+        "when": "The first LUFF app opens",
+        "then": "Nothing is made until the person chooses"
+      },
+      {
+        "given": "A LUFF app installed here that does not answer",
+        "when": "Another LUFF app opens",
+        "then": "No library is made, and the screen names the silent app"
+      },
+      {
+        "given": "Two LUFF apps here in different libraries",
+        "when": "A third opens",
+        "then": "The person chooses one, and that app opens it"
       }
     ]
   },

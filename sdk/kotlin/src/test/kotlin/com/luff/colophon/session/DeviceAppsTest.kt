@@ -16,7 +16,7 @@ import kotlin.time.Duration.Companion.minutes
  * LUFF apps on one Android device (Colophon 0.6, `ColophonDevice`): each app its own member with its own key, the
  * library's passkey letting each in once. The journey, with a home (the REAL relay) and without one: the first app
  * creates the library with the passkey; a second app finds it through the first and is let in by the passkey; a third
- * likewise; each writes only its own kinds of data. Refused: apps that name different libraries (never chosen silently)
+ * likewise; each writes only its own kinds of data. Refused: apps that name different libraries (the person chooses)
  * and authority objects that are another library's.
  */
 class DeviceAppsTest {
@@ -33,10 +33,12 @@ class DeviceAppsTest {
             privateDirectory = File(dir, "session"), memberKeys = SoftwareKeys(), deviceSecrets = MemoryDeviceSecrets(), notes = notes,
             siblings = { apps.filter { it !== this }.map { it.sibling() } }, homeTransport = transport)
         val sessions = ArrayList<ColophonSession>()
+        /** An app installed here that does not answer (stopped, mid-update). */
+        var silent = false
         fun sibling() = object : DeviceSibling {
             override val name: String = this@App.name
             // Through the wire forms the Android provider carries.
-            override suspend fun note() = answers.note()?.encoded()?.let(DeviceNote::decode)
+            override suspend fun note() = if (silent) throw IllegalStateException("not answering") else answers.note()?.encoded()?.let(DeviceNote::decode)
             override suspend fun authority(account: String) = DeviceAuthority.unpack(DeviceAuthority.pack(answers.authority(account)))
         }
         fun keep(session: ColophonSession) = session.also { sessions.add(it) }
@@ -132,10 +134,12 @@ class DeviceAppsTest {
                 refused { DeviceAuthority.import(own + ("records/x" to ByteArray(1)), MemoryMedium(), account, System.currentTimeMillis()) }
                 assertTrue(DeviceAuthority.files(taupe.medium, other.libraryId!!, System.currentTimeMillis()).isEmpty())
 
-                // Two apps in different libraries: a new app is never put in either silently.
+                // Two apps in different libraries: a new app is never put in either silently; the person chooses.
                 apps.add(stranger)
                 val sepia = App("Sepia", "notes", apps).also { apps.add(it) }
-                assertIs<DeviceOpening.NoLibrary>(ColophonDevice.open(sepia.device, passkey))
+                val choices = assertIs<DeviceOpening.DifferentLibraries>(ColophonDevice.open(sepia.device, passkey)).choices
+                assertEquals(setOf(account, other.libraryId), choices.map { it.note.account }.toSet())
+                assertEquals(null, sepia.notes.read())
             } finally { if (stranger !in apps) stranger.close() }
         } finally {
             apps.forEach { it.close() }
@@ -166,10 +170,12 @@ class DeviceAppsTest {
                 homeLabel = "Test home", homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) })
             fun flow(app: App) = DeviceLibraryFlow(app.device, settings(app.name), passkeys, SoftwareKeys()).also { flows.add(it) }
 
-            // The first app: no prompt, a library at once, no passkey yet (the nudge).
+            // The first app: the person chooses a new library; no prompt, a library at once, no passkey yet (the nudge).
             val taupe = App("Taupe", "notes", apps, relay).also { apps.add(it) }
             val first = flow(taupe)
             first.start()
+            assertEquals(LibraryFlowState.FirstOpen, first.state.value)
+            first.startNewLibrary()
             val opened = assertIs<LibraryFlowState.Open>(first.state.value)
             assertEquals(false, opened.hasPasskey)
             assertEquals(0, passkey.assertCount)
@@ -226,6 +232,68 @@ class DeviceAppsTest {
             flows.forEach { it.session?.shutdown() }
             apps.forEach { it.close() }
             relay.stop()
+        }
+    }
+
+    /**
+     * A new phone makes nothing by itself; an app that does not answer splits nothing; apps in different libraries
+     * are a choice, never a dead end.
+     */
+    @Test(timeout = 120_000)
+    fun noSecondLibraryBehindThePersonsBack() = runBlocking<Unit> {
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String): RegisteredPasskey = error("Unexpected passkey registration")
+            override fun authenticator(): PasskeyAuthenticator = error("Unexpected passkey assertion")
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = error("Unexpected passkey restore")
+            override fun isCancellation(error: Throwable): Boolean = false
+        }
+        val settings = LibraryFlowSettings(appName = "Fawn", relyingParty = "example.org", homeFor = { "$base/" },
+            homeLabel = "Test home", homeRequest = { _, _ -> error("Unexpected home request") })
+        val made = ArrayList<App>()
+        try {
+            // Two apps already in two different libraries, each made alone.
+            val taupe = App("Taupe", "notes", mutableListOf()).also { made.add(it) }
+            val sepia = App("Sepia", "notes", mutableListOf()).also { made.add(it) }
+            val taupeLibrary = taupe.keep(ColophonDevice.create(taupe.device, null, SoftwareKeys())).libraryId
+            sepia.keep(ColophonDevice.create(sepia.device, null, SoftwareKeys()))
+
+            // A third app while Taupe does not answer and Sepia is not installed yet: nothing is made.
+            val apps = mutableListOf(taupe)
+            val fawn = App("Fawn", "notes", apps).also { made.add(it); apps.add(it) }
+            taupe.silent = true
+            val flow = DeviceLibraryFlow(fawn.device, settings, passkeys, SoftwareKeys())
+            flow.start()
+            assertEquals(listOf("Taupe"), assertIs<LibraryFlowState.AppsNotAnswering>(flow.state.value).apps)
+            flow.startNewLibrary()
+            assertIs<LibraryFlowState.AppsNotAnswering>(flow.state.value)
+            assertEquals(null, fawn.notes.read())
+            assertTrue(!ColophonDevice.hasAuthority(fawn.medium), "no library was made while Taupe was silent")
+
+            // Both answer, in different libraries: the person chooses, and Fawn opens the chosen one.
+            taupe.silent = false
+            apps.add(sepia)
+            flow.start()
+            val choices = assertIs<LibraryFlowState.ChooseLibrary>(flow.state.value).choices
+            assertEquals(setOf(listOf("Taupe"), listOf("Sepia")), choices.map { it.apps }.toSet())
+            flow.choose(taupeLibrary!!)
+            assertIs<LibraryFlowState.NeedsPasskey>(flow.state.value)
+            assertEquals(taupeLibrary, fawn.notes.read()?.account)
+
+            // A phone with no library and every app answering waits for the person: nothing is made until they choose.
+            val alone = App("Alone", "notes", mutableListOf()).also { made.add(it) }
+            val first = DeviceLibraryFlow(alone.device, settings, passkeys, SoftwareKeys())
+            first.start()
+            assertEquals(LibraryFlowState.FirstOpen, first.state.value)
+            first.askAnotherDevice("not an address")
+            assertEquals(LibraryFlowNotice.NOT_AN_ADDRESS, first.notice.value)
+            assertEquals(null, alone.notes.read())
+
+            val id = "ab".repeat(32)
+            assertEquals(LibraryAddress(id, "https://home.example/v1/libraries/$id"), LibraryAddress.parse("${id.uppercase()}  https://home.example/"))
+            assertEquals("$id https://home.example", LibraryAddress(id, "https://home.example/v1/libraries/$id").toString())
+            assertEquals(null, LibraryAddress.parse("$id http://home.example"))
+        } finally {
+            made.forEach { it.close() }
         }
     }
 

@@ -58,6 +58,8 @@ class FileDeviceNote(private val file: File) : DeviceNoteStore {
  */
 interface DeviceSibling {
     val name: String
+    /** The app's name as the person knows it ("Taupe"), for the screens. */
+    val label: String get() = name
     suspend fun note(): DeviceNote?
     /** The authority objects the sibling holds for `account` (empty when it holds none or is in another library). */
     suspend fun authority(account: String): Map<String, ByteArray>
@@ -114,9 +116,22 @@ sealed class DeviceOpening {
      * the passkey once ([ColophonDevice.letIn]), or let it in from another device.
      */
     class NeedsPasskey(val note: DeviceNote) : DeviceOpening()
-    /** No LUFF app on this device is in a library, or they are in different ones: create or join. */
+    /** No LUFF app on this device is in a library, and every one installed answered: create or join. */
     object NoLibrary : DeviceOpening() { override fun toString() = "NoLibrary" }
+    /** Other LUFF apps on this device name different libraries: the person chooses which one this app opens. */
+    class DifferentLibraries(val choices: List<LibraryChoice>) : DeviceOpening()
+    /**
+     * A LUFF app installed here did not answer, so whether this device already has a library is not known. Nothing is
+     * created: a second library on one device would split it. [apps] names them (empty when the list itself failed).
+     */
+    class AppsNotAnswering(val apps: List<String>) : DeviceOpening()
 }
+
+/** One library the apps on this device are in, and the apps ([DeviceSibling.label]) that are in it. */
+class LibraryChoice(val note: DeviceNote, val apps: List<String>)
+
+/** [ColophonDevice.create] was refused because a LUFF app installed here did not answer ([apps], by label). */
+class AppsNotAnsweringException(val apps: List<String>) : Exception("a LUFF app on this device did not answer")
 
 /**
  * Opening the device's library from one LUFF app on Android (Colophon 0.6). The first app creates the library with its
@@ -129,9 +144,18 @@ object ColophonDevice {
      * stored when it was let in ([OwnerPasskey.registrationDescriptor]), or a provider that refuses when it has none.
      */
     suspend fun open(app: DeviceApp, owner: AsyncKeyProvider): DeviceOpening {
-        val siblings = reachable(app)
         val saved = app.notes.read()
-        val known = saved ?: agreedNote(siblings) ?: return DeviceOpening.NoLibrary
+        val answers = answers(app)
+        val siblings = answers.siblings
+        val known = saved ?: run {
+            val libraries = answers.libraries()
+            when {
+                libraries.size > 1 -> return DeviceOpening.DifferentLibraries(libraries)
+                libraries.size == 1 -> agreedNote(answers.notes.map { it.second })
+                !answers.complete -> return DeviceOpening.AppsNotAnswering(answers.silent)
+                else -> return DeviceOpening.NoLibrary
+            }
+        }
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
         if (local != null && local != known.account) return DeviceOpening.OtherLibrary(local, known)
         if (saved == null) app.notes.write(known)
@@ -206,12 +230,18 @@ object ColophonDevice {
                        additionalControllers: List<AdditionalController> = listOf()): ColophonSession =
         create(app, home, owner, recoveryKeys, additionalControllers, expires = null)
 
+    /**
+     * Also refused, as [AppsNotAnsweringException], while a LUFF app installed here does not answer, unless
+     * [evenIfAppsSilent]: the person chose a new library knowing that app may already hold one.
+     */
     @JvmSynthetic
     internal suspend fun create(app: DeviceApp, home: HomeConfiguration?, owner: AsyncKeyProvider, recoveryKeys: AsyncKeyProvider? = null,
-                                additionalControllers: List<AdditionalController> = listOf(), expires: LibraryExpirySpec?): ColophonSession {
-        if (app.notes.read() != null || hasAuthority(app.medium) || reachable(app).any { attempt { it.note() } != null }) {
-            throw SessionError.DestinationChanged()
-        }
+                                additionalControllers: List<AdditionalController> = listOf(), expires: LibraryExpirySpec?,
+                                evenIfAppsSilent: Boolean = false): ColophonSession {
+        if (app.notes.read() != null || hasAuthority(app.medium)) throw SessionError.DestinationChanged()
+        val answers = answers(app)
+        if (answers.notes.isNotEmpty()) throw SessionError.DestinationChanged()
+        if (!answers.complete && !evenIfAppsSilent) throw AppsNotAnsweringException(answers.silent)
         if (home != null && !home.isAllowed) throw SessionError.InsecureHome()
         val session = ColophonSession(app.configuration(null, owner, home, recoveryKeys, additionalControllers))
         try {
@@ -277,7 +307,43 @@ object ColophonDevice {
         return session
     }
 
-    private suspend fun reachable(app: DeviceApp): List<DeviceSibling> = attempt { app.siblings() } ?: listOf()
+    /**
+     * What the LUFF apps installed here answer. A sibling that answers wrongly or not at all is never a reason to fail,
+     * but it is not taken as "no library" either: [complete] is false and [silent] names it.
+     */
+    private class Answers(val siblings: List<DeviceSibling>, val notes: List<Pair<DeviceSibling, DeviceNote>>,
+                          val silent: List<String>, val complete: Boolean) {
+        fun libraries(): List<LibraryChoice> = notes.groupBy { it.second.account }.map { (_, named) ->
+            LibraryChoice(agreedNote(named.map { it.second }), named.map { it.first.label })
+        }
+    }
+
+    private suspend fun answers(app: DeviceApp): Answers {
+        val siblings = try { app.siblings() } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            return Answers(listOf(), listOf(), listOf(), complete = false)
+        }
+        val notes = ArrayList<Pair<DeviceSibling, DeviceNote>>()
+        val silent = ArrayList<String>()
+        for (s in siblings) {
+            try { s.note()?.let { notes.add(s to it) } } catch (e: CancellationException) { throw e } catch (_: Exception) { silent.add(s.label) }
+        }
+        return Answers(siblings, notes, silent, complete = silent.isEmpty())
+    }
+
+    /**
+     * Asks the library at [address] to let this app in from another device: the note names that library, and the
+     * signed request is returned for Let a Device In or `colophon approve` (one base64url line). [open] finds this app
+     * admitted once it is; [leave] forgets the request.
+     */
+    suspend fun askToJoin(app: DeviceApp, address: LibraryAddress): ByteArray {
+        if (app.notes.read() != null || hasAuthority(app.medium)) throw SessionError.DestinationChanged()
+        val home = HomeConfiguration(address.home, "", transport = app.homeTransport)
+        if (!home.isAllowed) throw SessionError.InsecureHome()
+        val note = DeviceNote(address.libraryId, address.home, "", null)
+        val request = ColophonJoin.recovery(app.configuration(note, NoOwner), note.account, address.home).request()
+        app.notes.write(note)
+        return request
+    }
 
     /**
      * What another app on the device learned about this library since this app's note was written (the passkey added,
@@ -295,12 +361,9 @@ object ColophonDevice {
         return merged
     }
 
-    /** The library every app that is in one names; none when they name different libraries (never chosen silently). */
-    private suspend fun agreedNote(siblings: List<DeviceSibling>): DeviceNote? {
-        val notes = siblings.mapNotNull { attempt { it.note() } }
-        if (notes.map { it.account }.distinct().size != 1) return null
-        return notes.firstOrNull { it.home != null && it.passkey != null } ?: notes.firstOrNull { it.home != null } ?: notes.first()
-    }
+    /** The most complete of the notes that name one library. */
+    private fun agreedNote(notes: List<DeviceNote>): DeviceNote =
+        notes.firstOrNull { it.home != null && it.passkey != null } ?: notes.firstOrNull { it.home != null } ?: notes.first()
 
     internal fun hasAuthority(medium: RecordMedium) = medium.listing().any { it.path.startsWith("authority/") }
 
