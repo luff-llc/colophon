@@ -1838,6 +1838,20 @@ import ColophonKeys
         #expect(flow.journey?.step == .broughtIn)
         #expect(flow.importedLibraries == pair)
 
+        // Reopen on the earlier library with the records already copied, as after a stop between the last
+        // operation and saving completion. No new edit should be needed to finish the switch.
+        await flow.session?.lock()
+        let selection = phone.privateContainer.appendingPathComponent("Libraries/\(keptID)/selected-for-source")
+        try FileManager.default.removeItem(at: selection)
+        let interrupted = DeviceLibraryFlow.JourneyRecord(source: earlier, kept: keptID, working: .earlier,
+                                                          choice: .bringIn, bringing: true)
+        let journal = phone.privateContainer.appendingPathComponent("library-journey.json")
+        try JSONEncoder().encode(interrupted).write(to: journal, options: .atomic)
+        flow = await launch()
+        try #require(flow.journey?.step == .broughtIn)
+        #expect(flow.session?.libraryID == keptID)
+        #expect(flow.importedLibraries == pair)
+
         // 9. Take Them Out Again: the records leave the kept library and the app goes back to its own.
         let removal = try await flow.previewRemoveImported(pair)
         #expect(removal["reading.saved"] ?? 0 > 0)

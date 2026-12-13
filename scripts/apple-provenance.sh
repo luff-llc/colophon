@@ -3,9 +3,11 @@
 set -euo pipefail
 cd "${1:?repository root required}"
 hash() {
+  local LC_ALL=C
+  export LC_ALL
   {
-    rg --files --hidden crates | LC_ALL=C sort | while IFS= read -r file; do shasum -a 256 "$file"; done
-    shasum -a 256 Cargo.lock Cargo.toml
+    rg --files --hidden crates | sort | while IFS= read -r file; do shasum -a 256 "$file"; done
+    shasum -a 256 Cargo.lock Cargo.toml kinds/*.kinds.json
   } | shasum -a 256 | awk '{print $1}'
 }
 case "${2:-hash}" in
