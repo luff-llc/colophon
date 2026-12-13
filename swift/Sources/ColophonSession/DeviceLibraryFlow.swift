@@ -660,7 +660,11 @@ public struct ExistingLibrary: Sendable {
         if let request = plan.importRequest {
             switch request.state {
             case .pending:
-                if let due = request.due, due > now { return .waiting(LibraryWait(due: due)) }
+                if let due = request.due, due > now {
+                    // A key here finishes by itself after the wait; otherwise the key's device runs the approval again.
+                    let finishOn = facts.thisDeviceIsKey || facts.passkeyIsKey ? [] : facts.keyDevices
+                    return .waiting(LibraryWait(due: due, finishOn: finishOn))
+                }
                 return approval(request)
             case .needsOwner, .finishing: return approval(request)
             case .ended: return approval(request, expired: true)

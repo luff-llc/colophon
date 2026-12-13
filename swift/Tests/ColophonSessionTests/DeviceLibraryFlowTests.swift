@@ -1810,6 +1810,8 @@ import ColophonKeys
             Issue.record("Expected the safety period, got \(String(describing: flow.journey?.step))"); return
         }
         #expect(wait.due > clock.date)
+        // The Mac finishes after the wait (the phone isn't a key): the wait screen says where.
+        #expect(wait.finishOn == ["MacBook"], "\(wait.finishOn)")
         #expect(flow.session?.libraryID == earlier)
         // The app keeps working on its earlier library through the wait, before and after a restart.
         func save(_ title: String, at path: String) async throws {
@@ -2007,6 +2009,8 @@ import ColophonKeys
             Issue.record("Expected the safety period after the phone allowed itself, got \(String(describing: flow.journey?.step))")
             return
         }
+        // The phone is a key: it finishes by itself after the wait.
+        #expect(wait.finishOn.isEmpty, "\(wait.finishOn)")
         #expect(wait.due > clock.date)
         #expect(flow.session?.libraryID == earlier)
         flow = await relaunch(flow, "waiting")
