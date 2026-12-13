@@ -168,6 +168,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     public func waiting(_ waiting: WaitingForDevice, now: Date = Date()) -> (title: String, lines: [String]) {
         let library = waiting.keptLibraryLabel ?? "your library"
+        if let declined = waiting.declined {
+            return ("Not let in on \(Self.day(declined, now: now))",
+                    ["A device that has \(library) chose Don’t Allow. If that was a mistake, ask again and allow the new request there. Or start over"
+                     + (waiting.putsBackLibrary ? " with the library \(thisDevice) had before." : " with a new library on \(thisDevice).")])
+        }
         if waiting.hasEnded {
             return ("Your other device didn’t let \(thisDevice) in",
                     ["The request ended before a device that has \(library) allowed it. Ask again for a new code, or stop asking."
@@ -175,7 +180,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         // Only a device that can change the library's keys (the one that made it, or one with its passkey) lets another in.
         let on = waiting.approvers.isEmpty ? "a device that can change \(library)’s keys, such as the one that made it" : Self.list(waiting.approvers)
-        var lines = ["Open \(appName) on \(on), choose Let a Device In in Library, and point it at this code."]
+        var lines = waiting.atHome
+            ? ["Open \(appName) on \(on) and choose Let a Device In in Library: \(thisDevice) is listed there. Or point it at this code."]
+            : ["Open \(appName) on \(on), choose Let a Device In in Library, and point it at this code."]
+        if let from = waiting.answeredBy { lines.insert("“\(from)” answered \(thisDevice)’s code.", at: 0) }
         if waiting.approvers.isEmpty {
             lines.append("If you made \(library) with the colophon command on a computer, copy the request and run colophon approve with it there.")
         }
@@ -196,6 +204,30 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public enum Waiting {
         public static let stopAsking = "Stop Asking"
         public static let askAgain = "Ask Again"
+        /// After Don't Allow: give up on that library.
+        public static let startOver = "Start Over"
+    }
+
+    // MARK: From Another Device, by a short code
+
+    public enum AnotherDevice {
+        public static let title = "From Another Device"
+        public static let codeLabel = "Code"
+        public static let stop = "Cancel"
+        public static let newCode = "Show a New Code"
+        public static let ended = "This code ended before a device typed it."
+    }
+    /// Under the short code: what to do with it on the other device, and when it ends.
+    public func anotherDevice(_ code: AnotherDeviceCode, now: Date = Date()) -> [String] {
+        if code.hasEnded { return [AnotherDevice.ended + " Show a new one, or cancel."] }
+        var lines = ["On a device that has your library, open \(appName), choose Let a Device In in Library, and type this code.",
+                     "The code ends \(Self.when(code.ends, now: now))."]
+        if code.cannotReachHome { lines.append(waitingOffline) }
+        return lines
+    }
+    /// A short code spelled out for VoiceOver, one character at a time.
+    public static func spokenCode(_ code: String) -> String {
+        code.filter { $0 != "-" }.map(String.init).joined(separator: " ")
     }
     /// Asked before Stop Asking when nothing is put back.
     public var stopAskingConfirmation: (title: String, message: String, button: String) {
@@ -615,7 +647,32 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let allow = "Allow"
         public static let refuse = "Don’t Allow"
         public static let cancel = "Cancel"
+        /// Devices waiting at the library's home.
+        public static let waitingTitle = "Asking to join"
+        public static let waitingNone = "No device is asking to join right now."
+        public static let enterCode = "Enter a Code"
+        public static let codePrompt = "K7Q4-MP2X"
+        public static let codeLine = "If the other device shows a short code, type it here."
+        public static let codeButton = "Continue"
+        public static let cannotAnswer = "Only a device that can change your library’s keys can let a device in. You can see who is asking here."
     }
+    /// A row in Let a Device In and the Library page's notice: who asks, what for, when it asked and when it ends.
+    public func joinRequest(_ request: LibraryJoinRequest, now: Date = Date()) -> (title: String, lines: [String]) {
+        var lines: [String] = []
+        if !request.reads.isEmpty { lines.append("Asks to read \(Self.parts(request.reads)).") }
+        if !request.changes.isEmpty { lines.append("Asks to change \(Self.parts(request.changes)).") }
+        if !request.suggests.isEmpty { lines.append(Self.suggestionLine(request.suggests)) }
+        if lines.isEmpty { lines.append("It asks for nothing in your library.") }
+        lines.append("Asked \(Self.when(request.asked, now: now)). The request ends \(Self.when(request.ends, now: now)).")
+        return ("“\(request.name)”", lines)
+    }
+    /// The Library page's notice while devices wait.
+    public func joinRequestsNotice(_ requests: [LibraryJoinRequest]) -> String {
+        requests.count == 1 ? "“\(requests[0].name)” is asking to join your library." : "\(requests.count) devices are asking to join your library."
+    }
+    public static let joinRequestsShow = "Show"
+    /// While Let a Device In waits for the device that showed a code to send its request.
+    public func awaitingCode(from name: String) -> String { "Waiting for “\(name)” to send its request…" }
     public func letIn(_ asking: DeviceAsking, now: Date = Date()) -> (title: String, lines: [String]) {
         var lines: [String] = switch asking.kind {
         case .device: ["It calls itself “\(asking.name)”."]
@@ -639,6 +696,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .thisDevice: LetIn.ownRequest
         case .keyRequest: LetIn.keyRequest
         case .ended(let at): "That request ended \(Self.when(at, now: now)). On the other device, choose Ask Again for a new code."
+        case .codeNotFound: "No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes."
+        case .cannotReachHome: "Couldn’t reach your library’s home to look up that code. Check that you’re online, then try again."
         }
     }
 

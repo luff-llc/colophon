@@ -27,6 +27,12 @@ import Observation
     public var isOffline = false
     public var passkeyNudgeDue = false
     public internal(set) var canAskAnotherDevice = true
+    /// Devices waiting at the home, for a preview of Let a Device In and the Library page's notice.
+    public var waitingRequests: [LibraryJoinRequest] = []
+    /// The short code From Another Device shows, for a preview of that screen.
+    public var anotherDevice: AnotherDeviceCode?
+    public private(set) var awaitingCodeFrom: String?
+    public private(set) var letInProblem: LetInProblem?
     public internal(set) var canSignInWithPasskey = true
     public internal(set) var unsentItemsIfLeft: Int?
     public private(set) var keys: [LibraryKey]
@@ -207,6 +213,29 @@ import Observation
         await work { devices.append(LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())) }
     }
     public func refuse(_ asking: DeviceAsking) async { calls.append("refuse") }
+    public func dontAllow(_ request: LibraryJoinRequest) async {
+        calls.append("dontAllow")
+        waitingRequests.removeAll { $0.id == request.id }
+    }
+    public func letIn(shortCode: String) async -> DeviceAsking? {
+        calls.append("letInShortCode")
+        guard HomeInbox.meetingID(code: shortCode) != nil else {
+            letInProblem = .codeNotFound
+            return nil
+        }
+        letInProblem = nil
+        return DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+    }
+    public func stopAskingAnotherDevice() async {
+        calls.append("stopAskingAnotherDevice")
+        anotherDevice = nil
+    }
+    /// A sample of a device waiting at the home, asked an hour ago.
+    public static func sampleJoinRequest(now: Date = Date()) -> LibraryJoinRequest {
+        LibraryJoinRequest(id: "0123456789abcdef0123456789abcdef", name: "Sam’s iPad", reads: ["reading.books", "reading.notes"],
+                           changes: ["reading.books"], asked: now.addingTimeInterval(-3600), ends: now.addingTimeInterval(7 * day - 3600),
+                           code: "preview-request")
+    }
     public func removeDevice(_ id: String) async {
         calls.append("removeDevice")
         await work { devices.removeAll { $0.id == id && !$0.isThisDevice } }

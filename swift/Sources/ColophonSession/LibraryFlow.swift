@@ -174,6 +174,14 @@ public struct WaitingForDevice: Sendable, Equatable {
     public var cannotReachHome = false
     /// Stopping puts back the library this device had before it asked. False: stopping starts a new, empty library.
     public var putsBackLibrary = false
+    /// The request also waits at the library's home: the library's devices see it in Let a Device In without
+    /// scanning anything (`HomeInbox`). False when the home keeps no inbox or couldn't be reached yet.
+    public var atHome = false
+    /// A device of the library answered "Don't Allow", at this time: show "Not let in on <date>" with Ask Again and
+    /// Start Over, not the code.
+    public var declined: Date?
+    /// The device of the library that answered this device's short code ("Mike's iPad"), when it came that way.
+    public var answeredBy: String?
     public init(code: String, link: URL?, approvers: [String], canUsePasskey: Bool) {
         self.code = code; self.link = link; self.approvers = approvers; self.canUsePasskey = canUsePasskey
     }
@@ -213,6 +221,46 @@ public enum LetInProblem: Sendable, Equatable {
     case keyRequest
     /// The request ended unanswered at this time; the other device asks again.
     case ended(Date)
+    /// No device shows that short code now: mistyped, ended (codes last 10 minutes) or answered by another library.
+    case codeNotFound
+    /// The library's home could not be asked about the code.
+    case cannotReachHome
+}
+
+/// A device waiting at the library's home to be let in (its request posted to the home's inbox): who asks, what for,
+/// when it asked and when the request ends. Shown in Let a Device In and as a notice on the Library page, with Allow
+/// (`read(code:)` with `code`, then `allow`) and Don't Allow (`dontAllow(_:)`).
+public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
+    /// The asking device's member ID.
+    public var id: String
+    /// What the asking device calls itself, shown as its own claim.
+    public var name: String
+    public var reads: [String]
+    public var changes: [String]
+    public var suggests: [String]
+    public var asked: Date
+    public var ends: Date
+    /// Its request as one line, for `read(code:)`.
+    public var code: String
+    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], asked: Date, ends: Date,
+                code: String) {
+        self.id = id; self.name = name; self.reads = reads; self.changes = changes; self.suggests = suggests
+        self.asked = asked; self.ends = ends; self.code = code
+    }
+}
+
+/// The short code a device with no library address shows ("From Another Device"), while a device of the library is
+/// to type it in Let a Device In.
+public struct AnotherDeviceCode: Sendable, Equatable {
+    /// As shown and read aloud: `K7Q4-MP2X`.
+    public var code: String
+    /// Codes last 10 minutes.
+    public var ends: Date
+    /// The code ended unanswered: show "Show a New Code" and Cancel.
+    public var hasEnded = false
+    /// The last check could not reach the home; checking goes on and the code stays up.
+    public var cannotReachHome = false
+    public init(code: String, ends: Date) { self.code = code; self.ends = ends }
 }
 
 /// Why a lookup for a hosted library (`findHostedLibrary(setupCode:)`) found none. `HomeProvisioning.find(setupCode:)`
@@ -575,7 +623,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Finishes adding `pendingKey` once its wait is over: one more prompt for that key, then it opens the library alone.
     func finishPendingKey() async
 
-    /// Asks a device that has the library to let this one in: ends in `.waiting`.
+    /// From Another Device, for a device with no library address: shows a short code (`anotherDevice`) that a device
+    /// of the library types in Let a Device In. Once that device answers, this one asks to join its library and ends in
+    /// `.waiting`, where the request appears on the library's devices without scanning. Confirm setting aside first.
     func askAnotherDevice() async
     func checkAgain() async
     /// When the last check while waiting reached the home; nil before the first.
@@ -586,6 +636,28 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 
     /// Whether this device can let another in (it can change the library's keys, itself or with its passkey).
     var canLetDevicesIn: Bool { get }
+    /// Devices waiting at the library's home to be let in, as last read (`refreshRequests()`), oldest first. Every device
+    /// of the library sees them; only one that `canLetDevicesIn` offers Allow and Don't Allow.
+    var waitingRequests: [LibraryJoinRequest] { get }
+    /// Reads the devices waiting at the library's home again.
+    func refreshRequests() async
+    /// Reads them every `interval` while the calling task runs (a screen's `.task`).
+    func watchRequests(every interval: Duration) async
+    /// Don't Allow: the home records it, and the asking device shows "Not let in on <date>" with Ask Again.
+    func dontAllow(_ request: LibraryJoinRequest) async
+    /// The short code this device shows while asking from another device (`askAnotherDevice()`); nil otherwise.
+    var anotherDevice: AnotherDeviceCode? { get }
+    /// Checks the code every `interval` while the calling task runs; when a device of the library answers, asks to
+    /// join its library (ends in `.waiting`).
+    func watchAnotherDevice(every interval: Duration) async
+    /// Stops showing the code. Nothing was set aside yet.
+    func stopAskingAnotherDevice() async
+    /// Let a Device In by the short code another device shows: tells that device which library this is, then waits
+    /// (while the calling task runs, until the code ends) for its request and reads it as `read(code:)` does. Nil when
+    /// none came; `letInProblem` says why.
+    func letIn(shortCode: String) async -> DeviceAsking?
+    /// The device that showed the code `letIn(shortCode:)` answered, while its request is awaited.
+    var awaitingCodeFrom: String? { get }
     /// Reads a code or link another device shows. Nil when it is not a request for this library; `letInProblem` says why.
     func read(code: String) async -> DeviceAsking?
     /// Why the last `read(code:)` gave nil.
@@ -660,6 +732,15 @@ public extension LibraryFlow {
     func stopBringingInHere() async {}
     func keptKeyRequest(named name: String) async -> String? { nil }
     var devicesAsking: [LibraryDeviceRequest] { [] }
+    var waitingRequests: [LibraryJoinRequest] { [] }
+    func refreshRequests() async {}
+    func watchRequests(every interval: Duration) async {}
+    func dontAllow(_ request: LibraryJoinRequest) async {}
+    var anotherDevice: AnotherDeviceCode? { nil }
+    func watchAnotherDevice(every interval: Duration) async {}
+    func stopAskingAnotherDevice() async {}
+    func letIn(shortCode: String) async -> DeviceAsking? { nil }
+    var awaitingCodeFrom: String? { nil }
 
     #if DEBUG
     func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws { throw SessionError.notReady }

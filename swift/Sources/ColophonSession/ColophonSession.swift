@@ -355,6 +355,15 @@ import Observation
         return SessionWorker.base64url(try await worker.signCall(audience: audience, purpose: purpose, argsJSON: argsJSON))
     }
 
+    /// The `Authorization` value for the home's inbox of join requests (`HomeInbox.list` and `decline`): a fresh
+    /// `colophon.home.read` call for `method path` by this device's member key, `Colophon <call>`, and the library's place
+    /// at the home it is for (pass it as their `base`). A session with no home, or a path outside `/requests`, throws.
+    public func inboxCall(method: String, path: String) async throws -> (authorization: String, home: URL) {
+        await restore()
+        let signed = try await worker.inboxCall(method: method, path: path)
+        return ("Colophon " + SessionWorker.base64url(signed.call), signed.home)
+    }
+
     /// Provisions a slot at a home's door by this member's grant (the reference home's gate `"grant"`, relay/README.md):
     /// signs a fresh call for `audience` with purpose `home.provision` and args exactly the body
     /// `{"account","base","slot"}`, POSTs the body to `door` with `Content-Type: application/json`, its `Content-Length`

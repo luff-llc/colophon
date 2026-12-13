@@ -99,7 +99,8 @@ public struct ExistingLibrary: Sendable {
     /// The journey for another library's records on this device: where the person is and which library the app opens.
     public private(set) var journey: LibraryJourney?
     public var combinedInto: LibrarySuccessor? { session?.combinedInto }
-    public var canAskAnotherDevice: Bool { false }
+    /// From Another Device needs a library to set aside on this device and a meeting place at the app's default home.
+    public var canAskAnotherDevice: Bool { canUseAnotherLibrary && HomeInbox.meetingPlace(settings.defaultHomeBase) != nil }
     public var unsentItemsIfLeft: Int? {
         guard allowsDeviceLibraryActions, let session, session.hasUsableContent,
               let entries = try? app.records.resolve().listing() else { return nil }
@@ -436,6 +437,17 @@ public struct ExistingLibrary: Sendable {
     }
     private var nudge = Nudge()
     private var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
+    public private(set) var waitingRequests: [LibraryJoinRequest] = []
+    public private(set) var anotherDevice: AnotherDeviceCode?
+    public private(set) var awaitingCodeFrom: String?
+    /// This device's request at its library's home, while it waits: whether the home keeps it, and its Don't Allow.
+    @ObservationIgnored private var atHome: (member: String, kept: Bool, declined: Date?)?
+    /// The meeting this device opened for From Another Device, while its code shows.
+    @ObservationIgnored private var meeting: (id: String, place: String)?
+    /// The meeting a device of the library answered: this device's request goes there once it is made.
+    @ObservationIgnored private var answeredMeeting: (id: String, place: String, from: String, delivered: Bool)?
+    /// The inbox and the meeting place go over the app's transport, as sync does.
+    private var inboxTransport: any HomeTransport { app.homeTransport ?? URLSessionHomeTransport() }
     @ObservationIgnored private var removalLock: Task<Void, Never>?
     @ObservationIgnored private var removedSelection: (account: String, member: String, revision: UUID)?
     @ObservationIgnored private var pendingAdoption: (library: ExistingLibrary, currentAccount: String)?
@@ -1727,7 +1739,10 @@ public struct ExistingLibrary: Sendable {
             throw SessionError.destinationChanged
         case .waiting(let request):
             if records.hasRecords { await foundRecords(records) }
-            else { state = .waiting(waitingScreen(for: request, note: note)) }
+            else {
+                state = .waiting(waitingScreen(for: request, note: note))
+                await askAtHome(request)
+            }
         case .opened(let candidate):
             var keepSession = false
             defer { if !keepSession { candidate.stopSync() } }
@@ -2599,6 +2614,11 @@ public struct ExistingLibrary: Sendable {
     public func stopWaiting() async {
         guard case .waiting = state, !isWorking else { return unavailableAction() }
         isWorking = true
+        atHome = nil
+        if let meeting = answeredMeeting {
+            answeredMeeting = nil
+            await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
+        }
         var restored = false
         do {
             if let note = try app.keychain.account() {
@@ -2623,9 +2643,13 @@ public struct ExistingLibrary: Sendable {
 
     /// Makes a new request after the last one ended unanswered, and waits again.
     public func askAgain() async {
-        guard case .waiting(let waiting) = state, waiting.hasEnded, !isWorking else { return unavailableAction() }
+        guard case .waiting(let waiting) = state, waiting.hasEnded || waiting.declined != nil, !isWorking else {
+            return unavailableAction()
+        }
         isWorking = true
         defer { isWorking = false }
+        // The new request takes the declined or ended one's place at the home, with no answer yet.
+        atHome = nil
         do {
             guard let note = try app.keychain.account(), let member = note.memberID,
                   let medium = try app.records.resolve() as? FolderMedium else { throw SessionError.destinationChanged }
@@ -2917,6 +2941,7 @@ public struct ExistingLibrary: Sendable {
             }
             self.session = nil
             pendingApproval = nil
+            waitingRequests = []
             home = nil
             state = .starting
             aside = (records, selected)
@@ -2936,7 +2961,9 @@ public struct ExistingLibrary: Sendable {
                 note.joiningKeptFrom = nil
             }
             switch opening {
-            case .waiting(let request): state = .waiting(waitingScreen(for: request, note: try? app.keychain.account()))
+            case .waiting(let request):
+                state = .waiting(waitingScreen(for: request, note: try? app.keychain.account()))
+                await askAtHome(request)
             case .noAccount: throw SessionError.destinationChanged
             case .opened(let candidate):
                 candidate.stopSync()
@@ -3025,7 +3052,215 @@ public struct ExistingLibrary: Sendable {
         waiting.canUsePasskey = ceremonies.supportsPRF(kind: .passkey)
         waiting.putsBackLibrary = note?.joiningSetAside != nil && note?.joiningInsteadOf != nil
         waiting.hasEnded = waiting.ends.map { $0 <= settings.now() } ?? false
+        if let atHome, atHome.member == request.memberID {
+            waiting.atHome = atHome.kept
+            waiting.declined = atHome.declined
+        }
+        waiting.answeredBy = answeredMeeting?.from
         return waiting
+    }
+
+    /// Puts this device's request in its library's home's inbox, so the library's devices see it without scanning, and
+    /// reads the answer there on each check: a Don't Allow shows on the waiting screen. A home that keeps no inbox, or
+    /// can't be reached, leaves the code as the way in. A meeting a device of the library answered gets the request too.
+    private func askAtHome(_ request: DeviceRequest) async {
+        guard let base = URL(string: request.home) else { return }
+        let transport = inboxTransport
+        var answer: HomeInbox.Status?
+        if atHome?.member == request.memberID, atHome?.kept == true {
+            answer = try? await HomeInbox.status(memberID: request.memberID, base: base, transport: transport)
+        }
+        if answer == nil { answer = try? await HomeInbox.post(request: request.request, base: base, transport: transport) }
+        atHome = (request.memberID, answer != nil, answer?.declined)
+        if let meeting = answeredMeeting, !meeting.delivered, OwnRequest.account(request.request) == request.account {
+            if (try? await HomeInbox.deliverMeeting(id: meeting.id, request: request.request, place: meeting.place,
+                                                     transport: transport)) != nil {
+                answeredMeeting?.delivered = true
+            }
+        }
+        guard case .waiting(var waiting) = state, waiting.code == SessionWorker.base64url(request.request) else { return }
+        waiting.atHome = answer != nil
+        waiting.declined = answer?.declined
+        waiting.answeredBy = answeredMeeting?.from
+        state = .waiting(waiting)
+    }
+
+    // MARK: Devices waiting at the home
+
+    public func refreshRequests() async {
+        guard allowsDeviceLibraryActions, let session, case .open = state, session.hasConfiguredHomes else {
+            waitingRequests = []
+            return
+        }
+        let context = session.context
+        do {
+            let call = try await session.inboxCall(method: "GET", path: "/requests")
+            let entries = try await HomeInbox.list(base: call.home, authorization: call.authorization, transport: inboxTransport)
+            guard session.context == context, self.session === session else { return }
+            let now = settings.now()
+            waitingRequests = entries.compactMap { Self.joinRequest($0, library: session.libraryID, now: now) }
+                .filter { $0.id != session.memberID }
+                .sorted { $0.asked < $1.asked }
+        } catch HomeInbox.Failure.notFound {
+            // The home keeps no inbox: requests come by code only.
+            waitingRequests = []
+        } catch {
+            // Offline or refused: the last list stays until a read succeeds.
+            Self.trace(error)
+        }
+    }
+
+    public func watchRequests(every interval: Duration) async {
+        while !Task.isCancelled {
+            await refreshRequests()
+            do { try await Task.sleep(for: interval) } catch { return }
+        }
+    }
+
+    /// A request as the inbox keeps it, checked again here: signed by the key it names, a device's, for this library, and
+    /// not ended. Anything else is left out, whatever the home says.
+    nonisolated static func joinRequest(_ entry: HomeInbox.Entry, library: String?, now: Date) -> LibraryJoinRequest? {
+        guard let library, let info = try? accountRequestInfo(raw: entry.request), info.member == entry.id, info.kind == .device,
+              OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now else { return nil }
+        let asked = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: entry.request)
+        return LibraryJoinRequest(id: info.member, name: info.label, reads: asked.namespaces, changes: asked.writeNamespaces,
+                                  suggests: asked.proposeNamespaces, asked: entry.asked, ends: ends,
+                                  code: SessionWorker.base64url(entry.request))
+    }
+
+    public func dontAllow(_ request: LibraryJoinRequest) async {
+        guard canLetDevicesIn else {
+            notice = LibraryNotice(kind: .cannotLetIn)
+            return
+        }
+        await manage { session in
+            if let approval = pendingApproval, approval.asking.id == request.id {
+                pendingApproval = nil
+                try? await session.abandonApproval(approval.scanned.pairing)
+            }
+            try await declineAtHome(request.id, in: session)
+        }
+    }
+
+    private func declineAtHome(_ id: String, in session: ColophonSession) async throws {
+        let call = try await session.inboxCall(method: "POST", path: "/requests/\(id)/decline")
+        _ = try await HomeInbox.decline(id: id, base: call.home, authorization: call.authorization, transport: inboxTransport)
+        waitingRequests.removeAll { $0.id == id }
+    }
+
+    // MARK: From Another Device, by a short code
+
+    public func askAnotherDevice() async {
+        guard canAskAnotherDevice, !isWorking, let place = HomeInbox.meetingPlace(settings.defaultHomeBase) else {
+            return unavailableAction()
+        }
+        isWorking = true
+        defer { isWorking = false }
+        let transport = inboxTransport
+        if let meeting { await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: transport) }
+        meeting = nil
+        anotherDevice = nil
+        // A code already showing elsewhere is taken (409): another one is drawn.
+        for _ in 0..<3 {
+            let code = HomeInbox.newCode()
+            guard let id = HomeInbox.meetingID(code: code) else { continue }
+            do {
+                let opened = try await HomeInbox.openMeeting(id: id, label: app.deviceLabel, place: place, transport: transport)
+                meeting = (id, place)
+                anotherDevice = AnotherDeviceCode(code: code, ends: opened.ends)
+                return
+            } catch HomeInbox.Failure.refused(status: 409, code: _) {
+                continue
+            } catch {
+                Self.trace(error)
+                notice = LibraryNotice(kind: Self.notice(for: error))
+                return
+            }
+        }
+        notice = LibraryNotice(kind: .couldNotFinish)
+    }
+
+    public func watchAnotherDevice(every interval: Duration) async {
+        while !Task.isCancelled, let meeting, var code = anotherDevice {
+            if code.ends <= settings.now() { return endAnotherDevice() }
+            do {
+                let read = try await HomeInbox.readMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
+                guard self.meeting?.id == meeting.id else { return }
+                if let answer = read.answer {
+                    guard let target = Self.parseAddress("\(answer.account) \(answer.home.absoluteString)") else {
+                        return endAnotherDevice()
+                    }
+                    self.meeting = nil
+                    anotherDevice = nil
+                    answeredMeeting = (meeting.id, meeting.place, answer.from, false)
+                    // The same join as a typed address: what this device holds is set aside, and put back if it fails.
+                    await switchLibrary(to: target)
+                    if case .waiting = state { return }
+                    answeredMeeting = nil
+                    await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
+                    return
+                }
+                code.cannotReachHome = false
+            } catch HomeInbox.Failure.notFound {
+                return endAnotherDevice()
+            } catch {
+                code.cannotReachHome = true
+            }
+            if self.meeting?.id == meeting.id { anotherDevice = code }
+            do { try await Task.sleep(for: interval) } catch { return }
+        }
+    }
+
+    private func endAnotherDevice() {
+        meeting = nil
+        anotherDevice?.hasEnded = true
+    }
+
+    public func stopAskingAnotherDevice() async {
+        if let meeting { await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport) }
+        meeting = nil
+        anotherDevice = nil
+    }
+
+    public func letIn(shortCode: String) async -> DeviceAsking? {
+        guard allowsDeviceLibraryActions, !isWorking, let session, let account = session.libraryID, let home else { return nil }
+        guard canLetDevicesIn else {
+            notice = LibraryNotice(kind: .cannotLetIn)
+            return nil
+        }
+        letInProblem = .codeNotFound
+        guard let id = HomeInbox.meetingID(code: shortCode), let place = HomeInbox.meetingPlace(settings.defaultHomeBase) else {
+            return nil
+        }
+        let context = session.context
+        let transport = inboxTransport
+        do {
+            var meeting = try await HomeInbox.answerMeeting(id: id, account: account, home: home.address, from: app.deviceLabel,
+                                                            place: place, transport: transport)
+            awaitingCodeFrom = meeting.label
+            defer { awaitingCodeFrom = nil }
+            while meeting.request == nil {
+                guard meeting.ends > settings.now() else { return nil }
+                try await Task.sleep(for: .seconds(2))
+                meeting = try await HomeInbox.readMeeting(id: id, place: place, transport: transport)
+            }
+            await HomeInbox.closeMeeting(id: id, place: place, transport: transport)
+            guard let request = meeting.request, self.session === session, session.context == context else { return nil }
+            return await read(code: SessionWorker.base64url(request))
+        } catch is CancellationError {
+            letInProblem = nil
+            await HomeInbox.closeMeeting(id: id, place: place, transport: transport)
+            return nil
+        } catch HomeInbox.Failure.notFound {
+            return nil
+        } catch HomeInbox.Failure.refused(status: 409, code: _) {
+            // Answered by another device already.
+            return nil
+        } catch {
+            Self.trace(error)
+            letInProblem = .cannotReachHome
+            return nil
+        }
     }
 
     public private(set) var letInProblem: LetInProblem?
@@ -3103,6 +3338,7 @@ public struct ExistingLibrary: Sendable {
                 RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
             }
             try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
+            waitingRequests.removeAll { $0.id == asking.id }
             if session.hasConfiguredHomes {
                 await session.syncNow()
                 // The other device reads its admission from the home: until the change is there, it keeps waiting.
@@ -3123,6 +3359,8 @@ public struct ExistingLibrary: Sendable {
             }
             pendingApproval = nil
             try await session.abandonApproval(approval.scanned.pairing)
+            // A request that also waits at the home is declined there, so the asking device hears the answer.
+            if waitingRequests.contains(where: { $0.id == asking.id }) { try? await declineAtHome(asking.id, in: session) }
         }
     }
 

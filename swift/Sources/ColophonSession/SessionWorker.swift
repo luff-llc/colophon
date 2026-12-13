@@ -3283,6 +3283,34 @@ actor SessionWorker {
             return artifact
         }
     }
+    /// A `colophon.home.read` call for `method path` with no body at this session's first home, signed by this device's
+    /// member key with no links and judged by the core first: what the home's inbox of join requests takes to list the
+    /// waiting requests and decline one (`HomeInbox`; the home lets only the library's keys and devices do either).
+    func inboxCall(method: String, path: String) async throws -> (call: Data, home: URL) {
+        try await gated {
+            if engine == nil { _ = try await reconcile() }
+            guard let engine, let custody = memberCustody, let id = memberID, let home = homeConfigurations.first else {
+                throw SessionError.notReady
+            }
+            guard path == "/requests" || path.hasPrefix("/requests/") else { throw SessionError.invalidCommand }
+            let audience = Self.base(home.endpoint.absoluteString)
+            let signing = try await custody.provider(for: id).publicKeys().signing
+            try await advance(engine, to: nowMs)
+            // The SHA-256 of the empty body, as the home binds the call (`home_call_args`).
+            let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            guard let args = Self.canonicalJSON(["method": method, "path": path, "body": empty]) else { throw SessionError.invalidCommand }
+            let target = CallTarget(audiences: [audience], callOrigins: [], controllerPurposes: [], homeEndpoints: [audience])
+            let written = try await engine.execute(custody: custody) { engine in
+                try withEntropy(32) {
+                    try engine.beginCall(key: signing, links: [], audience: audience, purpose: "colophon.home.read", argsJson: args,
+                                         target: target, entropy: $0)
+                }
+            }
+            observeAuthorityChanges(written.changes, from: engine)
+            guard let artifact = written.artifact else { throw ColophonError.internalFailure(code: "internal", detail: "a call returned no envelope") }
+            return (artifact, home.endpoint)
+        }
+    }
     static func base64url(_ data: Data) -> String {
         data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
