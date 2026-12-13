@@ -250,6 +250,10 @@ import os
         #endif
     }
 
+    /// A test home on this machine over plain `http`: only when the app gave the flow a transport that sends there
+    /// (`DeviceApp.homeTransport`, set by a debug build). Every other home must be `https`.
+    var allowsLoopbackHome: Bool { app.homeTransport?.allowsLoopbackHTTP == true }
+
     private func provisionedHome() -> HomeConfiguration? {
         guard let homeRequest = settings.homeRequest else { return nil }
         let base = settings.defaultHomeBase
@@ -1286,7 +1290,7 @@ import os
         guard keyFile.isFileURL, scratch.isFileURL else { throw SessionError.invalidCommand }
         let memberFile = keyFile.deletingLastPathComponent().appendingPathComponent("member.json")
         let member = try RehearsalMember(file: memberFile)
-        guard let target = Self.parseAddress(address) ?? member.namedPlace(address) else {
+        guard let target = Self.parseAddress(address, allowingLoopbackHTTP: allowsLoopbackHome) ?? member.namedPlace(address) else {
             throw SessionError.invalidCommand
         }
         guard member.account == target.account else { throw SessionError.destinationChanged }
@@ -1870,7 +1874,7 @@ import os
                 return
             }
             let context = session.context
-            let endpoint = HomeConfiguration(endpoint: address)
+            let endpoint = HomeConfiguration(endpoint: address, transport: app.homeTransport)
             guard endpoint.isAllowed else { throw SessionError.insecureHome }
             let bytes = try await request(account, address)
             let body = SessionWorker.requestBody(bytes)
@@ -1961,7 +1965,7 @@ import os
 
     public func signInWithPasskey(home: String) async {
         let text = home.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.parseHome(text, account: String(repeating: "0", count: 64)) != nil else {
+        guard Self.parseHome(text, account: String(repeating: "0", count: 64), allowingLoopbackHTTP: allowsLoopbackHome) != nil else {
             notice = LibraryNotice(kind: .homeAddressInvalid)
             return
         }
@@ -2087,7 +2091,7 @@ import os
         // the passkey, so a wrong place only fails to open.
         let typed: URL?
         if let typedHome {
-            guard let place = Self.parseHome(typedHome, account: account) else { throw SessionError.insecureHome }
+            guard let place = Self.parseHome(typedHome, account: account, allowingLoopbackHTTP: allowsLoopbackHome) else { throw SessionError.insecureHome }
             guard place.account == account else { throw PasskeySignInRefusal.anotherLibrary }
             typed = place.home
         } else {
@@ -2312,7 +2316,7 @@ import os
 
     @discardableResult public func openKeptLibrary() async -> LibraryState {
         guard !isWorking, let successor = combinedInto, let source = session, let from = source.libraryID,
-              let target = Self.parseAddress("\(successor.into) \(successor.address)") else {
+              let target = Self.parseAddress("\(successor.into) \(successor.address)", allowingLoopbackHTTP: allowsLoopbackHome) else {
             if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
             return state
         }

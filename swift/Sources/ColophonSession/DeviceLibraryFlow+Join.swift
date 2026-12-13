@@ -163,7 +163,7 @@ extension DeviceLibraryFlow {
 
     public func useLibrary(address: String) async {
         guard !isWorking else { return }
-        guard let target = Self.parseAddress(address) else {
+        guard let target = Self.parseAddress(address, allowingLoopbackHTTP: allowsLoopbackHome) else {
             notice = LibraryNotice(kind: .notALibraryAddress)
             return
         }
@@ -241,18 +241,19 @@ extension DeviceLibraryFlow {
 
     /// A home the person typed for passkey sign-in: a home's address (`https://host`, the library's place there named by
     /// `account`) or a whole library address (`<library ID> <home address>`), which then names its own library.
-    nonisolated static func parseHome(_ text: String, account: String) -> (account: String, home: URL)? {
-        if let whole = parseAddress(text) { return whole }
-        return parseAddress("\(account) \(text)")
+    nonisolated static func parseHome(_ text: String, account: String, allowingLoopbackHTTP: Bool = false) -> (account: String, home: URL)? {
+        if let whole = parseAddress(text, allowingLoopbackHTTP: allowingLoopbackHTTP) { return whole }
+        return parseAddress("\(account) \(text)", allowingLoopbackHTTP: allowingLoopbackHTTP)
     }
 
     /// `<library ID> <https home>`: a 64-hex library ID and its home. The home is usually its origin
     /// (`https://host`), and the library's place there is named by its ID, so an address carries no name; a full URL of
     /// a place someone named is taken as given.
-    nonisolated static func parseAddress(_ text: String) -> (account: String, home: URL)? {
+    /// `allowingLoopbackHTTP` also takes a plain `http` home on this machine, for a test home (`allowsLoopbackHome`).
+    nonisolated static func parseAddress(_ text: String, allowingLoopbackHTTP: Bool = false) -> (account: String, home: URL)? {
         let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard parts.count == 2, parts[0].count == 64, parts[0].allSatisfy(\.isHexDigit),
-              let url = URL(string: parts[1]), url.scheme == "https", url.host() != nil,
+              let url = URL(string: parts[1]), HomeLimits.isAllowed(url, allowingLoopbackHTTP: allowingLoopbackHTTP),
               url.query == nil, url.fragment == nil else { return nil }
         let account = parts[0].lowercased()
         let path = url.path(percentEncoded: false)

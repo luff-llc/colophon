@@ -106,7 +106,7 @@ extension DeviceLibraryFlow {
                 let read = try await HomeInbox.readMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
                 guard self.meeting?.id == meeting.id else { return }
                 if let answer = read.answer {
-                    guard let target = Self.parseAddress("\(answer.account) \(answer.home.absoluteString)") else {
+                    guard let target = Self.parseAddress("\(answer.account) \(answer.home.absoluteString)", allowingLoopbackHTTP: allowsLoopbackHome) else {
                         return endAnotherDevice()
                     }
                     self.meeting = nil

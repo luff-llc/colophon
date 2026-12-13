@@ -30,7 +30,7 @@ extension DeviceLibraryFlow {
     public func addHome(address: URL, setupCode: String?) async {
         await manage { session in
             guard let account = session.libraryID else { throw SessionError.notReady }
-            guard address.scheme?.lowercased() == "https", let host = address.host(), !host.isEmpty else {
+            guard HomeLimits.isAllowed(address, allowingLoopbackHTTP: allowsLoopbackHome), let host = address.host(), !host.isEmpty else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
                 return
             }
@@ -40,7 +40,7 @@ extension DeviceLibraryFlow {
                 return
             }
             var parts = URLComponents()
-            parts.scheme = "https"; parts.host = host; parts.port = address.port
+            parts.scheme = address.scheme?.lowercased(); parts.host = host; parts.port = address.port
             guard let origin = parts.url else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
                 return

@@ -4,6 +4,13 @@ import Foundation
 /// every decision: this only moves bytes. Implement it to test with an in-process home.
 public protocol HomeTransport: Sendable {
     func send(_ request: HttpRequest) async throws -> HttpAnswer
+    /// Whether this transport sends plain `http` to a loopback address (a test home on this machine). A home configured
+    /// with such a transport accepts that address too, so one switch on `DeviceApp.homeTransport` covers every path.
+    var allowsLoopbackHTTP: Bool { get }
+}
+
+extension HomeTransport {
+    public var allowsLoopbackHTTP: Bool { false }
 }
 
 public enum HomeTransportError: Error, Equatable, Sendable {
@@ -64,6 +71,7 @@ public enum HomeLimits {
 public struct URLSessionHomeTransport: HomeTransport {
     private let session: URLSession
     private let allowingLoopbackHTTP: Bool
+    public var allowsLoopbackHTTP: Bool { allowingLoopbackHTTP }
     public init(configuration: URLSessionConfiguration = .ephemeral, allowingLoopbackHTTP: Bool = false) {
         let copy = configuration
         copy.httpCookieStorage = nil; copy.urlCache = nil; copy.requestCachePolicy = .reloadIgnoringLocalCacheData

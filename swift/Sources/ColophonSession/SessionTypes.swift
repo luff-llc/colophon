@@ -128,8 +128,9 @@ public struct HomeConfiguration: Sendable {
                 registerRoutes: (@Sendable (_ account: String, _ routes: [DeliveryRoute]) async throws -> Bool)? = nil) {
         self.endpoint = endpoint; self.label = label; self.request = request
         self.deliveryRoutes = deliveryRoutes; self.registerRoutes = registerRoutes
-        self.transport = transport ?? URLSessionHomeTransport(allowingLoopbackHTTP: allowsLoopbackHTTP)
-        self.allowsLoopbackHTTP = allowsLoopbackHTTP
+        let loopback = allowsLoopbackHTTP || transport?.allowsLoopbackHTTP == true
+        self.transport = transport ?? URLSessionHomeTransport(allowingLoopbackHTTP: loopback)
+        self.allowsLoopbackHTTP = loopback
     }
     /// Whether this endpoint may be used (`https`, or loopback `http` with the testing option).
     public var isAllowed: Bool { HomeLimits.isAllowed(endpoint, allowingLoopbackHTTP: allowsLoopbackHTTP) }
