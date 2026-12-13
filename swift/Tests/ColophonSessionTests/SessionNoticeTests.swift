@@ -134,7 +134,7 @@ private func activation() -> SeenActivation {
 
     @Test func theWordsSayWhatTheSpecificationAsksTheHostToSay() {
         #expect(NoticeWords.waiting.hasPrefix("Waiting protects who holds the keys to your library."))
-        #expect(NoticeWords.vetoDeadline(nil).contains("not known"))
-        #expect(NoticeWords.vetoDeadline(259_000_000).hasPrefix("You can say no until"))
+        #expect(NoticeWords.vetoDeadline(nil) == "If this wasn’t you, stop it now.")
+        #expect(NoticeWords.vetoDeadline(259_000_000).hasPrefix("If this wasn’t you, tap Stop This Change before "))
     }
 }

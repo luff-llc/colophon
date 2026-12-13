@@ -64,7 +64,7 @@ import Testing
         #expect(pending.signers.first?.label == "Laptop")
         #expect(pending.vetoable)
         #expect(pending.vetoDeadlineMs != nil, "the veto deadline is shown")
-        #expect(NoticeWords.vetoDeadline(pending.vetoDeadlineMs).hasPrefix("You can say no until"))
+        #expect(NoticeWords.vetoDeadline(pending.vetoDeadlineMs).hasPrefix("If this wasn’t you, tap Stop This Change before "))
         try await device.session.veto(pending.digest)
         #expect(device.medium.snapshot().keys.contains { $0.hasPrefix("vetoes/") }, "the veto is stored")
         await device.session.refresh()

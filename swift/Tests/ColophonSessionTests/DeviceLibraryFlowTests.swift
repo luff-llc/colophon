@@ -826,7 +826,12 @@ import ColophonKeys
         } else {
             flow = original
         }
-        #expect(flow.state == .removed(RemovedDevice(since: nil, canStillRead: false)))
+        // A reopened flow reads when the device was removed from the history, so only the rest is fixed here.
+        func removedWithoutReads() -> Bool {
+            guard case .removed(let removed) = flow.state else { return false }
+            return !removed.canStillRead && !removed.canUsePasskey
+        }
+        #expect(removedWithoutReads())
         #expect(flow.session == nil)
         let selected = try #require(try app.keychain.account())
         let words = LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone")
@@ -861,7 +866,7 @@ import ColophonKeys
             #expect(try app.keychain.account() == selected)
             #expect(try app.records.resolve().listing(prefix: "authority/").isEmpty == false)
             await flow.start()
-            #expect(flow.state == .removed(RemovedDevice(since: nil, canStillRead: false)))
+            #expect(removedWithoutReads())
         }
         let confirmed = try leaveButton()
         await confirmed.perform(on: flow)
@@ -907,7 +912,8 @@ import ColophonKeys
         let app = fixture.app("First", records: .memory(medium))
         let flow = fixture.flow(app, named: "First")
         await flow.start()
-        #expect(flow.state == .unreachable)
+        // Waiting for the network won't fix this: the screen says the library can't open, and nothing was changed.
+        #expect(flow.state == .cannotOpen(.other))
         #expect(flow.notice?.kind == .couldNotFinish)
         #expect(try app.keychain.account() == nil)
         #expect(try !app.keychain.hasMemberKey())
@@ -1060,7 +1066,7 @@ import ColophonKeys
         #expect(await ceremonies.newAssertionCount == 1)
         #expect(flow.notice?.kind == .passkeyCancelled)
         #expect(flow.home == nil && flow.protection == .thisDeviceOnly)
-        #expect(flow.keys == keys)
+        #expect(flow.keys.undated == keys.undated)
         #expect(try app.keychain.account() == before)
         #expect(try await session.acceptedAuthorityHead().digest == head.digest)
         await session.lock()
@@ -1120,7 +1126,7 @@ import ColophonKeys
         #expect(try app.keychain.account() == before)
         await flow.removeKey(owner.id)
         #expect(flow.notice?.kind == .couldNotFinish)
-        #expect(flow.keys == [owner])
+        #expect(flow.keys.undated == [owner].undated)
         await flow.session?.lock()
     }
 
@@ -2190,3 +2196,8 @@ private final class NoteMovesAfterHistoryRead: KeychainItemStore, @unchecked Sen
     func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
 }
 #endif
+
+private extension [LibraryKey] {
+    /// The keys without the date each was added: that date arrives once the history is read, after the flow opens.
+    var undated: [LibraryKey] { map { key in var key = key; key.made = nil; return key } }
+}
