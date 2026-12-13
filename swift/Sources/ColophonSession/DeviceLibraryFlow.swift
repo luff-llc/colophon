@@ -111,6 +111,7 @@ public struct ExistingLibrary: Sendable {
         guard let session else { return false }
         if case .offline = session.settledSyncState { return true }
         return session.homeIssues.contains { $0.problem.isUnavailable }
+            || session.homeFaults.contains { Self.isUnavailable(status: $0.fault) }
     }
 
     public var syncStatus: LibrarySyncStatus {
@@ -130,7 +131,18 @@ public struct ExistingLibrary: Sendable {
         for issue in session.homeIssues {
             if case .remoteCallRefused(let code, nil) = issue.problem { return LibraryRefusal(code: code) }
         }
-        return session.homeFaults.contains { $0.fault.kind == .status || $0.fault.kind == .refused } ? .other : nil
+        return session.homeFaults.contains { $0.fault.kind == .refused || isRefusal(status: $0.fault) } ? .other : nil
+    }
+
+    /// A home answering 4xx said no; a 5xx, a timeout or "busy" is a home that will answer later: not syncing, not refused.
+    private static func isRefusal(status fault: ExchangeFault) -> Bool {
+        guard fault.kind == .status, let status = fault.status else { return false }
+        return (400..<500).contains(status) && !isUnavailable(status: fault)
+    }
+
+    private static func isUnavailable(status fault: ExchangeFault) -> Bool {
+        guard fault.kind == .status, let status = fault.status else { return false }
+        return status >= 500 || status == 408 || status == 429
     }
 
     /// A key held on this device changes the library's keys: the device's own key, or a passkey stored for it here.
