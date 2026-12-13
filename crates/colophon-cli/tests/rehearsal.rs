@@ -1125,13 +1125,13 @@ fn approve_phone_import(interrupt: bool) {
     for flags in [vec!["--review", token], vec!["--dry-run", "--review", token], vec!["--dry-run", "--yes", "--review", token]] {
         let mut args = vec!["approve", &code];
         args.extend(flags);
-        let err = rig.owner(&args).err().expect("a review cannot replace confirmation");
+        let err = rig.owner(&args).expect_err("a review cannot replace confirmation");
         assert!(err.detail().contains("--yes"), "{err}");
     }
     assert_eq!(cli(&["--as", &owner, "namespaces"]), declared_before);
     if interrupt {
         // No reply from the second key. Catalog setup survives, but import must wait.
-        let stopped = rig.owner(&["approve", &code, "--yes"]).err().expect("missing signature");
+        let stopped = rig.owner(&["approve", &code, "--yes"]).expect_err("missing signature");
         assert!(stopped.detail().contains("were saved separately"), "{stopped}");
         assert!(stopped.detail().contains("not approved"), "{stopped}");
         assert!(!stopped.detail().contains("nothing changed"));
