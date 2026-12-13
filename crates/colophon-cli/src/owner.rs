@@ -2471,14 +2471,26 @@ fn inbox(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Repl
             text,
         ));
     }
-    // --watch: one JSON line per message as it arrives; syncs every 30 s, and waits as long as
-    // the home asks when its call allowance is used up.
+    // --watch: one JSON line per message as it arrives. It looks again after 30 s, and each
+    // look that finds nothing doubles the wait, up to 15 minutes, so a quiet watch spends few
+    // of the key's calls; a message brings it back to 30 s. It waits as long as the home asks
+    // when its call allowance is used up.
+    const FIRST_MS: u64 = 30_000;
+    const LONGEST_MS: u64 = 15 * 60_000;
+    let mut idle = FIRST_MS;
     loop {
+        if !found.is_empty() {
+            idle = FIRST_MS;
+        }
         for m in found.drain(..) {
             println!("{}", m);
         }
         let wait = match s.sync(env) {
-            Ok(_) => 30_000,
+            Ok(_) => {
+                let now = idle;
+                idle = (idle * 2).min(LONGEST_MS);
+                now
+            }
             Err(CliError::Transport {
                 retry_after: Some(r),
                 ..
