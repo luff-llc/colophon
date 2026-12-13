@@ -45,9 +45,9 @@ keeping a library (in its own --dir):
                       can change keys, and when a waiting change takes effect
   keys add <request> [--yes] [--dry-run]
                       make another device's key a key of the library (it can then change
-                      keys, let devices in and add its own passkey). Without a law of its own
-                      the device checks the change and signs it, pasted back here; under one
-                      there is nothing to paste. Run again once it is in effect
+                      keys, let devices in and add its own passkey). Nothing to paste back:
+                      the device sees it on its next sync. Run again to let it open the
+                      library on its own
   keys remove <name|ID start> [--yes] [--dry-run]
                       a lost passkey, security key or device key stops opening the library;
                       says when, if the library makes the removal wait

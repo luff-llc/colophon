@@ -3235,11 +3235,11 @@ pub fn parse_key_signature(line: &str, signer: &str) -> CliResult<Vec<u8>> {
 }
 
 /// `keys add <request> [--yes]`: another device's key becomes a key of the library, with the
-/// roles it asked for. The library's key signs the change; the device checks it and signs it
-/// too (pasted back here), which proves it holds the key. With the library's one key the change
-/// waits the library's recovery delay (spec §8.7: one key alone never adds a key at once); run
-/// the same command again after that to give the new key its own way into the library (its
-/// slot). Every step looks at what the library already holds, so it can be run again.
+/// roles it asked for, by a change of the library's law that carries its descriptor (the law's
+/// delay, if any, holds it, with a date). The device signs nothing: it sees the change on its
+/// next sync, so a script or agent finishes this in one run. Run the same command again once
+/// it is in effect to give the new key its own way into the library (its slot). Every step
+/// looks at what the library already holds, so it can be run again.
 fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     use colophon_core::v05::descriptor::Controller;
     let o = Opts::parse(rest, &[], &["--yes", "-y", "--dry-run"])?;
@@ -3340,6 +3340,18 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         return Ok(key_waiting(&label, &id, p.due_ms));
     }
 
+    if !s.engine.account().law_installed() {
+        // Every library this program keeps runs under a law of its own (its first device comes
+        // in by one), where adding a key needs nothing from the device. A library under no law
+        // adds a device's key only from a device that has it.
+        return Err(CliError::refused(
+            "unavailable",
+            &format!(
+                "this library adds a key only from a device that has it: on that device, Settings > \
+                 Library > Keys > Make This Device a Key, then approve \"{label}\" there"
+            ),
+        ));
+    }
     env.say(&format!(
         "\"{label}\" asks to become a key of library {account}, able to {}.\n  Its key: {id}",
         describe_roles(&roles)
@@ -3355,90 +3367,35 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     )?;
     // Under a law the library installed, a key is added by a change of law that carries its
     // descriptor. The law's own delay, if it has one, holds the change.
-    if s.engine.account().law_installed() {
-        let standing = match () {
-            _ if roles.iter().any(|r| r == "control") => "owner",
-            _ if roles.iter().any(|r| r == "approve") => "approve",
-            _ => "use",
-        };
-        let done = crate::law::do_act(
-            env,
-            &mut s,
-            "device.add",
-            &json!({"key": controller, "standing": standing}),
-        )?;
-        if let Some(proposal) = done.proposal {
-            return Ok(held_reply(
-                json!({"ok": true, "key": id, "label": label, "waiting": true}),
-                &format!("\"{label}\" becomes a key of this library"),
-                &proposal,
-                held_due(&s),
-            ));
-        }
-        // The change of law needs no signature from the device, so there is nothing to paste
-        // there: it sees itself as a key on its next sync.
-        return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "waiting": false, "nothingToPaste": true}),
-            format!(
-                "\"{label}\" is a key of this library now. Nothing to paste on \"{label}\": it \
-                 sees the change when it syncs, and can then add its own passkey from Library > \
-                 Keys. Run this command again to let it open the library on its own."
-            ),
-        ));
-    }
-    let change = Change::add_controllers(vec![controller]);
-    let action = s.engine.account().begin_transition(
-        &change,
-        std::slice::from_ref(&me),
-        TransitionRule::Control,
+    let standing = match () {
+        _ if roles.iter().any(|r| r == "control") => "owner",
+        _ if roles.iter().any(|r| r == "approve") => "approve",
+        _ => "use",
+    };
+    let done = crate::law::do_act(
+        env,
+        &mut s,
+        "device.add",
+        &json!({"key": controller, "standing": standing}),
     )?;
-    let body = action
-        .steps()
-        .iter()
-        .find(|st| st.signer() == id)
-        .map(|st| st.body().to_vec())
-        .ok_or_else(|| CliError::local("the change asks the new key for no signature"))?;
-    let change_line = key_change_line(&account, &id, &body);
-    env.say(&format!(
-        "On \"{label}\", paste this in Library > Make This Device a Key, check it and sign:\n\n{change_line}\n"
-    ));
-    let answer = env
-        .answer
-        .as_mut()
-        .and_then(|a| a("Then paste the device's answer here: "))
-        .ok_or_else(|| {
-            usage("no answer from the device: nothing changed; run the command again")
-        })?;
-    let signature = parse_key_signature(&answer, &id)?;
-    s.act_with(action, &[(id.clone(), signature)])?;
-    // The homes receipt the change; with every control key signing it would be recorded now.
-    for _ in 0..3 {
-        s.sync(env)?;
-        let _ = s.act_due()?;
-    }
-    let current = s
-        .engine
-        .account()
-        .controllers()
-        .into_iter()
-        .any(|c| c.id == id && !c.provisional && !c.suspended);
-    if current {
-        return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "waiting": false}),
-            format!(
-                "\"{label}\" is a key of this library. Run this command again to let it open the \
-                 library on its own."
-            ),
+    if let Some(proposal) = done.proposal {
+        return Ok(held_reply(
+            json!({"ok": true, "key": id, "label": label, "waiting": true}),
+            &format!("\"{label}\" becomes a key of this library"),
+            &proposal,
+            held_due(&s),
         ));
     }
-    let due = s
-        .engine
-        .account()
-        .pending()
-        .into_iter()
-        .find(|p| p.adds.iter().any(|a| a == &id))
-        .and_then(|p| p.due_ms);
-    Ok(key_waiting(&label, &id, due))
+    // The change of law needs no signature from the device, so there is nothing to paste
+    // there: it sees itself as a key on its next sync.
+    Ok(ok(
+        json!({"ok": true, "key": id, "label": label, "waiting": false, "nothingToPaste": true}),
+        format!(
+            "\"{label}\" is a key of this library now. Nothing to paste on \"{label}\": it \
+             sees the change when it syncs, and can then add its own passkey from Library > \
+             Keys. Run this command again to let it open the library on its own."
+        ),
+    ))
 }
 
 fn describe_roles(roles: &[String]) -> String {

@@ -1123,6 +1123,58 @@ fn a_phones_bring_in_code_is_approved_in_one_command() {
     assert!(members.contains("library.purchases"), "{members}");
 }
 
+/// Security: an agent finishes `keys add` in one run with no terminal and no answer to paste,
+/// and only with `--yes`; a request for another library, or one naming a passkey, is refused;
+/// and the key added is exactly the one the request names, with the roles it asked for.
+#[test]
+fn keys_add_from_a_script_adds_only_the_asked_key() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let account = made["account"].as_str().unwrap().to_string();
+    let owner = format!("{account}/owner");
+    let key = colophon_cli::state::KeyFile::generate().unwrap();
+    let phone = colophon_cli::host::identity_of(&key).unwrap();
+    let pk = phone.public();
+    let controller = |form: &str| {
+        json!({
+            "key": {"form": form, "signing": STANDARD.encode(&pk.signing),
+                    "agreement": STANDARD.encode(&pk.agreement)},
+            "label": "Phone", "roles": ["approve", "control", "recover"],
+        })
+    };
+    let line = |account: &str, c: Value| {
+        URL_SAFE_NO_PAD.encode(json!({"keyRequest": 1, "account": account, "controller": c}).to_string())
+    };
+    let keys = || rig.owner_ok(&["--as", &owner, "keys"])["keys"].as_array().unwrap().clone();
+    let before = keys().len();
+    let request = line(&account, controller("raw"));
+
+    // No terminal and no --yes: nothing is signed.
+    assert!(rig.owner(&["--as", &owner, "keys", "add", &request]).is_err());
+    // For another library: refused.
+    let elsewhere = line(&"ab".repeat(32), controller("raw"));
+    assert!(rig.owner(&["--as", &owner, "keys", "add", &elsewhere, "--yes"]).is_err());
+    // A passkey can't be added from a request line.
+    let passkey = line(&account, controller("webauthn"));
+    assert!(rig.owner(&["--as", &owner, "keys", "add", &passkey, "--yes"]).is_err());
+    assert_eq!(keys().len(), before, "a refused request added a key");
+
+    rig.clock.set(rig.clock.get() + 5 * SEC);
+    let added = rig.owner_ok(&["--as", &owner, "keys", "add", &request, "--yes"]);
+    assert_eq!(added["nothingToPaste"], true, "{added}");
+    assert_eq!(added["key"], phone.id().as_str(), "{added}");
+    let after = keys();
+    assert_eq!(after.len(), before + 1);
+    let new = after.iter().find(|k| k["key"] == phone.id().as_str()).expect("the phone's key");
+    assert_eq!(new["changesKeys"], true, "{new}");
+    // Run again: the key gets its own way in, then there is nothing more to do.
+    rig.clock.set(rig.clock.get() + 5 * SEC);
+    assert_eq!(rig.owner_ok(&["--as", &owner, "keys", "add", &request, "--yes"])["done"], true);
+    assert_eq!(keys().len(), before + 1);
+}
+
 /// `homes main` and `homes remove` with one home: the last home can't be removed, and the main
 /// home is already main. (The simulated home here serves one home key, so a second home is not
 /// exercised.)
