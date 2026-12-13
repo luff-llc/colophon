@@ -196,6 +196,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .notSyncing: return "Not syncing. Changes stay on \(thisDevice) until your home answers."
         case .passkeyNotHere: return noPasskeyHere
         case .passkeyCancelled: return "No passkey was used. Nothing changed."
+        case .passkeyCancelledMadeLibrary:
+            return "No passkey was used, so \(appName) made a new library on \(thisDevice). To open your other library instead, go to Settings > Library > \(Page.useExisting)."
+        case .passkeyLibraryNotReached:
+            return "Your passkey’s library couldn’t be reached, so \(appName) made a new library on \(thisDevice). You can open your other library later from Settings > Library > \(Page.useExisting)."
         case .passkeyNotForLibrary: return "That passkey belongs to another app’s library, so it can’t open this one. Choose another, or set this library aside."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."

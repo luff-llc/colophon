@@ -247,10 +247,15 @@ public struct ExistingLibrary: Sendable {
     /// Opens this device's library.
     public func start() async {
         guard allowsDeviceLibraryActions, !isWorking, session == nil, pendingAdoption == nil else { return }
-        await performLaunch(expires: testLibraryExpiry)
+        // The system passkey sheet comes up by itself once per process. Try Again, and coming back to the app, never
+        // raise it again: signing in stays one tap away in Use a Library You Already Have.
+        let quiet = !quietPasskeyTried
+        quietPasskeyTried = true
+        await performLaunch(quietPasskey: quiet, expires: testLibraryExpiry)
         // A confirmed bring-in that a relaunch interrupted resumes here, whether or not a journey screen is open.
         if case .bringing = journey?.step { await refreshJourney() }
     }
+    @ObservationIgnored private var quietPasskeyTried = false
 
     private var testLibraryExpiry: Duration? {
         #if DEBUG
@@ -1384,6 +1389,14 @@ public struct ExistingLibrary: Sendable {
                 catch let refusal as PasskeySignInRefusal {
                     Self.log.notice("quiet passkey refused: \(String(describing: refusal), privacy: .public)")
                     refused = Self.notice(for: refusal)
+                } catch {
+                    // Any later step of the quiet attempt (a second passkey sheet cancelled, Face ID failed, the
+                    // passkey's library gone or its home offline) still lets the app open a library of its own, as a
+                    // cancelled first sheet does, unless the attempt already chose this device's library.
+                    guard try app.keychain.account() == nil else { throw error }
+                    Self.log.notice("quiet passkey did not finish: \(Self.kind(of: error), privacy: .public)")
+                    let kind = Self.notice(for: error)
+                    refused = kind == .passkeyCancelled ? .passkeyCancelledMadeLibrary : .passkeyLibraryNotReached
                 }
             }
             let home = expires == nil ? nil : provisionedHome()
