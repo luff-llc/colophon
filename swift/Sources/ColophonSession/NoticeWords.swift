@@ -1,7 +1,8 @@
 import Foundation
 
 /// The words the specification asks a host to say (spec §17.5, §18; guide §5), in the words a person uses: keys and
-/// devices by name, dates, never IDs, history entries or protocol verbs.
+/// devices by name, dates, never IDs, history entries or protocol verbs. Dates and lists are `LibraryFlowWords`' own
+/// (`when`, `time`, `andList`), so a notice card and the library screens say a time the same way.
 enum NoticeWords {
     static let waiting = "Waiting protects who holds the keys to your library. It doesn’t protect anything a stolen key could already read."
     static let changeWaiting = "A change to your library’s keys is waiting"
@@ -10,23 +11,14 @@ enum NoticeWords {
     static let yourKeyWaiting = "Your new key is waiting"
     static let madeHere = "You made this change on this device."
     static let unnamedKey = "a key without a name"
-    static let stop = "Stop This Change"
     static let deadTitle = "A change to your library’s keys didn’t go through"
     static func dead(receipted: Int, quorum: Int) -> String {
         "Only \(receipted) of the \(quorum) homes your library needs got this change in time, so it won’t take effect. Sign it again on this device to try again."
     }
     static func vetoDeadline(_ ms: Int64?, now: Date = Date()) -> String {
         guard let ms else { return "If this wasn’t you, stop it now." }
-        return "If this wasn’t you, tap Stop This Change before " + when(ms, now: now) + "."
+        return "If this wasn’t you, tap \(LibraryFlowWords.StopChange.button) before " + LibraryFlowWords.time(DeviceLibraryFlow.date(ms), now: now) + "."
     }
-    /// "on 16 Dec at 14:05", or "today at 14:05".
-    static func when(_ ms: Int64, now: Date) -> String {
-        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
-        let time = date.formatted(date: .omitted, time: .shortened)
-        if Calendar.current.isDate(date, inSameDayAs: now) { return "today at " + time }
-        return "on " + date.formatted(.dateTime.day().month()) + " at " + time
-    }
-    static func list(_ names: [String]) -> String { names.formatted(.list(type: .and)) }
 
     // Why a notice's button didn't finish (`LibraryActionModel`), never the error's own text.
     static let offline = "Couldn’t reach your home, so nothing was sent. Try again when this device is online."
