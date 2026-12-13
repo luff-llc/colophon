@@ -1860,12 +1860,18 @@ fn approve_import(
             exit: 0,
         });
     }
-    if existing.is_none() && pending.is_none() {
+    // A permission that already waits (signed here alone, or by the device alone) is replaced when the other key
+    // co-signs now: the waiting one is refused in the same step, so the grant is never made twice.
+    let replacing = match (&pending, others.as_slice()) {
+        (Some(p), [_]) if p.full_set != Some(true) => Some(p.digest.clone()),
+        _ => None,
+    };
+    if existing.is_none() && (pending.is_none() || replacing.is_some()) {
         let mut terms = info.terms.clone();
         terms["import"] = json!(true);
         terms["expires"] = json!(format_date((env.now() / 1000 + seconds as i64) * 1000));
         match others.as_slice() {
-            [other] => cosigned_import(env, &mut owner, &info.raw, terms, other)?,
+            [other] => cosigned_import(env, &mut owner, &info.raw, terms, other, replacing.as_deref())?,
             _ => {
                 if others.len() > 1 {
                     env.say("This library has more than two keys: the grant waits the recovery delay.");
@@ -1935,7 +1941,7 @@ fn approve_import(
 }
 
 /// The import grant signed by the library's key and by its one other key, a device that checks
-/// it and signs on its own screen (Library > Approve on Another Device), pasted back here as for
+/// it and signs on its own screen (the bring-in's Sign on Both), pasted back here as for
 /// `keys add`. Every key signing makes it a full set: no wait.
 fn cosigned_import(
     env: &mut Env,
@@ -1943,6 +1949,7 @@ fn cosigned_import(
     request: &[u8],
     terms: Value,
     other: &colophon_core::v05::account::ControllerInfo,
+    replacing: Option<&str>,
 ) -> CliResult<()> {
     let account = owner.engine.account();
     let at = account.now_ms();
@@ -1966,7 +1973,8 @@ fn cosigned_import(
         .ok_or_else(|| CliError::local("the grant asks the other key for no signature"))?;
     let line = key_change_line(account.id().as_str(), &other.id, &body);
     env.say(&format!(
-        "On \"{}\", paste this in the Bring In screen (Approve on Another Device), check it and sign:\n\n{line}\n",
+        "On \"{}\", paste this where it asks for the code your computer shows, then tap Sign. Paste its answer here \
+         within five minutes:\n\n{line}\n",
         other.label
     ));
     let answer = env
@@ -1975,6 +1983,12 @@ fn cosigned_import(
         .and_then(|a| a("Then paste the device's answer here: "))
         .ok_or_else(|| usage("no answer from the device. The import was not approved. Check the library before trying again"))?;
     let signature = parse_key_signature(&answer, &other.id)?;
+    // The waiting permission is refused only once the device answered, so a missing answer leaves it as it was.
+    if let Some(digest) = replacing {
+        let me = owner.id().to_string();
+        let veto = owner.engine.account().begin_veto(digest, &[me])?;
+        owner.act(veto)?;
+    }
     owner.act_with(action, &[(other.id.clone(), signature)])?;
     Ok(())
 }

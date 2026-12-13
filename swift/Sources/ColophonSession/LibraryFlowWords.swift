@@ -320,6 +320,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
         case .keyChangeNotForThisDevice: return "That isn’t a change that only adds \(thisDevice) to your library, so nothing was signed."
+        case .signOnBothTooLate: return "More than five minutes passed since your computer showed that code, so it no longer takes an answer. Nothing was signed. Run the command on your computer again."
         case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
         case .keyPending: return "This change waits your library’s waiting period, so a stolen key can’t make it unseen. Try again after that to finish."
         case .keyWaiting(let name, let until):

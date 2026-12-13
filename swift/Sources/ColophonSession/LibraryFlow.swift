@@ -324,6 +324,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case ownerChangesKeys
         /// The change pasted from the computer isn't one that only adds this device's key to this library.
         case keyChangeNotForThisDevice
+        /// The code pasted from the computer was made more than five minutes ago: the computer no longer takes an answer
+        /// to it. Run the command there again.
+        case signOnBothTooLate
         /// A second home needs a second key first (a passkey): with one key a lost home could never be removed.
         case homeNeedsSecondKey
         /// The address typed for a home is not one this app can reach (it must be `https://`).
@@ -729,6 +732,19 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func retireComputerKeys() async
     /// Before Bring Them In: what allowing the bring-in gives this device, until when, and whether it waits.
     func bringInTerms(for plan: CombinePlan) -> LibraryApproval?
+    /// The bring-in's key path (`journey.bringInKeys`): the computer makes this device a key of the kept library with one
+    /// command (`keyApproval`); `checkBringInKeys()` reads it again after.
+    func makeThisDeviceAKeyForBringIn() async
+    func checkBringInKeys() async
+    /// A passkey for the kept library, made on this device once it is a key.
+    func makePasskeyForBringIn() async
+    /// Way `.keysHere`: retires the computer's key, then this device and the passkey allow the bring-in together.
+    func bringInWithKeysHere() async
+    /// Way `.signOnBoth`: the command for the computer (`colophon approve <code>`); it shows a code to paste into
+    /// `signKeyChange(_:)`, whose answer goes back to the computer.
+    func signOnBothCommand() async -> String?
+    /// Way `.wait`: this device allows it alone; it takes effect after the library's delay.
+    func bringInAfterTheWait() async
     /// Locks what the flow holds open beside its library for a bring-in, and stops the journey's background read: the
     /// gate calls it when the app enters the background.
     func lockAsideReaders() async
@@ -750,6 +766,12 @@ public extension LibraryFlow {
     func checkKeys() async {}
     func retireComputerKeys() async {}
     func bringInTerms(for plan: CombinePlan) -> LibraryApproval? { nil }
+    func makeThisDeviceAKeyForBringIn() async {}
+    func checkBringInKeys() async {}
+    func makePasskeyForBringIn() async {}
+    func bringInWithKeysHere() async {}
+    func signOnBothCommand() async -> String? { nil }
+    func bringInAfterTheWait() async {}
     var combinedInto: LibrarySuccessor? { nil }
     @discardableResult func openKeptLibrary() async -> LibraryState { state }
     var combineState: LibraryCombineState { .idle }

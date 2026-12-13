@@ -35,8 +35,11 @@ extension DeviceLibraryFlow {
         var restored = false
         do {
             if let note = try app.keychain.account() {
-                if let aside = note.joiningSetAside, let library = note.joiningInsteadOf {
-                    restored = await putBack(aside, library: library, abandoning: note.account)
+                if let library = note.joiningInsteadOf {
+                    // Asked by address: nothing was moved, so the earlier library is only selected again.
+                    app = ownApp
+                    asideLibraries = nil
+                    restored = (try? app.keychain.reselect(library, abandoning: note.account)) != nil
                 }
                 if !restored {
                     Self.forgetPutBack(app.keychain, note.account)
@@ -157,7 +160,6 @@ extension DeviceLibraryFlow {
     private static func forgetPutBack(_ keychain: DeviceKeychain, _ account: String) {
         try? keychain.updateAccount(account) { note in
             note.joiningInsteadOf = nil
-            note.joiningSetAside = nil
         }
     }
 
@@ -174,47 +176,45 @@ extension DeviceLibraryFlow {
     /// Whether `text` has the shape of a library address (`<library ID> <https home>`), for a screen to check as it is typed.
     public nonisolated static func isLibraryAddress(_ text: String) -> Bool { parseAddress(text) != nil }
 
+    /// Asks to join `target`, keeping this app's records where they are: the joined library opens beside them (as the
+    /// kept library of a bring-in does), so once this device is let in the journey offers to bring them in, and a
+    /// join that fails or is given up only selects the earlier library again. Nothing is moved or set aside.
     func switchLibrary(to target: (account: String, home: URL)) async {
-        var aside: (records: SetAsideRecords, library: String)?
+        var previous: (library: String, records: String)?
         await manage { session in
             // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a
-            // failed join selects it again, and the earlier library's records come back where the journey reads them.
+            // failed join selects it again.
             guard target.account != session.libraryID, let account = session.libraryID,
                   let selected = try app.keychain.account()?.account, target.account != selected,
                   selected == account || asideLibraries == LibraryPair(source: account, kept: selected)
             else { throw SessionError.destinationChanged }
+            guard let records = try await LibraryRecords.inspect(ownApp.records, now: settings.now()).account
+            else { throw SessionError.destinationChanged }
             await session.lock()
-            let keychain = app.keychain
-            let records: SetAsideRecords
-            do {
-                records = try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
-                    try keychain.deselect(selected)
-                }
-            } catch {
-                await session.unlock()
-                throw error
-            }
+            do { try app.keychain.deselect(selected) } catch { await session.unlock(); throw error }
             self.session = nil
             pendingApproval = nil
             waitingRequests = []
             home = nil
             state = .starting
-            aside = (records, selected)
+            previous = (selected, records)
         }
-        guard let aside else { return }
+        guard let previous else { return }
         isWorking = true
         defer { isWorking = false }
         do {
-            let opening = try await ColophonDevice.join(app, account: target.account, home: target.home,
+            let kept = try keptApp(target.account)
+            let opening = try await ColophonDevice.join(kept, account: target.account, home: target.home,
                                                         homeLabel: target.home.host() ?? "")
-            // Remember what to put back, with the request, so Stop Asking can do it after a relaunch too.
-            try? app.keychain.updateAccount(target.account) { note in
-                note.joiningInsteadOf = aside.library
-                note.joiningSetAside = aside.records
-                // An address join is not the kept-library journey: no earlier journey's words carry over.
+            // Remember the library to go back to, so Stop Asking can after a relaunch too, and that this app's own
+            // records stay beside the joined library while it waits.
+            try? kept.keychain.updateAccount(target.account) { note in
+                note.joiningInsteadOf = previous.library
                 note.joiningKeptLabel = nil
-                note.joiningKeptFrom = nil
+                note.joiningKeptFrom = previous.records
             }
+            app = kept
+            asideLibraries = LibraryPair(source: previous.records, kept: target.account)
             switch opening {
             case .waiting(let request):
                 state = .waiting(waitingScreen(for: request, note: try? app.keychain.account()))
@@ -228,8 +228,10 @@ extension DeviceLibraryFlow {
             Self.log.error("join failed: \(Self.kind(of: error), privacy: .public)")
             Self.trace(error)
             let problem = Self.joinProblem(for: error)
-            // Nothing was joined: put back the library this device had, as it was.
-            let restored = await putBack(aside.records, library: aside.library, abandoning: target.account)
+            app = ownApp
+            asideLibraries = nil
+            // Nothing was joined: the library this device had is selected again, as it was.
+            let restored = (try? app.keychain.reselect(previous.library, abandoning: target.account)) != nil
             if !restored, let note = try? app.keychain.account(), note.account == target.account {
                 Self.forgetPutBack(app.keychain, note.account)
                 try? app.keychain.deselect(note.account)
@@ -306,7 +308,7 @@ extension DeviceLibraryFlow {
     func waitingScreen(for request: DeviceRequest, note: DeviceAccount?) -> WaitingForDevice {
         var waiting = Self.waiting(for: request, keptLabel: note?.joiningKeptLabel)
         waiting.canUsePasskey = ceremonies.supportsPRF(kind: .passkey)
-        waiting.putsBackLibrary = note?.joiningSetAside != nil && note?.joiningInsteadOf != nil
+        waiting.putsBackLibrary = note?.joiningInsteadOf != nil
         waiting.hasEnded = waiting.ends.map { $0 <= settings.now() } ?? false
         if let atHome, atHome.member == request.memberID {
             waiting.atHome = atHome.kept

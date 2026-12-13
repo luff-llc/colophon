@@ -42,7 +42,8 @@ public struct LibraryKeySetup: Sendable, Equatable {
 
     /// The setup the library's keys give. `keys` as `LibraryFlow.keys` lists them; `slotted`: the IDs of the current keys
     /// that have their own slot; `deviceName`: what to call this device.
-    static func from(_ keys: [LibraryKey], slotted: Set<String>, deviceName: String, name: (String) -> String) -> LibraryKeySetup {
+    static func from(_ keys: [LibraryKey], slotted: Set<String>, deviceName: String,
+                     computer: (LibraryKey) -> String) -> LibraryKeySetup {
         let rows: [Key] = keys.filter(\.changesKeys).map { key in
             let kind: Key.Kind = switch key.kind {
             case .thisDevice: .thisDevice
@@ -50,7 +51,7 @@ public struct LibraryKeySetup: Sendable, Equatable {
             case .securityKey: .securityKey
             case .otherDevice, .printed: .computer
             }
-            return Key(id: key.id, kind: kind, name: kind == .thisDevice ? deviceName : kind == .computer ? name(key.name) : key.name,
+            return Key(id: key.id, kind: kind, name: kind == .thisDevice ? deviceName : kind == .computer ? computer(key) : key.name,
                        checked: slotted.contains(key.id) && kind != .computer)
         }
         let device = rows.first { $0.kind == .thisDevice && $0.checked }

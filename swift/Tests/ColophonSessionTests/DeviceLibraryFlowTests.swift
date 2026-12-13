@@ -1473,6 +1473,45 @@ import ColophonKeys
         await ownerSession.lock()
     }
 
+    /// Sepia on device B (Dec 13): Use a Library You Already Have set the book aside and never offered it back. Joined
+    /// by address, the library opens beside this app's records; once let in, the journey starts at Found for them.
+    @Test func joiningByAddressOffersToBringInWhatThisDeviceHad() async throws {
+        let fixture = try Fixture()
+        let home = SimHome(base: "https://home.example/v1/accounts/joined")
+        let ownerApp = fixture.app("Owner", transport: home)
+        try await fixture.createHostedLibrary(in: ownerApp, withItem: true, home: home)
+        let owner = fixture.flow(ownerApp, named: "Owner")
+        await owner.start()
+        let ownerSession = try #require(owner.session)
+        let account = try #require(ownerSession.libraryID)
+        let address = try #require(owner.libraryAddress)
+
+        let joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
+        let joiner = fixture.flow(joinerApp, named: "Joiner")
+        await joiner.start()
+        let own = try #require(joiner.session)
+        let earlier = try #require(own.libraryID)
+        let link = try #require(URL(string: "https://example.org/book"))
+        _ = try await own.perform(try .saveLink(url: link, title: "A book on this device"), observed: own.observedRevision)
+
+        await joiner.useLibrary(address: address)
+        guard case .waiting(let waiting) = joiner.state else { Issue.record("expected to wait, got \(joiner.state)"); return }
+        let asking = try #require(await owner.read(code: waiting.code))
+        await owner.allow(asking)
+        await joiner.checkAgain()
+        guard case .otherLibrary = joiner.state else { Issue.record("expected Found, got \(joiner.state)"); return }
+        #expect(joiner.journey?.pair == LibraryPair(source: earlier, kept: account), "\(String(describing: joiner.journey?.pair))")
+        #expect(joiner.journey?.step == .found, "\(String(describing: joiner.journey?.step))")
+
+        // A relaunch finds the same choice, not the joined library with the book out of sight.
+        await joiner.session?.lock()
+        let again = fixture.flow(joinerApp, named: "Joiner")
+        await again.start()
+        guard case .otherLibrary = again.state else { Issue.record("expected Found after a relaunch, got \(again.state)"); return }
+        await again.session?.lock()
+        await ownerSession.lock()
+    }
+
     /// A failed join and a stopped one put back the library this device had: never a new, empty one in its place.
     @Test func aFailedOrStoppedJoinPutsBackTheLibraryThisDeviceHad() async throws {
         let fixture = try Fixture()
@@ -1676,6 +1715,9 @@ import ColophonKeys
         let cancelNewAssertion: Bool
         /// iOS returns no user handle when the request names its credentials.
         let omitsHandleWhenListed: Bool
+        /// A passkey that also signs changes (a co-signer) is asked without a PRF salt; otherwise every assertion of a
+        /// passkey registered here must ask for its slot's secret.
+        let signsWithoutPRF: Bool
         /// What a quiet request fails with when no passkey answers it (a simulator gives `presenceFailed`).
         let quietFailure: KeyProviderError
         private(set) var handle: Data?
@@ -1688,7 +1730,8 @@ import ColophonKeys
 
         init(passkey: TestPasskey, handle: Data?, admission: FlowHome? = nil,
              replacement: TestPasskey? = nil, cancelNewAssertion: Bool = false, omitsHandleWhenListed: Bool = false,
-             quietFailure: KeyProviderError = .credentialMissing) {
+             quietFailure: KeyProviderError = .credentialMissing, signsWithoutPRF: Bool = false) {
+            self.signsWithoutPRF = signsWithoutPRF
             self.omitsHandleWhenListed = omitsHandleWhenListed
             self.quietFailure = quietFailure
             self.passkey = passkey
@@ -1757,7 +1800,7 @@ import ColophonKeys
             }
             if registrationCount > 0, selected === new {
                 newAssertionCount += 1
-                try #require(prfSalt?.count == 32)
+                if !signsWithoutPRF || prfSalt != nil { try #require(prfSalt?.count == 32) }
                 if cancelNewAssertion { throw KeyProviderError.cancelled }
             }
             let text = challenge.base64EncodedString().replacingOccurrences(of: "+", with: "-")
@@ -2185,10 +2228,14 @@ import ColophonKeys
         try #require(await kept.syncNow())
         #expect(kept.libraryKeys.contains { $0.id == phoneKey && $0.hasSlot && !$0.provisional }, "the phone is a key with its slot")
 
-        // One check later the phone is the key that allows its request: it signs the import permission itself, and
-        // the safety period runs with its date. Nothing waits on another device.
+        // One check later the phone is a key, and the Mac still is: the journey offers the three ways (keys here, sign
+        // on both, or wait) and signs nothing by itself. Choosing to wait, the phone signs the import permission
+        // itself and the safety period runs with its date. Nothing waits on another device.
         await flow.refreshJourney()
         #expect(flow.journey?.failure == nil, "\(String(describing: flow.journey?.failure))")
+        let ways = try #require(flow.journey?.bringInKeys, "\(String(describing: flow.journey?.step))")
+        #expect(ways.computer == "MacBook", "\(ways.computer)")
+        await flow.bringInAfterTheWait()
         guard case .waiting(let wait) = flow.journey?.step else {
             Issue.record("Expected the safety period after the phone allowed itself, got \(String(describing: flow.journey?.step))")
             return
@@ -2612,6 +2659,327 @@ import ColophonKeys
         let saved = try await session.view(namespace: "reading.saved")
         #expect(saved.range(of: Data("From the agent".utf8)) != nil)
         #expect(saved.range(of: Data("From the computer".utf8)) != nil)
+    }
+
+    // MARK: Bringing records into a library whose key is on a computer
+
+    /// A library the `colophon` CLI made on a computer (its key the library's only key, a one-hour delay, its law
+    /// adopted with no amend delay), and a phone with an earlier library of its own that joined it as a device: the
+    /// bring-in in its real order of use. Opt-in, with `KEYS_E2E_CLI` as for the keys journey.
+    private final class CLIBringIn {
+        let fixture: Fixture
+        let relay: RelayHome
+        let binary: String
+        private(set) var keptID = ""
+        let passkey = TestPasskey(rp: "example.org")
+        let earlierHome = FlowHome()
+        var phone: DeviceApp
+        var earlier = ""
+
+        @MainActor init(binary: String) async throws {
+            fixture = try Fixture()
+            self.binary = binary
+            relay = RelayHome(base: "https://home.test/v1/libraries/home", wallClock: true)
+            try relay.start(account: String(repeating: "1", count: 64),
+                            provision: #"{"enabled":true,"gate":"open","prefix":"https://home.test/v1/libraries/"}"#)
+            phone = fixture.app("Phone", folder: true, items: MemoryKeychainItems())
+            let created = try run("computer", ["create", "--home", "https://home.test", "--expires", "1d", "--recovery-delay", "1h",
+                                               "--namespaces", "reading.saved", "--label", "Reading library"])
+            let id = try #require(created["account"] as? String)
+            var law = try #require(try run("computer", ["law", "show"])["law"] as? [String: Any])
+            law["amendDelay"] = 0
+            let lawFile = fixture.root.appendingPathComponent("law.json")
+            try JSONSerialization.data(withJSONObject: law).write(to: lawFile)
+            try run("computer", ["law", "adopt", lawFile.path])
+            keptID = id
+
+            // The phone's own earlier library, with a saved link, at another home.
+            let keptBase = self.keptBase
+            let routing = Routing(kept: relay.slotTransport(base: keptBase, slot: id), keptBase: keptBase, other: earlierHome)
+            phone = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: routing)
+            phone.deviceLabel = "iPhone"
+            let earlierPlace = fixture.homeBase.appendingPathComponent("earlier")
+            let home = earlierHome
+            let earlierConfig = HomeConfiguration(endpoint: earlierPlace, label: "Home", request: { id in
+                try await home.request(account: id, address: earlierPlace)
+            }, transport: routing)
+            let made = try await ColophonDevice.create(phone, home: earlierConfig, owner: phone.keychain.ownerKeys)
+            earlier = try #require(made.libraryID)
+            try await made.ensureCatalog()
+            let link = try #require(URL(string: "https://example.org/from-the-phone"))
+            _ = try await made.perform(.saveLink(url: link, title: "Saved on the phone"), observed: made.observedRevision)
+            try #require(await made.syncNow())
+            await made.lock()
+
+            // The phone asks to use the computer's library as a device; the computer lets it in.
+            try phone.keychain.deselect(earlier)
+            var joining = phone
+            joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(id)
+            joining.records = .privateContainer(joining.privateContainer)
+            let place = try #require(URL(string: keptBase))
+            guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: id, home: place, homeLabel: "Home")
+            else { throw SessionError.notReady }
+            try run("computer", ["approve", ask.request.base64EncodedString(), "--yes"])
+            guard case .opened(let joined) = try await ColophonDevice.open(joining) else { throw SessionError.notReady }
+            _ = await joined.syncNow()
+            joined.stopSync()
+            await joined.lock()
+        }
+
+        var pair: LibraryPair { LibraryPair(source: earlier, kept: keptID) }
+        var keptBase: String { "https://home.test/v1/libraries/\(keptID)" }
+
+        func stop() { relay.stop() }
+
+        private func folder(_ dir: String) throws -> URL {
+            let root = fixture.root.appendingPathComponent("cli").appendingPathComponent(dir)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            return root
+        }
+        private func environment(_ root: URL) -> [String: String] {
+            ["COLOPHON_TEST_HOME_PORT": String(relay.port), "HOME": root.path,
+             "COLOPHON_STAGING_PREFIX": "https://home.test/v1/libraries"]
+        }
+
+        @discardableResult
+        func run(_ dir: String, _ args: [String], expect: Int32 = 0) throws -> [String: Any] {
+            relay.touch()
+            let root = try folder(dir)
+            let p = Process()
+            let out = Pipe(), err = Pipe()
+            p.executableURL = URL(fileURLWithPath: binary)
+            p.arguments = ["--dir", root.path, "--json"] + args
+            p.environment = environment(root)
+            p.standardOutput = out
+            p.standardError = err
+            try p.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            let problem = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
+            if p.terminationStatus != expect {
+                Issue.record("colophon \(args.prefix(2).joined(separator: " ")) exited \(p.terminationStatus): \(String(decoding: data, as: UTF8.self).prefix(600)) \(problem.prefix(600))")
+                throw SessionError.notReady
+            }
+            return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        }
+
+        /// Runs a command that asks for one answer at a terminal (`approve` co-signed by the phone), under `script`
+        /// so it has one. `answer` gets the code it shows and returns what to paste back. Returns everything it said.
+        @MainActor
+        func runAnswering(_ dir: String, _ args: [String], answer: (String) async -> String?) async throws -> String {
+            relay.touch()
+            let root = try folder(dir)
+            let p = Process()
+            let input = Pipe(), output = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+            p.arguments = ["-q", "/dev/null", binary, "--dir", root.path] + args
+            p.environment = environment(root)
+            p.standardInput = input
+            p.standardOutput = output
+            p.standardError = output
+            let said = Said()
+            output.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil } else { said.append(data) }
+            }
+            try p.run()
+            var code: String?
+            for _ in 0..<600 where code == nil {
+                relay.touch()
+                code = Self.keyChange(in: said.text)
+                if code == nil { try await Task.sleep(for: .milliseconds(100)) }
+            }
+            guard let code, let reply = await answer(code) else {
+                p.terminate()
+                throw SessionError.notReady
+            }
+            input.fileHandleForWriting.write(Data((reply + "\n").utf8))
+            for _ in 0..<600 where p.isRunning {
+                relay.touch()
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            if p.isRunning { p.terminate() }
+            return said.text
+        }
+
+        /// The key change line among what the CLI said: base64url of `{"keyChange": 1, ...}`.
+        static func keyChange(in text: String) -> String? {
+            text.split(whereSeparator: { $0.isWhitespace }).map(String.init).first { word in
+                guard word.count > 40 else { return false }
+                var b64 = word.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                while b64.count % 4 != 0 { b64 += "=" }
+                guard let data = Data(base64Encoded: b64),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+                return object["keyChange"] as? Int == 1
+            }
+        }
+
+        final class Said: @unchecked Sendable {
+            private let lock = NSLock()
+            private var data = Data()
+            func append(_ more: Data) { lock.withLock { data.append(more) } }
+            var text: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
+        }
+
+        /// The kept library at the relay, the earlier one at the flow's own test home.
+        struct Routing: HomeTransport {
+            let kept: any HomeTransport
+            let keptBase: String
+            let other: any HomeTransport
+            func send(_ request: HttpRequest) async throws -> HttpAnswer {
+                request.url.hasPrefix(keptBase) ? try await kept.send(request) : try await other.send(request)
+            }
+        }
+
+        /// The flow on the phone, at the review of the bring-in.
+        @MainActor func flowAtReview() async throws -> (DeviceLibraryFlow, CombinePlan) {
+            let flow = fixture.flow(phone, named: "Reader", ceremonies: FlowPasskey(passkey: passkey, handle: nil, signsWithoutPRF: true))
+            await flow.start()
+            guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); throw SessionError.notReady }
+            await flow.continueWithoutCombining()
+            let review = try await flow.previewCombineAside(pair)
+            return (flow, review)
+        }
+
+    }
+
+    /// The phone asks to bring its records in, then the computer makes it a key with one command; nothing is signed
+    /// here alone by that. The person first picks Keep the Computer's Key and wait (a permission signed here alone now
+    /// waits), then changes their mind: a passkey, the computer's key retired, and the bring-in comes in at once,
+    /// replacing the waiting permission instead of doubling it. The computer still reads and writes as a device.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
+    func bringInThroughKeysHereAfterAskingFirst() async throws {
+        let world = try await CLIBringIn(binary: try #require(ProcessInfo.processInfo.environment["KEYS_E2E_CLI"]))
+        defer { world.stop() }
+        let (flow, review) = try await world.flowAtReview()
+        defer { flow.session?.stopSync() }
+        #expect(!review.canBringIn)
+        // The page shows the phone's own earlier library, whose only key is this phone's: it may let devices in.
+        #expect(flow.canChangeKeys, "the earlier library's own key is on this phone")
+
+        // 1. The phone asks: the computer holds the only key, so the journey's one path is the keys.
+        await flow.bringIn(world.pair)
+        let path = try #require(flow.journey?.bringInKeys, "\(String(describing: flow.journey?.step))")
+        #expect(path.setup.next == .makeThisDeviceAKey)
+        #expect(path.computer != "Reading library" && !path.computer.lowercased().hasPrefix("your "), "\(path.computer)")
+
+        // 2. One command on the computer makes the phone a key. Nothing is signed here alone because of it.
+        await flow.makeThisDeviceAKeyForBringIn()
+        let card = try #require(flow.keyApproval)
+        let words = card.command.split(separator: " ").map(String.init)
+        try #require(words.count == 4 && words[1] == "keys" && words[2] == "add", "\(card.command)")
+        try world.run("computer", ["keys", "add", words[3], "--yes"])
+        await flow.checkBringInKeys()
+        #expect(flow.keyApproval == nil)
+        let keyed = try #require(flow.journey?.bringInKeys, "\(String(describing: flow.journey?.step))")
+        #expect(keyed.setup.next == .makePasskey, "\(keyed.setup)")
+        #expect(keyed.pendingDue == nil, "becoming a key signed the permission alone")
+
+        // 3. Keep the computer's key and wait: signed here alone, it waits the library's delay.
+        await flow.bringInAfterTheWait()
+        guard case .waiting(let wait) = flow.journey?.step else {
+            Issue.record("Expected the wait, got \(String(describing: flow.journey?.step)) notice \(String(describing: flow.notice))"); return
+        }
+        #expect(wait.due > Date().addingTimeInterval(50 * 60))
+        #expect(flow.journey?.bringInKeys?.pendingDue != nil)
+
+        // 4. Keys Here instead: a passkey, then the computer's key retired, then this phone and the passkey allow it.
+        await flow.makePasskeyForBringIn()
+        let ready = try #require(flow.journey?.bringInKeys, "notice \(String(describing: flow.notice))")
+        #expect(ready.setup.next == .done, "\(ready.setup) notice \(String(describing: flow.notice))")
+        #expect(ready.retireAtOnce, "the library's law lets the retirement take effect at once")
+        #expect(ready.recommended == .keysHere)
+        // Key rows (Wave 4 on A): never a tool's "Owner" label or a library's name; this phone and the passkey by kind.
+        let rows = ready.setup.keys.map(\.name)
+        #expect(!rows.contains { $0 == "Owner" || $0.hasPrefix("LUFF library") || $0 == "Reading library" }, "\(rows)")
+        #expect(rows.contains("This iPhone") && rows.contains("Passkey"), "\(rows)")
+        await flow.bringInWithKeysHere()
+        for _ in 0..<3 where flow.journey?.step != .broughtIn { await flow.refreshJourney() }
+        if case .waiting(let wait) = flow.journey?.step { Issue.record("The bring-in waited until \(wait.due)") }
+        #expect(flow.journey?.step == .broughtIn, "\(String(describing: flow.journey?.step)) notice \(String(describing: flow.notice))")
+        let arrived = try #require(flow.session)
+        #expect(arrived.libraryID == world.keptID)
+        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved on the phone".utf8)) != nil)
+        // One permission, not two: the waiting one was stopped.
+        #expect(arrived.notices.pending.filter { $0.components.contains("grant") }.isEmpty,
+                "\(arrived.notices.pending.map(\.components))")
+        // The computer reads as a device of the library after its key was retired.
+        let read = try world.run("computer", ["--as", "\(world.keptID)/device", "read", "reading.saved"])
+        #expect(String(decoding: (try? JSONSerialization.data(withJSONObject: read)) ?? Data(), as: UTF8.self).contains("from-the-phone"))
+    }
+
+    /// The same Keys Here path while a permission the computer approved alone already waits (the phone asked, the
+    /// computer ran the approval, then the phone became a key): it is replaced and the records come in at once.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
+    func bringInThroughKeysHereWhileTheComputersPermissionWaits() async throws {
+        let world = try await CLIBringIn(binary: try #require(ProcessInfo.processInfo.environment["KEYS_E2E_CLI"]))
+        defer { world.stop() }
+        let (flow, _) = try await world.flowAtReview()
+        defer { flow.session?.stopSync() }
+        await flow.bringIn(world.pair)
+        guard case .approval(let approval) = flow.journey?.step, let command = approval.command else {
+            Issue.record("Expected the computer's approval, got \(String(describing: flow.journey?.step))"); return
+        }
+        let code = try #require(command.split(separator: " ").last.map(String.init))
+        try world.run("computer", ["approve", code, "--yes"], expect: 2)
+        await flow.refreshJourney()
+        guard case .waiting = flow.journey?.step else {
+            Issue.record("Expected the computer's permission to wait, got \(String(describing: flow.journey?.step))"); return
+        }
+
+        await flow.makeThisDeviceAKeyForBringIn()
+        let words = try #require(flow.keyApproval).command.split(separator: " ").map(String.init)
+        try world.run("computer", ["keys", "add", words[3], "--yes"])
+        await flow.checkBringInKeys()
+        await flow.makePasskeyForBringIn()
+        #expect(flow.journey?.bringInKeys?.setup.next == .done, "notice \(String(describing: flow.notice))")
+        #expect(flow.journey?.bringInKeys?.pendingDue != nil)
+        await flow.bringInWithKeysHere()
+        for _ in 0..<3 where flow.journey?.step != .broughtIn { await flow.refreshJourney() }
+        #expect(flow.journey?.step == .broughtIn, "\(String(describing: flow.journey?.step)) notice \(String(describing: flow.notice))")
+        let arrived = try #require(flow.session)
+        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved on the phone".utf8)) != nil)
+        #expect(arrived.notices.pending.filter { $0.components.contains("grant") }.isEmpty,
+                "\(arrived.notices.pending.map(\.components))")
+    }
+
+    /// Sign on Both: the computer keeps its key and signs with the phone now. The phone asked, became a key, picked
+    /// the wait (a permission signed here alone waits), then Sign on Both: one command on the computer, its code
+    /// pasted here and signed, the answer pasted back. The permission is a full set and the records come in at once;
+    /// the waiting one is replaced. A code older than five minutes is refused here before anything is signed.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
+    func bringInBySigningOnBoth() async throws {
+        let world = try await CLIBringIn(binary: try #require(ProcessInfo.processInfo.environment["KEYS_E2E_CLI"]))
+        defer { world.stop() }
+        let (flow, _) = try await world.flowAtReview()
+        defer { flow.session?.stopSync() }
+        await flow.bringIn(world.pair)
+        await flow.makeThisDeviceAKeyForBringIn()
+        let words = try #require(flow.keyApproval).command.split(separator: " ").map(String.init)
+        try world.run("computer", ["keys", "add", words[3], "--yes"])
+        await flow.checkBringInKeys()
+        #expect(flow.journey?.bringInKeys?.setup.next == .makePasskey)
+        await flow.bringInAfterTheWait()
+        guard case .waiting = flow.journey?.step else {
+            Issue.record("Expected the wait, got \(String(describing: flow.journey?.step))"); return
+        }
+
+        let command = try #require(await flow.signOnBothCommand(), "notice \(String(describing: flow.notice))")
+        let parts = command.split(separator: " ").map(String.init)
+        try #require(parts.count == 3 && parts[0] == "colophon" && parts[1] == "approve", "\(command)")
+        var signed = false
+        let said = try await world.runAnswering("computer", ["approve", parts[2], "--yes"]) { code in
+            let answer = await flow.signKeyChange(code)
+            signed = answer != nil
+            return answer
+        }
+        #expect(signed, "the phone refused to sign: \(String(describing: flow.notice)) \(said.suffix(800))")
+        for _ in 0..<3 where flow.journey?.step != .broughtIn { await flow.refreshJourney() }
+        #expect(flow.journey?.step == .broughtIn, "\(String(describing: flow.journey?.step)) \(said.suffix(800))")
+        let arrived = try #require(flow.session)
+        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved on the phone".utf8)) != nil)
+        #expect(arrived.notices.pending.filter { $0.components.contains("grant") }.isEmpty,
+                "\(arrived.notices.pending.map(\.components))")
     }
 
     private final class Fixture {

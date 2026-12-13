@@ -176,7 +176,7 @@ import Observation
     /// The library's keys for a preview of "Keys for <library>" ("a computer holds the only key", say).
     public func showKeys(_ keys: [LibraryKey]) { self.keys = keys }
     public var keySetup: LibraryKeySetup? {
-        LibraryKeySetup.from(keys, slotted: Set(keys.map(\.id)), deviceName: "This \(Self.device)", name: { $0 })
+        LibraryKeySetup.from(keys, slotted: Set(keys.map(\.id)), deviceName: "This \(Self.device)", computer: { $0.name })
     }
     public private(set) var keyApproval: LibraryKeyApproval?
     public func makeThisDeviceAKey() async {

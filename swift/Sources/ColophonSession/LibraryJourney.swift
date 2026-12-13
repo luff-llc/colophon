@@ -58,6 +58,13 @@ public struct LibraryJourney: Sendable, Equatable {
     public internal(set) var returnPending = false
     /// A failure of the last journey action, in words a person reads, with the next step. Nil when the last one worked.
     public var failure: LibraryJourneyFailure?
+    /// The kept library's keys are on a computer, so allowing the bring-in here waits unless the keys change or the
+    /// computer signs too: the one path the journey shows from Bring Them In (`LibraryBringInKeys`). Nil when this
+    /// device can allow it at once, or the access is already in place.
+    public var bringInKeys: LibraryBringInKeys?
+    /// How long the kept library waits before it takes in records signed by one key alone (its recovery delay), from
+    /// the last preview. Nil before one.
+    public var keptDelay: TimeInterval?
 
     public init(pair: LibraryPair, working: LibrarySide, step: Step, earlierName: String, keptName: String) {
         self.pair = pair; self.working = working; self.step = step
@@ -103,6 +110,45 @@ public struct LibraryApproval: Sendable, Equatable {
     public init(route: Route, request: String?, catalogMissing: Bool = false, expired: Bool = false, finishing: Bool = false) {
         self.route = route; self.request = request; self.catalogMissing = catalogMissing
         self.expired = expired; self.finishing = finishing
+    }
+}
+
+/// Bringing records into a library whose keys are on a computer: this device becomes a key (one command on the
+/// computer), then the person picks one way to bring them in. Built from the kept library's history at each preview.
+public struct LibraryBringInKeys: Sendable, Equatable {
+    /// One way to bring them in once this device is a key.
+    public enum Way: Sendable, Equatable {
+        /// This device and a passkey become the library's keys and the computer's key is retired; then both sign the
+        /// permission, which takes effect at once. The computer keeps reading and writing as a device.
+        case keysHere
+        /// The computer stays a key and signs the permission with this device now: one command there, one code
+        /// pasted here and one answer pasted back, within five minutes.
+        case signOnBoth
+        /// The computer stays a key; the permission signed here waits the library's delay, and the computer approves
+        /// once more after it.
+        case wait
+    }
+    /// Where the kept library's keys stand: whether this device is a key yet, and its passkey.
+    public var setup: LibraryKeySetup
+    /// The computer that holds the key, by the name it has among the library's devices, else "the computer that made
+    /// your library". Never a library's name.
+    public var computer: String
+    /// When a permission signed here alone would take effect (now plus the library's delay). Nil if unknown.
+    public var waitEnds: Date?
+    /// Retiring the computer's key takes effect at once (the library's rules allow it). Otherwise it waits until
+    /// `retireEnds`, and Keep the Computer's Key and Sign on Both is the quicker way.
+    public var retireAtOnce: Bool
+    public var retireEnds: Date?
+    /// A permission for this bring-in that is already waiting, and when it takes effect. A way that brings them in
+    /// sooner replaces it; it never blocks or doubles the bring-in.
+    public var pendingDue: Date?
+    /// The way the journey recommends: Keys Here when it is quick, else Sign on Both.
+    public var recommended: Way { retireAtOnce ? .keysHere : .signOnBoth }
+
+    public init(setup: LibraryKeySetup, computer: String, waitEnds: Date?, retireAtOnce: Bool, retireEnds: Date?,
+                pendingDue: Date? = nil) {
+        self.setup = setup; self.computer = computer; self.waitEnds = waitEnds
+        self.retireAtOnce = retireAtOnce; self.retireEnds = retireEnds; self.pendingDue = pendingDue
     }
 }
 

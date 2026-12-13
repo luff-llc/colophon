@@ -13,7 +13,7 @@ struct LibraryKeySetupTests {
         let device = key("phone", .thisDevice, "")
         let passkey = key("pk", .passkey, "Passkey")
         func setup(_ keys: [LibraryKey], slotted: Set<String>) -> LibraryKeySetup {
-            LibraryKeySetup.from(keys, slotted: slotted, deviceName: "This iPhone", name: { $0 })
+            LibraryKeySetup.from(keys, slotted: slotted, deviceName: "This iPhone", computer: { $0.name })
         }
 
         let computerOnly = setup([computer], slotted: ["mac"])

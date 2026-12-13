@@ -8,6 +8,11 @@ import os
 extension DeviceLibraryFlow {
     public var keys: [LibraryKey] {
         guard let session else { return [] }
+        return keys(in: session)
+    }
+
+    /// The keys of `session`'s library as the screens list them: the open library's, or the kept one's during a bring-in.
+    func keys(in session: ColophonSession) -> [LibraryKey] {
         let ownerSlots = session.libraryOwnerSlots
         let pending = session.notices.pending
         let dates = entryDates
@@ -16,7 +21,8 @@ extension DeviceLibraryFlow {
             case .webauthn: controller.key.rp == settings.relyingParty ? .passkey : .securityKey
             default: controller.id == deviceOwnerID ? .thisDevice : .otherDevice
             }
-            var key = LibraryKey(id: controller.id, kind: kind, name: controller.label, made: dates[controller.addedSeq], lastUsed: nil,
+            var key = LibraryKey(id: controller.id, kind: kind, name: keyName(controller, kind: kind, in: session),
+                                 made: dates[controller.addedSeq], lastUsed: nil,
                                  changesKeys: controller.roles.contains(.control) && !controller.suspended,
                                  isLastOwner: !ownerSlots.contains { !$0.contains(controller.id) })
             if let removal = pending.first(where: { $0.removes.contains(controller.id) }) {
@@ -26,14 +32,30 @@ extension DeviceLibraryFlow {
             return key
         }
         // The key this device is still adding is not one yet: shown as waiting, with its date.
-        if let held = pendingKeyHeld, let waiting = pendingKey, !rows.contains(where: { $0.id == held.id }) {
-            var key = LibraryKey(id: held.id, kind: held.kind == .passkey ? .passkey : .securityKey, name: waiting.name,
+        if session === self.session, let held = pendingKeyHeld, let waiting = pendingKey, !rows.contains(where: { $0.id == held.id }) {
+            var key = LibraryKey(id: held.id, kind: held.kind == .passkey ? .passkey : .securityKey,
+                                 name: held.kind == .passkey ? Self.passkeyRow : Self.securityKeyRow,
                                  made: nil, lastUsed: nil, changesKeys: false, isLastOwner: false)
             key.isWaiting = true
             key.waitingUntil = waiting.until
             rows.append(key)
         }
         return rows
+    }
+
+    static let passkeyRow = "Passkey"
+    static let securityKeyRow = "Security key"
+
+    /// A key's name as its row shows it: never the label a tool or an app gave it ("Owner", a library's or a home's
+    /// name). This device's own key is "This iPhone"; another device's key, that device's name among the library's
+    /// devices; a passkey or a security key, its kind (the row gives its date).
+    private func keyName(_ controller: Controller, kind: LibraryKey.Kind, in session: ColophonSession) -> String {
+        switch kind {
+        case .thisDevice: "This \(app.deviceLabel)"
+        case .passkey: Self.passkeyRow
+        case .securityKey: Self.securityKeyRow
+        case .otherDevice, .printed: computerName(of: controller, in: session)
+        }
     }
 
     public var devices: [LibraryDevice] {
@@ -108,6 +130,9 @@ extension DeviceLibraryFlow {
         entryDatesHead = nil
         guard let watched = session else { keyWatch = nil; return }
         keyWatch = Task { [weak self] in
+            if let self, self.deviceKeyID == nil, (try? self.app.keychain.hasOwnerKey()) == true {
+                self.deviceKeyID = try? await KeyCustody.keyID(of: self.app.keychain.ownerKeys)
+            }
             while !Task.isCancelled {
                 guard let self, let session = self.session, session === watched else { return }
                 await self.refreshDates(session)
@@ -394,7 +419,7 @@ extension DeviceLibraryFlow {
 
     /// Removes one key and says when, if its removal waits: the library's recovery delay (another device's key can stop
     /// it until then), or, under rules of the library's own that make changes wait, the computer proposes it.
-    private func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession) async throws {
+    func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession) async throws {
         let retained = try retainedPasskeys(in: session, excluding: [key.id])
         do {
             try await session.removeLibraryKey(key.id, keeping: retained)
@@ -498,10 +523,36 @@ extension DeviceLibraryFlow {
     /// from Settings or after a bring-in; never part of bringing records in.
     public var keySetup: LibraryKeySetup? {
         guard allowsDeviceLibraryActions, let session, session.hasUsableContent else { return nil }
+        return keySetup(in: session)
+    }
+
+    func keySetup(in session: ColophonSession) -> LibraryKeySetup {
         let slotted = Set(session.libraryKeys.filter {
             $0.hasSlot && !$0.provisional && !$0.suspended && $0.roles.contains(.control)
         }.map(\.id))
-        return LibraryKeySetup.from(keys, slotted: slotted, deviceName: app.deviceLabel, name: Self.deviceName)
+        let controllers = session.libraryKeys
+        return LibraryKeySetup.from(keys(in: session), slotted: slotted, deviceName: "This \(app.deviceLabel)") { key in
+            controllers.first { $0.id == key.id }.map { computerName(of: $0, in: session) } ?? Self.deviceName("")
+        }
+    }
+
+    /// What to call the computer that holds `key`, from the library's devices: the device the key names as its holder,
+    /// else the device whose name the key carries, else the library's one other device. Otherwise "the computer that
+    /// made your library". A key's label alone is never used: a tool may have given it the library's name.
+    func computerName(of key: Controller, in session: ColophonSession) -> String {
+        let now = settings.now().timeIntervalSince1970 * 1000
+        let devices = session.members.filter { member in
+            member.kind == .device && member.id != session.memberID && member.revokedAt == nil && !member.provisional
+                && member.grant?.import != true && (member.expiresMs.map { Double($0) >= now } ?? true)
+        }
+        let label = key.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let named = devices.first { $0.id == key.holder }
+            ?? devices.first { $0.label.trimmingCharacters(in: .whitespacesAndNewlines) == label }
+            ?? (devices.count == 1 ? devices[0] : nil)
+        // A device a tool named after the library ("Reading library's device") is named by what it is instead.
+        let libraries = Set(lastVerifiedNames.values).union(ownApp.keychain.libraryNames().values).filter { !$0.isEmpty }
+        let name = named?.label ?? ""
+        return Self.deviceName(libraries.contains { name.localizedCaseInsensitiveContains($0) } ? "" : name)
     }
 
     /// Asks the computer that holds the library's key to make this device a key: the card's command

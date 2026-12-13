@@ -16,7 +16,6 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     /// While this device asks to join this library: the library it was in before (its ID) and where its records were
     /// set aside, so a failed or stopped join puts that library back.
     var joiningInsteadOf: String?
-    var joiningSetAside: SetAsideRecords?
 
     public init(account: String, home: URL?, homeLabel: String) {
         self.account = account; self.home = home; self.homeLabel = homeLabel
@@ -238,5 +237,44 @@ extension DeviceKeychain {
         let status = items.add(historyItem(digest, index), secret: SecretBytes(copying: bytes), tag: nil)
         if status == errSecDuplicateItem, try readHistoryChunk(digest, index) == bytes { return }
         guard status == errSecSuccess else { throw StorageError.unavailable("Shared authority write failed") }
+    }
+}
+
+// The names the person gave libraries on this device (`LibraryFlow.nameLibrary`), by library ID: one item in the
+// device's shared group, so a name given in one LUFF app is the name every other app on the device shows.
+extension DeviceKeychain {
+    private var namesItem: KeychainItem { KeychainItem(service: Self.service, account: "library-names", accessGroup: accessGroup) }
+
+    private struct GivenNames: Codable {
+        var revision: UUID
+        var names: [String: String]
+        var tag: Data { Data(revision.uuidString.utf8) }
+    }
+
+    private func readNames() throws -> GivenNames? {
+        guard let value = try items.read(namesItem) else { return nil }
+        return try JSONDecoder().decode(GivenNames.self, from: value.withUnsafeBytes { Data($0) })
+    }
+
+    func libraryNames() -> [String: String] { (try? readNames())?.names ?? [:] }
+
+    func setLibraryName(_ name: String, for id: String) throws {
+        for _ in 0..<3 {
+            let old = try readNames()
+            var new = old ?? GivenNames(revision: UUID(), names: [:])
+            new.names[id] = name
+            new.revision = UUID()
+            let bytes = try JSONEncoder().encode(new)
+            let status = if let old {
+                items.update(namesItem, data: bytes, matchingTag: old.tag, newTag: new.tag)
+            } else {
+                items.add(namesItem, secret: SecretBytes(copying: bytes), tag: new.tag)
+            }
+            if status == errSecSuccess { return }
+            guard status == errSecItemNotFound || status == errSecDuplicateItem else {
+                throw StorageError.unavailable("Keychain names write failed")
+            }
+        }
+        throw SessionError.staleRevision
     }
 }

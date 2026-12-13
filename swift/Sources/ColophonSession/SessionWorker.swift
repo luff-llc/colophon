@@ -1283,6 +1283,57 @@ actor SessionWorker {
         }
     }
 
+    /// Stops every import permission that waits and that a key here didn't sign, with such a key (`keys`: the keys this
+    /// device can sign with besides its own). Done before the keys change, so a full set can replace it after.
+    func stopWaitingImports(signingWith keys: [any AsyncKeyProvider]) async throws {
+        try await gated {
+            if engine == nil { _ = try await reconcile() }
+            try await withOwner { owner, custody, ownerID in
+                let extra = try await KeyCustody(keys)
+                let all = KeyCustody(providers: custody.providers.merging(extra.providers) { held, _ in held })
+                let controls = Set(try await owner.run { try $0.controllers() }.filter {
+                    $0.roles.contains(.control) && !$0.provisional && !$0.suspended
+                }.map(\.id))
+                for pending in try await owner.run({ try $0.pending() }) where pending.fullSet != true {
+                    guard let grant = pendingChange(pending.digest)?["grant"] as? [String: Any],
+                          (grant["terms"] as? [String: Any])?["import"] as? Bool == true else { continue }
+                    let signed = Set(pending.signers.map(\.id))
+                    guard let vetoer = ([ownerID] + extra.providers.keys.sorted()).first(where: {
+                        !signed.contains($0) && controls.contains($0)
+                    }) else { continue }
+                    let stopped = try await owner.execute(custody: all) {
+                        try $0.beginVeto(transition: pending.digest, signers: [vetoer], entropy: Data())
+                    }
+                    try await persist(stopped, on: owner)
+                }
+            }
+            _ = try await reconcile()
+        }
+    }
+
+    /// The saved import request of this bring-in key, as the one line `colophon approve` reads (base64url). Nil before
+    /// this device asked.
+    func importRequestLine(key: any AsyncKeyProvider) async throws -> String? {
+        let id = try await KeyCustody.keyID(of: key)
+        return try savedImportRequest(id).map(Self.base64url)
+    }
+
+    /// Whether retiring these keys takes effect at once. Under the library's own law, its preview of `key.remove`
+    /// says so. Without one, a removal the retired key doesn't sign waits the library's delay.
+    func keyRemovalsTakeEffectAtOnce(_ ids: [String]) async -> Bool {
+        do {
+            return try await gated {
+                guard let engine else { return false }
+                guard try await lawInstalled(engine) else { return false }
+                for id in ids {
+                    let args = try JSONSerialization.data(withJSONObject: ["key": id])
+                    _ = try await actPlan("key.remove", arguments: args, on: engine, requireImmediate: true)
+                }
+                return true
+            }
+        } catch { return false }
+    }
+
     func importRequest(key: any AsyncKeyProvider, spaces: [String]) async throws -> CombinePlan.ImportRequest? {
         let id = try await KeyCustody.keyID(of: key)
         let engine = try await requireOpenEngine()
@@ -1423,7 +1474,10 @@ actor SessionWorker {
 
     /// `cosigners`: the library's other keys this device can ask for (its passkeys). They sign the permission too, so
     /// that with this device's key they can make a full set, which takes effect without the library's wait.
-    func requestImportAccess(key: any AsyncKeyProvider, spaces: [String], cosigners: [any AsyncKeyProvider] = []) async throws {
+    /// Saves this device's import request (once) and, when a key here can approve it, signs it. `signHere` false only
+    /// saves it: the computer and this device sign it together (`colophon approve`).
+    func requestImportAccess(key: any AsyncKeyProvider, spaces: [String], cosigners: [any AsyncKeyProvider] = [],
+                             signHere: Bool = true) async throws {
         let engine = try await requireOpenEngine()
         guard !spaces.isEmpty, try await engine.run({ Set(spaces).isSubset(of: try $0.combineImportScope()) })
         else { throw CombineFailure.itemsUnavailable }
@@ -1441,7 +1495,7 @@ actor SessionWorker {
         guard try checkImportRequest(raw, account: engine.account, spaces: spaces) == id else {
             throw SessionError.destinationChanged
         }
-        guard try await canApproveImport(on: engine) else { return }
+        guard signHere, try await canApproveImport(on: engine) else { return }
         try await approveImportRequest(raw, spaces: spaces, cosigners: cosigners)
     }
 
