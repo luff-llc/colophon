@@ -893,6 +893,8 @@ import Observation
 
     // MARK: Exchange with the homes
 
+    @ObservationIgnored var onVerifiedRemoval: (@MainActor () -> Void)?
+
     /// Runs after an attempted exchange has settled, including any refresh it owed.
     @ObservationIgnored package var onPass: (@MainActor () -> Void)?
 
@@ -1177,6 +1179,11 @@ import Observation
         if !lost { scheduleCheckpoint() }
         for invalidate in caches.values { invalidate(changed, lost) }
         lastError = nil
+        // A transport refusal, expiry or a signed successor alone does not mean removal.
+        if phase == .denied, combinedInto == nil, let memberID,
+           members.contains(where: { $0.id == memberID && $0.revokedAt != nil }) {
+            onVerifiedRemoval?()
+        }
     }
     private func invalidateContext() {
         context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty

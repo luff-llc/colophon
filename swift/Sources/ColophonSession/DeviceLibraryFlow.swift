@@ -84,7 +84,12 @@ public struct ExistingLibrary: Sendable {
 
 @MainActor @Observable public final class DeviceLibraryFlow: LibraryFlow {
     public private(set) var state: LibraryState = .starting
-    public private(set) var session: ColophonSession?
+    public private(set) var session: ColophonSession? {
+        didSet {
+            oldValue?.onVerifiedRemoval = nil
+            session?.onVerifiedRemoval = { [weak self] in self?.memberWasRemoved() }
+        }
+    }
     public private(set) var isWorking = false
     public private(set) var notice: LibraryNotice?
     public private(set) var combineState: LibraryCombineState = .idle
@@ -211,6 +216,8 @@ public struct ExistingLibrary: Sendable {
     }
     private var nudge = Nudge()
     private var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
+    @ObservationIgnored private var removalLock: Task<Void, Never>?
+    @ObservationIgnored private var removedSelection: (account: String, member: String, revision: UUID)?
     @ObservationIgnored private var pendingAdoption: (library: ExistingLibrary, currentAccount: String)?
 
     #if DEBUG
@@ -831,6 +838,8 @@ public struct ExistingLibrary: Sendable {
         isWorking = true
         notice = nil
         defer { isWorking = false }
+        await removalLock?.value
+        removalLock = nil
         do {
             if settingAside {
                 try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now())
@@ -927,8 +936,10 @@ public struct ExistingLibrary: Sendable {
                 keepSession = true
                 return
             }
-            if candidate.members.contains(where: { $0.id == memberID && $0.revokedAt != nil }) {
-                state = .removed(RemovedDevice(since: nil, canStillRead: candidate.hasUsableContent))
+            if let memberID, candidate.members.contains(where: { $0.id == memberID && $0.revokedAt != nil }) {
+                let removed = RemovedDevice(since: nil, canStillRead: candidate.hasUsableContent)
+                await candidate.lock()
+                try showRemoval(removed, account: note.account, member: memberID)
                 return
             }
             guard candidate.memberID == memberID, candidate.libraryID == note.account, candidate.hasUsableContent else {
@@ -2066,31 +2077,65 @@ public struct ExistingLibrary: Sendable {
         return nil
     }
 
+    private func showRemoval(_ removed: RemovedDevice, account: String, member: String) throws {
+        let revision = try app.keychain.selectionRevision(for: account, member: member)
+        removedSelection = (account, member, revision)
+        state = .removed(removed)
+    }
+
+    private func memberWasRemoved() {
+        guard allowsDeviceLibraryActions, case .open = state, let current = session,
+              let account = current.libraryID, let member = current.memberID else { return }
+        // Hide the library immediately. Drain the old session before reopening or moving records.
+        session = nil
+        removalLock = Task { await current.lock() }
+        do {
+            try showRemoval(RemovedDevice(since: nil, canStillRead: false), account: account, member: member)
+        } catch {
+            removedSelection = nil
+            state = .unreachable
+        }
+    }
+
     public func leave() async {
-        var left = false
-        await manage { session in
-            guard let account = session.libraryID, try app.keychain.account()?.account == account else {
-                throw SessionError.destinationChanged
-            }
-            await session.lock()
+        guard allowsDeviceLibraryActions, !isWorking else { return }
+        let leaving = session
+        let removed = leaving == nil ? removedSelection : nil
+        if leaving == nil {
+            guard case .removed = state, removed != nil else { return }
+        }
+        isWorking = true
+        notice = nil
+        defer { isWorking = false }
+        do {
             let keychain = app.keychain
+            guard let account = leaving?.libraryID ?? removed?.account else { throw SessionError.destinationChanged }
+            if let removed {
+                await removalLock?.value
+                let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                guard records.account == account,
+                      try keychain.selectionRevision(for: account, member: removed.member) == removed.revision
+                else { throw SessionError.destinationChanged }
+            } else {
+                guard try keychain.account()?.account == account else { throw SessionError.destinationChanged }
+            }
+            await leaving?.lock()
             do {
                 try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
-                    try keychain.deselect(account)
+                    try keychain.deselect(account, revision: removed?.revision)
                 }
             } catch {
-                await session.unlock()
+                await leaving?.unlock()
                 throw error
             }
-            self.session = nil
+            session = nil
+            removedSelection = nil
             pendingApproval = nil
             home = nil
             state = .starting
-            left = true
-        }
-        // An app always has a library to write in: a new one, on this device only. The passkey is not asked for here;
-        // the person just chose to leave.
-        if left { await performLaunch(quietPasskey: false) }
+            // Leaving opens a fresh local library without asking for a passkey.
+            await performLaunch(quietPasskey: false)
+        } catch { Self.trace(error); notice = LibraryNotice(kind: Self.notice(for: error)) }
     }
 
     private func manage(_ action: (ColophonSession) async throws -> Void) async {

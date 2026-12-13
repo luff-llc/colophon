@@ -149,6 +149,8 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                               let inner = try? JSONSerialization.jsonObject(with: body) as? [String: Any], let account,
                               let proto = inner["protocol"] as? String, proto.hasSuffix("/transition/5") || proto.hasSuffix("/veto/5") else { continue }
                         let digest = Self.hex(body)
+                        // Like the relay, keep the first envelope and sign only newly admitted objects.
+                        if pendingList.contains(where: { $0["digest"] as? String == digest }) { continue }
                         let issuedMs = Self.parseDate((inner["issued"] as? String) ?? "") ?? now()
                         let receiptBody = Self.canonical(["protocol": "colophon/receipt/5", "account": account, "object": digest,
                                                           "received": (try? accountFormatDate(ms: max(now(), issuedMs))) ?? "", "by": id])

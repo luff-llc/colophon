@@ -19,14 +19,19 @@
       keep: {first: "$.result.proposal"}
       expect: {json: {$.result.effect: proposed, $.published: true}}
     - do: records.call
+      with: {actor: helper, tool: reading.books__addBook, requestId: first, payload: '{"id":"a","title":"Different","creator":"Frank Herbert"}'}
+      expect: {exit: 2, refused: true, json: {$.reason: conflict}}
+    - do: records.call
       with: {actor: helper, tool: reading.books__addBook, requestId: first, payload: '{"id":"a","title":"Dune","creator":"Frank Herbert"}'}
       expect: {json: {$.result.proposal: "{first}", $.published: true}}
     - do: records.call
       with: {actor: helper, tool: reading.books__addBook, requestId: first, payload: '{"id":"b","title":"Ulysses","creator":"James Joyce"}'}
       expect: {exit: 2, refused: true, json: {$.reason: conflict}}
     - do: records.proposals
+      keep: {pending: "$.proposals[0]"}
       expect:
         json:
+          $.proposals: ["{pending}"]
           "$.proposals[0].id": "{first}"
           "$.proposals[0].proposer": "{member}"
           "$.proposals[0].state": pending

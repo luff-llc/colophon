@@ -720,20 +720,72 @@ import ColophonKeys
         session.stopSync()
     }
 
-    @Test func verifiedRevocationSettlesAsRemoved() async throws {
+    @Test(arguments: [false, true], [false, true])
+    func verifiedRevocationSettlesAsRemoved(reopen: Bool, changeSelection: Bool) async throws {
         let fixture = try Fixture()
-        let app = fixture.app("First")
+        let app = fixture.app("First", folder: true)
         let original = fixture.flow(app, named: "First")
         await original.start()
         let session = try #require(original.session)
         let member = try #require(session.memberID)
         try await session.revoke(memberID: member)
-        await session.lock()
+        #expect(!session.hasUsableContent)
+        #expect(original.state == .removed(RemovedDevice(since: nil, canStillRead: false)))
+        #expect(original.session == nil)
 
-        let flow = fixture.flow(app, named: "First")
-        await flow.start()
+        let flow: DeviceLibraryFlow
+        if reopen {
+            await session.lock()
+            flow = fixture.flow(app, named: "First")
+            await flow.start()
+        } else {
+            flow = original
+        }
         #expect(flow.state == .removed(RemovedDevice(since: nil, canStillRead: false)))
         #expect(flow.session == nil)
+        let selected = try #require(try app.keychain.account())
+        let words = LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone")
+        func leaveButton() throws -> LibraryFlowAction {
+            let screen = LibraryFlowScreen.decide(flow.state, words: words, canAskAnotherDevice: flow.canAskAnotherDevice)
+            guard case .message(let message) = screen else { throw SessionError.notReady }
+            #expect(message.controls.map(\.action) == [.leave])
+            return try #require(message.primary?.action)
+        }
+        if changeSelection {
+            let leave = try leaveButton()
+
+            // A sibling picked another library after the screen appeared. Leave must keep that selection.
+            let other = DeviceAccount(account: "other", home: nil, homeLabel: "Other")
+            try app.keychain.setAccount(other)
+            await leave.perform(on: flow)
+            #expect(flow.notice != nil)
+            #expect(try app.keychain.account() == other)
+            #expect(try app.records.resolve().listing(prefix: "authority/").isEmpty == false)
+
+            var incomplete = selected
+            incomplete.memberID = nil
+            try app.keychain.setAccount(incomplete)
+            #expect(throws: SessionError.destinationChanged) {
+                _ = try app.keychain.selectionRevision(for: selected.account, member: member)
+            }
+
+            // Returning to the original selection still requires a fresh screen.
+            try app.keychain.setAccount(selected)
+            await leave.perform(on: flow)
+            #expect(flow.notice != nil)
+            #expect(try app.keychain.account() == selected)
+            #expect(try app.records.resolve().listing(prefix: "authority/").isEmpty == false)
+            await flow.start()
+            #expect(flow.state == .removed(RemovedDevice(since: nil, canStillRead: false)))
+        }
+        let confirmed = try leaveButton()
+        await confirmed.perform(on: flow)
+        #expect(flow.state == .open(.created))
+        let fresh = try #require(flow.session?.libraryID)
+        #expect(fresh != selected.account)
+        #expect(try app.keychain.account()?.account == fresh)
+        #expect(try fixture.archive(for: "First").listing(prefix: "authority/").isEmpty == false)
+        await flow.session?.lock()
     }
 
     @Test func anOfflineHomeStillOpensUsableLocalRecords() async throws {

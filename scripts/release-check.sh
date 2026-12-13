@@ -14,6 +14,8 @@ step() { printf '\n== %s\n' "$*"; }
 export COLOPHON_HOME_WASM="${CARGO_TARGET_DIR:-$PWD/target}/wasm32-unknown-unknown/release/colophon_home_wasm.wasm"
 export COLOPHON_REQUIRE_RELAY=1
 export CONCORDANCE_RECORD_DIR="${CONCORDANCE_RECORD_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/colophon/checks}"
+# Catch a missing JS tool before the Rust suites. The full JS run checks again.
+scripts/test-js.sh --check-tools
 step "CLI, relay journeys and Concordance"
 scripts/test-cli.sh
 step "Rust workspace (CLI and law have dedicated checks)"

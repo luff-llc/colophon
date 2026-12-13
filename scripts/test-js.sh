@@ -4,9 +4,9 @@
 # home module, the strict TypeScript build, then the 0.5 session's unit tests and its journeys against the real relay
 # under Bun (bun test), the 0.6 hosts' tests (js/test06: stream and cell host unit tests, session conformance replay,
 # and handoff and session journeys against the real relay over WebSockets), and the 0.5 journeys, IndexedDB, WebCrypto
-# key handles and a WebAuthn passkey with PRF in headless Chrome (driven by js/test05/run-browser.ts). Without Bun,
-# Chrome, openssl or the modules it fails; nothing passes by skipping. Extra arguments go to `bun test` (for example
-# `-t quorum`).
+# key handles and a WebAuthn passkey with PRF in headless Chrome (driven by js/test05/run-browser.ts). Use `--check-tools`
+# alone to check command availability and the wasm-bindgen version before building.
+# Other arguments go to `bun test` (for example `-t quorum`).
 #
 # Each test stops its own children. Allow browser helpers to exit, then fail and clean up
 # only processes that still name this run's relay directory or browser profile.
@@ -21,6 +21,10 @@ for tool in bun node npm openssl wasm-bindgen; do
 done
 expected=0.2.130
 [[ "$(wasm-bindgen --version)" == "wasm-bindgen $expected" ]] || { echo "test-js: wasm-bindgen $expected is required; found $(wasm-bindgen --version)" >&2; exit 1; }
+if [[ $# == 1 && $1 == --check-tools ]]; then
+  echo "test-js: required tools found"
+  exit 0
+fi
 
 cargo build --locked --target wasm32-unknown-unknown --profile release-wasm -p colophon-wasm
 cargo build --locked --target wasm32-unknown-unknown --profile release-wasm -p colophon-conformance-wasm

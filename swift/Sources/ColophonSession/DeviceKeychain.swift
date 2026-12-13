@@ -174,9 +174,18 @@ public struct DeviceKeychain: Sendable {
         try writeNote(new, replacing: old)
     }
 
+    /// A removed device has no open session. Bind Leave to the selection that showed the removal.
+    func selectionRevision(for account: String, member: String) throws -> UUID {
+        guard let note = try readNote(), let selected = note.currentAccount, selected.account == account,
+              selected.memberID == member else { throw SessionError.destinationChanged }
+        return note.revision
+    }
+
     /// Clears this library’s selection while keeping its note and keys for records saved aside.
-    func deselect(_ account: String) throws {
-        guard let old = try readNote(), old.current == account else { throw SessionError.destinationChanged }
+    func deselect(_ account: String, revision: UUID? = nil) throws {
+        guard let old = try readNote(), old.current == account, revision == nil || old.revision == revision else {
+            throw SessionError.destinationChanged
+        }
         var new = old
         new.current = nil
         try writeNote(new, replacing: old)
