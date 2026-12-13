@@ -1466,23 +1466,34 @@ pub fn approval_terms(
 }
 
 fn describe(terms: &Value) -> String {
-    let mut parts: Vec<String> = terms["records"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|e| {
-            format!(
-                "{} {}",
-                e["access"].as_str().unwrap_or("?"),
-                e["namespace"].as_str().unwrap_or("?")
-            )
-        })
-        .collect();
-    parts.push(match terms["expires"].as_str() {
-        Some(e) => format!("until {e}"),
+    let end = match terms["expires"].as_str() {
+        Some(e) => format!("until {}", crate::words::when_text(e)),
         None => "with no end".into(),
-    });
-    parts.join(", ")
+    };
+    format!("{}, {end}", crate::join::asks_text(terms))
+}
+
+/// What a request asked for that the access given leaves out, in words: services above all,
+/// since a request's services are given only when `--service` names them.
+fn left_out(asked: &Value, given: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in asked["services"].as_array().into_iter().flatten() {
+        let audience = s["audience"].as_str().unwrap_or_default();
+        if !given["services"].as_array().into_iter().flatten().any(|g| g["audience"] == audience) {
+            let purposes: Vec<&str> = s["purposes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            out.push(format!(
+                "signing for {audience} (add --service {audience} --purposes {} to give it)",
+                purposes.join(",")
+            ));
+        }
+    }
+    for e in asked["records"].as_array().into_iter().flatten() {
+        let ns = e["namespace"].as_str().unwrap_or_default();
+        if !given["records"].as_array().into_iter().flatten().any(|g| g["namespace"] == ns) {
+            out.push(crate::words::part(ns));
+        }
+    }
+    out
 }
 
 // An importer is a separate device. Never add import to an ordinary approval or
@@ -1938,14 +1949,32 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             if missing.len() == 1 { "it" } else { "them" },
         )));
     }
-    env.say(&format!(
-        "\"{}\" ({}) asks for {}.\n  Its key: {}\n  Letting it in: {}.",
+    let kind = match info.kind.as_str() {
+        "agent" => "an agent",
+        "device" => "a device",
+        "server" => "a server",
+        "app" => "an app",
+        _ => "a key",
+    };
+    let mut preview = format!(
+        "\"{}\" ({kind}) asks to {}.",
         info.label,
-        info.kind,
-        describe(&info.terms),
-        info.member,
-        describe(&terms),
-    ));
+        describe(&info.terms)
+    );
+    let extra = crate::join::exceptions(&info.terms);
+    if !extra.is_empty() {
+        preview.push_str(&format!(
+            "\n  It also asks for kinds not offered to agents by default: {}.",
+            extra.join("; ")
+        ));
+    }
+    preview.push_str(&format!("\n  Letting it in to {}.", describe(&terms)));
+    let out = left_out(&info.terms, &terms);
+    if !out.is_empty() {
+        preview.push_str(&format!("\n  Not giving: {}.", out.join("; ")));
+    }
+    preview.push_str(&format!("\n  Its key: {}", info.member));
+    env.say(&preview);
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
@@ -1963,7 +1992,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     Ok(ok(
         json!({"ok": true, "approved": info.member, "label": info.label, "role": info.kind,
                "granted": terms}),
-        format!("Let \"{}\" in: {}.", info.label, describe(&terms)),
+        format!("Let \"{}\" in, to {}.", info.label, describe(&terms)),
     ))
 }
 
