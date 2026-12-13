@@ -511,6 +511,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let homeAddCodePrompt = "If your home printed one"
     public static let homeAddLine = "A home you run. It keeps a copy it cannot read, and learns when your devices sync."
     public static let homeAddButton = "Add Home"
+    public static let homeAddChecking = "Checking the home…"
     public static let homeMakeMain = "Make Main Home"
     public static let homeRemove = "Remove"
     public static func homeRemoveConfirmation(_ name: String) -> (title: String, message: String, button: String) {
