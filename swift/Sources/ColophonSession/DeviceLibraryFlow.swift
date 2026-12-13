@@ -2745,15 +2745,31 @@ public struct ExistingLibrary: Sendable {
         return waiting
     }
 
+    public private(set) var letInProblem: LetInProblem?
+
     public func read(code: String) async -> DeviceAsking? {
         guard allowsDeviceLibraryActions, !isWorking, let session else { return nil }
         isWorking = true
+        letInProblem = .notARequest
         defer { isWorking = false }
         if let pendingApproval { try? await session.abandonApproval(pendingApproval.scanned.pairing) }
         pendingApproval = nil
         let context = session.context
-        guard let envelope = Self.requestEnvelope(code),
-              let scanned = try? await session.scanRequest(envelope), session.context == context else { return nil }
+        guard let envelope = Self.requestEnvelope(code) else { return nil }
+        // Tell apart the codes people mix up, before the request is checked.
+        if let object = try? JSONSerialization.jsonObject(with: envelope) as? [String: Any], object["keyRequest"] != nil {
+            letInProblem = .keyRequest
+            return nil
+        }
+        if let named = OwnRequest.account(envelope), named != session.libraryID {
+            letInProblem = .otherLibrary
+            return nil
+        }
+        if let ends = Self.requestEnd(envelope), ends <= settings.now() {
+            letInProblem = .ended(ends)
+            return nil
+        }
+        guard let scanned = try? await session.scanRequest(envelope), session.context == context else { return nil }
         let request = scanned.request
         let kind: DeviceAsking.Kind? = switch request.kind {
         case .device: .device
@@ -2762,9 +2778,11 @@ public struct ExistingLibrary: Sendable {
         default: nil
         }
         guard let kind, request.id != session.memberID else {
+            if request.id == session.memberID { letInProblem = .thisDevice }
             try? await session.abandonApproval(scanned.pairing)
             return nil
         }
+        letInProblem = nil
         let asking = DeviceAsking(id: request.id, name: request.label, kind: kind, reads: request.namespaces,
                                   changes: request.writeNamespaces, suggests: request.proposeNamespaces,
                                   ends: request.requestedEnd)
@@ -2788,6 +2806,10 @@ public struct ExistingLibrary: Sendable {
     /// Allows the request read by `read(code:)`. `asking.ends` may be earlier than the end the request asked for, never
     /// later and never removed when it asked for one; the access then ends at that time (`terms.expires`).
     public func allow(_ asking: DeviceAsking) async {
+        guard canLetDevicesIn else {
+            notice = LibraryNotice(kind: .cannotLetIn)
+            return
+        }
         await manage { session in
             guard let approval = pendingApproval, approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged
@@ -2798,7 +2820,11 @@ public struct ExistingLibrary: Sendable {
                 RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
             }
             try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
-            if session.hasConfiguredHomes { await session.syncNow() }
+            if session.hasConfiguredHomes {
+                await session.syncNow()
+                // The other device reads its admission from the home: until the change is there, it keeps waiting.
+                if isOffline || !session.homeFaults.isEmpty { notice = LibraryNotice(kind: .letInNotSent(name: asking.name)) }
+            }
         }
     }
 
