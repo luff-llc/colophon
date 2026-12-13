@@ -132,7 +132,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "changes" => crate::changes::cli(env, wanted, rest),
         "purchases" => {
             no_more(rest)?;
-            crate::purchases::cli(&acting(env, wanted)?)
+            crate::purchases::report(&acting(env, wanted)?).map(Reply::from)
         }
         "conflicts" => {
             let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
@@ -826,13 +826,12 @@ fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let mut s = Session::open(env, owner)?;
     // A home that is down must not hide the list: show what this machine last verified.
     let fault = s.sync(env).err();
-    let (value, text) = homes_report(&s, fault.as_ref());
-    Ok(ok(value, text))
+    Ok(homes_report(&s, fault.as_ref()).into())
 }
 
 /// The library's homes as a session sees them, with a change to them that waits and its date.
 /// `fault` is why the last catch-up failed, if it did.
-pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, String) {
+pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> crate::commands::Report {
     let homes = s.engine.account().homes();
     // The home that orders history: the law's main home, the policy's, or the first.
     let main_id = s.engine.account().main_home();
@@ -879,11 +878,11 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, Str
             f.detail()
         ));
     }
-    (
-        json!({"ok": true, "homes": list, "syncFault": fault.map(ToString::to_string),
-               "waiting": waiting.is_some(), "dueAt": due.map(format_date)}),
-        text.join("\n"),
-    )
+    crate::commands::Report {
+        value: json!({"ok": true, "homes": list, "syncFault": fault.map(ToString::to_string),
+                      "waiting": waiting.is_some(), "dueAt": due.map(format_date)}),
+        text: text.join("\n"),
+    }
 }
 
 /// The one home `target` names: its address (or the start of it, with or without

@@ -4,7 +4,7 @@
 //! (`colophon_core::v05::inbox`). `requests` lists them with a `colophon.home.read` call by a key
 //! or device of the library on this computer; `requests decline <id>` answers one with "Don't
 //! Allow", which the asking device then shows with its date; `approve <id>` lets one in.
-use crate::commands::{ok, Reply};
+use crate::commands::{ok, Reply, Report};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::transport::{busy, home_result, HttpRequest};
@@ -33,8 +33,8 @@ pub(crate) struct Waiting {
 /// Run `requests` with its own options, acting as `session` (a key or device of the library).
 pub(crate) fn run(env: &mut Env, session: &mut Session, rest: &[String]) -> CliResult<Reply> {
     match rest {
-        [] => list(env, session),
-        [list] if list == "list" => self::list(env, session),
+        [] => report(env, session).map(Reply::from),
+        [list] if list == "list" => report(env, session).map(Reply::from),
         [decline, id] if decline == "decline" => self::decline(env, session, id),
         [help] if help == "help" || help == "--help" => Ok(ok(json!({"ok": true, "usage": HELP}), HELP.into())),
         _ => Err(usage(HELP)),
@@ -106,7 +106,7 @@ pub(crate) fn waiting(env: &mut Env, s: &mut Session) -> CliResult<Vec<Waiting>>
 }
 
 /// The listing as `library_requests` (MCP) and `colophon requests` give it.
-pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<(Value, String)> {
+pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<Report> {
     let all = waiting(env, s)?;
     let rows: Vec<Value> = all
         .iter()
@@ -133,12 +133,7 @@ pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<(Value, String
         }
         lines.join("\n")
     };
-    Ok((json!({"ok": true, "requests": rows}), text))
-}
-
-fn list(env: &mut Env, s: &mut Session) -> CliResult<Reply> {
-    let (value, text) = report(env, s)?;
-    Ok(ok(value, text))
+    Ok(Report { value: json!({"ok": true, "requests": rows}), text })
 }
 
 fn decline(env: &mut Env, s: &mut Session, id: &str) -> CliResult<Reply> {

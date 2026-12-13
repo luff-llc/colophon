@@ -3,7 +3,7 @@
 //! The store's signed transaction is read for its dates only, without checking it (a paid
 //! service checks each proof itself), and is never printed: neither the text nor `--json`
 //! carries a receipt. The MCP server answers the same report (`library_purchases`).
-use crate::commands::{ok, Reply};
+use crate::commands::Report;
 use crate::error::CliResult;
 use crate::host::Session;
 use crate::words::when;
@@ -65,15 +65,15 @@ pub(crate) fn describe(id: &str, value: &Value, now: i64) -> (Value, String) {
 }
 
 /// The report: every proof the library keeps, or why this key can't see them.
-pub(crate) fn report(s: &Session) -> CliResult<(Value, String)> {
+pub(crate) fn report(s: &Session) -> CliResult<Report> {
     let account = s.engine.account();
     if !account.may_read(PURCHASES) {
-        return Ok((
-            json!({"ok": true, "readable": false, "purchases": []}),
-            "This key doesn't read the library's purchases. The library's keeper can give it \
-             that with `colophon access <key> --read library.purchases`."
+        return Ok(Report {
+            value: json!({"ok": true, "readable": false, "purchases": []}),
+            text: "This key doesn't read the library's purchases. The library's keeper can give it \
+                   that with `colophon access <key> --read library.purchases`."
                 .into(),
-        ));
+        });
     }
     let now = account.now_ms();
     let mut rows = Vec::new();
@@ -105,13 +105,7 @@ pub(crate) fn report(s: &Session) -> CliResult<(Value, String)> {
             lines.join("\n")
         )
     };
-    Ok((json!({"ok": true, "readable": true, "purchases": rows}), text))
-}
-
-/// `colophon purchases`.
-pub fn cli(s: &Session) -> CliResult<Reply> {
-    let (value, text) = report(s)?;
-    Ok(ok(value, text))
+    Ok(Report { value: json!({"ok": true, "readable": true, "purchases": rows}), text })
 }
 
 #[cfg(test)]

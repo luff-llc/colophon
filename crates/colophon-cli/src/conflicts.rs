@@ -4,7 +4,7 @@
 //! plan is kept with `resolvePlan` and a note with `resolveNote`, each naming the head the
 //! person saw and exactly the alternatives shown, so nothing changed since is overwritten
 //! unseen. The MCP server answers the same report (`library_conflicts`).
-use crate::commands::{ok, publish_write, Reply};
+use crate::commands::{publish_write, Reply, Report};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use serde_json::{json, Value};
@@ -89,7 +89,7 @@ fn current_note(s: &Session, note: &str) -> CliResult<Value> {
 }
 
 /// The report: each part kept aside, with the alternatives and how to keep one.
-pub(crate) fn report(s: &Session) -> CliResult<(Value, String)> {
+pub(crate) fn report(s: &Session) -> CliResult<Report> {
     let parts = open(s)?;
     let mut lines = Vec::new();
     let mut rows_out = Vec::new();
@@ -140,16 +140,13 @@ pub(crate) fn report(s: &Session) -> CliResult<(Value, String)> {
             lines.join("\n")
         )
     };
-    Ok((json!({"ok": true, "conflicts": rows_out}), text))
+    Ok(Report { value: json!({"ok": true, "conflicts": rows_out}), text })
 }
 
 /// `conflicts [keep <object> <alternative|current> [--yes]]`.
 pub fn cli(env: &mut Env, s: Session, rest: &[String], yes: bool) -> CliResult<Reply> {
     match rest {
-        [] => {
-            let (value, text) = report(&s)?;
-            Ok(ok(value, text))
-        }
+        [] => report(&s).map(Reply::from),
         [verb, object, choice] if verb == "keep" => keep(env, s, object, choice, yes),
         _ => Err(usage(
             "conflicts, or conflicts keep <book or note> <alternative|current> [--yes]",

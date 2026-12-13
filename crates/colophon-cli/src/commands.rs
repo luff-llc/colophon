@@ -20,6 +20,28 @@ pub struct Reply {
     pub exit: i32,
 }
 
+/// What a read of the library finds (`homes`, `changes`, `requests`, `purchases`, `conflicts`):
+/// the facts for a script and the words for a person. The CLI prints it as a [`Reply`]; the MCP
+/// server's `library_*` tools return the facts with the words as `detail`.
+pub(crate) struct Report {
+    pub value: Value,
+    pub text: String,
+}
+
+impl Report {
+    /// The facts, with the words as `detail` (an MCP tool's answer).
+    pub(crate) fn detailed(mut self) -> Value {
+        self.value["detail"] = Value::String(self.text);
+        self.value
+    }
+}
+
+impl From<Report> for Reply {
+    fn from(r: Report) -> Self {
+        ok(r.value, r.text)
+    }
+}
+
 pub(crate) fn ok(value: Value, text: String) -> Reply {
     Reply::ok(value).with_text(text)
 }
