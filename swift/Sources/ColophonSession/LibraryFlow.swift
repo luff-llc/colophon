@@ -296,7 +296,23 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// The verified publication counts to show before a separate undo confirmation.
     func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int]
     func removeImported(_ pair: LibraryPair) async throws
+    /// Not Now: the app keeps working on its earlier library on this device, and is not asked again on launch.
     func continueWithoutCombining() async
+    /// Where the person is in bringing another library's records in, and which library the app opens. Nil when this
+    /// device has no other library's records for this app.
+    var journey: LibraryJourney? { get }
+    /// Keep Them Separate: the app opens `side` on this device; the other library stays here, to bring in later.
+    func keepSeparate(using side: LibrarySide) async
+    /// Bring Them In from the review: brings the records in, or first asks the kept library to allow this device.
+    func bringIn(_ pair: LibraryPair) async
+    /// Reads both libraries again and moves `journey` to the step their history gives; resumes a confirmed bring-in.
+    func refreshJourney() async
+    /// Checks again every `interval` while the journey waits for approval or the safety period. Call from `.task`.
+    func watchJourney(every interval: Duration) async
+    /// Cancel during the wait: nothing comes in by itself; the app stays on its own library.
+    func cancelBringIn() async
+    /// This device's request to become a key of the kept library, inside the approval step.
+    func keptKeyRequest(named name: String) async -> String?
     /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`).
     /// A requirement, not only an extension member: screens hold `any LibraryFlow`, and an extension-only member
     /// would always answer the default there.
@@ -394,6 +410,13 @@ public extension LibraryFlow {
     func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int] { throw SessionError.notReady }
     func removeImported(_ pair: LibraryPair) async throws { throw SessionError.notReady }
     func continueWithoutCombining() async {}
+    var journey: LibraryJourney? { nil }
+    func keepSeparate(using side: LibrarySide) async {}
+    func bringIn(_ pair: LibraryPair) async {}
+    func refreshJourney() async {}
+    func watchJourney(every interval: Duration) async {}
+    func cancelBringIn() async {}
+    func keptKeyRequest(named name: String) async -> String? { nil }
 
     #if DEBUG
     func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws { throw SessionError.notReady }

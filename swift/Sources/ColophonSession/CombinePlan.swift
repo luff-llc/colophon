@@ -36,6 +36,8 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
     /// Nil when the plan keeps a new library.
     public let keptLibraryName: String?
     public let countsByKind: [Count]
+    /// Items that would come in, per collection (`listening.podcasts`, `notes`, …), for screens that name their own words.
+    public let countsByCollection: [String: Int]
     public let itemsPresentInBoth: Int
     /// Nil when some items could not be projected.
     public let conflictsExpected: Int?
@@ -88,6 +90,7 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
         keptLibraryName = intoNew ? nil : keptName ?? (values.contains(.keptLibraryName) ? "Library" : nil)
         let known = try values.decodeIfPresent([String: Set<String>].self, forKey: .knownKinds)
         let operations = try values.decode([String: [String: Int]].self, forKey: .operations)
+        countsByCollection = operations.mapValues { $0.values.reduce(0, +) }.filter { $0.value > 0 }
         countsByKind = Self.counts(operations.flatMap { namespace, kinds in
             kinds.map { kind, count in (Self.label(namespace: namespace, kind: kind, known: known), count) }
         })

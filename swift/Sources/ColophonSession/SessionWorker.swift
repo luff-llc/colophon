@@ -1834,6 +1834,11 @@ actor SessionWorker {
             return try await reconcile()
         }
     }
+    /// The collections this library declares.
+    func declaredNamespaces() async throws -> Set<String> {
+        let engine = try await requireOpenEngine()
+        return Self.declaredNames(try await engine.run { try $0.namespacesJson() })
+    }
     nonisolated static func declaredNames(_ json: String) -> Set<String> {
         let list = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] ?? []
         return Set(list.compactMap { $0["namespace"] as? String })

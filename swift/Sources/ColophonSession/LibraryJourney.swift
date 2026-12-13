@@ -1,0 +1,151 @@
+import Foundation
+
+// The journey an app leads a person through when it finds records on this device that belong to a different library
+// than the one the device opens (the kept library). Until the bring-in lands, the app keeps working on its own earlier
+// library, so what is on the device stays usable. The flow restores the journey on every launch from the kept
+// library's history and a small record in the app's own container, never from a flag another app could change.
+
+/// One of the two libraries of a journey.
+public enum LibrarySide: String, Codable, Sendable, Equatable {
+    /// The library this app made and used here before (its records are on this device).
+    case earlier
+    /// The library the device opens for its other apps.
+    case kept
+}
+
+/// Where the person is in the journey. The screens render one view per step.
+public struct LibraryJourney: Sendable, Equatable {
+    public enum Step: Sendable, Equatable {
+        /// Both libraries are here and nothing was chosen yet: the gate is showing (`LibraryState.otherLibrary`).
+        case found
+        /// Not Now: the app stays on its earlier library. Settings shows a quiet row that reopens the journey.
+        case notNow
+        /// Keep Them Separate: the app uses `LibraryJourney.working`; the other library stays on this device.
+        case separate
+        /// The kept library must allow this device to add records, and a key elsewhere has to approve.
+        case approval(LibraryApproval)
+        /// Approved: the kept library's safety period runs until `due`. The app keeps using its earlier library.
+        case waiting(LibraryWait)
+        /// Records are being copied. Resumes by itself after a relaunch.
+        case bringing
+        /// The records are in the kept library and the app opens it. They can be taken out again, or the earlier
+        /// library closed, from Settings.
+        case broughtIn
+    }
+
+    public let pair: LibraryPair
+    /// The library this app opens on this device right now.
+    public internal(set) var working: LibrarySide
+    public internal(set) var step: Step
+    /// What to call each library: its own name when the library has one, else the app that made it and the month.
+    /// Never a key's label.
+    public internal(set) var earlierName: String
+    public internal(set) var keptName: String
+    /// Items per collection (`listening.podcasts`, `notes`, `reading.books`, `reading.saved`, …) from the last preview:
+    /// what is in the earlier library and would come in. Empty before the first preview.
+    public internal(set) var earlierCounts: [String: Int] = [:]
+    /// The last preview, for the review screen and the done screen.
+    public internal(set) var plan: CombinePlan?
+    /// A failure of the last journey action, in words a person reads, with the next step. Nil when the last one worked.
+    public internal(set) var failure: LibraryJourneyFailure?
+
+    public init(pair: LibraryPair, working: LibrarySide, step: Step, earlierName: String, keptName: String) {
+        self.pair = pair; self.working = working; self.step = step
+        self.earlierName = earlierName; self.keptName = keptName
+    }
+
+    /// The kept library, named for a person, and which library to name first on a card.
+    public func name(_ side: LibrarySide) -> String { side == .earlier ? earlierName : keptName }
+}
+
+/// What the kept library needs before this device may add records to it (state 6).
+public struct LibraryApproval: Sendable, Equatable {
+    public enum Route: Sendable, Equatable {
+        /// This device is a key of the kept library: it signs the permission itself. No screen needed.
+        case thisDevice
+        /// Another device holds the key (`names`: what its key calls it, never a generic label). It approves with the
+        /// one command, or makes this device a key.
+        case anotherDevice(names: [String])
+        /// A passkey or security key is the library's key: one Face ID confirms.
+        case passkey
+    }
+    public var route: Route
+    /// The signed request, one line: what the approving device reads. Nil when this device approves itself.
+    public var request: String?
+    /// The one command to run on the device that holds the key, with the request in it, for a copy button.
+    public var command: String? { request.map { "colophon approve \($0)" } }
+    /// The kept library lacks the catalog collections every app expects (`library`, `library.purchases`): the same
+    /// approval adds them.
+    public var catalogMissing: Bool
+    /// The request ran out before it was approved: Ask Again starts a new one.
+    public var expired: Bool
+    /// The request was approved and waits for the key's device to finish sharing the library's keys.
+    public var finishing: Bool
+
+    public init(route: Route, request: String?, catalogMissing: Bool = false, expired: Bool = false, finishing: Bool = false) {
+        self.route = route; self.request = request; self.catalogMissing = catalogMissing
+        self.expired = expired; self.finishing = finishing
+    }
+}
+
+/// The safety period after the kept library allowed this device in (state 7).
+public struct LibraryWait: Sendable, Equatable {
+    /// When the records can come in.
+    public var due: Date
+    public init(due: Date) { self.due = due }
+}
+
+/// A journey step that could not finish, with what the person can do next.
+public enum LibraryJourneyFailure: Sendable, Equatable {
+    /// The kept library's home did not answer. The earlier library still works.
+    case keptUnreachable
+    /// The earlier library could not be read on this device.
+    case earlierUnreadable
+    /// Either library changed while the person was looking: review again.
+    case changed
+    /// This device can't ask the kept library for access (it is not in that library).
+    case notInKeptLibrary
+    /// Anything else: try again.
+    case couldNotFinish
+}
+
+/// The words the journey's screens and Settings rows use. Plain words only: library, key, passkey, device, home.
+public enum LibraryJourneyWords {
+    /// The word a person uses for a collection's records.
+    public static func collection(_ namespace: String, count: Int? = nil) -> String {
+        let one = count == 1
+        return switch namespace {
+        case "listening.podcasts": one ? "podcast" : "podcasts"
+        case "notes": one ? "note" : "notes"
+        case "reading.books": one ? "book" : "books"
+        case "reading.saved": one ? "saved article" : "saved articles"
+        case "library": "library settings"
+        case "library.purchases": "purchases"
+        default: namespace
+        }
+    }
+
+    /// "142 podcasts and 30 notes", in the order apps show them.
+    public static func counts(_ counts: [String: Int]) -> String {
+        let order = ["listening.podcasts", "reading.books", "reading.saved", "notes"]
+        let keys = order.filter { (counts[$0] ?? 0) > 0 } + counts.keys.filter { !order.contains($0) && (counts[$0] ?? 0) > 0 }.sorted()
+        let parts = keys.map { "\(counts[$0] ?? 0) \(collection($0, count: counts[$0]))" }
+        switch parts.count {
+        case 0: return "nothing"
+        case 1: return parts[0]
+        default: return parts.dropLast().joined(separator: ", ") + " and " + (parts.last ?? "")
+        }
+    }
+
+    /// A library without a name of its own: the app that made it and the month, "Taupe's library from November".
+    public static func fallbackName(app: String, made: Date?) -> String {
+        guard let made else { return "\(app)’s earlier library" }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        calendar.locale = Locale(identifier: "en_US_POSIX")
+        let month = calendar.component(.month, from: made)
+        let symbols = calendar.standaloneMonthSymbols
+        guard symbols.indices.contains(month - 1) else { return "\(app)’s earlier library" }
+        return "\(app)’s library from \(symbols[month - 1])"
+    }
+}
