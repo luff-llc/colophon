@@ -1075,6 +1075,19 @@ impl State {
         Ok((law, Carried { accounts, retained, ..Carried::default() }))
     }
 
+    /// Every signed change of law still waiting out the law's delay: its ID, who signed it,
+    /// when it was issued and its fields (`operation`, `members`, `removed`, `access`).
+    pub(crate) fn waiting_proposals(&self) -> Vec<(String, String, i64, Value)> {
+        self.constitution
+            .proposals
+            .iter()
+            .filter_map(|(id, bytes)| {
+                let e = super::parse_entry(bytes).ok()?;
+                Some((id.clone(), e.by.clone(), e.issued, e.env.value))
+            })
+            .collect()
+    }
+
     fn waiting_proposal(&self, id: &str) -> Result<Entry> {
         let bytes = self
             .constitution

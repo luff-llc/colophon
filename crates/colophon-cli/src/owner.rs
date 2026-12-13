@@ -998,8 +998,13 @@ fn finish_device(owner: &mut Session, dir: &MemberDir, mut file: MemberFile) -> 
 }
 
 /// Let `request` in with `terms`, as the library's key. The request was read from the
-/// requester's own output: this machine's stand-in for scanning it (§9.1).
-pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value) -> CliResult<()> {
+/// requester's own output: this machine's stand-in for scanning it (§9.1). Under a law with a
+/// delay the change waits: the answer is the waiting change's ID (see [`held`]).
+pub(crate) fn approve_request(
+    owner: &mut Session,
+    request: &[u8],
+    terms: Value,
+) -> CliResult<Option<String>> {
     let account = owner.engine.account();
     let at = account.now_ms();
     let permit = FailureLimiter::new()
@@ -1016,7 +1021,7 @@ pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value)
             pairing,
         )?;
         owner.act(action)?;
-        Ok(())
+        Ok(None)
     } else {
         // A member comes in by a change of law: one entry carries the grant that says the key
         // belongs, its request, its terms and the epochs sealed to it. The scan above checked
@@ -1024,8 +1029,40 @@ pub(crate) fn approve_request(owner: &mut Session, request: &[u8], terms: Value)
         drop(pairing);
         let args = json!({"request": STANDARD.encode(request), "terms": terms});
         let evidence = account.begin_act("member.add", &args, vec![], &[me], Some(fresh()?))?;
-        owner.adopt(evidence)
+        let waits = matches!(
+            evidence.change(),
+            colophon_core::v05::account::LawChange::Propose(_)
+        );
+        owner.adopt(evidence)?;
+        Ok(waits.then(|| owner.engine.account().head().1))
     }
+}
+
+/// A change the library's rules hold for their delay, for a person and a script: when it can
+/// take effect, the one command that then finishes it, and how to call it off before then.
+/// `what` names the change ("Letting \"Sam's iPhone\" in"). The JSON carries `held`,
+/// `proposal` and `dueAt`.
+pub(crate) fn held(s: &Session, proposal: &str, what: &str) -> (Value, String) {
+    let account = s.engine.account();
+    let due = account
+        .law_waiting()
+        .into_iter()
+        .find(|w| w.id == proposal)
+        .map(|w| w.due_ms);
+    let when = due.map_or_else(
+        || "the library's rules allow it".to_string(),
+        crate::words::when,
+    );
+    let text = format!(
+        "{what} waits until {when}: this library's rules hold every change of access for a while,          so a lost or stolen key can't make one unseen. Nothing has changed yet.\n\
+         After {when}, run `colophon law enact {proposal}` to finish it.\n\
+         To call it off before then: `colophon law cancel` (this calls off every waiting change).\n\
+         `colophon changes` lists what is waiting."
+    );
+    (
+        json!({"held": true, "proposal": proposal, "dueAt": due.map(format_date)}),
+        text,
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1846,8 +1883,16 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Let it in? [y/N] ", "not let in")?;
-    approve_request(&mut s, &raw, terms.clone())?;
+    let waiting = approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
+    if let Some(id) = waiting {
+        let (mut value, text) = held(&s, &id, &format!("Letting \"{}\" in", info.label));
+        value["ok"] = json!(true);
+        value["label"] = json!(info.label);
+        value["role"] = json!(info.kind);
+        value["granted"] = terms;
+        return Ok(ok(value, text));
+    }
     Ok(ok(
         json!({"ok": true, "approved": info.member, "label": info.label, "role": info.kind,
                "granted": terms}),
@@ -2011,12 +2056,27 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
             });
         if !held {
             let records = [json!({"namespace": name, "access": "write"})];
-            crate::law::do_act(
+            let done = crate::law::do_act(
                 env,
                 &mut owner,
                 "member.access",
                 &json!({"member": old.member, "records": records}),
             )?;
+            if let Some(id) = done.proposal {
+                // The library keeps it now; this machine's device waits for the law's delay.
+                let (mut value, text) = self::held(
+                    &owner,
+                    &id,
+                    &format!("Letting this computer's device change {}", crate::words::part(name)),
+                );
+                value["ok"] = json!(true);
+                value["namespace"] = json!(name);
+                value["device"] = json!(new_member);
+                return Ok(ok(
+                    value,
+                    format!("This library keeps {} now.\n{text}", crate::words::part(name)),
+                ));
+            }
         }
         drop(owner);
         {

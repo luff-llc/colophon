@@ -162,7 +162,7 @@ pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgre
 pub use read::Standing;
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
-    ProposalInfo, RemovalFollowUp, SeenActivation,
+    ProposalInfo, RemovalFollowUp, SeenActivation, WaitingLaw,
 };
 pub use tool_call::{
     CallResult, PendingToolCall, ToolCall, ToolFinished, ToolLedgerEntry, ToolLedgerState,

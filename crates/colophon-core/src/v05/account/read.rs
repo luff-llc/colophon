@@ -124,6 +124,29 @@ pub struct PolicyInfo {
 }
 pub use PolicyInfo as Policy;
 
+/// A signed change of law waiting out the law's delay. `law enact <id>` records it once
+/// `due_ms` has passed; until then whoever may cancel a waiting change can (`law cancel`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WaitingLaw {
+    /// The proposal's ID (`law enact <id>`).
+    pub id: String,
+    /// The key that signed it.
+    pub by: String,
+    /// When it was signed, ms.
+    pub issued_ms: i64,
+    /// The earliest it can take effect, ms: signed plus the law's delay. The home's recording
+    /// may come a little after signing, and the delay counts from that.
+    pub due_ms: i64,
+    /// A recovery (it waits the recovery delay).
+    pub recovery: bool,
+    /// The keys it lets in: `(ID, label)`.
+    pub admits: Vec<(String, String)>,
+    /// The keys whose access it ends.
+    pub removes: Vec<String>,
+    /// The keys it gives more record access.
+    pub widens: Vec<String>,
+}
+
 /// A pending transition, as §17.5 says it must be shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingTransition {
@@ -1291,6 +1314,44 @@ impl Account {
     /// keys: from then on a key is added by a change of law.
     pub fn law_installed(&self) -> bool {
         self.d.auth.state().adopted()
+    }
+
+    /// Every change of law signed and waiting out the law's delay (see [`WaitingLaw`]).
+    pub fn law_waiting(&self) -> Vec<WaitingLaw> {
+        let st = self.d.auth.state();
+        let law = st.law_in_force();
+        st.waiting_proposals()
+            .into_iter()
+            .map(|(id, by, issued_ms, v)| {
+                let recovery = v["operation"] == "proposeRecovery";
+                let delay = if recovery { law.recovery_delay } else { law.amend_delay };
+                let list = |name: &str| v[name].as_array().cloned().unwrap_or_default();
+                let admits = list("members")
+                    .iter()
+                    .filter_map(|m| {
+                        let raw = decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2 + 4_096).ok()?;
+                        let req = crate::v05::members::Request::parse(&raw, false).ok()?;
+                        Some((req.member_id(), req.label.clone()))
+                    })
+                    .collect();
+                let ids = |name: &str| {
+                    list(name)
+                        .iter()
+                        .filter_map(|m| m["member"].as_str().map(str::to_string))
+                        .collect()
+                };
+                WaitingLaw {
+                    id,
+                    by,
+                    issued_ms,
+                    due_ms: issued_ms.saturating_add(i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX)),
+                    recovery,
+                    admits,
+                    removes: ids("removed"),
+                    widens: ids("access"),
+                }
+            })
+            .collect()
     }
 
     /// The namespaces this session's key writes as an everyday act of an app or machine the
