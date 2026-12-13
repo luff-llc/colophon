@@ -567,6 +567,24 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let save = "Save"
         public static let footer = "You can give more here. To give less, remove it and let it in again with less."
         public static let none = "Nothing yet"
+        /// The end it has now, kept: "Until 12 January 2027".
+        public static func until(_ date: Date) -> String {
+            "Until \(date.formatted(.dateTime.day().month(.wide).year()))"
+        }
+    }
+
+    /// Asked before a key on this device stops a change that is waiting to take effect.
+    public enum StopChange {
+        public static let title = "Stop this change?"
+        public static let message = "It won’t take effect. If you didn’t make it, check your keys and devices afterwards."
+        public static let button = "Stop This Change"
+    }
+
+    /// Asked before a device that was removed starts a new, empty library.
+    public func startNewConfirmation() -> (title: String, message: String, button: String) {
+        ("Start a new library on this \(device)?",
+         "It starts empty. To use your library here again later, open it with your passkey or ask to rejoin from a device that has it.",
+         "Start a New Library")
     }
     public func accessHeader(_ name: String) -> String { "What “\(name)” can use" }
     public func removeAccessConfirmation(_ name: String) -> (title: String, message: String) {
