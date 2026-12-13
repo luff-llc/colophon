@@ -628,9 +628,10 @@ public struct ExistingLibrary: Sendable {
     }
 
     /// The code the key's device approves with, `colophon approve <code>`: the saved request and this device in the kept
-    /// library, so one command on that device lets this one add the records and write the catalog.
+    /// library, so one command on that device lets this one add the records and write the catalog. The CLI's
+    /// `bring_in_code` reads exactly this: unpadded base64url, `bringIn` 1, the saved request line, and a 32-hex device ID.
     nonisolated static func approvalCode(_ request: String, member: String?) -> String? {
-        guard let member else { return request }
+        guard let member, member.count == 32, member.allSatisfy(\.isHexDigit) else { return nil }
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["bringIn": 1, "request": request, "for": member],
                                                       options: [.sortedKeys]) else { return nil }
         return SessionWorker.base64url(bytes)
