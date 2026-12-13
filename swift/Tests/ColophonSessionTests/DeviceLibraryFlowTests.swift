@@ -1453,6 +1453,42 @@ import ColophonKeys
         await session.lock()
     }
 
+    /// Wave 4b (Dec 13): the library's key is on another device with the app (a phone), not a computer. Its row is that
+    /// device, not a computer; Make This Device a Key offers no Terminal command and says why, and nothing changes.
+    @Test func aKeyOnAnotherPhoneIsNeverAComputer() async throws {
+        let fixture = try Fixture()
+        let home = SimHome(base: "https://home.example/v1/accounts/phones")
+        var ownerApp = fixture.app("Owner", transport: home)
+        ownerApp.deviceLabel = "Mike’s iPhone"
+        try await fixture.createHostedLibrary(in: ownerApp, withItem: true, home: home)
+        let owner = fixture.flow(ownerApp, named: "Owner")
+        await owner.start()
+        let address = try #require(owner.libraryAddress)
+
+        var joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
+        joinerApp.deviceLabel = "devdisk-iPhone-17-Pro-2"
+        let joiner = fixture.flow(joinerApp, named: "Joiner")
+        await joiner.start()
+        await joiner.useLibrary(address: address)
+        guard case .waiting(let waiting) = joiner.state else { Issue.record("expected to wait, got \(joiner.state)"); return }
+        let asking = try #require(await owner.read(code: waiting.code))
+        await owner.allow(asking)
+        await joiner.checkAgain()
+        defer { joiner.session?.stopSync(); owner.session?.stopSync() }
+
+        let other = try #require(joiner.keys.first { $0.kind != .thisDevice && $0.changesKeys }, "\(joiner.keys)")
+        #expect(other.kind == .otherDevice, "\(other)")
+        #expect(other.name == "Mike’s iPhone", "\(other.name)")
+        let setup = try #require(joiner.keySetup)
+        #expect(!setup.computerCanApprove)
+        #expect(setup.keys.contains { $0.kind == .device && $0.name == "Mike’s iPhone" }, "\(setup.keys)")
+        await joiner.makeThisDeviceAKey()
+        #expect(joiner.keyApproval == nil)
+        #expect(joiner.notice?.kind == .keyFromDeviceNotYet(device: "Mike’s iPhone"), "\(String(describing: joiner.notice))")
+        // The owner's own row is "This iPhone" by what it is, never by its name.
+        #expect(owner.keys.contains { $0.kind == .thisDevice && $0.name == "This iPhone" }, "\(owner.keys.map(\.name))")
+    }
+
     @Test func aNewDeviceJoinsALibraryItHasElsewhereByItsAddressAndAnApproval() async throws {
         let fixture = try Fixture()
         // A home keeps a library at a place under its origin, never at its root: an origin alone names /v1/libraries/<ID>.
@@ -2315,7 +2351,7 @@ import ColophonKeys
         let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
         let home = FlowHome(clock: clock)
         var mac = fixture.app("Mac", items: MemoryKeychainItems(), transport: home)
-        mac.deviceLabel = "MacBook"
+        mac.deviceLabel = "MacBook's device"  // as `colophon create` names its own device: a computer
         mac.now = { clock.date }
         let place = fixture.homeBase.appendingPathComponent("kept")
         let keptHome = HomeConfiguration(endpoint: place, label: "Home", request: { id in
@@ -2723,7 +2759,10 @@ import ColophonKeys
 
         /// `recoveryDelay`: the keyring's wait for a change signed by fewer than every key (`--recovery-delay`).
         /// `lawRecoveryDelay`: the adopted law's own recovery delay, when set.
-        @MainActor init(binary: String, recoveryDelay: String = "1h", lawRecoveryDelay: Int? = nil) async throws {
+        /// `earlierOwnedHere`: the phone's earlier library was made with this device's owner key. False: with a key that
+        /// isn't on this device (a passkey's, say), so the phone holds no owner key until it asks to be one.
+        @MainActor init(binary: String, recoveryDelay: String = "1h", lawRecoveryDelay: Int? = nil,
+                        earlierOwnedHere: Bool = true) async throws {
             fixture = try Fixture()
             self.binary = binary
             relay = RelayHome(base: "https://home.test/v1/libraries/home", wallClock: true)
@@ -2751,7 +2790,8 @@ import ColophonKeys
             let earlierConfig = HomeConfiguration(endpoint: earlierPlace, label: "Home", request: { id in
                 try await home.request(account: id, address: earlierPlace)
             }, transport: routing)
-            let made = try await ColophonDevice.create(phone, home: earlierConfig, owner: phone.keychain.ownerKeys)
+            let made = try await ColophonDevice.create(phone, home: earlierConfig,
+                                                       owner: earlierOwnedHere ? phone.keychain.ownerKeys : SoftwareKeys())
             earlier = try #require(made.libraryID)
             try await made.ensureCatalog()
             let link = try #require(URL(string: "https://example.org/from-the-phone"))
@@ -3009,6 +3049,88 @@ import ColophonKeys
                 "\(arrived.notices.pending.map(\.components))")
     }
 
+    /// Taupe's walk of mike-library's shape (Dec 13): the computer already approved the import alone, so it waits; the
+    /// phone stays on its earlier library (whose owner key isn't on this phone); the computer makes the phone a key.
+    /// Check Again, and a relaunch, show This iPhone as a checked key and the three ways.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
+    func aKeyAddedWhileThePermissionWaitsIsSeenOnTheEarlierLibrary() async throws {
+        let world = try await CLIBringIn(binary: try #require(ProcessInfo.processInfo.environment["KEYS_E2E_CLI"]),
+                                         recoveryDelay: "3d", lawRecoveryDelay: 0, earlierOwnedHere: false)
+        defer { world.stop() }
+        var (flow, _) = try await world.flowAtReview()
+        await flow.bringIn(world.pair)
+        guard case .approval(let approval) = flow.journey?.step, let command = approval.command else {
+            Issue.record("Expected the computer's approval, got \(String(describing: flow.journey?.step))"); return
+        }
+        try world.run("computer", ["approve", try #require(command.split(separator: " ").last.map(String.init)), "--yes"], expect: 2)
+        await flow.refreshJourney()
+        guard case .waiting = flow.journey?.step else {
+            Issue.record("Expected the computer's permission to wait, got \(String(describing: flow.journey?.step))"); return
+        }
+        #expect(flow.session?.libraryID == world.earlier)
+
+        await flow.makeThisDeviceAKeyForBringIn()
+        let words = try #require(flow.keyApproval).command.split(separator: " ").map(String.init)
+        try world.run("computer", ["keys", "add", words[3], "--yes"])
+        await flow.checkBringInKeys()
+        func check(_ moment: String) {
+            let path = flow.journey?.bringInKeys
+            let rows = path?.setup.keys ?? []
+            #expect(rows.contains { $0.kind == .thisDevice && $0.name == "This iPhone" && $0.checked },
+                    "\(moment): \(rows.map { "\($0.kind) \($0.name) \($0.checked)" })")
+            #expect(rows.filter { $0.kind == .computer }.count == 1, "\(moment): \(rows.map(\.name))")
+            #expect(path?.setup.next == .makePasskey, "\(moment): \(String(describing: path?.setup.next))")
+            #expect(flow.keyApproval == nil, "\(moment)")
+            #expect(!(path?.computer ?? "").contains("’s") && !(path?.computer ?? "").contains("'s"), "\(moment): \(path?.computer ?? "")")
+        }
+        check("after Check Again")
+        #expect(flow.session?.libraryID == world.earlier)
+
+        // A relaunch reads the same.
+        flow.session?.stopSync()
+        await flow.session?.lock()
+        flow = world.fixture.flow(world.phone, named: "Reader",
+                                  ceremonies: FlowPasskey(passkey: world.passkey, handle: nil, signsWithoutPRF: true))
+        await flow.start()
+        for _ in 0..<3 where flow.journey?.bringInKeys == nil { await flow.refreshJourney() }
+        if flow.journey?.bringInKeys == nil { _ = try? await flow.previewCombineAside(world.pair) }
+        check("after a relaunch")
+        flow.session?.stopSync()
+    }
+
+    /// Taupe's walk (Dec 13): Not Now, then a relaunch opens on Found; Bring Them In, the review, Bring Them In, and
+    /// Make This iPhone a Key shows the command (it did nothing). After keys add and Check Again: This iPhone, checked.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
+    func makeThisDeviceAKeyFromFoundAtLaunch() async throws {
+        let world = try await CLIBringIn(binary: try #require(ProcessInfo.processInfo.environment["KEYS_E2E_CLI"]),
+                                         recoveryDelay: "3d", lawRecoveryDelay: 0, earlierOwnedHere: false)
+        defer { world.stop() }
+        let (first, _) = try await world.flowAtReview()
+        first.session?.stopSync()
+        await first.session?.lock()
+
+        let flow = world.fixture.flow(world.phone, named: "Reader",
+                                      ceremonies: FlowPasskey(passkey: world.passkey, handle: nil, signsWithoutPRF: true))
+        defer { flow.session?.stopSync() }
+        await flow.start()
+        for _ in 0..<3 where flow.journey?.plan == nil { await flow.refreshJourney() }
+        #expect(flow.journey?.pair == world.pair, "\(flow.state) \(String(describing: flow.journey?.step))")
+        _ = try await flow.previewCombineAside(world.pair)
+        await flow.bringIn(world.pair)
+        #expect(flow.journey?.bringInKeys?.setup.next == .makeThisDeviceAKey,
+                "\(String(describing: flow.journey?.bringInKeys?.setup.next))")
+        await flow.makeThisDeviceAKeyForBringIn()
+        let approval = try #require(flow.keyApproval, "notice \(String(describing: flow.notice))")
+        #expect(!approval.computer.contains("’s") && !approval.computer.contains("'s"), "\(approval.computer)")
+        let words = approval.command.split(separator: " ").map(String.init)
+        try world.run("computer", ["keys", "add", words[3], "--yes"])
+        await flow.checkBringInKeys()
+        let rows = flow.journey?.bringInKeys?.setup.keys ?? []
+        #expect(rows.contains { $0.kind == .thisDevice && $0.name == "This iPhone" && $0.checked },
+                "\(rows.map { "\($0.kind) \($0.name) \($0.checked)" })")
+        #expect(flow.journey?.bringInKeys?.setup.next == .makePasskey)
+    }
+
     /// Sign on Both: the computer keeps its key and signs with the phone now. The phone asked, became a key, picked
     /// the wait (a permission signed here alone waits), then Sign on Both: one command on the computer, its code
     /// pasted here and signed, the answer pasted back. The permission is a full set and the records come in at once;
@@ -3083,9 +3205,11 @@ import ColophonKeys
             var settings = LibraryFlowSettings(appName: name, defaultHomeBase: homeBase, defaultHomeLabel: "Home",
                                                relyingParty: "example.org", now: app.now, homeRequest: homeRequest)
             settings.testLibraryExpiry = testLibraryExpiry
+            settings.deviceKind = "iPhone"
             #else
-            let settings = LibraryFlowSettings(appName: name, defaultHomeBase: homeBase, defaultHomeLabel: "Home",
+            var settings = LibraryFlowSettings(appName: name, defaultHomeBase: homeBase, defaultHomeLabel: "Home",
                                                relyingParty: "example.org", now: app.now, homeRequest: homeRequest)
+            settings.deviceKind = "iPhone"
             #endif
             return DeviceLibraryFlow(app: app, settings: settings, ceremonies: ceremonies)
         }

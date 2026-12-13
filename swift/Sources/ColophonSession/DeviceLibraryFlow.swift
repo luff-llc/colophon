@@ -629,8 +629,7 @@ import os
 
     private func keptFacts(_ kept: ColophonSession) async -> KeptFacts {
         var facts = KeptFacts(member: kept.memberID)
-        let owner = (try? originalApp.keychain.hasOwnerKey()) == true
-            ? try? await KeyCustody.keyID(of: originalApp.keychain.ownerKeys) : nil
+        let owner = await thisDeviceKeyID()
         let keys = kept.libraryKeys.filter { $0.roles.contains(.control) && !$0.suspended && !$0.provisional }
         facts.thisDeviceIsKey = owner.map { id in keys.contains { $0.id == id && $0.hasSlot } } ?? false
         // Each computer by its name among the library's devices, never by its key's label (which may be the library's).
@@ -656,11 +655,16 @@ import os
         return facts
     }
 
-    /// A key's label names its device for a person, unless it is a generic label a tool gave it ("Owner").
+    /// A computer by its own name: "MacBook", never a tool's "MacBook's device". A label that is only a tool's default
+    /// names no computer, so it is "the computer that made your library".
     nonisolated static func deviceName(_ label: String) -> String {
-        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let generic = ["", "owner", "device", "key", "library key", "colophon"]
-        return generic.contains(trimmed.lowercased()) ? "the computer that made your library" : trimmed
+        var name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in ["’s device", "'s device", "’s computer", "'s computer", "’s", "'s"] where name.lowercased().hasSuffix(suffix) {
+            name = String(name.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            break
+        }
+        let generic = ["", "owner", "device", "key", "library key", "colophon", "computer", "this computer"]
+        return generic.contains(name.lowercased()) ? "the computer that made your library" : name
     }
 
     /// The step a fresh preview and this app's recorded choice put the person on. The kept library's history decides
@@ -724,16 +728,48 @@ import os
 
     /// The card for the computer: one command makes this device a key of the kept library. Nothing comes back here.
     public func makeThisDeviceAKeyForBringIn() async {
-        guard let keyPath = journey?.bringInKeys, keyPath.setup.next == .makeThisDeviceAKey,
-              let line = await keptKeyRequest(named: app.deviceLabel) else { return }
+        guard let keyPath = journey?.bringInKeys, keyPath.setup.next == .makeThisDeviceAKey else {
+            Self.log.error("make key for bring-in refused: no key step (\(self.journey?.bringInKeys == nil ? "no key path" : "already a key", privacy: .public))")
+            return unavailableAction()
+        }
+        guard keyPath.setup.computerCanApprove else {
+            Self.log.error("make key for bring-in refused: no computer holds a key")
+            notice = LibraryNotice(kind: .keyFromDeviceNotYet(device: keyPath.setup.keys.first { $0.kind == .device }?.name ?? Self.deviceName("")))
+            return
+        }
+        guard let line = await keptKeyRequest(named: app.deviceLabel) else {
+            // Never nothing (Taupe from the Found screen at launch, Dec 13): the reason in the log, a notice on screen.
+            Self.log.error("make key for bring-in refused: no request (\(self.lastFailure ?? "-", privacy: .public))")
+            if notice == nil { notice = LibraryNotice(kind: .couldNotFinish) }
+            return
+        }
         keyApproval = LibraryKeyApproval(computer: keyPath.computer, command: "colophon keys add \(line)")
+    }
+
+    /// This device's one owner key (the same for every library on it), from the device's own keychain: the single
+    /// source for "is this key this device's", whichever library is open. Nil while the device has none.
+    func thisDeviceKeyID() async -> String? {
+        if let deviceKeyID { return deviceKeyID }
+        guard (try? originalApp.keychain.hasOwnerKey()) == true,
+              let id = try? await KeyCustody.keyID(of: originalApp.keychain.ownerKeys) else { return nil }
+        deviceKeyID = id
+        return id
     }
 
     /// Reads the kept library again after the computer ran the card's command: once this device is a key, the card goes
     /// and the next step shows.
+    /// After the computer ran `colophon keys add`: reads the kept library again, on its reader when the earlier library
+    /// is open, and once this device's key is a current key there, that reader signs with it. Then the journey's keys.
     public func checkBringInKeys() async {
         guard let pair = journey?.pair else { return }
-        if session?.libraryID == pair.kept { await checkKeys() }
+        if session?.libraryID == pair.kept {
+            await checkKeys()
+        } else if !isWorking, let id = await thisDeviceKeyID(), let kept = try? await openAsideKept(pair.kept) {
+            if ColophonDevice.hasControl(id, in: kept) {
+                await kept.worker.useLibraryOwner(originalApp.keychain.ownerKeys)
+                keyApproval = nil
+            }
+        }
         _ = try? await previewCombineAside(pair)
     }
 
@@ -980,7 +1016,9 @@ import os
     /// (`colophon keys add <line>` on the device that holds the key). Nil once it is one.
     public func keptKeyRequest(named name: String) async -> String? {
         guard allowsDeviceLibraryActions, let pair = journey?.pair, lastKeptFacts?.thisDeviceIsKey != true else { return nil }
-        return await keyRequestLine(account: pair.kept, named: name)
+        // The request names this device as the kept library knows it (its member there), not the earlier library's.
+        let kept = session?.libraryID == pair.kept ? session : try? await openAsideKept(pair.kept)
+        return await keyRequestLine(account: pair.kept, named: name, in: kept)
     }
 
     public func combineAside(_ pair: LibraryPair) async {
@@ -2157,6 +2195,7 @@ import os
         } catch { notice = LibraryNotice(kind: .couldNotFinish) }
     }
     public func addPasskey() async {
+        if keysShowKept { return await makePasskeyForBringIn() }
         // Never nothing: a tap while the library is busy or not open says so.
         guard allowsDeviceLibraryActions, !isWorking, session != nil else { return unavailableAction() }
         await manage { session in
@@ -2518,20 +2557,24 @@ import os
     /// roles to change keys, let devices in and recover. Nil without an open library, or when this device already can.
     public func keyRequest(named name: String) async -> String? {
         guard allowsDeviceLibraryActions, let session, let account = session.libraryID, !canChangeKeys else { return nil }
-        return await keyRequestLine(account: account, named: name)
+        return await keyRequestLine(account: account, named: name, in: session)
     }
 
-    private func keyRequestLine(account: String, named name: String) async -> String? {
-        // The request names this device's member in the open library as the key's holder.
-        guard let session else { return nil }
+    /// `library`: the library the request is for, as this device has it open (the kept library's reader during a
+    /// bring-in), so the key names this device's member there as its holder. Nil: no holder named.
+    private func keyRequestLine(account: String, named name: String, in library: ColophonSession?) async -> String? {
+        let session = library?.libraryID == account ? library : nil
         do {
             let descriptor = try await app.keychain.ownerKeys.keyDescriptor()
-            requestedDeviceKey = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+            let id = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+            requestedDeviceKey = id
+            // The device's one owner key, whichever library is open: a key it becomes in any library is this one.
+            deviceKeyID = id
             // The key names this device's own name in the library and, as its holder, this device: so Devices can show
             // which device holds which key, and removing the device removes its key too.
-            let label = session.members.first { $0.id == session.memberID }?.label ?? name
+            let label = session.flatMap { s in s.members.first { $0.id == s.memberID }?.label } ?? name
             let spec = ControllerSpec(key: descriptor, label: label, roles: [.approve, .control, .recover], verification: false,
-                                      holder: session.memberID, audiences: [])
+                                      holder: session?.memberID, audiences: [])
             let controller = try accountControllerJson(controller: spec)
             guard let object = try JSONSerialization.jsonObject(with: Data(controller.utf8)) as? [String: Any] else { return nil }
             // The proof that this device holds the key it asks to add: `colophon keys add` refuses a request without

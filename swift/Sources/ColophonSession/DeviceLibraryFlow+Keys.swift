@@ -2,6 +2,9 @@ import ColophonKit
 import ColophonKeys
 import Foundation
 import os
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // The library's keys, devices and access as the screens list them, with their dates; adding, replacing and removing
 // keys (and a key that waits the library's delay); removing a device and changing what a device, app or agent can use.
@@ -19,7 +22,9 @@ extension DeviceLibraryFlow {
         var rows = session.libraryKeys.filter { !$0.provisional }.map { controller in
             let kind: LibraryKey.Kind = switch controller.form {
             case .webauthn: controller.key.rp == settings.relyingParty ? .passkey : .securityKey
-            default: controller.id == deviceOwnerID ? .thisDevice : .otherDevice
+            // This device's key in any library is its one owner key (`deviceKeyID`), whichever library is open.
+            default: controller.id == deviceOwnerID || controller.id == deviceKeyID ? .thisDevice
+                : isComputerKey(controller, in: session) ? .computer : .otherDevice
             }
             var key = LibraryKey(id: controller.id, kind: kind, name: keyName(controller, kind: kind, in: session),
                                  made: dates[controller.addedSeq], lastUsed: nil,
@@ -51,10 +56,10 @@ extension DeviceLibraryFlow {
     /// devices; a passkey or a security key, its kind (the row gives its date).
     private func keyName(_ controller: Controller, kind: LibraryKey.Kind, in session: ColophonSession) -> String {
         switch kind {
-        case .thisDevice: "This \(app.deviceLabel)"
+        case .thisDevice: thisDeviceRow
         case .passkey: Self.passkeyRow
         case .securityKey: Self.securityKeyRow
-        case .otherDevice, .printed: computerName(of: controller, in: session)
+        case .otherDevice, .computer, .printed: computerName(of: controller, in: session)
         }
     }
 
@@ -130,9 +135,7 @@ extension DeviceLibraryFlow {
         entryDatesHead = nil
         guard let watched = session else { keyWatch = nil; return }
         keyWatch = Task { [weak self] in
-            if let self, self.deviceKeyID == nil, (try? self.app.keychain.hasOwnerKey()) == true {
-                self.deviceKeyID = try? await KeyCustody.keyID(of: self.app.keychain.ownerKeys)
-            }
+            _ = await self?.thisDeviceKeyID()
             while !Task.isCancelled {
                 guard let self, let session = self.session, session === watched else { return }
                 await self.refreshDates(session)
@@ -522,8 +525,16 @@ extension DeviceLibraryFlow {
     /// "Keys for <library>", for the open library: where its keys stand and the step to offer next. Its own screen,
     /// from Settings or after a bring-in; never part of bringing records in.
     public var keySetup: LibraryKeySetup? {
+        // "Keys for <kept library>" during a bring-in reads the kept library, not the earlier one open here.
+        if keysShowKept { return journey?.bringInKeys?.setup }
         guard allowsDeviceLibraryActions, let session, session.hasUsableContent else { return nil }
         return keySetup(in: session)
+    }
+
+    /// Whether the Keys step is for the kept library while the earlier one is open (a bring-in that read its keys).
+    var keysShowKept: Bool {
+        guard let pair = journey?.pair, journey?.bringInKeys != nil else { return false }
+        return session?.libraryID != pair.kept
     }
 
     func keySetup(in session: ColophonSession) -> LibraryKeySetup {
@@ -531,7 +542,7 @@ extension DeviceLibraryFlow {
             $0.hasSlot && !$0.provisional && !$0.suspended && $0.roles.contains(.control)
         }.map(\.id))
         let controllers = session.libraryKeys
-        return LibraryKeySetup.from(keys(in: session), slotted: slotted, deviceName: "This \(app.deviceLabel)") { key in
+        return LibraryKeySetup.from(keys(in: session), slotted: slotted, deviceName: thisDeviceRow) { key in
             controllers.first { $0.id == key.id }.map { computerName(of: $0, in: session) } ?? Self.deviceName("")
         }
     }
@@ -540,26 +551,69 @@ extension DeviceLibraryFlow {
     /// else the device whose name the key carries, else the library's one other device. Otherwise "the computer that
     /// made your library". A key's label alone is never used: a tool may have given it the library's name.
     func computerName(of key: Controller, in session: ColophonSession) -> String {
-        let now = settings.now().timeIntervalSince1970 * 1000
-        let devices = session.members.filter { member in
-            member.kind == .device && member.id != session.memberID && member.revokedAt == nil && !member.provisional
-                && member.grant?.import != true && (member.expiresMs.map { Double($0) >= now } ?? true)
-        }
-        let label = key.label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let named = devices.first { $0.id == key.holder }
-            ?? devices.first { $0.label.trimmingCharacters(in: .whitespacesAndNewlines) == label }
-            ?? (devices.count == 1 ? devices[0] : nil)
+        let named = holderDevice(of: key, in: session)
         // A device a tool named after the library ("Reading library's device") is named by what it is instead.
         let libraries = Set(lastVerifiedNames.values).union(ownApp.keychain.libraryNames().values).filter { !$0.isEmpty }
         let name = named?.label ?? ""
         return Self.deviceName(libraries.contains { name.localizedCaseInsensitiveContains($0) } ? "" : name)
     }
 
+    /// This device's own row: "This iPhone", by what it is, never by its name ("This Mike's iPhone").
+    var thisDeviceRow: String { "This \(settings.deviceKind ?? Self.platformDeviceKind)" }
+
+    /// What this device is, as a person says it: "iPhone", "iPad", "Mac".
+    static var platformDeviceKind: String {
+        #if os(macOS)
+        "Mac"
+        #elseif os(visionOS)
+        "Apple Vision Pro"
+        #elseif canImport(UIKit)
+        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        #else
+        "device"
+        #endif
+    }
+
+    /// The device of the library that holds `key`: the one the key names as its holder, else the one whose name the key
+    /// carries (or whose name is the key's with "'s device", as `colophon create` names its own), else the library's one
+    /// other device.
+    func holderDevice(of key: Controller, in session: ColophonSession) -> AccountMember? {
+        let now = settings.now().timeIntervalSince1970 * 1000
+        let devices = session.members.filter { member in
+            member.kind == .device && member.id != session.memberID && member.revokedAt == nil && !member.provisional
+                && member.grant?.import != true && (member.expiresMs.map { Double($0) >= now } ?? true)
+        }
+        let label = key.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        func trimmed(_ m: AccountMember) -> String { m.label.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return devices.first { $0.id == key.holder }
+            ?? devices.first { trimmed($0) == label }
+            ?? devices.first { Self.cliDeviceLabels(for: label).contains(trimmed($0)) }
+            ?? (devices.count == 1 ? devices[0] : nil)
+    }
+
+    nonisolated static func cliDeviceLabels(for keyLabel: String) -> [String] { ["\(keyLabel)'s device", "\(keyLabel)’s device"] }
+
+    /// Whether `key` is a computer's (the `colophon` tool's), where a person runs a command, rather than another device
+    /// with the app, where the app shows what to approve. The tool names the device it makes "<key's label>'s device";
+    /// a key whose device the library doesn't list is taken for a computer's too.
+    func isComputerKey(_ key: Controller, in session: ColophonSession) -> Bool {
+        guard let device = holderDevice(of: key, in: session) else { return true }
+        let name = device.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return Self.cliDeviceLabels(for: key.label.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0.lowercased() }.contains(name)
+            || name.hasSuffix("'s device") || name.hasSuffix("’s device")
+    }
+
     /// Asks the computer that holds the library's key to make this device a key: the card's command
     /// (`colophon keys add <request>`), once. Then `checkKeys()` after the computer ran it.
     public func makeThisDeviceAKey() async {
-        guard let setup = keySetup, setup.next == .makeThisDeviceAKey,
-              let line = await keyRequest(named: app.deviceLabel) else { return }
+        if keysShowKept { return await makeThisDeviceAKeyForBringIn() }
+        guard let setup = keySetup, setup.next == .makeThisDeviceAKey else { return }
+        guard setup.computerCanApprove else {
+            Self.log.error("make key refused: no computer holds a key")
+            notice = LibraryNotice(kind: .keyFromDeviceNotYet(device: setup.keys.first { $0.kind == .device }?.name ?? Self.deviceName("")))
+            return
+        }
+        guard let line = await keyRequest(named: app.deviceLabel) else { return }
         let computer = setup.keys.first { $0.kind == .computer }?.name ?? Self.deviceName("")
         keyApproval = LibraryKeyApproval(computer: computer, command: "colophon keys add \(line)")
     }
@@ -567,6 +621,7 @@ extension DeviceLibraryFlow {
     /// Reads the library again after the computer approved: once this device's key is current with its own slot, the
     /// open library signs with it from now on.
     public func checkKeys() async {
+        if keysShowKept { return await checkBringInKeys() }
         await manage { session in
             _ = await session.syncNow()
             guard try app.keychain.hasOwnerKey() else { return }

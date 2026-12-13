@@ -26,6 +26,9 @@ public struct LibraryFlowSettings: Sendable {
     /// access: an app that sells nothing offers no Find My Library at all (nothing sells a rented home yet).
     public let findHosted: (@Sendable (_ setupCode: String?) async -> HomeProvisioning.HostedLookup)?
 
+    /// What this device is, for its own key's row ("This iPhone"). Nil: the platform's word (iPhone, iPad, Mac).
+    public var deviceKind: String? = nil
+
     #if DEBUG
     /// Lifetime for libraries created by UI tests on a staging or loopback home.
     public var testLibraryExpiry: Duration? = nil

@@ -9,7 +9,7 @@ struct LibraryKeySetupTests {
     }
 
     @Test func retiringIsOfferedOnlyAfterTheNewKeysAreChecked() {
-        let computer = key("mac", .otherDevice, "MacBook")
+        let computer = key("mac", .computer, "MacBook")
         let device = key("phone", .thisDevice, "")
         let passkey = key("pk", .passkey, "Passkey")
         func setup(_ keys: [LibraryKey], slotted: Set<String>) -> LibraryKeySetup {

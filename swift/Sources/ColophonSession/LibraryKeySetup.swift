@@ -8,7 +8,8 @@ import Foundation
 /// Where the open library's keys stand, and the step the screen offers next.
 public struct LibraryKeySetup: Sendable, Equatable {
     public struct Key: Sendable, Equatable, Identifiable {
-        public enum Kind: Sendable, Equatable { case thisDevice, passkey, securityKey, computer }
+        /// `computer`: the `colophon` tool's key; `device`: another device with the app.
+        public enum Kind: Sendable, Equatable { case thisDevice, passkey, securityKey, computer, device }
         public var id: String
         public var kind: Kind
         /// "This iPhone", a passkey's label, "MacBook".
@@ -36,6 +37,10 @@ public struct LibraryKeySetup: Sendable, Equatable {
     /// the library keeps two keys whatever happens. Empty otherwise.
     public var retirable: [Key]
 
+    /// Whether a computer (the `colophon` tool) can make this device a key: one of the library's keys is a computer's.
+    /// False when every other key is another device with the app or a passkey: no command to run anywhere.
+    public var computerCanApprove: Bool { keys.contains { $0.kind == .computer } }
+
     public init(keys: [Key], next: Next, retirable: [Key]) {
         self.keys = keys; self.next = next; self.retirable = retirable
     }
@@ -49,15 +54,20 @@ public struct LibraryKeySetup: Sendable, Equatable {
             case .thisDevice: .thisDevice
             case .passkey: .passkey
             case .securityKey: .securityKey
-            case .otherDevice, .printed: .computer
+            case .otherDevice: .device
+            case .computer, .printed: .computer
             }
-            return Key(id: key.id, kind: kind, name: kind == .thisDevice ? deviceName : kind == .computer ? computer(key) : key.name,
-                       checked: slotted.contains(key.id) && kind != .computer)
+            let name = switch kind {
+            case .thisDevice: deviceName
+            case .computer, .device: computer(key)
+            default: key.name
+            }
+            return Key(id: key.id, kind: kind, name: name, checked: slotted.contains(key.id) && kind != .computer && kind != .device)
         }
         let device = rows.first { $0.kind == .thisDevice && $0.checked }
         let passkey = rows.first { $0.kind == .passkey && $0.checked }
         let next: Next = device == nil ? .makeThisDeviceAKey : passkey == nil ? .makePasskey : .done
-        let retirable = next == .done ? rows.filter { $0.kind == .computer } : []
+        let retirable = next == .done ? rows.filter { $0.kind == .computer || $0.kind == .device } : []
         return LibraryKeySetup(keys: rows, next: next, retirable: retirable)
     }
 }

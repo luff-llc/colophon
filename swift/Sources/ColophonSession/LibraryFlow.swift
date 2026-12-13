@@ -303,6 +303,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         /// The system couldn't make a passkey here (no passkey support for the app's domain on this device, or the
         /// ceremony failed). Nothing changed.
         case passkeyNotMade
+        /// Make This Device a Key while the library's other keys are another device with the app (and passkeys): no
+        /// computer to run a command on, and that device can't approve a key yet. Nothing changed.
+        case keyFromDeviceNotYet(device: String)
         /// At first open the person closed a passkey sheet, so the app made a new library on this device instead.
         case passkeyCancelledMadeLibrary
         /// At first open the passkey's library could not be reached, so the app made a new library on this device instead.
@@ -371,7 +374,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
 
 /// One key that can open the library, as a person would name it.
 public struct LibraryKey: Sendable, Equatable, Identifiable {
-    public enum Kind: Sendable, Equatable { case thisDevice, otherDevice, passkey, securityKey, printed }
+    /// `otherDevice`: another device with the app, which shows what to approve; `computer`: the `colophon` tool's key,
+    /// where a person runs a command.
+    public enum Kind: Sendable, Equatable { case thisDevice, otherDevice, computer, passkey, securityKey, printed }
     public var id: String
     public var kind: Kind
     /// "This iPhone", "Passkey (iCloud Keychain)", "Blue YubiKey".

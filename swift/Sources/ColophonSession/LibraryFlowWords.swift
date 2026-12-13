@@ -302,6 +302,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         switch kind {
         case .notSyncing: return "Not syncing. Changes stay on \(thisDevice) until your home answers."
         case .passkeyNotHere: return noPasskeyHere
+        case .keyFromDeviceNotYet(let device):
+            return "\(capitalThisDevice) can’t become a key from \(device) yet. Nothing changed. \(device) and your passkey can still change your library’s keys."
         case .passkeyNotMade: return "Couldn’t make a passkey on \(thisDevice). Nothing changed. Try again on your iPhone."
         case .passkeyCancelled: return "No passkey was used. Nothing changed."
         case .passkeyCancelledMadeLibrary:
@@ -436,7 +438,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let noAddressYet = "To use this library on another device, add a passkey first. It keeps a locked copy at LUFF that your other devices can reach. Then choose Let a Device In."
         /// Who can let a device in: the notice after Allow from a device that can't, and the start of `letInOnlyOwners`.
         static let onlyKeysLetIn = "Only a device that can change your library’s keys, or one with its passkey, can let another device in."
-        public static let letInOnlyOwners = onlyKeysLetIn + " Make this device a key first."
+        /// Never "make this device a key first" here: the Keys page offers that, and a device that is already a key of
+        /// the library shown sees Let a Device In instead of this line.
+        public static let letInOnlyOwners = onlyKeysLetIn
         public static let byDevice = "From Another Device"
         public static let byDeviceLine = "A device that has your library lets this one in."
         public static let byAddress = "By Its Address"

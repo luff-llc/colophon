@@ -181,7 +181,7 @@ import Observation
     public private(set) var keyApproval: LibraryKeyApproval?
     public func makeThisDeviceAKey() async {
         calls.append("makeThisDeviceAKey")
-        let computer = keys.first { $0.kind == .otherDevice }?.name ?? "the computer that made your library"
+        let computer = keys.first { $0.kind == .computer }?.name ?? "the computer that made your library"
         keyApproval = LibraryKeyApproval(computer: computer, command: "colophon keys add eyJrZXlSZXF1ZXN0IjoxfQ")
     }
     public func checkKeys() async {
