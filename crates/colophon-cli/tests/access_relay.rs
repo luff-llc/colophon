@@ -61,6 +61,14 @@ fn a_member_is_given_more_in_place() {
     );
     assert_eq!(made["address"], format!("{account} {ORIGIN}"), "{made}");
 
+    // A library made here declares the shared catalog, as an app's first open does: an app
+    // reads `library` and joins asking for `library.purchases`.
+    let declared = run(&owner, p, &["namespaces"]).unwrap();
+    for ns in ["connections", "library", "library.purchases", "reading.projects"] {
+        assert!(declared.to_string().contains(&format!("\"{ns}\"")), "{ns} missing: {declared}");
+    }
+    assert!(!declared.to_string().contains("library.names"), "{declared}");
+
     // Its history is not public, but the home's operator (a checker verifying a membership
     // proof) reads its authority with the operator token.
     let get = |path: &str, token: bool| -> (String, String) {

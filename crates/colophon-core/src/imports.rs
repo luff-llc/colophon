@@ -1202,11 +1202,34 @@ impl Account {
     /// Namespaces an ordinary device can hand to a temporary combine importer without
     /// widening its own verified record permissions.
     pub fn combine_import_scope(&self) -> Vec<String> {
+        self.import_scope_of(self.identity().id())
+            .into_iter()
+            .filter(|ns| {
+                self.scope.as_ref().is_none_or(|scope| scope.contains(ns))
+                    && self.write_denial(ns).is_none()
+            })
+            .collect()
+    }
+
+    /// The same scope for another device of this library, as this replica's verified history
+    /// records its grant: the namespaces it writes without kinds, conditions, write limits or an
+    /// end. An owner uses it to let a phone's temporary importer in without a writing device
+    /// of its own on the same machine. The home still checks every imported write.
+    pub fn combine_import_scope_of(&self, member: &str) -> Vec<String> {
+        let current = self.d.auth.state().member_granted_at(member, false, self.now_ms);
+        if !current {
+            return Vec::new();
+        }
+        self.import_scope_of(member)
+    }
+
+    fn import_scope_of(&self, member: &str) -> Vec<String> {
         use crate::v05::{members::MemberKind, terms::Access};
-        let Some(member) = self.d.auth.member(self.identity().id()) else {
+        let Some(member) = self.d.auth.member(member) else {
             return Vec::new();
         };
         if member.request.kind != MemberKind::Device
+            || member.revoked_seq.is_some()
             || member
                 .expires_ms
                 .is_some_and(|end| end < super::read::NO_END_MS)
@@ -1220,15 +1243,7 @@ impl Account {
             .records()
             .unwrap_or_default()
             .iter()
-            .filter(|entry| {
-                entry.access == Access::Write
-                    && entry.kinds.is_none()
-                    && self
-                        .scope
-                        .as_ref()
-                        .is_none_or(|scope| scope.contains(&entry.namespace))
-                    && self.write_denial(&entry.namespace).is_none()
-            })
+            .filter(|entry| entry.access == Access::Write && entry.kinds.is_none())
             .map(|entry| entry.namespace.clone())
             .collect();
         spaces.sort();
@@ -1600,10 +1615,13 @@ impl Account {
         }).collect()
     }
 
+    // A screen names a library by the name its people gave it (`library.names`), never by the
+    // label its first key was made with ("Owner", a device's name): with none, the app names
+    // it by the app that made it and when.
     fn combine_source_label(&self, readers: &[&Account]) -> Option<String> {
         readers.iter().filter(|reader| reader.id() == self.id() && reader.head() == self.head())
             .find_map(|reader| reader.library_display_label())
-            .or_else(|| self.library_label())
+            .or_else(|| self.library_display_label())
     }
 
     fn combine_app_access(&self, kept: Option<&Account>) -> Vec<Value> {
@@ -1752,7 +1770,7 @@ impl Account {
             .into_iter().collect();
         Ok(CombinePlan {
             closing_library_name: from.combine_source_label(readers),
-            kept_library_name: into.library_label(),
+            kept_library_name: into.library_display_label(),
             key_access,
             device_access,
             status: successor
@@ -1963,8 +1981,8 @@ impl Account {
                 review: Some(review),
                 can_close_source,
                 import_access_namespaces,
-                closing_library_name: from.library_label(),
-                kept_library_name: into.library_label(),
+                closing_library_name: from.library_display_label(),
+                kept_library_name: into.library_display_label(),
                 key_access: Vec::new(),
                 device_access: Vec::new(),
                 app_access: Vec::new(),

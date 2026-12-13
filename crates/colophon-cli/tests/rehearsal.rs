@@ -408,7 +408,11 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     let base = format!("{ORIGIN}/v1/libraries/{SLOT}");
     let invite = rig.owner_ok(&["create", "--home", &base, "--namespaces", "reading.books"]);
     assert_eq!(invite["home"], base);
-    assert_eq!(invite["namespaces"], json!(["reading.books"]));
+    // The library also declares the shared catalog, as an app's first open would.
+    assert_eq!(
+        invite["namespaces"],
+        json!(["connections", "library", "library.purchases", "reading.books", "reading.projects"])
+    );
     assert_eq!(
         invite["address"],
         format!("{} {base}", invite["account"].as_str().unwrap())
@@ -949,4 +953,173 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
     assert_eq!(cli(&close)["alreadyClosed"], true);
 
     assert!(rig.owner(&undo).is_err(), "a closed source is no longer recoverable");
+}
+
+/// A library made here declares the shared catalog. Once a phone is a second key, the owner's
+/// import grant for the phone's temporary importer is signed by both keys and takes effect at
+/// once, with the device named by its key ID instead of a writing device on this machine.
+#[test]
+fn a_second_key_cosigns_an_import_grant_so_nothing_waits() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let cli = |argv: &[&str]| rig.owner_ok(argv);
+    let made = cli(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes", "--expires", "14d"]);
+    let kept = made["account"].as_str().unwrap().to_string();
+    let owner = format!("{kept}/owner");
+    let device = made["device"].as_str().unwrap().to_string();
+    let spaces = made["namespaces"].to_string();
+    for ns in ["connections", "library", "library.purchases", "reading.projects"] {
+        assert!(spaces.contains(&format!("\"{ns}\"")), "{ns}: {spaces}");
+    }
+
+    // The phone's own key becomes a second key of the library.
+    let key = colophon_cli::state::KeyFile::generate().unwrap();
+    let phone = Rc::new(colophon_cli::host::identity_of(&key).unwrap());
+    let pk = phone.public();
+    let controller = json!({
+        "key": {"form": "raw", "signing": STANDARD.encode(&pk.signing),
+                "agreement": STANDARD.encode(&pk.agreement)},
+        "label": "Phone", "roles": ["approve", "control", "recover"],
+    });
+    let line = URL_SAFE_NO_PAD
+        .encode(json!({"keyRequest": 1, "account": kept, "controller": controller}).to_string());
+    let signs = |rig: &Rig, phone: Rc<colophon_core::v05::vault::SoftwareIdentity>, expect: &'static str| {
+        let mut e = rig.env(&rig.owner_root);
+        let heard = rig.diag.clone();
+        e.answer = Some(Box::new(move |_| {
+            let text = heard.borrow().join("\n");
+            let v = text
+                .split_whitespace()
+                .rev()
+                .find_map(|w| {
+                    let b = URL_SAFE_NO_PAD.decode(w).ok()?;
+                    let v: Value = serde_json::from_slice(&b).ok()?;
+                    (v["keyChange"] == json!(1)).then_some(v)
+                })
+                .expect("the change was shown");
+            assert_eq!(v["signer"], phone.id().as_str());
+            let body = STANDARD.decode(v["body"].as_str().unwrap()).unwrap();
+            assert!(String::from_utf8_lossy(&body).contains(expect), "not a {expect} change");
+            Some(URL_SAFE_NO_PAD.encode(
+                json!({"keySignature": 1, "signer": phone.id(),
+                       "signature": STANDARD.encode(phone.sign(&body))})
+                .to_string(),
+            ))
+        }));
+        e
+    };
+    rig.clock.set(rig.clock.get() + 5 * SEC);
+    let added = colophon_cli::commands::run(
+        &mut signs(&rig, phone.clone(), "keyring"),
+        &args::parse(&strs(&["--as", &owner, "keys", "add", &line, "--yes"])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(added.value["waiting"], false, "{}", added.value);
+
+    // The phone's temporary importer asks; the owner approves for the phone's device by ID.
+    let home = made["home"].as_str().unwrap();
+    let request = rig.agent_ok(&[
+        "--as", "temporary-import", "request", "--account", &kept, "--home", home,
+        "--role", "device", "--label", "Temporary import", "--write", "notes",
+    ]);
+    let request = request["request"].as_str().unwrap();
+    let permission = ["--as", owner.as_str(), "approve", request, "--import-for", device.as_str()];
+    let preview = cli(&permission);
+    assert_eq!(preview["records"], json!([{"namespace": "notes", "access": "write"}]));
+    assert_eq!(preview["otherKeys"].as_array().unwrap().len(), 1, "{preview}");
+    let review = preview["review"].as_str().unwrap();
+    rig.clock.set(rig.clock.get() + 5 * SEC);
+    let approved = colophon_cli::commands::run(
+        &mut signs(&rig, phone.clone(), "grant"),
+        &args::parse(&strs(&[&permission[..], &["--yes", "--review", review]].concat())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(approved.value["ok"], true, "{}", approved.value);
+    assert_eq!(approved.value["import"], true, "{}", approved.value);
+}
+
+/// A library made without the catalog (as `mike-library` was) gets it, and the phone's device
+/// write on it, in the same one command that approves the phone's Bring In code.
+#[test]
+fn a_phones_bring_in_code_is_approved_in_one_command() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let cli = |argv: &[&str]| rig.owner_ok(argv);
+    let made = cli(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes", "--expires", "14d", "--no-catalog"]);
+    let kept = made["account"].as_str().unwrap().to_string();
+    let owner = format!("{kept}/owner");
+    let device = made["device"].as_str().unwrap().to_string();
+    let spaces = made["namespaces"].to_string();
+    assert!(!spaces.contains("library"), "{spaces}");
+
+    // The phone's own key becomes a second key of the library.
+    let key = colophon_cli::state::KeyFile::generate().unwrap();
+    let phone = Rc::new(colophon_cli::host::identity_of(&key).unwrap());
+    let pk = phone.public();
+    let controller = json!({
+        "key": {"form": "raw", "signing": STANDARD.encode(&pk.signing),
+                "agreement": STANDARD.encode(&pk.agreement)},
+        "label": "Phone", "roles": ["approve", "control", "recover"],
+    });
+    let line = URL_SAFE_NO_PAD
+        .encode(json!({"keyRequest": 1, "account": kept, "controller": controller}).to_string());
+    let signs = |rig: &Rig, phone: Rc<colophon_core::v05::vault::SoftwareIdentity>, expect: &'static str| {
+        let mut e = rig.env(&rig.owner_root);
+        let heard = rig.diag.clone();
+        e.answer = Some(Box::new(move |_| {
+            let text = heard.borrow().join("\n");
+            let v = text
+                .split_whitespace()
+                .rev()
+                .find_map(|w| {
+                    let b = URL_SAFE_NO_PAD.decode(w).ok()?;
+                    let v: Value = serde_json::from_slice(&b).ok()?;
+                    (v["keyChange"] == json!(1)).then_some(v)
+                })
+                .expect("the change was shown");
+            assert_eq!(v["signer"], phone.id().as_str());
+            let body = STANDARD.decode(v["body"].as_str().unwrap()).unwrap();
+            assert!(String::from_utf8_lossy(&body).contains(expect), "not a {expect} change");
+            Some(URL_SAFE_NO_PAD.encode(
+                json!({"keySignature": 1, "signer": phone.id(),
+                       "signature": STANDARD.encode(phone.sign(&body))})
+                .to_string(),
+            ))
+        }));
+        e
+    };
+    rig.clock.set(rig.clock.get() + 5 * SEC);
+    let added = colophon_cli::commands::run(
+        &mut signs(&rig, phone.clone(), "keyring"),
+        &args::parse(&strs(&["--as", &owner, "keys", "add", &line, "--yes"])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(added.value["waiting"], false, "{}", added.value);
+
+    // The phone's temporary importer asks; the owner approves for the phone's device by ID.
+    let home = made["home"].as_str().unwrap();
+    let request = rig.agent_ok(&[
+        "--as", "temporary-import", "request", "--account", &kept, "--home", home,
+        "--role", "device", "--label", "Temporary import", "--write", "notes",
+    ]);
+    let request = request["request"].as_str().unwrap();
+    let code = URL_SAFE_NO_PAD.encode(
+        json!({"bringIn": 1, "request": request, "for": device}).to_string(),
+    );
+    rig.clock.set(rig.clock.get() + 5 * SEC);
+    let approved = colophon_cli::commands::run(
+        &mut signs(&rig, phone.clone(), "grant"),
+        &args::parse(&strs(&["approve", &code, "--yes"])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(approved.value["ok"], true, "{}", approved.value);
+    assert_eq!(approved.value["import"], true, "{}", approved.value);
+    let declared = cli(&["--as", &owner, "namespaces"]).to_string();
+    for ns in ["connections", "library", "library.purchases", "reading.projects"] {
+        assert!(declared.contains(&format!("\"{ns}\"")), "{ns}: {declared}");
+    }
+    let members = cli(&["--as", &owner, "members"]).to_string();
+    assert!(members.contains("library.purchases"), "{members}");
 }

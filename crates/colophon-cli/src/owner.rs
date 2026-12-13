@@ -511,7 +511,7 @@ fn create(
     let o = Opts::parse(
         rest,
         &["--home", "--namespaces", "--label", "--history", "--expires"],
-        &[],
+        &["--no-catalog"],
     )?;
     no_more(&o.positionals)?;
     let history = o.get("--history");
@@ -581,6 +581,18 @@ fn create(
         .filter(|ns| !declarations.iter().any(|d| &d.namespace == *ns))
         .cloned()
         .collect();
+    // The shared catalog, as an app's first open declares it: a library made here has the same
+    // shape as one an app made (Taupe reads `library`, an app's join asks for `library.purchases`).
+    let catalog: Vec<_> = if import.is_none() && !o.has("--no-catalog") {
+        colophon_core::catalog::default_namespaces()
+            .filter(|n| !spaces.iter().any(|s| s == n.namespace))
+            .map(|n| n.declaration())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    spaces.extend(catalog.iter().map(|d| d.namespace.clone()));
+    spaces.sort();
     let deadline = expires.as_ref().map(LibraryExpiry::expires_ms);
     let account = create_account(&owner_id, &label, initial, history, now, expires)?;
     let account_id = account.id().as_str().to_string();
@@ -626,6 +638,12 @@ fn create(
     if !declarations.is_empty() {
         let action = owner.engine.account().begin_add_namespaces(
             &declarations, std::slice::from_ref(&me), fresh()?,
+        )?;
+        owner.act(action)?;
+    }
+    if !catalog.is_empty() {
+        let action = owner.engine.account().begin_add_namespaces(
+            &catalog, std::slice::from_ref(&me), fresh()?,
         )?;
         owner.act(action)?;
     }
@@ -1387,11 +1405,22 @@ fn approve_import(
     }
     let actor = wanted.ok_or_else(|| usage("select the kept library's owner with --as"))?;
     let key = crate::dir::select_member(&env.root, Some(actor))?;
-    let device = crate::dir::select_member(&env.root, Some(writer))?;
-    if key.name != OWNER || device.account != key.account || device.path == key.path {
-        return Err(usage(
-            "select the kept owner and a writing device in that library",
-        ));
+    // `--import-for` names the device the import writes for: a writing device of this library
+    // on this machine, or (a phone's request) that device's key ID as the library records it.
+    let remote = writer.len() == 32 && writer.bytes().all(|b| b.is_ascii_hexdigit());
+    let device = if remote {
+        None
+    } else {
+        let device = crate::dir::select_member(&env.root, Some(writer))?;
+        if device.account != key.account || device.path == key.path {
+            return Err(usage(
+                "select the kept owner and a writing device in that library, or the device's key ID",
+            ));
+        }
+        Some(device)
+    };
+    if key.name != OWNER {
+        return Err(usage("select the kept library's owner with --as"));
     }
 
     let open = |env: &mut Env, dir| {
@@ -1403,9 +1432,16 @@ fn approve_import(
         Ok(s)
     };
     let mut owner = open(env, key)?;
-    let device = open(env, device)?;
+    let device = device.map(|d| open(env, d)).transpose()?;
     let account = owner.engine.account();
-    let scope = device.engine.account().combine_import_scope();
+    let (writer_id, scope, writer_head) = match &device {
+        Some(d) => (
+            d.id().to_string(),
+            d.engine.account().combine_import_scope(),
+            Some(d.engine.account().head()),
+        ),
+        None => (writer.to_string(), account.combine_import_scope_of(writer), None),
+    };
     if &colophon_core::v05::members::Request::parse(&info.raw, false)?.account != account.id() {
         return Err(usage("the request is for another library"));
     }
@@ -1428,12 +1464,26 @@ fn approve_import(
     }
     // A read-only preview cannot reconcile two different histories. Do not
     // offer a review that confirmation would invalidate on its first sync.
-    if account.head() != device.engine.account().head() {
+    if writer_head.as_ref().is_some_and(|h| &account.head() != h) {
         return Err(CliError::refused(
             "conflict",
             "sync the kept owner and writing device, then preview the same request again",
         ));
     }
+    // Every other key of the library that changes keys can sign too. With all of them, the
+    // grant is a full set (spec §8.7) and takes effect at once instead of after the wait.
+    let me = owner.id().to_string();
+    let others: Vec<_> = account
+        .controllers()
+        .into_iter()
+        .filter(|c| {
+            c.id != me
+                && !c.provisional
+                && !c.suspended
+                && c.form == "raw"
+                && c.roles.iter().any(|r| r == "control")
+        })
+        .collect();
 
     let admission = |s: &Session| {
         s.engine
@@ -1446,18 +1496,15 @@ fn approve_import(
     let delay = account.import_grant_delay(ImportDestination::Existing);
     let seconds = delay + 7 * 86_400;
     let mut result = json!({
-        "account": owner.dir.account, "owner": owner.id(), "writer": device.id(),
+        "account": owner.dir.account, "owner": owner.id(), "writer": writer_id,
+        "otherKeys": others.iter().map(|c| json!({"key": c.id, "label": c.label})).collect::<Vec<_>>(),
         "member": info.member, "label": info.label, "records": records, "import": true,
         "recoveryDelaySeconds": delay, "durationSeconds": seconds,
         "pending": pending.as_ref().map(|p| &p.digest),
         "dueMs": pending.as_ref().and_then(|p| p.due_ms),
         "expiresMs": existing.as_ref().and_then(|m| m.expires_ms),
     });
-    let subject = json!([
-        digest(&info.raw),
-        account.head(),
-        device.engine.account().head()
-    ]);
+    let subject = json!([digest(&info.raw), account.head(), writer_head, writer_id]);
     if !crate::combine::reviewed("approve-import", subject, &mut result, review)? {
         return Ok(Reply {
             value: result,
@@ -1469,7 +1516,15 @@ fn approve_import(
         let mut terms = info.terms.clone();
         terms["import"] = json!(true);
         terms["expires"] = json!(format_date((env.now() / 1000 + seconds as i64) * 1000));
-        approve_request(&mut owner, &info.raw, terms)?;
+        match others.as_slice() {
+            [other] => cosigned_import(env, &mut owner, &info.raw, terms, other)?,
+            _ => {
+                if others.len() > 1 {
+                    env.say("This library has more than two keys: the grant waits the recovery delay.");
+                }
+                approve_request(&mut owner, &info.raw, terms)?;
+            }
+        }
         owner.sync_required(env)?;
     }
     // Publish the activation first. Only a home head covering it can make
@@ -1509,7 +1564,13 @@ fn approve_import(
         let due = transition.and_then(|p| p.due_ms);
         return Ok(Reply {
             value: json!({"ok": false, "reason": "importPending", "dueMs": due,
-                "detail":"Review the same import request again after the waiting period."}),
+                "detail": if others.is_empty() {
+                    "Review the same import request again after the waiting period. To skip the \
+                     wait next time, make the device a key first (`colophon keys add`): when \
+                     every key signs, the grant takes effect at once."
+                } else {
+                    "Review the same import request again after the waiting period."
+                }}),
             text: None,
             exit: crate::error::EXIT_REFUSED,
         });
@@ -1523,6 +1584,173 @@ fn approve_import(
         text: None,
         exit: 0,
     })
+}
+
+/// The import grant signed by the library's key and by its one other key, a device that checks
+/// it and signs on its own screen (Library > Approve on Another Device), pasted back here as for
+/// `keys add`. Every key signing makes it a full set: no wait.
+fn cosigned_import(
+    env: &mut Env,
+    owner: &mut Session,
+    request: &[u8],
+    terms: Value,
+    other: &colophon_core::v05::account::ControllerInfo,
+) -> CliResult<()> {
+    let account = owner.engine.account();
+    let at = account.now_ms();
+    let permit = FailureLimiter::new()
+        .permit(at)
+        .map_err(|e| CliError::local(format!("no pairing permit: {e:?}")))?;
+    let pairing = scanned_request(account.id(), request, permit)
+        .map_err(|e| CliError::refused("outOfScope", &format!("the request: {e:?}")))?;
+    let me = owner.id().to_string();
+    let action = account.begin_grant_transition(
+        &Change::grant(request, terms),
+        &[me, other.id.clone()],
+        TransitionRule::Control,
+        pairing,
+    )?;
+    let body = action
+        .steps()
+        .iter()
+        .find(|st| st.signer() == other.id)
+        .map(|st| st.body().to_vec())
+        .ok_or_else(|| CliError::local("the grant asks the other key for no signature"))?;
+    let line = key_change_line(account.id().as_str(), &other.id, &body);
+    env.say(&format!(
+        "On \"{}\", paste this in the Bring In screen (Approve on Another Device), check it and sign:\n\n{line}\n",
+        other.label
+    ));
+    let answer = env
+        .answer
+        .as_mut()
+        .and_then(|a| a("Then paste the device's answer here: "))
+        .ok_or_else(|| usage("no answer from the device: nothing changed; run the command again"))?;
+    let signature = parse_key_signature(&answer, &other.id)?;
+    owner.act_with(action, &[(other.id.clone(), signature)])?;
+    Ok(())
+}
+
+/// The code a phone's Bring In screen shows: base64url of `{"bringIn": 1, "request", "for"}`,
+/// its temporary importer's request line and the phone's own device ID in this library.
+fn bring_in_code(line: &str) -> Option<(String, String)> {
+    let bytes = URL_SAFE_NO_PAD.decode(line.trim().trim_end_matches('=')).ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    if v["bringIn"] != json!(1) {
+        return None;
+    }
+    let request = v["request"].as_str()?.to_string();
+    let device = v["for"].as_str()?.to_string();
+    (device.len() == 32 && device.bytes().all(|b| b.is_ascii_hexdigit())).then_some((request, device))
+}
+
+/// `approve <bring-in code>`: one command on the computer that holds the library's key. It
+/// asks once, gives the library the shared catalog if it lacks it (and the phone's device write
+/// on it), then approves the phone's temporary importer as `--import-for <device>` does,
+/// co-signed by the phone when it is the library's other key.
+fn approve_bring_in(
+    env: &mut Env,
+    wanted: Option<&str>,
+    o: &Opts,
+    request: &str,
+    device: &str,
+) -> CliResult<Reply> {
+    let raw = read_request_line(request)?;
+    let info = request_info(&raw)
+        .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
+    let account = colophon_core::v05::members::Request::parse(&raw, false)?
+        .account
+        .as_str()
+        .to_string();
+    let actor = wanted.map_or_else(|| format!("{account}/{OWNER}"), str::to_string);
+    let pass = |extra: &[&str]| -> CliResult<Opts> {
+        let mut argv: Vec<String> = vec!["--import-for".into(), device.into()];
+        argv.extend(extra.iter().map(|s| s.to_string()));
+        Opts::parse(&argv, &["--import-for", "--review"], &["--yes", "-y", "--dry-run"])
+    };
+    if let Some(review) = o.get("--review") {
+        return approve_import(env, Some(&actor), &pass(&["--yes", "--review", review])?, device, info);
+    }
+    let first = approve_import(env, Some(&actor), &pass(&[])?, device, info.clone())?;
+    if first.value["review"].is_null() {
+        return Ok(first);
+    }
+    let names: Vec<&str> = first.value["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["namespace"].as_str())
+        .collect();
+    let others = first.value["otherKeys"].as_array().map_or(0, Vec::len);
+    let key = crate::dir::select_member(&env.root, Some(&actor))?;
+    let missing = {
+        let s = Session::open_snapshot(env, key.clone())?;
+        colophon_core::catalog::missing(&s.engine.account().declared_namespaces())
+    };
+    env.say(&format!(
+        "\"{}\" asks to bring records into library {account}: {}.{}\n{}",
+        info.label,
+        names.join(", "),
+        if missing.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nThe library also gets the shared collections apps use ({}), and that device may change them.",
+                missing.iter().map(|n| n.namespace).collect::<Vec<_>>().join(", ")
+            )
+        },
+        if others == 1 {
+            "Its other key signs too, so this takes effect now."
+        } else {
+            "With only this key signing, it takes effect after the library's waiting period."
+        }
+    ));
+    if o.has("--dry-run") {
+        return Ok(dry_run());
+    }
+    agree(env, o.yes(), "Let it bring them in? [y/N] ", "nothing changed")?;
+    if !missing.is_empty() {
+        let mut owner = Session::open(env, key)?;
+        owner.sync_required(env)?;
+        ensure_catalog(env, &mut owner, device, &missing)?;
+    }
+    let preview = approve_import(env, Some(&actor), &pass(&["--dry-run"])?, device, info.clone())
+        .or_else(|_| approve_import(env, Some(&actor), &pass(&[])?, device, info.clone()))?;
+    let review = preview.value["review"]
+        .as_str()
+        .ok_or_else(|| CliError::local("the import preview gave no review"))?
+        .to_string();
+    approve_import(env, Some(&actor), &pass(&["--yes", "--review", &review])?, device, info)
+}
+
+/// Declare the shared catalog namespaces a library lacks, signed by its key, and let `device`
+/// write them (a widen of its grant in place).
+fn ensure_catalog(
+    env: &mut Env,
+    owner: &mut Session,
+    device: &str,
+    missing: &[colophon_core::catalog::CatalogNamespace],
+) -> CliResult<()> {
+    let me = owner.id().to_string();
+    let declarations: Vec<_> = missing.iter().map(|n| n.declaration()).collect();
+    let action = owner
+        .engine
+        .account()
+        .begin_add_namespaces(&declarations, std::slice::from_ref(&me), fresh()?)?;
+    owner.act(action)?;
+    owner.sync_required(env)?;
+    let records: Vec<Value> = missing
+        .iter()
+        .map(|n| json!({"namespace": n.namespace, "access": "write"}))
+        .collect();
+    crate::law::do_act(
+        env,
+        owner,
+        "member.access",
+        &json!({"member": device, "records": records}),
+    )?;
+    owner.sync_required(env)?;
+    Ok(())
 }
 
 fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -1545,6 +1773,9 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             "approve takes the one request line the app or agent printed",
         ));
     };
+    if let Some((request, device)) = bring_in_code(line) {
+        return approve_bring_in(env, wanted, &o, &request, &device);
+    }
     let raw = read_request_line(line)?;
     let info = request_info(&raw)
         .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;

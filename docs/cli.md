@@ -69,7 +69,7 @@ Install the package as shown above. In another shell at the checkout root:
 export SSL_CERT_FILE="$PWD/.cli-relay/tls.crt"   # trust the local home's certificate
 colophon() { "${CARGO_TARGET_DIR:-$PWD/target}/release/colophon" "$@"; }
 home=https://localhost/v1/libraries/project1
-colophon --dir .owner create --home "$home" --namespaces notes
+colophon --dir .owner create --home "$home" --namespaces notes   # plus the shared catalog; --no-catalog leaves it out
 account='<account from create>'
 request=$(colophon --dir .agent request --account "$account" --home "$home" \
   --role agent --label 'Project agent' --read notes)
@@ -305,7 +305,23 @@ for the grant's duration, including records unrelated to this source. Ask only
 for the namespaces needed. Each must already allow unrestricted writing by the
 kept device. The original device's permissions stay unchanged.
 
-If the app shows **Copy Request** during Bring In, send that request privately
+When the app's Bring In screen shows a command, run it on the computer that
+holds the library's key. It is one step: the command names the phone's
+temporary key and its device, asks once, gives the library the shared catalog
+collections if it lacks them (and lets that device write them), and approves
+the import.
+
+```sh
+colophon approve "$CODE"
+```
+
+If the phone is also a key of the library (Settings > Library > Make This
+Device a Key, then `colophon keys add`), the command shows a line for the phone
+to check and sign, and asks for the phone's answer. With every key signing,
+the import takes effect at once. With the library's one key alone it waits the
+library's recovery delay, and the app shows the date.
+
+If the app shows **Copy Request** instead, send that request privately
 to the kept library's owner. The temporary key stays on the requesting device.
 Use the copied code as `REQUEST` and skip the key creation step below.
 
@@ -317,8 +333,8 @@ colophon --as incoming request --account "$KEPT" --home "$KEPT_HOME" \
   --label "Temporary import" --role device --write notes
 ```
 
-The owner needs both the kept library's owner key and a separate writing
-device for that library in the CLI. After admitting a phone, the writer can
+The owner needs the kept library's owner key and either a writing device for
+that library in the CLI or the writing device's key ID (`--import-for ID`). After admitting a phone, the writer can
 still be one change behind. The preview reads local copies only. When ready
 to publish any pending work, sync both keys before previewing. Use
 `--import-for` because ordinary device approval grants different access.
