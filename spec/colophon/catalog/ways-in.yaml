@@ -469,7 +469,9 @@
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeHome",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#notice"
         ],
-        "tests": [],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#theSharedFlow"
+        ],
         "gap": "No journey test yet; changes to keys and homes are signed with this device's key only (no passkey co-signing), so with another key in the library they wait out the delay; replacing a key is not offered."
       },
       "js": {

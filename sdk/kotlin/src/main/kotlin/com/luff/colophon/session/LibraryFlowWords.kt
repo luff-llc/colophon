@@ -166,6 +166,14 @@ class LibraryFlowWords(
         const val refuse = "Don’t Let In"
         const val scan = "Scan Code"
         const val pasteCode = "Paste Code"
+        const val checkCode = "Check Code"
+        const val code = "Code"
+        const val securityKeyTitle = "Add a Security Key"
+        const val homeTitle = "Add a Home"
+        const val continueTitle = "Continue"
+        const val none = "None yet"
+        const val askingNow = "Asking to use your library"
+        const val chatApps = "Chat Apps"
         const val reads = "Reads"
         const val suggests = "Suggests changes to"
         const val changes = "Changes"
@@ -234,6 +242,23 @@ class LibraryFlowWords(
             "Only let it in if you just asked for this on your own device."))
     }
 
+    fun letInIntro(): List<String> = listOf(
+        "On the device that is asking, open its library screen and show the code. Scan it, or paste it here.",
+        "Only let in a device you are setting up yourself.")
+
+    fun securityKeyIntro(): List<String> = listOf(
+        "Name the key so you know it later, then hold it to $thisDevice or plug it in when asked.",
+        "A security key opens your library and changes its keys, like a passkey.")
+
+    fun homeIntro(): List<String> = listOf(
+        "A home keeps a copy of your library so your devices stay in step. Type the address of a home you run or trust, and its setup code if it gave you one.")
+
+    /** What one part allows, for Edit Access, from none to most. */
+    val accessLevels: List<String> = listOf("No access", "Reads", "Suggests changes", "Changes")
+
+    fun editAccessIntro(name: String): List<String> = listOf(
+        "Choose what $name may do in each part of your library. Here access can only be widened; to narrow it, end the access and let it in again.")
+
     fun letInProblem(p: LetInProblem, nowMs: Long = System.currentTimeMillis()): String = when (p) {
         LetInProblem.NotARequest -> "That code isn’t a request to use a library. On the other device, show the code again and scan it."
         LetInProblem.OtherLibrary -> "That request is for a different library, so it can’t be let in here."
@@ -248,6 +273,15 @@ class LibraryFlowWords(
 
     fun confirmRemoveKey(k: LibraryKey): Screen = Screen("Remove “${k.name}”?", listOf(
         "It won’t open your library or change its keys after this. Your other keys keep working."))
+
+    fun confirmEndAccess(a: LibraryAccess): Screen = Screen("End access for “${a.name}”?", listOf(
+        "It can’t read or change your library after this. What it already changed stays."))
+
+    fun confirmRemoveHome(h: LibraryHome): Screen = Screen("Remove “${h.name}”?", listOf(
+        "Your devices stop syncing through it. Your library stays on your devices and your other homes."))
+
+    fun confirmStopAsking(): Screen = Screen("Stop asking?", listOf(
+        "The request is forgotten on $thisDevice. To use your library here later, ask again or use your passkey."))
 
     fun confirmLeave(unsentItems: Int?): Screen = Screen("Leave your library on $thisDevice?", listOfNotNull(
         "$appName stops opening your library here. Your other devices and apps keep it.",

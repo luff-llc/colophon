@@ -211,6 +211,20 @@ class DeviceAppsTest {
             assertEquals(opened.session.libraryId, registeredHandle?.toString(Charsets.UTF_8), "the passkey's user handle is the library ID")
             assertEquals("$base/", taupe.notes.read()?.home)
             settle(opened.session)
+            // The Library page: this phone's key and the passkey, both able to change keys, each dated; one device;
+            // the address another device types; no key or home that can't be removed is offered for removal.
+            val page = first.facts(opened.session.state.value)
+            assertEquals(setOf(LibraryKey.Kind.THIS_DEVICE, LibraryKey.Kind.PASSKEY), page.keys.map { it.kind }.toSet(), "${page.keys}")
+            assertTrue(page.keys.all { it.changesKeys && !it.isLastOwner && it.madeMs != null }, "${page.keys}")
+            assertEquals(LibraryProtection.PASSKEY, page.protection)
+            assertTrue(page.canChangeKeys)
+            assertEquals(listOf(true), page.devices.map { it.isThisDevice })
+            assertEquals("${opened.session.libraryId} $base/", page.libraryAddress)
+            first.removeHome(page.homes.single().id)
+            assertEquals(LibraryFlowNotice.HomeCannotRemove, first.notice.value)
+            // A code that is not a request is refused with words, not an error.
+            assertEquals(null, first.read("not a code"))
+            assertEquals(LetInProblem.NotARequest, first.letInProblem.value)
             // Adding the passkey changed the authority head, even though both counts are still empty.
             refused { first.removeImported(source, review) }
 
