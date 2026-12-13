@@ -13,6 +13,10 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     var pendingLibraryKey: PendingLibraryKey?
     var joiningKeptLabel: String?
     var joiningKeptFrom: String?
+    /// While this device asks to join this library: the library it was in before (its ID) and where its records were
+    /// set aside, so a failed or stopped join puts that library back.
+    var joiningInsteadOf: String?
+    var joiningSetAside: SetAsideRecords?
 
     public init(account: String, home: URL?, homeLabel: String) {
         self.account = account; self.home = home; self.homeLabel = homeLabel
@@ -188,6 +192,17 @@ public struct DeviceKeychain: Sendable {
         }
         var new = old
         new.current = nil
+        try writeNote(new, replacing: old)
+    }
+
+    /// Selects `id` again after a join was given up: its note was kept by `deselect`. Drops the given-up join's note
+    /// (`abandoning`) when it is the current one. Refused when another library has been selected meanwhile.
+    func reselect(_ id: String, abandoning target: String?) throws {
+        guard let old = try readNote(), old.accounts.contains(where: { $0.account == id }),
+              old.current == nil || (target != nil && old.current == target) else { throw SessionError.destinationChanged }
+        var new = old
+        if let target, target != id { new.accounts.removeAll { $0.account == target } }
+        new.current = id
         try writeNote(new, replacing: old)
     }
 

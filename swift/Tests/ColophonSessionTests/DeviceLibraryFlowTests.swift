@@ -1403,6 +1403,47 @@ import ColophonKeys
         await ownerSession.lock()
     }
 
+    /// A failed join and a stopped one put back the library this device had: never a new, empty one in its place.
+    @Test func aFailedOrStoppedJoinPutsBackTheLibraryThisDeviceHad() async throws {
+        let fixture = try Fixture()
+        let home = SimHome(base: "https://home.example/v1/accounts/joined")
+        let ownerApp = fixture.app("Owner", transport: home)
+        try await fixture.createHostedLibrary(in: ownerApp, withItem: true, home: home)
+        let owner = fixture.flow(ownerApp, named: "Owner")
+        await owner.start()
+        let ownerSession = try #require(owner.session)
+        let address = try #require(owner.libraryAddress)
+
+        let joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
+        let joiner = fixture.flow(joinerApp, named: "Joiner")
+        await joiner.start()
+        let own = try #require(joiner.session?.libraryID)
+
+        // A library this home doesn't hold: the join fails and says so, and the library on this device is back.
+        await joiner.useLibrary(address: String(repeating: "ab", count: 32) + " https://home.example/v1/accounts/missing")
+        guard case .joinFailed(_, restored: true) = joiner.notice?.kind else {
+            Issue.record("expected a failed join that put the library back, got \(String(describing: joiner.notice))")
+            return
+        }
+        #expect(joiner.session?.libraryID == own)
+
+        await joiner.useLibrary(address: "not an address")
+        #expect(joiner.notice?.kind == .notALibraryAddress)
+
+        await joiner.useLibrary(address: address)
+        guard case .waiting(let waiting) = joiner.state else {
+            Issue.record("expected to wait for approval, got \(joiner.state)")
+            return
+        }
+        #expect(waiting.putsBackLibrary)
+        #expect(waiting.ends.map { $0 > Date() } == true)
+        await joiner.stopWaiting()
+        #expect(joiner.session?.libraryID == own)
+        #expect(joiner.notice?.kind == .joinStopped(restored: true))
+        await joiner.session?.lock()
+        await ownerSession.lock()
+    }
+
     @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
         let fixture = try Fixture()
         var app = fixture.app("First")

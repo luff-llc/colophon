@@ -209,7 +209,11 @@ import Testing
                                          .passkeyLibraryNotReached, .waitingOffline, .homeRefusedChanges(.homeFull),
                                          .homeRefusedChanges(.notPaidFor), .homeRefusedChanges(.accessEnded),
                                          .homeRefusedChanges(.other), .homeNeedsAccess, .homeAccessEnded, .purchaseUsedElsewhere,
-                                         .homeFull, .hostedLookupUnreachable, .noPurchaseHere, .setupCodeUsed] {
+                                         .homeFull, .hostedLookupUnreachable, .noPurchaseHere, .setupCodeUsed, .notALibraryAddress,
+                                         .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
+                                         .joinStopped(restored: true), .joinStopped(restored: false),
+                                         .letInNotSent(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
+                                         .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notSold)] {
             sentences.append(words.notice(kind))
         }
         for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other] {

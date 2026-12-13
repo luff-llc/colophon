@@ -112,8 +112,22 @@ struct LibraryRecords: Sendable {
         return change["homes"] == nil
     }
 
+    /// What is in the library on this device, by part, for the confirmation shown before it is set aside: the saved
+    /// changes in each namespace, from every app on the device (the records are shared), never only this app's.
+    @concurrent static func contents(_ location: StorageLocation) async throws -> [String: Int] {
+        var parts: [String: Int] = [:]
+        for entry in try location.resolve().listing() {
+            // `ops/<author>/<namespace>/<clock>-<id>.json` and `state/<author>/<namespace>/<slot>.json`.
+            let segments = entry.path.split(separator: "/")
+            guard segments.count == 4, segments[0] == "ops" || segments[0] == "state" else { continue }
+            parts[String(segments[2]), default: 0] += 1
+        }
+        return parts
+    }
+
+    @discardableResult
     @concurrent static func setAside(_ location: StorageLocation, privateContainer: URL, now: Date,
-                                     keepingSource: Bool = false, finish: @Sendable () throws -> Void = {}) async throws {
+                                     keepingSource: Bool = false, finish: @Sendable () throws -> Void = {}) async throws -> SetAsideRecords {
         guard let medium = try location.resolve() as? FolderMedium else { throw SessionError.invalidCommand }
         let timestamp = ISO8601DateFormatter().string(from: now).replacingOccurrences(of: ":", with: "-")
         let suffix = " set aside " + timestamp + " " + UUID().uuidString
@@ -131,7 +145,7 @@ struct LibraryRecords: Sendable {
                 try? files.removeItem(at: destination)
                 throw error
             }
-            return
+            return SetAsideRecords(folder: destination.lastPathComponent, journal: nil)
         }
         let journalMovesWithRecords = journal.standardizedFileURL.path.hasPrefix(source.standardizedFileURL.path + "/")
         let moveJournal = !journalMovesWithRecords && files.fileExists(atPath: journal.path)
@@ -147,5 +161,46 @@ struct LibraryRecords: Sendable {
             if moveJournal { try files.moveItem(at: savedJournal, to: journal) }
             throw error
         }
+        return SetAsideRecords(folder: destination.lastPathComponent, journal: moveJournal ? savedJournal.lastPathComponent : nil)
     }
+
+    /// Puts back records `setAside` moved, when the join they were set aside for failed or was stopped. What stands in
+    /// their place may only be this device's request to join the other library (`requests/`), never records someone
+    /// wrote: anything else is left alone and the call throws.
+    /// `discarding`: more prefixes the given-up join may have left there (a passkey sign-in stores the other library's
+    /// verified history before it opens it). Never `ops/` or `state/`: records someone wrote are never removed.
+    @concurrent static func putBack(_ aside: SetAsideRecords, to location: StorageLocation, privateContainer: URL,
+                                    discarding: [String] = []) async throws {
+        let discardable = ["requests/"] + discarding.filter { !$0.hasPrefix("ops/") && !$0.hasPrefix("state/") }
+        guard let medium = try location.resolve() as? FolderMedium else { throw SessionError.invalidCommand }
+        let source = medium.folder
+        let files = FileManager.default
+        guard aside.folder.hasPrefix(source.lastPathComponent + " set aside "), !aside.folder.contains("/") else {
+            throw SessionError.destinationChanged
+        }
+        let folder = source.deletingLastPathComponent().appendingPathComponent(aside.folder)
+        guard files.fileExists(atPath: folder.path) else { throw SessionError.destinationChanged }
+        if files.fileExists(atPath: source.path) {
+            guard try medium.listing().allSatisfy({ entry in discardable.contains { entry.path.hasPrefix($0) } }) else {
+                throw SessionError.destinationChanged
+            }
+            try files.removeItem(at: source)
+        }
+        try files.moveItem(at: folder, to: source)
+        guard let saved = aside.journal else { return }
+        guard saved.hasPrefix("session set aside "), !saved.contains("/") else { return }
+        let journal = privateContainer.appendingPathComponent("session.json")
+        let savedJournal = privateContainer.appendingPathComponent(saved)
+        guard files.fileExists(atPath: savedJournal.path) else { return }
+        // The journal in its place belongs to the join that was given up.
+        if files.fileExists(atPath: journal.path) { try files.removeItem(at: journal) }
+        try files.moveItem(at: savedJournal, to: journal)
+    }
+}
+
+/// Where `LibraryRecords.setAside` put a library's records: the set-aside folder beside the records folder, and the
+/// session journal saved beside it, by name. Kept with a join's note so a failed or stopped join can put them back.
+struct SetAsideRecords: Codable, Sendable, Equatable {
+    let folder: String
+    let journal: String?
 }

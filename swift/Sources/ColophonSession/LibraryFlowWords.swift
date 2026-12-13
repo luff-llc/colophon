@@ -69,7 +69,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let doneTitle = "Done"
         public static let doneLine = "Your library opens on any device that has your passkey."
         public static let doneButton = "Done"
-        static let working = "Waiting for your passkey"
+        public static let working = "Waiting for your passkey"
     }
 
     public func welcomeBack(itemsOnTheirWay: Int?) -> (title: String, line: String) {
@@ -90,7 +90,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public enum SignIn {
         public static let prompt = "Already have a library?"
         public static let action = "Sign in"
-        static let working = "Looking for your passkey"
+        public static let working = "Looking for your passkey"
+        /// While the library a passkey names is opened from its home.
+        public static let opening = "Opening your library…"
         public static let askAnother = "Use Another Device"
     }
     public var noPasskeyHere: String { "No passkey for a library is on \(thisDevice)." }
@@ -160,11 +162,20 @@ public struct LibraryFlowWords: Sendable, Equatable {
                     ["Nothing here was changed. Try again, or leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted."])
         }
     }
-    public func waiting(_ waiting: WaitingForDevice) -> (title: String, lines: [String]) {
+    public func waiting(_ waiting: WaitingForDevice, now: Date = Date()) -> (title: String, lines: [String]) {
         let library = waiting.keptLibraryLabel ?? "your library"
-        let on = waiting.approvers.isEmpty ? "a device that has \(library)" : Self.list(waiting.approvers)
+        if waiting.hasEnded {
+            return ("Your other device didn’t let \(thisDevice) in",
+                    ["The request ended before a device that has \(library) allowed it. Ask again for a new code, or stop asking."
+                     + (waiting.putsBackLibrary ? " Stopping puts back the library \(thisDevice) had before." : "")])
+        }
+        // Only a device that can change the library's keys (the one that made it, or one with its passkey) lets another in.
+        let on = waiting.approvers.isEmpty ? "a device that can change \(library)’s keys, such as the one that made it" : Self.list(waiting.approvers)
         var lines = ["Open \(appName) on \(on), choose Let a Device In in Library, and point it at this code."]
-        if waiting.approvers.isEmpty { lines.append("On a computer, copy the request and run colophon approve with it.") }
+        if waiting.approvers.isEmpty {
+            lines.append("If you made \(library) with the colophon command on a computer, copy the request and run colophon approve with it there.")
+        }
+        if let ends = waiting.ends { lines.append("This request ends \(Self.when(ends, now: now)).") }
         return ("Bring your library here", lines)
     }
     public func waitingFor(_ approvers: [String]) -> String {
@@ -175,6 +186,27 @@ public struct LibraryFlowWords: Sendable, Equatable {
         guard let at else { return nil }
         if now.timeIntervalSince(at) < 60 { return "Checked just now" }
         return "Checked " + Self.when(at, now: now)
+    }
+    /// The waiting line while the library's home can't be reached.
+    public var waitingOffline: String { "Not online. \(capitalThisDevice) keeps asking when it’s back." }
+    public enum Waiting {
+        public static let stopAsking = "Stop Asking"
+        public static let askAgain = "Ask Again"
+    }
+    /// Asked before Stop Asking when nothing is put back.
+    public var stopAskingConfirmation: (title: String, message: String, button: String) {
+        ("Stop asking to join?", "\(appName) starts a new library on \(thisDevice).", Waiting.stopAsking)
+    }
+
+    /// Asked before any way of using another library, when the one on this device holds anything.
+    public func setAsideForAnotherConfirmation(_ contents: LibraryContents) -> (title: String, message: String, button: String) {
+        let parts = contents.parts.filter { $0.value > 0 }.sorted { $0.value > $1.value }.map { Self.part($0.key) }
+        let changes = contents.total == 1 ? "1 saved change" : "\(contents.total) saved changes"
+        var message = "It holds \(Self.andList(parts)) (\(changes)). They stay on \(thisDevice), set aside, and don’t move into the other library."
+        if !contents.otherApps.isEmpty {
+            message += " \(Self.andList(contents.otherApps)) on \(thisDevice) \(contents.otherApps.count == 1 ? "opens" : "open") this library and \(contents.otherApps.count == 1 ? "closes" : "close") it too."
+        }
+        return ("Set aside the library on \(thisDevice)?", message, "Set Aside and Continue")
     }
     public var codeLabel: String { "Code for \(thisDevice)’s request" }
 
@@ -259,6 +291,29 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
         case .homeRefused: return "That home didn’t accept the request. Check the address and setup code."
         case .homeCannotRemove: return "Make another home the main home before removing this one."
+        case .notALibraryAddress:
+            return "That isn’t a library address. It is a long code and a home, such as “3f…9a https://home.example.org”: copy it from Library > Copy Library Address on a device that has the library."
+        case .joinFailed(let problem, let restored):
+            let kept = restored ? " Your library on \(thisDevice) is as it was." : " Your library on \(thisDevice) was set aside; nothing in it is deleted."
+            switch problem {
+            case .offline: return "Not online. Try again when \(thisDevice) is online." + kept
+            case .homeUnreachable: return "Couldn’t reach that library’s home. Check the address, or try again later." + kept
+            case .homeBusy: return "That library’s home is busy. Try again in a few minutes." + kept
+            case .other: return "Asking to join didn’t finish." + kept
+            }
+        case .joinStopped(let restored):
+            return restored ? "Stopped asking. Your library on \(thisDevice) is back as it was." : "Stopped asking. \(appName) started a new library on \(thisDevice)."
+        case .letInNotSent(let name):
+            return "Allowed. \(name) can open your library once \(thisDevice) is online and syncs."
+        case .cannotLetIn:
+            return "Only a device that can change your library’s keys, or one with its passkey, can let another device in."
+        case .hostedLookup(let failure):
+            switch failure {
+            case .unreachable: return "Couldn’t reach LUFF. Check that \(thisDevice) is online and try again."
+            case .noPurchase: return "No purchase in \(appName) on this Apple ID pays for a library. Try a passkey, or the library’s address."
+            case .codeUsed: return "That setup code has been used. Get a new one where you rent the home."
+            case .notSold: return "\(appName) has no purchase that finds a library. Enter a rented home’s setup code, or use a passkey or the library’s address."
+            }
         case .homeBusy(let at):
             guard let at, at > now else { return "Your home is busy. Try again in a few minutes." }
             return "Your home is busy. \(appName) will try again \(Self.when(at, now: now))."
@@ -321,6 +376,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let findingLibrary = "Looking for the library your purchase pays for…"
         public static let setupCodeField = "Setup code (rented home only)"
         public static let byPurchaseLine = "Your purchase in this app finds the library it pays for. A device that has your library then lets this one in."
+        public static let finding = "Looking for your library…"
+        public static let asking = "Asking your library’s home…"
+        public static let addressWrongShape = "A library address is a long code, a space, and its home (https://…)."
+        public static let signInLeaveFirst = "This library is kept at a home, so it can’t be set aside here. To use another library with a passkey, leave this one first (Library > Leave This Library)."
+        /// Instead of Copy Library Address while the library has no home.
+        public static let noAddressYet = "To use this library on another device, add a passkey first. It keeps a locked copy at LUFF that your other devices can reach. Then choose Let a Device In."
+        public static let letInOnlyOwners = "Only a device that can change your library’s keys, or one with its passkey, can let another device in. Make this device a key first."
         public static let byDevice = "From Another Device"
         public static let byDeviceLine = "A device that has your library lets this one in."
         public static let byAddress = "By Its Address"
@@ -379,6 +441,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .thisDeviceOnly: nudgeLine
         case .passkey: "Any device with one of your keys can open it."
         case .securityKeysOnly: "Only your security keys can change its keys."
+        case .keyHeldElsewhere: "Another device or a computer holds the key that changes this library’s keys. To change keys from here, choose Make This Device a Key."
         }
     }
 
@@ -461,6 +524,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let pasteLine = "Copy the code or a picture of it on the other device, then paste it here."
         public static let paste = "Paste Code"
         public static let notForThisLibrary = "That code is not a request for your library."
+        public static let otherLibrary = "That code asks to join a different library."
+        public static let ownRequest = "That’s this device’s own code. Scan it from the other device."
+        public static let keyRequest = "That’s a request to become a key. Run colophon keys add with it on the computer that made your library."
+        public static let working = "Letting it in…"
         public static let nothingToPaste = "There is no code to paste yet."
         public static let cameraUnavailable = "Camera unavailable"
         public static let cameraLine = "Letting a device in needs this device’s camera. You can paste the code instead."
@@ -484,6 +551,15 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return ("Let “\(asking.name)” in?", lines)
     }
     public func letInDone(_ name: String) -> String { "\(name) can now open your library." }
+    public func letInProblem(_ problem: LetInProblem, now: Date = Date()) -> String {
+        switch problem {
+        case .notARequest: LetIn.notForThisLibrary
+        case .otherLibrary: LetIn.otherLibrary
+        case .thisDevice: LetIn.ownRequest
+        case .keyRequest: LetIn.keyRequest
+        case .ended(let at): "That request ended \(Self.when(at, now: now)). On the other device, choose Ask Again for a new code."
+        }
+    }
 
     // MARK: Advanced: home
 

@@ -125,6 +125,9 @@ public enum LibraryProtection: Sendable, Equatable {
     case passkey
     /// Only security keys can change the library's keys.
     case securityKeysOnly
+    /// Another device or a computer holds the key that changes the library's keys, not this device and no passkey (a
+    /// library made with the `colophon` command, or by a device that let this one in).
+    case keyHeldElsewhere
 }
 
 public struct FoundLibrary: Sendable, Equatable {
@@ -163,9 +166,65 @@ public struct WaitingForDevice: Sendable, Equatable {
     public var approvers: [String]
     /// A passkey can be used instead of another device.
     public var canUsePasskey: Bool
+    /// When the request stops being one a device can allow (`DeviceLibraryFlow.requestLifetime` after it was made).
+    public var ends: Date?
+    /// The request ended unanswered: show "Ask Again" and "Stop Asking", not the code.
+    public var hasEnded = false
+    /// The last check could not reach the library's home. The code stays up; checking goes on.
+    public var cannotReachHome = false
+    /// Stopping puts back the library this device had before it asked. False: stopping starts a new, empty library.
+    public var putsBackLibrary = false
     public init(code: String, link: URL?, approvers: [String], canUsePasskey: Bool) {
         self.code = code; self.link = link; self.approvers = approvers; self.canUsePasskey = canUsePasskey
     }
+}
+
+/// What is in the library on this device, said before it is set aside for another one.
+public struct LibraryContents: Sendable, Equatable {
+    /// Saved changes in each part of the library (by namespace), from every app on this device.
+    public var parts: [String: Int]
+    /// The other apps on this device that open this library and close it too.
+    public var otherApps: [String]
+    public var total: Int { parts.values.reduce(0, +) }
+    public init(parts: [String: Int], otherApps: [String]) { self.parts = parts; self.otherApps = otherApps }
+}
+
+/// Why a join did not finish.
+public enum JoinProblem: Sendable, Equatable {
+    /// This device is not online.
+    case offline
+    /// The library's home did not answer, or does not hold that library.
+    case homeUnreachable
+    /// The home is busy; try again later.
+    case homeBusy
+    /// Anything else.
+    case other
+}
+
+/// Why a code read in Let a Device In is not a request this device can allow.
+public enum LetInProblem: Sendable, Equatable {
+    /// It is no request at all, or it could not be read.
+    case notARequest
+    /// A request to join another library.
+    case otherLibrary
+    /// This device's own request.
+    case thisDevice
+    /// A request to become a key (Make This Device a Key), which the computer that made the library takes.
+    case keyRequest
+    /// The request ended unanswered at this time; the other device asks again.
+    case ended(Date)
+}
+
+/// Why a lookup for a hosted library (`findHostedLibrary(setupCode:)`) found none.
+public enum HomeLookupFailure: Error, Sendable, Equatable {
+    /// LUFF could not be asked: offline, or the service did not answer.
+    case unreachable
+    /// This Apple Account has no purchase that pays for a library.
+    case noPurchase
+    /// The setup code was used already.
+    case codeUsed
+    /// This app sells no access, and no setup code was given.
+    case notSold
 }
 
 public struct RemovedDevice: Sendable, Equatable {
@@ -221,6 +280,18 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case homeRefused
         /// The main home, or the only home, cannot be removed; make another home the main one first.
         case homeCannotRemove
+        /// What was typed is not a library address (`<library ID> <home>`).
+        case notALibraryAddress
+        /// Asking to join did not finish. `restored`: the library this device had is back as it was.
+        case joinFailed(JoinProblem, restored: Bool)
+        /// This device stopped asking. `restored`: the library it had before is back.
+        case joinStopped(restored: Bool)
+        /// The device was let in, but the change has not reached the home yet: it gets in once this device syncs.
+        case letInNotSent(name: String)
+        /// No hosted library was found, and why.
+        case hostedLookup(HomeLookupFailure)
+        /// Only a device that can change the library's keys, or its passkey, lets another device in.
+        case cannotLetIn
     }
     public var id: UUID
     public var kind: Kind
@@ -456,9 +527,22 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// When the last check while waiting reached the home; nil before the first.
     var waitingCheckedAt: Date? { get }
     func stopWaiting() async
+    /// After the request ended unanswered: makes a new request and waits again.
+    func askAgain() async
 
-    /// Reads a code or link another device shows. Nil when it is not a request for this library.
+    /// Whether this device can let another in (it can change the library's keys, itself or with its passkey).
+    var canLetDevicesIn: Bool { get }
+    /// Reads a code or link another device shows. Nil when it is not a request for this library; `letInProblem` says why.
     func read(code: String) async -> DeviceAsking?
+    /// Why the last `read(code:)` gave nil.
+    var letInProblem: LetInProblem? { get }
+    /// What setting aside the library on this device would set aside: nil when nothing is in it. Every way to use
+    /// another library sets it aside, so a screen confirms with these words first.
+    func contentsIfSetAside() async -> LibraryContents?
+    /// Passkey sign-in is not offered because this device's library has a home: it is left first.
+    var signInNeedsLeaveFirst: Bool { get }
+    /// The hosted lookup can find a library from this app's purchase (not only a rented home's setup code).
+    var canFindHostedByPurchase: Bool { get }
     func allow(_ asking: DeviceAsking) async
     func refuse(_ asking: DeviceAsking) async
     func removeDevice(_ id: String) async
@@ -531,6 +615,12 @@ public extension LibraryFlow {
     var canUseAnotherLibrary: Bool { false }
     var canChangeKeys: Bool { true }
     var canFindHostedLibrary: Bool { false }
+    var canFindHostedByPurchase: Bool { canFindHostedLibrary }
+    var canLetDevicesIn: Bool { canChangeKeys }
+    var letInProblem: LetInProblem? { nil }
+    func contentsIfSetAside() async -> LibraryContents? { nil }
+    var signInNeedsLeaveFirst: Bool { false }
+    func askAgain() async {}
     /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
     /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
     /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).

@@ -1368,6 +1368,11 @@ public struct ExistingLibrary: Sendable {
                 if kind == .notSyncing { notice = LibraryNotice(kind: .waitingOffline) }
                 return
             }
+            if kind != .passkeyCancelled, Self.isRemoval(error), let note = try? app.keychain.account(), let member = note.memberID,
+               (try? showRemoval(RemovedDevice(since: nil, canStillRead: false), account: note.account, member: member)) != nil {
+                // The history names this device as removed or its access as ended: say so, not "check you're online".
+                return
+            }
             // `.starting` and `.signingIn` are never states the flow rests in: a cancel there is a failure like another.
             let resting = previous != .starting && previous != .signingIn
             if kind == .passkeyCancelled, resting { state = previous }
@@ -1529,7 +1534,7 @@ public struct ExistingLibrary: Sendable {
             throw SessionError.destinationChanged
         case .waiting(let request):
             if records.hasRecords { await foundRecords(records) }
-            else { state = .waiting(Self.waiting(for: request, keptLabel: note.joiningKeptLabel)) }
+            else { state = .waiting(waitingScreen(for: request, note: note)) }
         case .opened(let candidate):
             var keepSession = false
             defer { if !keepSession { candidate.stopSync() } }
@@ -1870,23 +1875,48 @@ public struct ExistingLibrary: Sendable {
         let previous = state
         isWorking = true
         notice = nil
+        // While waiting to be let in, the passkey is the other way in: step out of the request, and back into it if the
+        // passkey doesn't open a library.
+        var waitingFor: String?
+        if case .waiting = previous, let note = try? app.keychain.account() {
+            do { try app.keychain.deselect(note.account) } catch {
+                isWorking = false
+                notice = LibraryNotice(kind: Self.notice(for: error))
+                return
+            }
+            waitingFor = note.account
+        }
         if replacing == nil { state = .signingIn }
         defer { isWorking = false }
+        passkeySetAside = nil
         do {
             _ = try await openWithPasskey(immediatelyAvailable: false, replacing: replacing, typedHome: typedHome)
         } catch {
             Self.trace(error)
             Self.log.notice("passkey sign-in failed: \(Self.kind(of: error), privacy: .public)")
             let kind = Self.notice(for: error)
-            if replacing != nil, session == nil {
-                // The old library was already set aside when the last step failed.
+            if let waitingFor, (try? app.keychain.account()) == nil {
+                try? app.keychain.reselect(waitingFor, abandoning: nil)
+                state = previous
+                notice = LibraryNotice(kind: kind)
+            } else if replacing != nil, session == nil {
+                // The old library was already set aside when the last step failed: put it back as it was.
+                var restored = false
+                if let aside = passkeySetAside, let old = replacing?.libraryID {
+                    restored = await putBack(aside, library: old, abandoning: (try? app.keychain.account())?.account,
+                                             discarding: ["authority/", "receipts/", "heads/"])
+                }
                 await performLaunch(quietPasskey: false)
+                notice = LibraryNotice(kind: .joinFailed(Self.joinProblem(for: error), restored: restored))
             } else {
                 state = previous
+                notice = LibraryNotice(kind: kind)
             }
-            notice = LibraryNotice(kind: kind)
         }
+        passkeySetAside = nil
     }
+    /// The library passkey sign-in set aside on its way to another, until that one opened.
+    @ObservationIgnored private var passkeySetAside: SetAsideRecords?
 
     @discardableResult
     private func openWithPasskey(immediatelyAvailable: Bool, replacing: ColophonSession? = nil, typedHome: String? = nil) async throws -> Bool {
@@ -2011,7 +2041,8 @@ public struct ExistingLibrary: Sendable {
             await replacing.lock()
             let keychain = app.keychain
             do {
-                try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
+                passkeySetAside = try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer,
+                                                                    now: settings.now()) {
                     try keychain.deselect(old)
                 }
             } catch {
@@ -2310,17 +2341,46 @@ public struct ExistingLibrary: Sendable {
     /// When the waiting screen last heard from the home that this device is still waiting.
     public private(set) var waitingCheckedAt: Date?
 
-    /// Gives up on the library this device asked to join; the app opens a new library of its own on this device.
+    /// Gives up on the library this device asked to join. The library it had before is put back when there was one;
+    /// otherwise the app opens a new library of its own on this device.
     public func stopWaiting() async {
         guard case .waiting = state, !isWorking else { return unavailableAction() }
+        isWorking = true
+        var restored = false
         do {
-            if let note = try app.keychain.account() { try app.keychain.deselect(note.account) }
+            if let note = try app.keychain.account() {
+                if let aside = note.joiningSetAside, let library = note.joiningInsteadOf {
+                    restored = await putBack(aside, library: library, abandoning: note.account)
+                }
+                if !restored { try app.keychain.deselect(note.account) }
+            }
         } catch {
+            isWorking = false
             Self.trace(error)
             notice = LibraryNotice(kind: Self.notice(for: error))
             return
         }
+        isWorking = false
         await performLaunch(quietPasskey: false)
+        if case .open = state { notice = LibraryNotice(kind: .joinStopped(restored: restored)) }
+    }
+
+    /// Makes a new request after the last one ended unanswered, and waits again.
+    public func askAgain() async {
+        guard case .waiting(let waiting) = state, waiting.hasEnded, !isWorking else { return unavailableAction() }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            guard let note = try app.keychain.account(), let member = note.memberID,
+                  let medium = try app.records.resolve() as? FolderMedium else { throw SessionError.destinationChanged }
+            // The ended request is this device's own, unanswered: a new one (a new `created`) takes its place.
+            let stored = medium.folder.appendingPathComponent(OwnRequest.path(member))
+            if FileManager.default.fileExists(atPath: stored.path) { try FileManager.default.removeItem(at: stored) }
+            try await launch(tryQuietPasskey: false, expires: nil)
+        } catch {
+            Self.trace(error)
+            notice = LibraryNotice(kind: Self.notice(for: error))
+        }
     }
 
     public var canUseAnotherLibrary: Bool {
@@ -2333,7 +2393,57 @@ public struct ExistingLibrary: Sendable {
             $0.id != session.memberID && $0.revokedAt == nil && !$0.home && !$0.provisional
                 && ($0.expiresMs.map { $0 > nowMs } ?? true)
         }
-        return others.isEmpty && (settings.itemCount?(session) ?? 0) == 0
+        // What is in the library does not hide this choice: every way to another library confirms first, naming what
+        // the library on this device holds in every app (`contentsIfSetAside()`), and puts it back if the join fails.
+        return others.isEmpty
+    }
+
+    public func contentsIfSetAside() async -> LibraryContents? {
+        guard canUseAnotherLibrary || canSignInWithPasskey, let account = session?.libraryID,
+              let parts = try? await LibraryRecords.contents(app.records), !parts.isEmpty else { return nil }
+        let note = try? app.keychain.account()
+        let apps = note?.account == account ? note?.apps ?? [] : []
+        return LibraryContents(parts: parts, otherApps: apps.filter { $0 != settings.appName })
+    }
+
+    public var signInNeedsLeaveFirst: Bool {
+        guard allowsDeviceLibraryActions, let session, case .open = state else { return false }
+        return !canSignInWithPasskey && session.hasUsableContent && (home != nil || !session.homes.isEmpty)
+    }
+
+    /// Only a key that changes the library's keys admits a device (`approve` signs with the owner).
+    public var canLetDevicesIn: Bool { canChangeKeys }
+
+    /// Puts back the library a join set aside, and selects it again. False when it could not be put back: its records
+    /// stay in the set-aside folder, untouched.
+    private func putBack(_ aside: SetAsideRecords, library: String, abandoning target: String?,
+                         discarding: [String] = []) async -> Bool {
+        do {
+            try await LibraryRecords.putBack(aside, to: app.records, privateContainer: app.privateContainer, discarding: discarding)
+            try app.keychain.reselect(library, abandoning: target)
+            return true
+        } catch {
+            Self.log.error("put back failed: \(Self.kind(of: error), privacy: .public)")
+            Self.trace(error)
+            return false
+        }
+    }
+
+    /// Why a join failed, in the words a person reads.
+    private static func joinProblem(for error: any Error) -> JoinProblem {
+        switch error {
+        case HomeTransportError.offline: .offline
+        case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _): .homeBusy
+        case JoinError.refused, HomeTransportError.invalidRequest, HomeTransportError.insecureEndpoint, SessionError.insecureHome,
+             JoinError.rejected(code: "unavailable", detail: _): .homeUnreachable
+        default: .other
+        }
+    }
+
+    /// The verified history names this device as removed, or its access as ended (not "not yet let in").
+    private static func isRemoval(_ error: any Error) -> Bool {
+        if case JoinError.rejected(let code, _) = error { return code == "refused:revoked" || code == "refused:expired" }
+        return false
     }
 
     // MARK: This device becomes a key of the library
@@ -2488,22 +2598,28 @@ public struct ExistingLibrary: Sendable {
     }
 
     public func useLibrary(address: String) async {
-        guard canUseAnotherLibrary, let target = Self.parseAddress(address) else {
-            if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
+        guard !isWorking else { return }
+        guard let target = Self.parseAddress(address) else {
+            notice = LibraryNotice(kind: .notALibraryAddress)
             return
         }
+        guard canUseAnotherLibrary else { return unavailableAction() }
         await switchLibrary(to: target)
     }
 
+    /// Whether `text` has the shape of a library address (`<library ID> <https home>`), for a screen to check as it is typed.
+    public nonisolated static func isLibraryAddress(_ text: String) -> Bool { parseAddress(text) != nil }
+
     private func switchLibrary(to target: (account: String, home: URL)) async {
-        var setAside = false
+        var aside: (records: SetAsideRecords, library: String)?
         await manage { session in
             guard target.account != session.libraryID, let account = session.libraryID,
                   try app.keychain.account()?.account == account else { throw SessionError.destinationChanged }
             await session.lock()
             let keychain = app.keychain
+            let records: SetAsideRecords
             do {
-                try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
+                records = try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
                     try keychain.deselect(account)
                 }
             } catch {
@@ -2514,14 +2630,21 @@ public struct ExistingLibrary: Sendable {
             pendingApproval = nil
             home = nil
             state = .starting
-            setAside = true
+            aside = (records, account)
         }
-        guard setAside else { return }
+        guard let aside else { return }
         isWorking = true
         defer { isWorking = false }
         do {
-            switch try await ColophonDevice.join(app, account: target.account, home: target.home, homeLabel: target.home.host() ?? "") {
-            case .waiting(let request): state = .waiting(Self.waiting(for: request))
+            let opening = try await ColophonDevice.join(app, account: target.account, home: target.home,
+                                                        homeLabel: target.home.host() ?? "")
+            // Remember what to put back, with the request, so Stop Asking can do it after a relaunch too.
+            try? app.keychain.updateAccount(target.account) { note in
+                note.joiningInsteadOf = aside.library
+                note.joiningSetAside = aside.records
+            }
+            switch opening {
+            case .waiting(let request): state = .waiting(waitingScreen(for: request, note: try? app.keychain.account()))
             case .noAccount: throw SessionError.destinationChanged
             case .opened(let candidate):
                 candidate.stopSync()
@@ -2530,11 +2653,14 @@ public struct ExistingLibrary: Sendable {
         } catch {
             Self.log.error("join failed: \(Self.kind(of: error), privacy: .public)")
             Self.trace(error)
-            let kind = Self.notice(for: error)
-            // Nothing was joined: forget the request, and the app goes on with a library of its own on this device.
-            if let note = try? app.keychain.account(), note.account == target.account { try? app.keychain.deselect(note.account) }
+            let problem = Self.joinProblem(for: error)
+            // Nothing was joined: put back the library this device had, as it was.
+            let restored = await putBack(aside.records, library: aside.library, abandoning: target.account)
+            if !restored, let note = try? app.keychain.account(), note.account == target.account {
+                try? app.keychain.deselect(note.account)
+            }
             await performLaunch(quietPasskey: false)
-            notice = LibraryNotice(kind: kind)
+            notice = LibraryNotice(kind: .joinFailed(problem, restored: restored))
         }
     }
 
@@ -2575,11 +2701,37 @@ public struct ExistingLibrary: Sendable {
         return "\(account) \(home.absoluteString)"
     }
 
+    /// How long a device's request to join can be allowed after it was made. The `colophon` CLI keeps the same rule
+    /// (`colophon_core::v05::members::JOIN_REQUEST_LIFETIME_MS`): a device allows no request older than this, and the
+    /// waiting device shows when its request ends and offers to ask again.
+    public static let requestLifetime: TimeInterval = 7 * 86_400
+
+    /// When a device's request to join (an envelope) stops being one a device allows: its `created` plus
+    /// `requestLifetime`. Nil for an app's or agent's request, which keeps no such end.
+    nonisolated static func requestEnd(_ raw: Data) -> Date? {
+        guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,
+              let body = Data(base64Encoded: text), let value = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              value["kind"] as? String == "device",
+              let created = value["created"] as? String, let made = try? Date(created, strategy: .iso8601) else { return nil }
+        return made.addingTimeInterval(requestLifetime)
+    }
+
     /// The waiting screen for a request: its envelope as one base64url line, which `colophon approve` and another
     /// device's Let a Device In read.
     static func waiting(for request: DeviceRequest, keptLabel: String? = nil) -> WaitingForDevice {
         var waiting = WaitingForDevice(code: SessionWorker.base64url(request.request), link: nil, approvers: [], canUsePasskey: false)
         waiting.keptLibraryLabel = keptLabel
+        waiting.ends = requestEnd(request.request)
+        return waiting
+    }
+
+    /// The waiting screen with what this device knows: whether a passkey can be asked for here, whether stopping puts a
+    /// library back, and whether the request has ended.
+    private func waitingScreen(for request: DeviceRequest, note: DeviceAccount?) -> WaitingForDevice {
+        var waiting = Self.waiting(for: request, keptLabel: note?.joiningKeptLabel)
+        waiting.canUsePasskey = ceremonies.supportsPRF(kind: .passkey)
+        waiting.putsBackLibrary = note?.joiningSetAside != nil && note?.joiningInsteadOf != nil
+        waiting.hasEnded = waiting.ends.map { $0 <= settings.now() } ?? false
         return waiting
     }
 
