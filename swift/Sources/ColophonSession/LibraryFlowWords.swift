@@ -36,7 +36,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case "notes": "notes"
         case "connections": "connections"
         case "library": "app settings"
-        default: namespace
+        case "library.purchases": "purchases"
+        case "library.names": "names"
+        case "reading.projects": "reading projects"
+        // A part this list doesn't know: its last word, never the dotted name.
+        default: namespace.split(separator: ".").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? namespace
         }
     }
     static func parts(_ namespaces: [String]) -> String { andList(namespaces.map(part)) }
@@ -117,7 +121,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
         var title = "\(capitalThisDevice) was removed from your library"
-        if let since = removed.since { title += Self.day(since) == "today" || Self.day(since) == "yesterday" ? " \(Self.day(since))" : " on \(Self.day(since))" }
+        if let since = removed.since { title += " \(Self.onDay(since))" }
         var lines: [String] = []
         if removed.canUsePasskey {
             lines.append("If that was a mistake, use your library’s passkey to come back: \(thisDevice) gets a new key, and the passkey lets it in.")
@@ -148,7 +152,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
                     ["Your devices can’t sync through it any more. Leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted.",
                      "To open a library you already have, leave first, then choose \(Page.useExisting) in Settings > Library."])
         case .testLibraryEnded(let ended):
-            let title = ended.map { "This test library ended on \(Self.day($0, now: now))" } ?? "This test library has ended"
+            let title = ended.map { "This test library ended \(Self.onDay($0, now: now))" } ?? "This test library has ended"
             return (title,
                     ["What is on \(thisDevice) stays here, but it no longer syncs. Leave it to start fresh; nothing is deleted.",
                      "To open a library you already have, leave first, then choose \(Page.useExisting) in Settings > Library."])
@@ -160,7 +164,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public func waiting(_ waiting: WaitingForDevice, now: Date = Date()) -> (title: String, lines: [String]) {
         let library = waiting.keptLibraryLabel ?? "your library"
         if let declined = waiting.declined {
-            return ("Not let in on \(Self.day(declined, now: now))",
+            return ("Not let in \(Self.onDay(declined, now: now))",
                     ["A device that has \(library) chose Don’t Allow. If that was a mistake, ask again and allow the new request there. Or start over"
                      + (waiting.putsBackLibrary ? " with the library \(thisDevice) had before." : " with a new library on \(thisDevice).")])
         }
@@ -751,6 +755,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "yesterday" }
         if calendar.isDate(date, equalTo: now, toGranularity: .year) { return date.formatted(.dateTime.day().month()) }
         return date.formatted(.dateTime.day().month().year())
+    }
+    /// "today", "yesterday" or "on 12 Dec": a day that follows a verb ("Not let in today", "ended on 12 Dec").
+    static func onDay(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let text = day(date, now: now, calendar: calendar)
+        return text == "today" || text == "yesterday" ? text : "on " + text
     }
     /// "09:14" today, "12 Dec, 09:14" on another day.
     static func time(_ date: Date, now: Date) -> String {

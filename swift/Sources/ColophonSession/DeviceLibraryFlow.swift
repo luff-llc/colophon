@@ -1137,7 +1137,7 @@ import os
         }
         app = originalApp
         deviceOwnerID = ownerID
-        home = address.map { LibraryHome(name: note?.homeLabel ?? pendingAdoption?.homeLabel ?? ($0.host() ?? ""), address: $0, isDefault: false) }
+        home = address.map { libraryHome($0, account: pair.source, label: note?.homeLabel ?? pendingAdoption?.homeLabel) }
         loadNudge(for: pair.source)
         session = candidate
         // The earlier library is now the one the app works on: it syncs like any open library. A session handed over by
@@ -1323,7 +1323,7 @@ import os
         }
         await acceptHistory(candidate)
         try Task.checkCancellation()
-        self.home = LibraryHome(name: home.label, address: home.endpoint, isDefault: false)
+        self.home = libraryHome(home.endpoint, account: target.account, label: home.label)
         session = candidate
         state = .open(.returning)
         candidate.startSync()
@@ -1417,9 +1417,7 @@ import os
             await acceptHistory(candidate)
             deviceOwnerID = ownerID
             if let address = existing.home {
-                let expected = settings.defaultHomeBase.appendingPathComponent(existing.account)
-                home = LibraryHome(name: existing.homeLabel, address: address,
-                                   isDefault: normalizedAddress(address) == normalizedAddress(expected))
+                home = libraryHome(address, account: existing.account, label: existing.homeLabel)
             }
             loadNudge(for: existing.account)
             session = candidate
@@ -1656,9 +1654,7 @@ import os
                 throw LaunchProblem(problem: Self.problem(phase: candidate.phase))
             }
             if let address = note.home {
-                let expected = settings.defaultHomeBase.appendingPathComponent(note.account)
-                let isDefault = normalizedAddress(address) == normalizedAddress(expected)
-                home = LibraryHome(name: note.homeLabel, address: address, isDefault: isDefault)
+                home = libraryHome(address, account: note.account, label: note.homeLabel)
             }
             // A test library past its end no longer syncs: say so, rather than "Not syncing" for ever.
             let ends = await candidate.testLibraryEnd()
@@ -1729,6 +1725,16 @@ import os
     /// this moment are not news to it. Changes after it still raise their notice.
     private func acceptHistory(_ session: ColophonSession) async {
         for activation in session.notices.unseenActivations { await session.acknowledgeActivation(seq: activation.seq) }
+    }
+
+    /// The library's home as the app names it: the app's default home by its own name (LUFF) wherever the address came
+    /// from (made here, joined by address, let in, adopted), any other by the label it was given or its host.
+    func libraryHome(_ address: URL, account: String, label: String?) -> LibraryHome {
+        let expected = settings.defaultHomeBase.appendingPathComponent(account)
+        let isDefault = normalizedAddress(address) == normalizedAddress(expected)
+        let given = label.flatMap { $0.isEmpty ? nil : $0 }
+        return LibraryHome(name: isDefault ? settings.defaultHomeLabel : (given ?? address.host() ?? ""), address: address,
+                           isDefault: isDefault)
     }
 
     private func normalizedAddress(_ url: URL) -> String {
@@ -2187,7 +2193,7 @@ import os
         await acceptHistory(candidate)
         loadNudge(for: account)
         session = candidate
-        home = LibraryHome(name: homeLabel, address: address, isDefault: isDefaultHome)
+        home = libraryHome(address, account: account, label: homeLabel)
         state = .open(.welcomedBack(itemsOnTheirWay: nil))
         return true
     }

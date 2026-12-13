@@ -113,7 +113,9 @@ extension DeviceLibraryFlow {
                     anotherDevice = nil
                     answeredMeeting = (meeting.id, meeting.place, answer.from, false)
                     // The same join as a typed address: what this device holds is set aside, and put back if it fails.
-                    await switchLibrary(to: target)
+                    // It runs outside this watch: the screen that watches goes away as the join starts, and its task's
+                    // cancellation would cancel the join's requests, which then read as "not online".
+                    await Task { await self.switchLibrary(to: target) }.value
                     if case .waiting = state { return }
                     answeredMeeting = nil
                     await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
