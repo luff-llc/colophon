@@ -8,7 +8,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { appendLines, writeAll } from './files.js';
 import { failingChecks, healthChecks } from './health.js';
-import { carriesNoBody, HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
+import { carriesNoBody, HomeKey, HomeModule, HomeSlot, ModuleError, RateLimit, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
 import { streamOptions } from './stream.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
@@ -1328,6 +1328,47 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
    * the private listener serves nothing else. Without one, the public listener serves everything. */
   const privatePath = (pathname) => pathname === '/v1/provision' || pathname.startsWith('/v1/operator/');
 
+  // The meeting place (`colophon_core::v05::inbox::Meetings`): a new device with no library address
+  // shows a short code and opens a meeting under its hash; a device of the library answers with the
+  // address; the new device then sends its signed request. Held in memory only: a meeting lasts ten
+  // minutes, and one lost to a restart is asked again. Every rule and bound is the module's.
+  let meetings = null;
+  const meetingRate = new RateLimit(30);
+  async function meeting(req, res, url) {
+    if (!homeModule) throw new HttpError(404, 'Not found');
+    const m = /^\/v1\/meetings\/([0-9a-f]{64})(?:\/(answer|request))?$/.exec(url.pathname);
+    if (!m || url.search) throw new HttpError(404, 'Not found');
+    const [, id, part] = m;
+    const action = part === 'answer' ? (req.method === 'POST' ? 'answer' : null)
+      : part === 'request' ? (req.method === 'POST' ? 'deliver' : null)
+        : { GET: 'read', PUT: 'open', DELETE: 'close' }[req.method] ?? null;
+    if (!action) throw new HttpError(405, 'Method not allowed', { allow: part ? 'POST' : 'GET, PUT, DELETE' });
+    if (!meetingRate.take(clientAddress(req), clock())) throw new HttpError(429, 'Too many requests', { 'retry-after': '60' });
+    let fields = {};
+    if (action === 'open' || action === 'answer' || action === 'deliver') {
+      if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
+      const body = await readBody(req, 16 * 1024);
+      if (action === 'deliver') fields = { body: body.toString('base64') };
+      else {
+        let parsed;
+        try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); } catch { throw new HttpError(400, 'Invalid JSON'); }
+        if (!parsed || typeof parsed !== 'object') throw new HttpError(400, 'Invalid JSON');
+        fields = action === 'open' ? { label: String(parsed.label ?? '') }
+          : { account: String(parsed.account ?? ''), home: String(parsed.home ?? ''), from: String(parsed.from ?? '') };
+      }
+    } else if (!await carriesNoBody(req)) {
+      throw new HttpError(400, 'This request takes no body', { connection: 'close' });
+    }
+    const r = homeModule.call({ op: 'meeting', action, id, meetings, now: clock(), ...fields });
+    if (typeof r.meetings === 'string') meetings = r.meetings;
+    if (!r.allowed) {
+      const headers = r.retryAfter ? { 'retry-after': String(r.retryAfter) } : {};
+      throw new HttpError(r.status ?? 404, r.error ?? 'Not found', headers, r.result ? { result: r.result } : undefined);
+    }
+    if (action === 'close') { res.writeHead(204, { 'cache-control': 'no-store' }); res.end(); return undefined; }
+    return send(res, action === 'open' ? 201 : 200, r.meeting, { 'cache-control': 'no-store' });
+  }
+
   function requestUrl(req) {
     try { return new URL(req.url, 'http://relay.invalid'); }
     catch { throw new HttpError(400, 'Invalid request target'); }
@@ -1355,7 +1396,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (scope !== 'all' && (scope === 'private') !== privatePath(url.pathname)) throw new HttpError(404, 'Not found');
     if (provisioning.enabled && url.pathname === '/v1/provision') return door(req, res);
     if (url.pathname.startsWith('/v1/operator/')) return operator(req, res, url);
-    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
+    if (url.pathname.startsWith('/v1/meetings/')) return meeting(req, res, url);
+    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|requests|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
     if (!route) throw new HttpError(404, 'Not found');
     const [, name, section, recordPath] = route;
     // The release drains the slot's requests, so it must run outside the slot's work count.
@@ -1370,7 +1412,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     }
     if (!SLOT.test(name)) throw new HttpError(401, 'Unauthorized', { 'www-authenticate': 'Bearer' });
     if (!homeSlots.has(name)) {
-      if (section === 'routes' || section === 'stream') throw new HttpError(404, 'Not found');
+      if (section === 'routes' || section === 'requests' || section === 'stream') throw new HttpError(404, 'Not found');
       authorize(req, name);
     }
     const s = await slot(name);

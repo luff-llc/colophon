@@ -17,6 +17,31 @@ One home per account is the supported configuration in 0.5. Several homes for on
 the tests, but exchange between them (forwarding and candidate exchange) is experimental
 (spec §13.1; open issues in `docs/multi-home-open-issues.md`).
 
+## Devices asking to join
+
+A home keeps an inbox of devices asking to join its library (`colophon_core::v05::inbox`), so
+a request no longer travels only as a QR code or copied text:
+
+- `POST {base}/requests`, `Content-Type: application/json`, the device's signed request envelope
+  (at most 16 KiB). Open: the envelope is signed by the key it names. 201 when new, 200 for the
+  same request again; 403 `otherLibrary` or `notADevice`, 409 `ended`, `stale` or
+  `fromTheFuture`, 429 `tooMany` (30 new requests an hour), 507 `full` (32 held).
+- `GET {base}/requests/<member ID>`: the asking device's answer, `{"state": "waiting" |
+  "declined", "askedMs", "endsMs", "declinedMs"}`. Open; no label, terms or key.
+- `GET {base}/requests` and `POST {base}/requests/<member ID>/decline`: for the library's own
+  keys (a controller holding `approve` or `control`) and devices only, each with a
+  `colophon.home.read` call by its own key bound to the request (no links).
+
+Every request ends a week after it was made, declined or not; a Don't Allow is never taken back
+by the same request sent again. Allowing is an ordinary grant: the inbox forgets a device once
+it is let in.
+
+A new device that has no library address yet uses the meeting place, `/v1/meetings/<id>` with
+`id` the SHA-256 hex of `colophon/meeting/1\n` and its short code: `PUT` `{"label"}` opens it
+for 10 minutes, `POST …/answer` `{"account","home","from"}` answers it once (a device of the
+library), `POST …/request` takes the new device's request for the answered library, `GET` reads
+it and `DELETE` closes it. Meetings are held in memory.
+
 ## Batch record reads
 
 Home batches implement the [proposed Colophon 0.6 W1 exchange](../docs/colophon-0.6-w1-batch.md).

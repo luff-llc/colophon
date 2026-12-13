@@ -83,6 +83,8 @@ export function retainedAt(at, now, retentionMs) {
 }
 
 const ROUTE_BODY_BYTES = 4096;
+/** The largest join request the inbox takes (the module's bound, `inbox::INBOX_REQUEST_BYTES`). */
+const JOIN_REQUEST_BYTES = 16 * 1024;
 /** The directories the history's own files (§13.4) lie in, by the module's path grammar
  * (authority, pending and receipt files): a read under one is judged and selected
  * under the slot's lock, as the history pages are. A path there that is not a history file is
@@ -281,7 +283,7 @@ export class HomeKey {
 
 /** Per-address request counting (a host's defence against floods; §12.4 replay shares are the
  * module's). Rows whose minute has passed are dropped, never the whole table. */
-class RateLimit {
+export class RateLimit {
   constructor(perMinute) { this.perMinute = perMinute; this.rows = new Map(); }
   take(address, now) {
     if (!this.perMinute) return true;
@@ -381,6 +383,7 @@ export class HomeSlot {
     await this.slot.open();
     if (fresh) await this.writeJson('home-state.json', this.state);
     await this.loadRoutes();
+    this.inbox = (await this.readOptionalJson('inbox.json'))?.inbox ?? null;
     this.noticeCommit = await this.readOptionalJson(NOTICE_COMMIT);
     await this.flushNotices();
     this.noticeSeq = await this.lastNoticeSeq();
@@ -1048,6 +1051,11 @@ export class HomeSlot {
       throw new HttpError(400, 'Noncanonical home path');
     }
     await this.rateGate(req, section, rest);
+    if (section === 'requests') {
+      if (req.url.includes('?')) throw new HttpError(400, 'Join request URLs take no query');
+      await this.handleRequests(req, res, rest);
+      return true;
+    }
     if (section === 'routes') {
       if (req.url.includes('?')) {
         throw new HttpError(400, 'Invalid notice route URL');
@@ -1281,6 +1289,49 @@ export class HomeSlot {
         if (posting) send(res, r.created ? 201 : 200, { id: r.id });
         else { res.writeHead(204); res.end(); }
       } finally { await this.complete(key, 'completed'); }
+    });
+  }
+
+  /**
+   * The inbox of devices asking to join this library (`colophon_core::v05::inbox`): `POST
+   * /requests` (a device's own signed request, open), `GET /requests/<id>` (its answer, open),
+   * `GET /requests` and `POST /requests/<id>/decline` (the library's own keys and devices, with a
+   * call). Who may do what, and every bound, is the module's; the inbox is kept in `inbox.json`.
+   */
+  async handleRequests(req, res, rest) {
+    const { HttpError, send, readBody, isJsonType } = this.deps;
+    const posting = req.method === 'POST' && rest === undefined;
+    const declining = typeof rest === 'string' && rest.endsWith('/decline');
+    let body = Buffer.alloc(0);
+    if (posting) {
+      if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
+      body = await readBody(req, JOIN_REQUEST_BYTES);
+    } else if (!await carriesNoBody(req)) {
+      throw new HttpError(400, 'This request takes no body', { connection: 'close' });
+    }
+    await this.lock(async () => {
+      const allowed = await this.access(req, 'requests', rest ?? null, null, body);
+      const key = allowed.reserve?.key;
+      try {
+        const action = posting ? 'post' : declining ? 'decline' : rest === undefined ? 'list' : 'status';
+        const id = rest === undefined ? undefined : declining ? rest.slice(0, -'/decline'.length) : rest;
+        const r = this.wasm.call({
+          op: 'inbox', action, state: this.state, inbox: this.inbox, now: this.clock(),
+          ...(posting ? { body: b64(body) } : {}), ...(id ? { id } : {}),
+        });
+        if (typeof r.inbox === 'string') {
+          await this.writeJson('inbox.json', { inbox: r.inbox });
+          this.inbox = r.inbox;
+        }
+        if (!r.allowed) {
+          const headers = r.retryAfter ? { 'retry-after': String(r.retryAfter) } : {};
+          throw new HttpError(r.status ?? 404, r.error ?? 'Not found', headers, r.result ? { result: r.result } : undefined);
+        }
+        const nostore = { 'cache-control': 'no-store' };
+        if (action === 'list') send(res, 200, { requests: r.requests }, nostore);
+        else if (action === 'post') send(res, r.created ? 201 : 200, { id: r.id, ...r.status }, nostore);
+        else send(res, 200, r.status, nostore);
+      } finally { if (key) await this.complete(key, 'completed'); }
     });
   }
 
