@@ -55,6 +55,18 @@ import ColophonKeys
 
     /// The catch-up's decision: the journey switches only when everything is in. A record written after the review
     /// that the kept library refuses, or one still waiting, keeps the app on its earlier library.
+    /// A launch restores Bringing only for a copy that really started: the app's screen resumes it. After Bring Them In,
+    /// until both libraries are read, the journey stands at Found, which puts nothing over the app.
+    @Test func aLaunchRestoresBringingOnlyForAStartedCopy() {
+        typealias Record = DeviceLibraryFlow.JourneyRecord
+        var asked = Record(source: "e", kept: "k", working: .earlier, choice: .bringIn)
+        #expect(DeviceLibraryFlow.restoredStep(asked) == .found)
+        asked.bringing = true
+        #expect(DeviceLibraryFlow.restoredStep(asked) == .bringing)
+        #expect(DeviceLibraryFlow.restoredStep(Record(source: "e", kept: "k", working: .earlier, choice: .notNow)) == .notNow)
+        #expect(DeviceLibraryFlow.restoredStep(Record(source: "e", kept: "k", working: .kept, choice: .separate)) == .separate)
+    }
+
     @Test func theSwitchWaitsForABlockedCatchUp() throws {
         func plan(imported: Int, blocked: String = "") throws -> CombinePlan {
             let json = #"{"operations":{"reading.saved":{"capture":3}},"review":"r","alreadyImported":\#(imported)"#
@@ -1957,6 +1969,16 @@ import ColophonKeys
             if case .otherLibrary = flow.state { Issue.record("\(moment): the gate after a refresh, step \(String(describing: flow.journey?.step))") }
             return flow
         }
+        // Taupe adopts its pre-device library on every launch until the journey settles, before the gate starts.
+        func relaunchByAdoption(_ old: DeviceLibraryFlow, _ moment: String) async throws -> DeviceLibraryFlow {
+            await old.session?.lock()
+            let flow = fixture.flow(phone, named: "Reader")
+            let member = try await KeyCustody.keyID(of: phone.keychain.keys)
+            await flow.adopt(ExistingLibrary(account: earlier, home: nil, homeLabel: "Home", oldMemberID: member) { _, _ in })
+            #expect(flow.session?.libraryID == earlier, "\(moment): \(String(describing: flow.session?.libraryID))")
+            if case .otherLibrary = flow.state { Issue.record("\(moment): adoption showed the gate, step \(String(describing: flow.journey?.step))") }
+            return flow
+        }
         var flow = await launch()
         let pair = LibraryPair(source: earlier, kept: keptID)
         guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
@@ -1972,6 +1994,10 @@ import ColophonKeys
         flow = await relaunch(flow, "approval")
         guard case .approval = flow.journey?.step else {
             Issue.record("Lost the approval step after a relaunch: \(String(describing: flow.journey?.step))"); return
+        }
+        flow = try await relaunchByAdoption(flow, "approval, adopted")
+        guard case .approval = flow.journey?.step else {
+            Issue.record("Lost the approval step after adoption: \(String(describing: flow.journey?.step))"); return
         }
 
         // Make This iPhone a Key: the Mac adds the phone's key. With the library's one key that waits the safety
@@ -1999,6 +2025,8 @@ import ColophonKeys
         #expect(wait.due > clock.date)
         #expect(flow.session?.libraryID == earlier)
         flow = await relaunch(flow, "waiting")
+        #expect(flow.journey?.step == .waiting(wait), "\(String(describing: flow.journey?.step))")
+        flow = try await relaunchByAdoption(flow, "waiting, adopted")
         #expect(flow.journey?.step == .waiting(wait), "\(String(describing: flow.journey?.step))")
 
         // After the safety period the records come in by themselves and the app opens the kept library.
