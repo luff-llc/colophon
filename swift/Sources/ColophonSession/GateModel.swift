@@ -76,11 +76,12 @@ public enum GateModel {
         var cards: [NoticeCard] = []
         let dead = Set(duties.deadTransitions.map(\.digest))
         for pending in notices.pending where !dead.contains(pending.digest) {
-            var lines = ["Signed by " + pending.signers.map { "\($0.label) (\(String($0.id.prefix(8))))" }.joined(separator: ", ")]
-            if let seen = pending.firstSeenSeq { lines.append("First seen at history entry \(seen)") }
+            // Plain words: who signed it by name, what it does by count. History entries and key IDs stay on the
+            // Keys page, where a person who wants them can find them.
+            var lines = [NoticeWords.signedBy(pending.signers.map(\.label))]
+            if !pending.adds.isEmpty { lines.append(NoticeWords.keys("Adds", pending.adds.count)) }
+            if !pending.removes.isEmpty { lines.append(NoticeWords.keys("Removes", pending.removes.count)) }
             lines.append(NoticeWords.vetoDeadline(pending.vetoDeadlineMs))
-            if !pending.adds.isEmpty { lines.append("Adds " + pending.adds.map { String($0.prefix(8)) }.joined(separator: ", ")) }
-            if !pending.removes.isEmpty { lines.append("Removes " + pending.removes.map { String($0.prefix(8)) }.joined(separator: ", ")) }
             for submission in duties.submissions {
                 if (submission.kind == .transition && submission.object == pending.digest)
                     || (submission.kind == .veto && pending.vetoes.contains(submission.object)) {
@@ -107,14 +108,14 @@ public enum GateModel {
                            GateControl(.keepFollowUp(removal.seq), "Keep Them", "library.notice.keepFollowUp.\(removal.seq)")]))
         }
         for activation in notices.unseenActivations {
-            var lines = ["Entry \(activation.seq)", "Signed by " + activation.signers.map { String($0.prefix(8)) }.joined(separator: ", ")]
-            if activation.receipted.isEmpty { lines.append("No home has receipted it.") }
+            var lines = [NoticeWords.changed(activation.components), NoticeWords.signedElsewhere(activation.signers.count)]
+            if activation.receipted.isEmpty { lines.append("No home has it yet.") }
             for receipt in activation.receipted.sorted(by: { $0.receivedMs < $1.receivedMs }) {
-                let name = duties.homeLabels[receipt.home] ?? String(receipt.home.prefix(8))
-                lines.append("\(name) receipted it " + Date(timeIntervalSince1970: Double(receipt.receivedMs) / 1000).formatted(date: .abbreviated, time: .standard) + ".")
+                let name = duties.homeLabels[receipt.home] ?? "Your home"
+                lines.append("\(name) has it since " + Date(timeIntervalSince1970: Double(receipt.receivedMs) / 1000).formatted(date: .abbreviated, time: .shortened) + ".")
             }
-            lines.append(NoticeWords.waiting)
-            cards.append(NoticeCard(id: "library.notice.activation.\(activation.seq)", title: "This change took effect, and no key on this device signed it",
+            lines.append(NoticeWords.notYou)
+            cards.append(NoticeCard(id: "library.notice.activation.\(activation.seq)", title: "Your library changed from another device",
                                     lines: lines, controls: [GateControl(.acknowledgeActivation(activation.seq), "I’ve Seen This", "library.notice.acknowledge.\(activation.seq)")]))
         }
         return cards

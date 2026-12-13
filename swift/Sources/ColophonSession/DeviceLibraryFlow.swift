@@ -309,7 +309,8 @@ public struct ExistingLibrary: Sendable {
     /// runs after the library is open, in the background, so launch never waits for it (build 71 read both libraries
     /// before the app showed anything). The journey's step shows when the read finishes.
     private func scheduleRestoredJourneyRefresh() {
-        guard let pair = journey?.pair, journeyRecord(pair)?.choice == .bringIn else { return }
+        guard let pair = journey?.pair, let record = journeyRecord(pair), record.choice == .bringIn, record.broughtIn != true
+        else { return }
         journeyRefresh?.cancel()
         journeyRefresh = Task { [weak self] in
             // One background activity for the whole read, so its many short locks don't each ask for one.
@@ -433,7 +434,8 @@ public struct ExistingLibrary: Sendable {
         try await checkAside(pair)
         importedReview = try? await session?.worker.importedReview(from: pair.source)
         combineState = importedReview == nil ? .idle : .done(successor: nil)
-        setJourney(pair, working: .kept, step: importedReview == nil && !returning ? .separate : .broughtIn)
+        let finished = journeyRecord(pair)?.broughtIn == true
+        setJourney(pair, working: .kept, step: importedReview == nil && !returning && !finished ? .separate : .broughtIn)
         journey?.returnPending = returning
         return true
     }
@@ -719,6 +721,9 @@ public struct ExistingLibrary: Sendable {
                                  now: Date, current: LibraryJourney.Step?) -> LibraryJourney.Step {
         if case .broughtIn = current { return .broughtIn }
         if bringing { return .bringing }
+        // Everything the earlier library holds is already in the kept one: the bring-in is done, whatever became of
+        // the permission it used (it ends after the copy). A record from a build before `broughtIn` lands here too.
+        if choice == .bringIn, plan.alreadyImported > 0, plan.everythingIn { return .broughtIn }
         func approval(_ request: CombinePlan.ImportRequest?, expired: Bool = false) -> LibraryJourney.Step {
             let route: LibraryApproval.Route = facts.thisDeviceIsKey ? .thisDevice
                 : facts.passkeyIsKey ? .passkey : .anotherDevice(names: facts.keyDevices)
@@ -1101,6 +1106,9 @@ public struct ExistingLibrary: Sendable {
         var choice: Choice
         /// The person confirmed Bring In and copying started: a launch resumes it.
         var bringing = false
+        /// The copy finished and the app switched to the kept library. Nothing after it asks for approval again, even
+        /// when a later launch can't reach a home. Optional so a record an earlier build wrote still reads.
+        var broughtIn: Bool?
 
         /// A stop after the last write can leave no work for the first pass. Only resume a confirmed
         /// copy with evidence of imported records. Recheck under the earlier library's lock before switching.
@@ -1251,6 +1259,7 @@ public struct ExistingLibrary: Sendable {
         if var record = journeyRecord(pair) {
             record.working = .kept
             record.bringing = false
+            record.broughtIn = true
             try saveJourney(record)
         }
         setJourney(pair, working: .kept, step: .broughtIn)
@@ -1302,7 +1311,7 @@ public struct ExistingLibrary: Sendable {
         switch record.choice {
         case .notNow: .notNow
         case .separate: .separate
-        case .bringIn: record.bringing ? .bringing : .found
+        case .bringIn: record.broughtIn == true ? .broughtIn : record.bringing ? .bringing : .found
         }
     }
 
@@ -1611,7 +1620,11 @@ public struct ExistingLibrary: Sendable {
         case .opened(let candidate):
             var keepSession = false
             defer { if !keepSession { candidate.stopSync() } }
-            if note.home != nil { await candidate.syncNow() }
+            // Opening never waits on the home: a home that takes the connection and never answers held launch on
+            // the skeleton for 40 s and more. A short pass still lands what the home has before the first screen;
+            // past it the app opens from this device's copy, and the pass goes on behind it.
+            var syncing: Task<Bool, Never>?
+            if note.home != nil { syncing = await Self.syncBriefly(candidate, within: Self.launchSyncAllowance) }
             if candidate.combinedInto != nil, candidate.libraryID == note.account, !candidate.hasUsableContent {
                 session = candidate
                 state = .open(.returning)
@@ -1661,6 +1674,45 @@ public struct ExistingLibrary: Sendable {
             }
             keepSession = true
             if note.ownerPasskey == nil, hasOwner { declareCatalog(in: candidate) }
+            if let syncing { finishLaunchSync(syncing, for: candidate, member: memberID) }
+        }
+    }
+
+    /// How long launch waits for the home before it opens from this device's copy.
+    nonisolated static let launchSyncAllowance: Duration = .seconds(2)
+
+    /// Runs one sync pass and waits for it at most `limit`. Nil when the pass finished in time; otherwise the pass,
+    /// still running, for the caller to finish behind the open library.
+    private static func syncBriefly(_ session: ColophonSession, within limit: Duration) async -> Task<Bool, Never>? {
+        let pass = Task { await session.syncNow() }
+        let (finished, signal) = AsyncStream.makeStream(of: Bool.self)
+        Task { _ = await pass.value; signal.yield(true); signal.finish() }
+        let timer = Task { try? await Task.sleep(for: limit); signal.yield(false); signal.finish() }
+        var first = finished.makeAsyncIterator()
+        let inTime = await first.next() ?? false
+        timer.cancel()
+        if inTime { return nil }
+        return pass
+    }
+
+    /// The launch pass that outlasted its allowance: when it ends, what launch would have checked after it is checked
+    /// now. A device removed from the library shows its removal; Not syncing stays only when the pass failed.
+    private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession, member: String?) {
+        // Until the home answers, the library is not syncing, and says so quietly over the content.
+        if notice == nil { notice = LibraryNotice(kind: .notSyncing) }
+        Task { [weak self] in
+            let synced = await pass.value
+            guard let self, self.session === candidate else { return }
+            if let member, candidate.members.contains(where: { $0.id == member && $0.revokedAt != nil }) {
+                self.memberWasRemoved()
+                return
+            }
+            let refused = candidate.homeFaults.contains { $0.fault.kind == .status || $0.fault.kind == .refused }
+            if !synced || refused || self.isOffline || candidate.settledSyncState == .unauthorized {
+                if self.notice == nil { self.notice = LibraryNotice(kind: .notSyncing) }
+            } else if self.notice?.kind == .notSyncing {
+                self.notice = nil
+            }
         }
     }
 

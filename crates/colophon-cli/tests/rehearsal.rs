@@ -1163,6 +1163,37 @@ fn approve_phone_import(interrupt: bool) {
     }
 }
 
+/// The rerun after the safety period: the sync that confirmation runs enacts the permission that came due, and the
+/// preview it compares against must already have seen that (Taupe's walk refused once with "the selection changed").
+#[test]
+fn a_bring_in_code_approved_again_after_the_wait_finishes_at_once() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&[
+        "create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes", "--expires", "1d", "--recovery-delay", "1h",
+    ]);
+    let kept = made["account"].as_str().unwrap().to_string();
+    let device = made["device"].as_str().unwrap().to_string();
+    let home = made["home"].as_str().unwrap();
+    let request = rig.agent_ok(&[
+        "--as", "temporary-import", "request", "--account", &kept, "--home", home,
+        "--role", "device", "--label", "Temporary import", "--write", "notes",
+    ]);
+    let request = request["request"].as_str().unwrap();
+    let code = URL_SAFE_NO_PAD.encode(json!({"bringIn": 1, "request": request, "for": device}).to_string());
+    rig.clock.set(rig.clock.get() + 5 * SEC);
+    let first = rig.owner(&["approve", &code, "--yes"]).expect("the approval starts").value;
+    assert_eq!(first["reason"], "importPending", "{first}");
+    let due = first["dueMs"].as_i64().expect("the wait's end");
+    rig.clock.set(due + 60 * SEC);
+    // Meanwhile another device of the library wrote: the owner's copy on this machine is behind the home.
+    rig.owner_ok(&["--as", &format!("{kept}/device"), "write", "notes", "createNotebook", r#"{"id":"one","title":"One"}"#]);
+    let again = rig.owner(&["approve", &code, "--yes"]);
+    let again = match again { Ok(reply) => reply.value, Err(e) => panic!("the rerun after the wait: {e}") };
+    assert_eq!(again["ok"], true, "the rerun after the wait finishes it: {again}");
+}
+
 /// A test library can have a short safety period, so a walk on a loopback home reaches what comes after a
 /// single-key wait (a bring-in's copy) in an hour instead of three days. Only for a library that ends, and never
 /// below the hour a library with a home needs.

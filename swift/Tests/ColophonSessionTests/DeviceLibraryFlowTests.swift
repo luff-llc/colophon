@@ -233,10 +233,14 @@ import ColophonKeys
             try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces)
         }
         try #require(await kept.syncNow())
-        let pending = try #require(kept.notices.pending.first { $0.components.contains("grant") })
-        clock.set(try #require(pending.dueMs) + 1_000)
+        // This device's own bring-in permission is the journey's news: it raises no key-change notice.
+        #expect(!kept.notices.pending.contains { $0.components.contains("grant") })
+        let waiting = try #require(try await kept.worker.importRequest(key: importer, spaces: writer.namespaces))
+        clock.set(Int64(try #require(waiting.due).timeIntervalSince1970 * 1_000) + 1_000)
         try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces)
         try #require(await kept.syncNow())
+        #expect(!kept.notices.unseenActivations.contains { $0.components.contains("grant") },
+                "the permission taking effect raises no notice either")
         let destination = try #require(kept.libraryID)
         // The kept library's ordinary writer can preview, but cannot publish import evidence.
         let originalHead = try await original.acceptedAuthorityHead()
