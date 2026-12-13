@@ -522,7 +522,20 @@ colophon --dir .library-agent mcp --relay https://relay.example
 its staging relay. Apps reach the same relay through `ChatGateway` on their own path (`/<app>/mcp`,
 for example `/taupe/mcp`), where the relay passes only the tools it lists for that app and,
 when it asks for proof of purchase, needs `ChatGateway.entitlement(jws:)` set (a StoreKit
-transaction's JWS, sent after every connect). The CLI's path needs neither.
+transaction's JWS, sent after every connect).
+
+A hosted relay charges for chat apps on every path, the CLI's included: it serves a library only
+while something pays for it (a purchase in a LUFF app, or a rented home). The server names its
+library on connect, and when the relay asks (its `entitlement` frame names the checker), signs a
+`colophon.membership` call with the member's key to prove it belongs to that library. The relay's
+answer is printed and kept for `mcp-status`: "Chat apps are paid for through 3 Jan 2027", or
+"This library has no paid access for chat apps through the relay". `colophon mcp` with no relay
+(standard input, or `--http` on this machine) needs no paid access. A relay run for development
+may be set to serve every library (`RELAY_FREE=development` on the relay).
+
+The server follows the member's own access: after every sync (each chat-app call, and every five
+minutes) it ends the pairings that would outlive the member, and all of them once the member is
+removed, and says so on standard error.
 
 The server prints the stable tunnel ID and logs an initial selection code to
 stderr. Request a fresh code from the running server with `mcp-code`. Ligature
