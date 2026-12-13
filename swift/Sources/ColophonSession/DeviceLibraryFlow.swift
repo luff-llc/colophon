@@ -252,8 +252,14 @@ public struct ExistingLibrary: Sendable {
     public func start() async {
         guard allowsDeviceLibraryActions, !isWorking, session == nil, pendingAdoption == nil else { return }
         await performLaunch(expires: testLibraryExpiry)
-        // A confirmed bring-in that a relaunch interrupted resumes here, whether or not a journey screen is open.
-        if case .bringing = journey?.step { await refreshJourney() }
+        await refreshRestoredJourney()
+    }
+
+    /// A journey restored at launch past Found reads both libraries once, whether or not a journey screen is open: an
+    /// interrupted copy resumes, and approval or the safety period shows its real step instead of the restored one.
+    private func refreshRestoredJourney() async {
+        guard let pair = journey?.pair, journeyRecord(pair)?.choice == .bringIn else { return }
+        await refreshJourney()
     }
 
     private var testLibraryExpiry: Duration? {
@@ -1048,7 +1054,7 @@ public struct ExistingLibrary: Sendable {
         journey = started
     }
 
-    private static func step(for choice: JourneyRecord.Choice) -> LibraryJourney.Step {
+    private nonisolated static func step(for choice: JourneyRecord.Choice) -> LibraryJourney.Step {
         switch choice {
         case .notNow: .notNow
         case .separate: .separate
@@ -1157,7 +1163,34 @@ public struct ExistingLibrary: Sendable {
         case .kept: try await showKept(pair.kept)
         }
         asideLibraries = pair
-        setJourney(pair, working: record.working, step: Self.step(for: record.choice))
+        setJourney(pair, working: record.working, step: Self.restoredStep(record))
+    }
+
+    /// The device's records belong to `pair.source` while its key note names `pair.kept`. A journey the person already
+    /// began for this pair decides which library opens: never the gate again (Taupe 70 showed the journey over the app on
+    /// every launch). Returns false when there is no journey, so the gate asks.
+    private func resumeJourney(_ pair: LibraryPair) async throws -> Bool {
+        guard let record = journeyRecord(pair) else { return false }
+        do { try await resume(record) }
+        catch where record.working == .earlier {
+            // The earlier library can't open here any more: the kept one still can, and the journey says why.
+            Self.trace(error)
+            try await showKept(pair.kept)
+            asideLibraries = pair
+            setJourney(pair, working: .kept, step: Self.restoredStep(record))
+            journey?.failure = .earlierUnreadable
+        }
+        return true
+    }
+
+    /// The step a launch restores before both libraries are read. Bringing only when a copy really started (a screen
+    /// resumes it then); after Bring Them In, until the first read, the journey stands at Found, which shows nothing
+    /// over the app. `refreshRestoredJourney` replaces it with approval, the safety period or the copy.
+    nonisolated static func restoredStep(_ record: JourneyRecord) -> LibraryJourney.Step {
+        switch record.choice {
+        case .bringIn: record.bringing ? .bringing : .found
+        default: step(for: record.choice)
+        }
     }
 
     /// Not Now (state 3) or Keep Them Separate (state 4): the app opens `side` on this device and the question is not
@@ -1290,6 +1323,13 @@ public struct ExistingLibrary: Sendable {
                 asideLibraries = records.account == existing.account
                     ? LibraryPair(source: existing.account, kept: note.account) : nil
                 if let pair = asideLibraries, try await reopenKept(pair) { return }
+                // An app that adopts on every launch until it settles comes through here mid-journey too: the journey
+                // opens the earlier library, as a plain launch does.
+                if let pair = asideLibraries, try await resumeJourney(pair) {
+                    isWorking = false
+                    await refreshRestoredJourney()
+                    return
+                }
                 state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
                 return
             }
@@ -1435,18 +1475,7 @@ public struct ExistingLibrary: Sendable {
                     return
                 }
                 if try await reopenKept(pair) { return }
-                if let record = journeyRecord(pair) {
-                    do { try await resume(record) }
-                    catch where record.working == .earlier {
-                        // The earlier library can't open here any more: the kept one still can, and the journey says why.
-                        Self.trace(error)
-                        try await showKept(pair.kept)
-                        asideLibraries = pair
-                        setJourney(pair, working: .kept, step: Self.step(for: record.choice))
-                        journey?.failure = .earlierUnreadable
-                    }
-                    return
-                }
+                if try await resumeJourney(pair) { return }
                 setJourney(pair, working: .earlier, step: .found)
                 state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
                 return
