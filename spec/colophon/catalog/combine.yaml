@@ -84,3 +84,41 @@
     - given: The home is neither the configured staging home nor loopback.
       when: A device requests expiry while creating a library or combining into a new library.
       then: The request is refused before the home provisions the library.
+- id: library.journey
+  title: Bring another library in, as one journey
+  summary: When an app finds records on the device from a library other than the one the device opens, it leads the person through found, not now or keep separate, review, approval, the safety period, bringing in, take back and close, and keeps working on its own library until the records arrive.
+  surfaces: [library]
+  interactions:
+    - trigger: Choose Not Now on the gate.
+      result: The app opens its earlier library, writable, and does not ask again on launch. Settings offers the journey again.
+    - trigger: Choose Keep Them Separate and a library.
+      result: The app opens that library on this device; the other stays here to bring in later.
+    - trigger: Choose Bring Them In when the kept library's key is on another device.
+      result: The app shows that device's name, the one command to run there (colophon approve CODE) and checks by itself every 30 seconds.
+    - trigger: The key's device approves.
+      result: The app shows the date the records arrive and keeps using its earlier library until then.
+    - trigger: The safety period ends.
+      result: The records, including those written during the wait, come in by themselves; a catch-up pass runs right before the app switches to the kept library.
+    - trigger: Choose Take Them Out Again.
+      result: The imported records leave the kept library and the app goes back to its earlier library.
+    - trigger: Relaunch at any step.
+      result: The step is restored from the kept library's history and this app's recorded choice.
+  states: [found, notNow, separate, approval, waiting, bringing, broughtIn]
+  settings: []
+  data:
+    reads: [kept library history, earlier library records, pending import permission]
+    writes: [import publications, this app's journey choice (device only)]
+  copy: []
+  accessibility: {label: Bring another library in, identifier: library.journey, notes: []}
+  design: []
+  depends_on: [library.combine]
+  impact: high
+  platforms:
+    swift:
+      status: partial
+      source: [swift/Sources/ColophonSession/LibraryJourney.swift, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#refreshJourney]
+      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive]
+  acceptance:
+    - given: Two libraries on one device and the kept library's only key on another device.
+      when: The person taps Not Now, then Bring Them In, the other device approves, and the safety period ends, relaunching at each step.
+      then: The app stays on its own library and stays writable until the records arrive, then opens the kept library with every record, and Take Them Out Again returns it to its own library.
