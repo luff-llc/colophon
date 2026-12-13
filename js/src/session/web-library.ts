@@ -7,7 +7,7 @@
  */
 import { libraryAddress, parseAddress } from './address.js';
 import { HomeTransportError, KeyCustodyError } from './errors.js';
-import { dayWords, gateContent, GateActionWords, momentWords, TestLibraryWords, type GateAction } from './gate.js';
+import { dayWords, gateContent, GateActionWords, momentWords, ownAccessEnd, performGateAction, TestLibraryWords, type GateAction } from './gate.js';
 import { IndexedDBMedium, IndexedDBPrivateStore, WebCryptoDeviceSecrets, WebCryptoKeyStore } from './indexeddb.js';
 import { base64url, WebCryptoKeyProvider } from './keys.js';
 import { ColophonSession } from './session.js';
@@ -120,7 +120,7 @@ export function webLibraryWords(appName: string, items: string) {
     codeLabel: 'This browser’s request, for a device that has your library to scan',
     copy: 'Copy Request',
     copied: 'Copied.',
-    check: 'Check Now',
+    check: GateActionWords.checkAgain,
     checking: 'Checking…',
     notYet: `Not let in yet. ${appName} checks again every few seconds. If the request was turned down, start over to ask again.`,
     offline: 'Check that this device is online.',
@@ -322,9 +322,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     let confirmingLeave = false;
     let leaving = false;
     const address = libraryAddress(locator.account, locator.home);
-    const ownEnd = () => session.members.find(m => m.id === session.memberId)?.expiresMs;
     const dateLines = () => {
-      const ends = ownEnd();
+      const ends = ownAccessEnd(session.state);
       const test = session.testLibraryEndsMs;
       return [ends === undefined ? '' : words.accessUntil(ends), test === undefined ? '' : TestLibraryWords.ends(test)].filter(Boolean);
     };
@@ -371,9 +370,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     };
     const act = (gateAction: GateAction): (() => void) | undefined => {
       switch (gateAction) {
-        case 'retry': return () => { void session.retry(); };
-        case 'unlock': return () => { void session.unlock(); };
-        case 'checkAgain': return () => { void session.syncNow().then(() => session.refresh()); };
+        case 'retry': case 'unlock': case 'checkAgain': return () => { void performGateAction(session, gateAction); };
         case 'rejoin': case 'cancelPairing': return () => discard(locator, () => session.shutdown());
         // Making a library and choosing one are the apps' on a device; a browser only joins.
         case 'create': case 'join': return undefined;

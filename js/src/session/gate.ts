@@ -29,7 +29,7 @@ export const GateActionWords: Record<GateAction, string> = {
   join: 'Use My Library',
   rejoin: 'Ask Again',
   retry: 'Try Again',
-  checkAgain: 'Check Again',
+  checkAgain: 'Check Now',
   cancelPairing: 'Start Over',
   unlock: 'Open Library',
 };
@@ -59,7 +59,7 @@ const screen = (id: string, title: string, message: string, actions: GateAction[
   ({ kind: 'screen', id, title, message, busy, actions, ...(detail ? { detail } : {}) });
 
 /** When this device's access ends, from its own entry in the library. */
-function ownAccessEnd(state: Partial<Pick<SessionState, 'members' | 'memberId'>>): bigint | undefined {
+export function ownAccessEnd(state: Partial<Pick<SessionState, 'members' | 'memberId'>>): bigint | undefined {
   return state.members?.find(m => m.id === state.memberId)?.expiresMs;
 }
 
