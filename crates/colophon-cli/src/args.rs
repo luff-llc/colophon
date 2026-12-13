@@ -838,6 +838,7 @@ mod tests {
             "setCopyLoan",
             "editNote",
             "resolveNote",
+            "resolvePlan",
         ] {
             assert!(!kinds.iter().any(|x| x == k), "{k}");
         }
@@ -853,6 +854,7 @@ mod tests {
                 "editNote",
                 "position",
                 "resolveNote",
+                "resolvePlan",
                 "setHolding",
                 "setPlan"
             ])

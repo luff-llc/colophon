@@ -207,6 +207,7 @@ impl DomainModule for ReadingBooks {
             "addNote" => "added a book note",
             "editNote" => "edited a book note",
             "resolveNote" => "resolved a book note",
+            "resolvePlan" => "kept one reading plan",
             "deleteNote" => "removed a book note",
             "setCopyLoan" => "updated a copy loan",
             _ => return None,
@@ -232,6 +233,7 @@ impl DomainModule for ReadingBooks {
             ("addNote", Allowed),
             ("editNote", ProposeOnly),
             ("resolveNote", ProposeOnly),
+            ("resolvePlan", ProposeOnly),
             ("deleteBook", Withheld),
             ("deleteNote", Withheld),
             ("setCopyLoan", Withheld),
@@ -269,6 +271,40 @@ impl BooksState {
     fn invalid(&mut self, op: &AdmittedOperation, reason: &str) {
         self.invalid
             .push(json!({"operation":op.id,"reason":reason}));
+    }
+    /// The operations of a book's plan changes that were kept aside and not yet settled, sorted:
+    /// the alternatives a "Keep this plan" names.
+    fn active_plan_alternatives(&self, id: &str) -> Vec<String> {
+        let mut ops: Vec<String> = self
+            .conflicts
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.active && s(&c.row, "component") == "plan")
+            .map(|c| s(&c.row, "operation").to_owned())
+            .collect();
+        ops.sort();
+        ops.dedup();
+        ops
+    }
+    /// Mark the active conflicts of `id` that `which` picks as resolved, and keep the counts.
+    fn settle(&mut self, id: &str, which: impl Fn(&Conflict) -> bool) {
+        let Some(conflicts) = self.conflicts.get_mut(id) else {
+            return;
+        };
+        for c in conflicts.iter_mut().filter(|c| c.active && which(c)) {
+            c.active = false;
+            c.row["resolved"] = json!(true);
+            if let Some(book) = &c.book {
+                if let Some(count) = self.book_conflicts.get_mut(book) {
+                    *count = count.saturating_sub(1);
+                }
+            }
+            self.active_conflicts = self.active_conflicts.saturating_sub(1);
+            if let Some(count) = self.conflict_counts.get_mut(id) {
+                *count = count.saturating_sub(1);
+            }
+        }
     }
     fn conflict(&mut self, op: &AdmittedOperation, component: &str, found: Value) {
         let id = s(&op.payload, "id");
@@ -400,7 +436,7 @@ impl ReadingBooks {
         }
         let component = match op.kind.as_str() {
             "editBook" => "metadata",
-            "setPlan" => "plan",
+            "setPlan" | "resolvePlan" => "plan",
             "setHolding" => "holding",
             "position" => "progress",
             "setCopyLoan" => "loan",
@@ -420,7 +456,13 @@ impl ReadingBooks {
                 return;
             }
         }
-        if book.deleted || stale(op, &book.heads[component]) {
+        // Keeping a plan names exactly the alternatives the person was shown: a set that has
+        // since changed is a conflict of its own, never a silent overwrite.
+        let wrong_set = op.kind == "resolvePlan" && {
+            let shown = state.active_plan_alternatives(id);
+            shown.is_empty() || op.payload["resolves"] != json!(shown)
+        };
+        if book.deleted || stale(op, &book.heads[component]) || wrong_set {
             let head = book.heads[component].clone();
             state.conflict(op, component, head);
             return;
@@ -455,6 +497,13 @@ impl ReadingBooks {
                         extensions(r, op);
                     }
                 }
+                "resolvePlan" => {
+                    if let Some(r) = book.readings.last_mut() {
+                        patch(r, &op.payload, &["status", "started", "finished"]);
+                        r["revision"] = json!(op.id);
+                        extensions(r, op);
+                    }
+                }
                 "position" => {
                     patch(&mut book.value, &op.payload, &["fraction", "page"]);
                 }
@@ -481,6 +530,9 @@ impl ReadingBooks {
             }
             extensions(&mut book.value, op);
             book.heads[component] = json!(op.id);
+        }
+        if op.kind == "resolvePlan" {
+            state.settle(id, |c| s(&c.row, "component") == "plan");
         }
         state.activity(id, op);
         state.index(id, true);

@@ -80,6 +80,7 @@ status strings stay evidence, not silently coerced to unplanned. ISBN is descrip
 | `addNote` | `id,book:ID,text; quote:Text?,location:Text?` | Requires live parent; immutable parent and creation order. |
 | `editNote` | `id,text; expect:Rev?` | Text CAS, complete attributed stale alternatives. |
 | `resolveNote` | `id,text,expect:Rev,resolves:Rev[]` | Exact observed head and alternatives; clear only the reviewed set. |
+| `resolvePlan` | `id,status,started:ReadingDate?,finished:ReadingDate?,expect:Rev,resolves:Rev[]` | "Keep this plan" for a book whose plan changed on two devices: compare the plan head shown, and `resolves` is exactly the sorted, non-empty set of the book's active plan alternatives shown. Then replace the current reading as `setPlan` does and settle those alternatives. A stale head or another set is kept as an alternative of its own. |
 | `deleteNote` | `id; expect:Rev?` | Permanent note tombstone. |
 | `setCopyLoan` | `id,status:needsReturn\|returned,requestID:ID; reflection:Text?,proposal:JSON?,expect:Rev?` | App/device only; compare loan head; signer-scoped request receipt. Returned is the signer's confirmed action, not a payload claim of another person's signature. |
 

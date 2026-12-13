@@ -94,6 +94,7 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
         ("addNote", "propose"),
         ("editNote", "propose"),
         ("resolveNote", "propose"),
+        ("resolvePlan", "propose"),
     ]);
     assert_eq!(book_effects(&a), proposed);
     // Write: allowed kinds write, a person's words are only proposed, deletions are withheld.
@@ -107,6 +108,7 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
         ("addNote", "write"),
         ("editNote", "propose"),
         ("resolveNote", "propose"),
+        ("resolvePlan", "propose"),
     ]);
     assert_eq!(book_effects(&a), written);
     // Write restricted by kinds: kinds the grant excludes are not listed.
@@ -119,11 +121,11 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
     // A device is governed by its grant alone.
     let (_f, d) = books_member("device", books_terms("write", None));
     let all = book_effects(&d);
-    assert_eq!(all.len(), 11, "{all:?}");
+    assert_eq!(all.len(), 12, "{all:?}");
     assert!(all.values().all(|e| e == "write"));
     let (_f, d) = books_member("device", books_terms("propose", None));
     assert!(book_effects(&d).values().all(|e| e == "propose"));
-    assert_eq!(book_effects(&d).len(), 11);
+    assert_eq!(book_effects(&d).len(), 12);
 }
 
 #[test]

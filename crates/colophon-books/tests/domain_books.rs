@@ -365,7 +365,7 @@ fn validation_boundaries_and_generated_specs() {
     assert!(place(Value::Null));
     assert!(!place(json!(" ")));
     assert!(!place(json!("x".repeat(257))));
-    assert_eq!(ReadingBooks.operations().len(), 11);
+    assert_eq!(ReadingBooks.operations().len(), 12);
     assert_eq!(ReadingBooks.queries().len(), 12);
     let mut s = BooksState::default();
     apply(&mut s, 1, "unknown", json!({}));
@@ -1218,4 +1218,40 @@ fn a_cover_by_address_is_kept_shown_and_cleared() {
     apply(&mut s, 3, "editBook", json!({"id":"b","cover":null}));
     let rows = q(&s, "books", json!({}));
     assert!(rows["value"]["rows"][0]["cover"].is_null());
+}
+/// A plan changed on two devices: the stale change is kept as an alternative, and "Keep this
+/// plan" (`resolvePlan`) settles it only when it names the plan head shown and exactly the
+/// alternatives shown. A set that has changed since is kept aside too, never applied unseen.
+#[test]
+fn keep_this_plan_names_exactly_the_alternatives_shown() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "setPlan", json!({"id":"b","status":"reading","expect":"op-00001"}));
+    // Another device, still on the first plan head, says "paused": kept as an alternative.
+    apply(&mut s, 3, "setPlan", json!({"id":"b","status":"paused","expect":"op-00001"}));
+    let open = q(&s, "conflicts", json!({"object":"b"}));
+    assert!(open.to_string().contains("op-00003"), "{open}");
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 1);
+
+    // Wrong set (an alternative that isn't there): kept aside, nothing settled.
+    apply(&mut s, 4, "resolvePlan",
+        json!({"id":"b","status":"paused","expect":"op-00002","resolves":["op-00003","op-09999"]}));
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 2);
+    // Wrong head (not the plan shown): kept aside too.
+    apply(&mut s, 5, "resolvePlan",
+        json!({"id":"b","status":"paused","expect":"op-00001","resolves":["op-00003"]}));
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 3);
+    // Exactly what was shown before those: the plan head and the alternatives (now three).
+    let alternatives = json!(["op-00003", "op-00004", "op-00005"]);
+    apply(&mut s, 6, "resolvePlan",
+        json!({"id":"b","status":"paused","expect":"op-00002","resolves":alternatives}));
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 0);
+    let book = q(&s, "book", json!({"id":"b"}));
+    assert!(book.to_string().contains("\"paused\""), "{book}");
+    // Nothing left to settle: a second keep is kept aside.
+    apply(&mut s, 7, "resolvePlan",
+        json!({"id":"b","status":"reading","expect":"op-00006","resolves":[]}));
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 1);
+    assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":null,"resolves":[]})));
+    assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":"x","resolves":["b","a"]})));
 }
