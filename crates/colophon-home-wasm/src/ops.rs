@@ -30,7 +30,8 @@ use colophon_core::v05::home_stream::{
     self, check_session_frame, check_subscription, parse_route, stream_namespaces, FrameRefusal,
     RouteVerdict,
 };
-use colophon_core::v05::ids::{key_id, AccountId};
+use colophon_core::v05::ids::{is_key_id, key_id, AccountId};
+use colophon_core::v05::inbox::{self, Inbox, InboxRefusal, Meetings, Posted};
 use colophon_core::v05::records::{OperationHeader, RecordAuthority};
 use colophon_core::v05::replay::{
     retained, ReplayKey, ReplayState, ReplayStore, Reservation, RETENTION_MS,
@@ -119,6 +120,8 @@ fn run(input: &[u8]) -> R<Value> {
         "objects" => objects(&req),
         "member_request" => member_request(&req),
         "provision_access" => provision_access(&req),
+        "inbox" => inbox_op(&req),
+        "meeting" => meeting_op(&req),
         other => Err(format!("unknown op {other}")),
     }
 }
@@ -466,6 +469,9 @@ enum Class {
     StreamTicket,
     /// Writes, with what they write.
     Write(Vec<HomeWrite>),
+    /// `GET {base}/requests` or `POST {base}/requests/<member ID>/decline`: the inbox of join
+    /// requests, for the library's own keys and devices only (`inbox::may_answer_requests`).
+    InboxAnswer,
 }
 
 fn answer(status: u16) -> R<Value> {
@@ -565,6 +571,24 @@ fn access(req: &Value) -> R<Value> {
         ("stream", Some("ticket")) => match method {
             "POST" => Class::StreamTicket,
             _ => return not_allowed("POST"),
+        },
+        // The inbox of join requests (`colophon_core::v05::inbox`): a device posts its own signed
+        // request and reads its own answer openly; listing and declining take a call.
+        ("requests", None) => match method {
+            "POST" => Class::Admit,
+            "GET" => Class::InboxAnswer,
+            _ => return not_allowed("GET, POST"),
+        },
+        ("requests", Some(rest)) => match rest.strip_suffix("/decline") {
+            Some(id) if is_key_id(id) => match method {
+                "POST" => Class::InboxAnswer,
+                _ => return not_allowed("POST"),
+            },
+            None if is_key_id(rest) => match method {
+                "GET" => Class::Admit,
+                _ => return not_allowed("GET"),
+            },
+            _ => return answer(404),
         },
         ("routes", Some(id)) if home_stream::is_route_id(id) => match method {
             "DELETE" => Class::RouteWrite,
@@ -695,6 +719,13 @@ fn access(req: &Value) -> R<Value> {
         Ok(vc) => vc,
         Err(f) => return refuse(f.code()),
     };
+    // The inbox answers only the library's own keys and devices, by its own key (no link).
+    if matches!(class, Class::InboxAnswer)
+        && !(!vc.call.has_links()
+            && inbox::may_answer_requests(&v.state, &signer_text(&vc.call.signer), now_ms))
+    {
+        return refuse("refused:outOfScope".into());
+    }
     // The replay table (§12.4): this principal's live rows, against its share of the table.
     let signer = signer_text(&vc.call.signer);
     let (live, oldest, drop) = signer_rows(req, now_ms);
@@ -2652,3 +2683,126 @@ fn provision_members(req: &Value) -> R<Value> {
         .collect();
     Ok(json!({"members": members}))
 }
+
+// ---------------------------------------------------------------------------------------------
+// The inbox of join requests and the meeting place (`colophon_core::v05::inbox`). The host keeps
+// each as an opaque string beside the slot's state (`inbox`) or once per home (`meetings`), and
+// stores the new value an answer carries before it answers. `access` has already judged who may
+// list and decline; these ops add no rule of their own.
+
+fn inbox_refused(r: &InboxRefusal) -> Value {
+    let mut v = json!({"allowed": false, "status": r.status(), "result": r.code()});
+    if let InboxRefusal::TooMany { retry_after_ms } = r {
+        v["retryAfter"] = json!((retry_after_ms + 999) / 1000);
+    }
+    if let InboxRefusal::NotARequest(detail) | InboxRefusal::Malformed(detail) = r {
+        v["error"] = json!(detail);
+    }
+    v
+}
+
+/// `{"action": "post"|"status"|"list"|"decline", "inbox", "now", …}`: `post` takes `body` (the
+/// envelope, base64) for the slot's library; `status` and `decline` take `id` (a member ID);
+/// `list` returns the waiting requests and drops the requests of devices let in since (it
+/// needs the slot's `state`). An answer that changed the inbox carries `inbox`.
+fn inbox_op(req: &Value) -> R<Value> {
+    let now = i64_of(req, "now")?;
+    let mut held = match Inbox::parse(req.get("inbox").and_then(Value::as_str)) {
+        Ok(i) => i,
+        Err(e) => return Err(format!("{e:?}")),
+    };
+    let mut changed = held.prune(now);
+    let out = match str_of(req, "action")? {
+        "post" => {
+            let l = load(req)?;
+            if l.home.is_none() {
+                return answer(404);
+            }
+            let body = bytes_of(req, "body")?;
+            match held.post(&l.slot.account, &body, now) {
+                Ok(posted) => {
+                    changed |= posted != Posted::Same;
+                    let id = colophon_core::v05::members::Request::parse(&body, false)
+                        .map(|r| r.member_id())
+                        .map_err(|e| e.to_string())?;
+                    let entry = held.entry(&id, now).ok_or("the request was not kept")?;
+                    json!({"allowed": true, "created": posted == Posted::New, "id": id, "status": entry.status()})
+                }
+                Err(r) => return Ok(inbox_refused(&r)),
+            }
+        }
+        "status" => match held.entry(str_of(req, "id")?, now) {
+            Some(e) => json!({"allowed": true, "status": e.status()}),
+            None => return answer(404),
+        },
+        "decline" => match held.decline(str_of(req, "id")?, now) {
+            Ok(e) => {
+                changed = true;
+                json!({"allowed": true, "status": e.status()})
+            }
+            Err(r) => return Ok(inbox_refused(&r)),
+        },
+        "list" => {
+            let l = load(req)?;
+            if let Some(v) = l.home.as_ref().map(|_| cache::view_of(&l, now)).transpose()? {
+                changed |= held.forget(|e| inbox::is_let_in(&v.state, &e.id, now));
+            }
+            let requests: Vec<Value> = held
+                .waiting(now)
+                .map(|e| json!({"id": e.id, "request": e.request, "askedMs": e.asked_ms,
+                                "postedMs": e.posted_ms, "endsMs": e.ends_ms}))
+                .collect();
+            json!({"allowed": true, "requests": requests})
+        }
+        other => return Err(format!("inbox: unknown action {other}")),
+    };
+    let mut out = out;
+    if changed {
+        out["inbox"] = json!(held.to_json());
+    }
+    Ok(out)
+}
+
+/// `{"action": "open"|"read"|"answer"|"deliver"|"close", "meetings", "now", "id", …}`: `open`
+/// takes `label`; `answer` takes `account`, `home` and `from`; `deliver` takes `body` (a request
+/// envelope, base64). An answer that changed the meeting place carries `meetings`.
+fn meeting_op(req: &Value) -> R<Value> {
+    let now = i64_of(req, "now")?;
+    let mut held = Meetings::parse(req.get("meetings").and_then(Value::as_str)).map_err(|e| format!("{e:?}"))?;
+    let mut changed = held.prune(now);
+    let id = str_of(req, "id")?;
+    if !inbox::is_meeting_id(id) {
+        return answer(404);
+    }
+    let result = match str_of(req, "action")? {
+        "open" => held.open(id, str_of(req, "label")?, now).map(|m| m.view()),
+        "read" => held.get(id, now).map(|m| m.view()).ok_or(InboxRefusal::NotFound),
+        "answer" => held
+            .answer(id, str_of(req, "account")?, str_of(req, "home")?, str_of(req, "from")?, now)
+            .map(|m| m.view()),
+        "deliver" => {
+            let body = bytes_of(req, "body")?;
+            held.deliver(id, &body, now).map(|m| m.view())
+        }
+        "close" => {
+            held.close(id);
+            Ok(Value::Null)
+        }
+        other => return Err(format!("meeting: unknown action {other}")),
+    };
+    let action = str_of(req, "action")?;
+    let mut out = match result {
+        Ok(view) => {
+            changed |= action != "read";
+            json!({"allowed": true, "meeting": view})
+        }
+        Err(r) => inbox_refused(&r),
+    };
+    if changed {
+        out["meetings"] = json!(held.to_json());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod inbox_tests;

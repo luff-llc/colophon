@@ -1,0 +1,221 @@
+//! The inbox and the meeting place refuse what they must: requests not signed by their own
+//! key, for another library, from something other than a device, ended or replayed over a
+//! "Don't Allow"; and they stay bounded in entries, bytes and rate.
+use super::*;
+use crate::v05::encoding::digest;
+use crate::v05::write::calls::{finish_request, prepare_request, RequestSpec};
+use crate::v05::write::{format_date, SignatureResult};
+use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+use serde_json::json;
+
+const DAY: i64 = 86_400_000;
+const NOW: i64 = 1_800_000_000_000;
+
+fn key(seed: &str) -> SigningKey {
+    SigningKey::from_slice(&sha2_32(seed)).unwrap()
+}
+fn sha2_32(seed: &str) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(seed.as_bytes()).to_vec()
+}
+fn point(sk: &SigningKey) -> Vec<u8> {
+    sk.verifying_key().to_encoded_point(false).as_bytes().to_vec()
+}
+fn library() -> String {
+    digest(b"a library")
+}
+
+/// A request envelope signed by `signer` for the key `sk` (normally the same key).
+fn request_signed(account: &str, sk: &SigningKey, signer: &SigningKey, kind: &str, created_ms: i64) -> Vec<u8> {
+    let agreement = key(&format!("agreement of {:?}", point(sk)));
+    let created = format_date(created_ms);
+    let p = prepare_request(&RequestSpec {
+        account: &crate::v05::ids::AccountId::parse(account).unwrap(),
+        signing: &point(sk),
+        agreement: &point(&agreement),
+        label: "iPhone",
+        kind,
+        terms: json!({"records": [{"namespace": "notes", "access": "write"}]}),
+        created: &created,
+        custody: None,
+        operator: None,
+        endpoints: None,
+    })
+    .unwrap();
+    let own: Signature = sk.sign(p.step().body());
+    let raw = finish_request(&p, &SignatureResult { signature: own.to_bytes().to_vec(), assertion: None }).unwrap();
+    if point(signer) == point(sk) {
+        return raw;
+    }
+    // The same body under another key's signature: what a forger without the asking key sends.
+    let mut envelope: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let theirs: Signature = signer.sign(p.step().body());
+    envelope["signature"] = json!(crate::v05::encoding::encode_base64(&theirs.to_bytes()));
+    serde_json::to_vec(&envelope).unwrap()
+}
+fn request(account: &str, sk: &SigningKey, created_ms: i64) -> Vec<u8> {
+    request_signed(account, sk, sk, "device", created_ms)
+}
+
+#[test]
+fn takes_a_device_request_and_tells_the_device_it_waits() {
+    let mut inbox = Inbox::parse(None).unwrap();
+    let sk = key("phone");
+    let raw = request(&library(), &sk, NOW - 1000);
+    assert_eq!(inbox.post(&library(), &raw, NOW), Ok(Posted::New));
+    let id = crate::v05::ids::key_id(&point(&sk));
+    let entry = inbox.entry(&id, NOW).unwrap();
+    assert_eq!(entry.request_bytes(), raw);
+    assert_eq!(entry.ends_ms, NOW - 1000 + 7 * DAY);
+    assert_eq!(entry.status()["state"], "waiting");
+    // The status carries no label, terms or key.
+    assert!(entry.status().get("request").is_none());
+    let stored = Inbox::parse(Some(&inbox.to_json())).unwrap();
+    assert_eq!(stored, inbox);
+}
+
+#[test]
+fn refuses_a_request_not_signed_by_its_own_key() {
+    let mut inbox = Inbox::parse(None).unwrap();
+    let raw = request_signed(&library(), &key("phone"), &key("someone else"), "device", NOW);
+    assert!(matches!(inbox.post(&library(), &raw, NOW), Err(InboxRefusal::NotARequest(_))));
+    // Unsigned, or signed by a key it does not name.
+    assert!(matches!(inbox.post(&library(), b"{}", NOW), Err(InboxRefusal::NotARequest(_))));
+    // A byte changed after signing.
+    let mut raw = request(&library(), &key("phone"), NOW);
+    let at = raw.len() / 2;
+    raw[at] ^= 1;
+    assert!(inbox.post(&library(), &raw, NOW).is_err());
+    assert!(inbox.entries().is_empty());
+}
+
+#[test]
+fn refuses_another_library_an_app_an_ended_request_and_one_from_the_future() {
+    let mut inbox = Inbox::parse(None).unwrap();
+    let other = digest(b"another library");
+    let sk = key("phone");
+    assert_eq!(inbox.post(&library(), &request(&other, &sk, NOW), NOW), Err(InboxRefusal::OtherLibrary));
+    assert_eq!(
+        inbox.post(&library(), &request_signed(&library(), &sk, &sk, "agent", NOW), NOW),
+        Err(InboxRefusal::NotADevice)
+    );
+    assert_eq!(inbox.post(&library(), &request(&library(), &sk, NOW - 7 * DAY), NOW), Err(InboxRefusal::Ended));
+    assert_eq!(
+        inbox.post(&library(), &request(&library(), &sk, NOW + INBOX_CLOCK_SKEW_MS + 60_000), NOW),
+        Err(InboxRefusal::FromTheFuture)
+    );
+    assert_eq!(inbox.post(&library(), &vec![b' '; INBOX_REQUEST_BYTES + 1], NOW), Err(InboxRefusal::TooLarge));
+    assert!(inbox.entries().is_empty());
+}
+
+#[test]
+fn a_decline_stays_until_a_newer_request_of_the_same_key() {
+    let mut inbox = Inbox::parse(None).unwrap();
+    let sk = key("phone");
+    let id = crate::v05::ids::key_id(&point(&sk));
+    let first = request(&library(), &sk, NOW - 5000);
+    inbox.post(&library(), &first, NOW).unwrap();
+    assert_eq!(inbox.decline(&id, NOW + 1).unwrap().declined_ms, Some(NOW + 1));
+    // Declining again keeps the first date.
+    assert_eq!(inbox.decline(&id, NOW + 9).unwrap().declined_ms, Some(NOW + 1));
+    assert_eq!(inbox.waiting(NOW + 10).count(), 0);
+    assert_eq!(inbox.entry(&id, NOW + 10).unwrap().status()["state"], "declined");
+    // The same request sent again (by anyone) takes nothing back.
+    assert_eq!(inbox.post(&library(), &first, NOW + 20), Ok(Posted::Same));
+    assert_eq!(inbox.entry(&id, NOW + 20).unwrap().declined_ms, Some(NOW + 1));
+    // An older request of the same key cannot replace it either.
+    let older = request(&library(), &sk, NOW - 9000);
+    assert_eq!(inbox.post(&library(), &older, NOW + 30), Err(InboxRefusal::Stale));
+    // Ask Again: a newer request of the same key waits again.
+    let again = request(&library(), &sk, NOW + 40);
+    assert_eq!(inbox.post(&library(), &again, NOW + 50), Ok(Posted::Replaced));
+    assert_eq!(inbox.entry(&id, NOW + 50).unwrap().declined_ms, None);
+    assert_eq!(inbox.waiting(NOW + 50).count(), 1);
+    assert_eq!(inbox.decline("0".repeat(32).as_str(), NOW), Err(InboxRefusal::NotFound));
+}
+
+#[test]
+fn entries_end_with_their_request_declined_or_not() {
+    let mut inbox = Inbox::parse(None).unwrap();
+    let a = key("a");
+    let b = key("b");
+    inbox.post(&library(), &request(&library(), &a, NOW), NOW).unwrap();
+    inbox.post(&library(), &request(&library(), &b, NOW), NOW).unwrap();
+    inbox.decline(&crate::v05::ids::key_id(&point(&b)), NOW).unwrap();
+    let end = NOW + 7 * DAY;
+    assert!(inbox.entry(&crate::v05::ids::key_id(&point(&a)), end - 1).is_some());
+    assert!(inbox.entry(&crate::v05::ids::key_id(&point(&a)), end).is_none());
+    assert!(inbox.prune(end));
+    assert!(inbox.entries().is_empty());
+}
+
+#[test]
+fn the_inbox_is_capped_in_entries_and_posts_per_hour() {
+    let mut inbox = Inbox::parse(None).unwrap();
+    let spread = |i: usize| NOW + i as i64 * HOUR_MS / 2;
+    for i in 0..INBOX_ENTRIES {
+        inbox.post(&library(), &request(&library(), &key(&format!("d{i}")), NOW), spread(i)).unwrap();
+    }
+    assert_eq!(
+        inbox.post(&library(), &request(&library(), &key("one more"), NOW), spread(INBOX_ENTRIES)),
+        Err(InboxRefusal::Full)
+    );
+    // Room in the inbox, but the hour's new requests are spent.
+    let mut inbox = Inbox::parse(None).unwrap();
+    for i in 0..INBOX_POSTS_PER_HOUR {
+        let sk = key(&format!("e{i}"));
+        inbox.post(&library(), &request(&library(), &sk, NOW), NOW).unwrap();
+        inbox.forget(|_| true);
+    }
+    let late = inbox.post(&library(), &request(&library(), &key("late"), NOW), NOW + 1000);
+    assert!(matches!(late, Err(InboxRefusal::TooMany { retry_after_ms }) if retry_after_ms > 0));
+    assert_eq!(inbox.post(&library(), &request(&library(), &key("late"), NOW), NOW + HOUR_MS + 1), Ok(Posted::New));
+}
+
+#[test]
+fn a_meeting_is_answered_once_then_takes_one_request_for_that_library() {
+    let mut meetings = Meetings::parse(None).unwrap();
+    let id = meeting_id("K7Q4-MP2X").unwrap();
+    assert_eq!(meeting_id("k7q4mp2x"), Some(id.clone()));
+    assert_eq!(meeting_id("K7Q4"), None);
+    meetings.open(&id, "iPhone", NOW).unwrap();
+    assert_eq!(meetings.open(&id, "iPhone", NOW).unwrap_err(), InboxRefusal::Taken);
+    let sk = key("phone");
+    // No answer yet: no request.
+    assert_eq!(meetings.deliver(&id, &request(&library(), &sk, NOW), NOW).unwrap_err(), InboxRefusal::NotAnswered);
+    meetings.answer(&id, &library(), "https://home.example/v1/libraries/x", "iPad", NOW + 1).unwrap();
+    // The first answer is the only one.
+    assert_eq!(
+        meetings.answer(&id, &digest(b"another library"), "https://evil.example", "iPad", NOW + 2).unwrap_err(),
+        InboxRefusal::Taken
+    );
+    assert!(meetings.answer(&id, &library(), "http://plain.example", "iPad", NOW).is_err());
+    // A request for another library than the answer is refused.
+    assert_eq!(
+        meetings.deliver(&id, &request(&digest(b"another library"), &sk, NOW), NOW).unwrap_err(),
+        InboxRefusal::NotAnswered
+    );
+    let raw = request(&library(), &sk, NOW);
+    meetings.deliver(&id, &raw, NOW + 3).unwrap();
+    meetings.deliver(&id, &raw, NOW + 4).unwrap();
+    assert_eq!(meetings.deliver(&id, &request(&library(), &key("other"), NOW), NOW).unwrap_err(), InboxRefusal::Taken);
+    let stored = Meetings::parse(Some(&meetings.to_json())).unwrap();
+    assert_eq!(stored.get(&id, NOW).unwrap().view()["answer"]["from"], "iPad");
+    // Ten minutes later it is gone.
+    assert!(stored.get(&id, NOW + MEETING_LIFETIME_MS).is_none());
+    meetings.close(&id);
+    assert!(meetings.get(&id, NOW).is_none());
+}
+
+#[test]
+fn the_meeting_place_is_bounded() {
+    let mut meetings = Meetings::parse(None).unwrap();
+    assert!(meetings.open("not hex", "iPhone", NOW).is_err());
+    assert!(meetings.open(&digest(b"x"), "", NOW).is_err());
+    assert!(meetings.open(&digest(b"x"), &"a".repeat(201), NOW).is_err());
+    for i in 0..MEETINGS_PER_MINUTE {
+        meetings.open(&digest(format!("m{i}").as_bytes()), "iPhone", NOW).unwrap();
+    }
+    assert!(matches!(meetings.open(&digest(b"one more"), "iPhone", NOW), Err(InboxRefusal::TooMany { .. })));
+    meetings.open(&digest(b"one more"), "iPhone", NOW + MINUTE_MS + 1).unwrap();
+}

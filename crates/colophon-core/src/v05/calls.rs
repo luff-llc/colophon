@@ -761,6 +761,13 @@ pub struct Call {
     unknown: Unknown,
 }
 
+impl Call {
+    /// Whether the call acts through links (a delegated key), not with the signer's own key.
+    pub fn has_links(&self) -> bool {
+        !self.links.is_empty()
+    }
+}
+
 /// A call that passed every step, with its reservation left `Pending`.
 #[derive(Clone, Debug)]
 pub struct VerifiedCall {
@@ -1394,10 +1401,15 @@ pub fn home_call_purpose(method: &str) -> &'static str {
 /// The purposes a home accepts for a request with `method` at `path` (relative to the home's
 /// base, as sent): for GET and HEAD, `colophon.home.read`, and `colophon.history.read` too when
 /// the path serves the history ([`home_path_serves_history`]; §12.3 step 7 and §13.4 limit that
-/// purpose to the history). `POST /records/batch` takes only `colophon.home.read`. Other
+/// purpose to the history). `POST /records/batch` and the inbox of join requests
+/// ([`is_inbox_path`]) take only `colophon.home.read`. Other
 /// requests take `colophon.home.write`.
 pub fn home_purposes(method: &str, path: &str) -> &'static [&'static str] {
     if method == "POST" && path == "/records/batch" {
+        &[HOME_READ]
+    } else if is_inbox_path(path) {
+        // The inbox of join requests (`super::inbox`) is beside the library, not in it: listing
+        // it and declining a request write nothing a member's terms govern.
         &[HOME_READ]
     } else if method == "POST" && path == "/stream/ticket" {
         &[HOME_STREAM]
@@ -1407,6 +1419,20 @@ pub fn home_purposes(method: &str, path: &str) -> &'static [&'static str] {
         &[HOME_READ, HISTORY_READ]
     } else {
         &[HOME_READ]
+    }
+}
+
+/// Whether `path` (relative to a home's base) is the inbox of join requests: `/requests`,
+/// `/requests/<member ID>` or `/requests/<member ID>/decline` (`super::inbox`).
+pub fn is_inbox_path(path: &str) -> bool {
+    match path.strip_prefix("/requests") {
+        Some("") => true,
+        Some(rest) => {
+            let rest = rest.strip_prefix('/').unwrap_or("-");
+            let id = rest.strip_suffix("/decline").unwrap_or(rest);
+            super::ids::is_key_id(id)
+        }
+        None => false,
     }
 }
 
