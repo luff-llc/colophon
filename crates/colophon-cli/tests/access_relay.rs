@@ -318,6 +318,8 @@ fn another_device_asks_to_become_a_key() {
             ),
         )
     }));
+    let preview = run(&owner, p, &["keys", "add", &request, "--dry-run"]).unwrap();
+    assert_eq!(preview["dryRun"], true);
     let added = colophon_cli::commands::run(
         &mut e,
         &args::parse(&strs(&["keys", "add", &request, "--yes"])).unwrap(),

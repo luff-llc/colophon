@@ -102,7 +102,8 @@ list. The request line still works where the home keeps no inbox.
 
 `approve`, `access` and `keys add` print what they would do and ask before they sign. With no
 terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
-prints the preview and stops.
+prints the preview and stops. For `keys add`, the preview checks the device’s proof against the
+request and reads the local snapshot. Confirmation syncs the library before applying any change.
 
 An owner command that changes the library (`approve`, `revoke`, `access`, `keys add`, `namespace
 add`, `write`, `import`, `law adopt` and the like) holds the owner's run lock from start to end, so
@@ -350,8 +351,12 @@ kept device. The original device's permissions stay unchanged.
 When the app's Bring In screen shows a command, run it on the computer that
 holds the library's key. It is one step: the command names the phone's
 temporary key and its device, asks once, gives the library the shared catalog
-collections if it lacks them (and lets that device write them), and approves
-the import.
+collections if it lacks them (and lets that device write them), and asks for
+import approval. Adding collections and granting access are separate saved
+changes. If approval stops, check the library's collections and the named
+device's current access before retrying. A pending proposal needs a decision.
+Retrying does not grant access to previously declared collections. A review
+token alone never confirms an import.
 
 ```sh
 colophon approve "$CODE"
@@ -374,7 +379,8 @@ If the phone is also a key of the library (Settings > Library > Make This
 Device a Key, then `colophon keys add`), the command shows a line for the phone
 to check and sign, and asks for the phone's answer. With every key signing,
 the import takes effect at once. With the library's one key alone it waits the
-library's recovery delay, and the app shows the date.
+library's recovery delay. If the command reports `importPending`, run the same
+command again when the wait ends to complete approval and share the records.
 
 If the app shows **Copy Request** instead, send that request privately
 to the kept library's owner. The temporary key stays on the requesting device.

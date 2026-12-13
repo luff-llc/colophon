@@ -883,7 +883,9 @@ import os
             let closed = try await LibraryCombine.closeAside(source, into: kept, keys: keys)
             try await recordClose(source, pair: pair, head: closed)
         } catch {
-            // If a signed freeze survived a failed publication, offer only its retry.
+            // A close writes the earlier library even when it fails (a signed freeze can stay on disk): a reader held
+            // from before doesn't see that, so the next read opens anew. If the freeze survived, offer only its retry.
+            dropAsideReaders()
             _ = try? await reopenKept(pair)
             throw error
         }
