@@ -269,6 +269,10 @@ public struct ExistingLibrary: Sendable {
                 ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
         var app = app
         app.now = settings.now
+        // A device asks for what this app writes in the shared catalog too (app settings, purchases), not only the
+        // content parts: a device let in without them could never keep a purchase or read the library's defaults.
+        let catalog = Set(LibraryCatalog.defaultNamespaces.map(\.namespace))
+        app.deviceNamespaces += app.namespaces.filter { catalog.contains($0) && !app.deviceNamespaces.contains($0) }
         self.originalApp = app
         self.app = app
         self.settings = settings
