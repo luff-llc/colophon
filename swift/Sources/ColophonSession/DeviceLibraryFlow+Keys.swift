@@ -1,0 +1,494 @@
+import ColophonKit
+import ColophonKeys
+import Foundation
+import os
+
+// The library's keys, devices and access as the screens list them, with their dates; adding, replacing and removing
+// keys (and a key that waits the library's delay); removing a device and changing what a device, app or agent can use.
+extension DeviceLibraryFlow {
+    public var keys: [LibraryKey] {
+        guard let session else { return [] }
+        let ownerSlots = session.libraryOwnerSlots
+        let pending = session.notices.pending
+        let dates = entryDates
+        var rows = session.libraryKeys.filter { !$0.provisional }.map { controller in
+            let kind: LibraryKey.Kind = switch controller.form {
+            case .webauthn: controller.key.rp == settings.relyingParty ? .passkey : .securityKey
+            default: controller.id == deviceOwnerID ? .thisDevice : .otherDevice
+            }
+            var key = LibraryKey(id: controller.id, kind: kind, name: controller.label, made: dates[controller.addedSeq], lastUsed: nil,
+                                 changesKeys: controller.roles.contains(.control) && !controller.suspended,
+                                 isLastOwner: !ownerSlots.contains { !$0.contains(controller.id) })
+            if let removal = pending.first(where: { $0.removes.contains(controller.id) }) {
+                key.isBeingRemoved = true
+                key.removingAt = removal.dueMs.map(Self.date)
+            }
+            return key
+        }
+        // The key this device is still adding is not one yet: shown as waiting, with its date.
+        if let held = pendingKeyHeld, let waiting = pendingKey, !rows.contains(where: { $0.id == held.id }) {
+            var key = LibraryKey(id: held.id, kind: held.kind == .passkey ? .passkey : .securityKey, name: waiting.name,
+                                 made: nil, lastUsed: nil, changesKeys: false, isLastOwner: false)
+            key.isWaiting = true
+            key.waitingUntil = waiting.until
+            rows.append(key)
+        }
+        return rows
+    }
+
+    public var devices: [LibraryDevice] {
+        let members = currentMembers.filter { $0.kind == .device }
+        let deviceKeys = (session?.libraryKeys ?? []).filter { $0.form != .webauthn && !$0.provisional }
+        let dates = entryDates
+        return members.map { member in
+            var device = LibraryDevice(id: member.id, name: member.label, isThisDevice: member.id == session?.memberID,
+                                       added: dates[member.since], lastSeen: nil)
+            device.keyID = deviceKey(of: member, among: deviceKeys, devices: members)
+            device.reads = member.grant?.readable ?? []
+            device.changes = member.grant?.writable ?? []
+            device.suggests = member.grant?.proposalOnly ?? []
+            device.ends = Self.end(member.expiresMs)
+            return device
+        }
+    }
+
+    /// The key of the library a device holds: the one that names it as its holder (`keyRequest` does), or, for a key
+    /// made before keys named their device, the one device key with its name while only one device has that name.
+    private func deviceKey(of member: AccountMember, among keys: [Controller], devices: [AccountMember]) -> String? {
+        if member.id == session?.memberID {
+            return keys.first { $0.id == deviceOwnerID }?.id
+        }
+        if let held = keys.first(where: { $0.holder == member.id }) { return held.id }
+        let named = keys.filter { $0.label == member.label && $0.holder == nil && $0.id != deviceOwnerID }
+        guard named.count == 1, devices.filter({ $0.label == member.label }).count == 1 else { return nil }
+        return named[0].id
+    }
+
+    public var access: [LibraryAccess] {
+        let now = settings.now()
+        return (session?.members ?? []).filter {
+            ($0.kind == .app || $0.kind == .agent) && $0.revokedAt == nil && !$0.provisional
+        }.map {
+            var access = LibraryAccess(id: $0.id, name: $0.label, reads: $0.grant?.readable ?? [],
+                                       changes: $0.grant?.writable ?? [], suggests: $0.grant?.proposalOnly ?? [],
+                                       ends: Self.end($0.expiresMs))
+            // Access that ran out stays listed, so the person sees when it ended and can give it again.
+            access.hasEnded = access.ends.map { $0 < now } ?? false
+            return access
+        }
+    }
+
+    /// The parts this app can give access to.
+    public var accessParts: [String] { app.namespaces }
+
+    private var currentMembers: [AccountMember] {
+        let now = settings.now().timeIntervalSince1970 * 1000
+        return (session?.members ?? []).filter { member in
+            member.revokedAt == nil && !member.provisional && (member.expiresMs.map { Double($0) >= now } ?? true)
+        }
+    }
+
+    /// The protocol's last date (9999-12-31T23:59:59Z): an end there is no end.
+    private static let noEndMs: Int64 = 253_402_300_799_000
+
+    nonisolated static func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
+
+    private static func end(_ ms: Int64?) -> Date? {
+        guard let ms, ms < noEndMs else { return nil }
+        return date(ms)
+    }
+
+    // MARK: Dates and this device's key, kept current as the library changes
+
+    /// While a library is open: dates its entries, and notices this device becoming a key (Make This Device a Key), so it
+    /// can change keys at once rather than after a relaunch.
+    func watchKeys() {
+        keyWatch?.cancel()
+        entryDates = [:]
+        entryDatesHead = nil
+        guard let watched = session else { keyWatch = nil; return }
+        keyWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let session = self.session, session === watched else { return }
+                await self.refreshDates(session)
+                await self.adoptDeviceKey(session)
+                self.reloadPendingKey()
+                await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+                    withObservationTracking {
+                        _ = session.libraryKeys
+                        _ = session.members
+                        _ = session.notices
+                    } onChange: { resume.resume() }
+                }
+            }
+        }
+    }
+
+    private func refreshDates(_ session: ColophonSession) async {
+        guard let head = try? await session.acceptedAuthorityHead().sequence, head != entryDatesHead else { return }
+        let dates = await Self.entryDates(of: session)
+        guard self.session === session else { return }
+        entryDatesHead = head
+        entryDates = dates
+    }
+
+    /// The key this device asked to be (Make This Device a Key) is now one of the library's keys: from now on the
+    /// session signs changes with it, and the Keys page offers what a key can do.
+    private func adoptDeviceKey(_ session: ColophonSession) async {
+        guard let id = requestedDeviceKey, !deviceKeyAdopted,
+              session.libraryKeys.contains(where: { $0.id == id && $0.roles.contains(.control) && !$0.provisional && !$0.suspended })
+        else { return }
+        deviceOwnerID = id
+        deviceKeyAdopted = true
+        await session.worker.useLibraryOwner(app.keychain.ownerKeys)
+        notice = LibraryNotice(kind: .becameKey)
+    }
+
+    // MARK: The key this device is still adding
+
+    public var pendingKey: LibraryPendingKey? {
+        guard let held = pendingKeyHeld, let session else { return nil }
+        if session.libraryKeys.contains(where: { $0.id == held.id && $0.hasSlot && !$0.provisional }), held.note.replacing == nil {
+            return nil
+        }
+        let waiting = session.notices.pending.first { $0.adds.contains(held.id) }
+        let until = waiting?.dueMs.map(Self.date)
+        return LibraryPendingKey(name: held.note.label, kind: held.kind, until: until,
+                                 canFinish: waiting == nil || (until.map { $0 <= settings.now() } ?? false))
+    }
+
+    public var ownKeyIDs: Set<String> {
+        var ids = Set([deviceOwnerID, pendingKeyHeld?.id, session?.memberID].compactMap { $0 })
+        if let stored = ownerPasskeyID { ids.insert(stored) }
+        return ids
+    }
+
+    private func reloadPendingKey() {
+        let stored: Data? = try? app.keychain.account()?.ownerPasskey
+        ownerPasskeyID = stored.flatMap { try? KeyDescriptor(stored: $0) }.flatMap { try? accountKeyId(signing: $0.signing) }
+        guard let note = try? app.keychain.account()?.pendingLibraryKey,
+              let descriptor = try? KeyDescriptor(stored: note.descriptor),
+              let id = try? accountKeyId(signing: descriptor.signing) else {
+            if pendingKeyHeld != nil { pendingKeyHeld = nil }
+            return
+        }
+        let held = HeldKey(note: note, id: id, kind: descriptor.relyingParty == settings.relyingParty ? .passkey : .securityKey)
+        // Finished elsewhere (another app on this device, or a sync that built its slot): nothing is left to do.
+        if note.replacing == nil, let session, let account = session.libraryID,
+           session.libraryKeys.contains(where: { $0.id == id && $0.hasSlot && !$0.provisional }) {
+            try? clearPendingKey(note, account: account)
+            pendingKeyHeld = nil
+            return
+        }
+        if pendingKeyHeld != held { pendingKeyHeld = held }
+    }
+
+    public func finishPendingKey() async {
+        await manage { session in
+            guard let held = pendingKeyHeld else { return }
+            switch held.kind {
+            case .passkey:
+                try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: held.note.label, to: session,
+                                       replacing: held.note.replacing)
+            case .securityKey:
+                let rp = try KeyDescriptor(stored: held.note.descriptor).relyingParty
+                try await addHostedKey(.securityKey, relyingParty: rp, named: held.note.label, to: session,
+                                       replacing: held.note.replacing)
+            }
+        }
+        reloadPendingKey()
+    }
+
+    public func addSecurityKey(named name: String) async {
+        await manage { session in
+            guard home != nil else {
+                notice = LibraryNotice(kind: .needsHomeFirst)
+                return
+            }
+            guard let rp = securityKeyRP, ceremonies.supportsSecurityKeys, ceremonies.supportsPRF(kind: .securityKey) else {
+                notice = LibraryNotice(kind: .notAvailableYet)
+                return
+            }
+            try await addHostedKey(.securityKey, relyingParty: rp, named: name, to: session)
+        }
+    }
+
+    private var securityKeyRP: String? {
+        guard let rp = settings.securityKeyRelyingParty ?? settings.defaultHomeBase.host(),
+              !rp.isEmpty, rp.caseInsensitiveCompare(settings.relyingParty) != .orderedSame else { return nil }
+        return rp
+    }
+
+    func addHostedKey(_ kind: CredentialKind, relyingParty: String, named name: String,
+                      to session: ColophonSession, homes: [HomeConfiguration] = [], replacing: String? = nil) async throws {
+        guard let account = session.libraryID, let note = try app.keychain.account(),
+              note.account == account, note.home != nil else { throw SessionError.destinationChanged }
+        let context = session.context
+        if let replacing {
+            try await session.worker.checkKeyReplacement(replacing)
+            guard session.context == context else { throw SessionError.destinationChanged }
+        }
+        let pending: PendingLibraryKey
+        let descriptor: KeyDescriptor
+        var existing = note.pendingLibraryKey
+        if let completed = existing, let removed = completed.replacing,
+           !session.libraryKeys.contains(where: { $0.id == removed }) {
+            try clearPendingKey(completed, account: account)
+            existing = nil
+        }
+        if let existing {
+            descriptor = try KeyDescriptor(stored: existing.descriptor)
+            guard descriptor.relyingParty == relyingParty, existing.replacing == replacing else {
+                notice = LibraryNotice(kind: .keyPending)
+                return
+            }
+            pending = existing
+        } else {
+            guard (1...200).contains(name.utf8.count) else { throw SessionError.invalidCommand }
+            do {
+                descriptor = try await registerKey(kind, relyingParty: relyingParty, account: account, name: name)
+            } catch KeyProviderError.unsupportedHere where kind == .securityKey {
+                notice = LibraryNotice(kind: .notAvailableYet)
+                return
+            }
+            let id = try accountKeyId(signing: descriptor.signing)
+            guard !session.libraryKeys.contains(where: { $0.id == id }), replacing != id,
+                  session.context == context, session.hasUsableContent else { throw SessionError.invalidCommand }
+            pending = PendingLibraryKey(descriptor: try descriptor.stored, label: name, replacing: replacing)
+            try app.keychain.updateAccount(account) { note in
+                guard note.pendingLibraryKey == nil else { throw SessionError.destinationChanged }
+                note.pendingLibraryKey = pending
+            }
+        }
+        let key = webAuthnProvider(descriptor)
+        let newID = try accountKeyId(signing: descriptor.signing)
+        reloadPendingKey()
+        // The library's other passkeys and security keys co-sign when this device can ask for them: with every key that
+        // can change keys signing, the new key takes effect at once instead of after the recovery delay. A key being
+        // replaced is left out (it may be the lost one). If a co-signer's prompt is turned down, the change is sent
+        // without it and waits.
+        let cosigners = try otherOwnerKeys(in: session, excluding: [newID] + (replacing.map { [$0] } ?? []))
+        let outcome: HomesAppointment
+        do {
+            do {
+                outcome = try await session.appointHomes(homes, adding: (key, pending.label, Self.ownerRoles), cosigners: cosigners)
+            } catch where !cosigners.isEmpty && Self.notice(for: error) == .passkeyCancelled {
+                outcome = try await session.appointHomes(homes, adding: (key, pending.label, Self.ownerRoles))
+            }
+        } catch {
+            // A cancelled proof on a fresh registration precedes any signed change.
+            let unsupportedSecurityKey = kind == .securityKey && (error as? KeyProviderError) == .unsupportedHere
+            if existing == nil, Self.notice(for: error) == .passkeyCancelled || unsupportedSecurityKey {
+                try clearPendingKey(pending, account: account)
+            }
+            if unsupportedSecurityKey {
+                notice = LibraryNotice(kind: .notAvailableYet)
+                return
+            }
+            throw error
+        }
+        guard outcome == .done else {
+            // Waiting the library's recovery delay: say until when. The step is kept on this device, so Keys shows the
+            // key as waiting, with its date, and offers to finish it after that, after a relaunch too.
+            let due = session.notices.pending.first { $0.adds.contains(newID) }?.dueMs.map(Self.date)
+            notice = LibraryNotice(kind: .keyWaiting(name: pending.label, until: due))
+            return
+        }
+        if let replacing {
+            try await finishReplacement(replacing, with: key, descriptor: descriptor, in: session, account: account)
+        }
+        if !(await session.syncNow()) { notice = LibraryNotice(kind: .notSyncing) }
+        if let replacing, session.libraryKeys.contains(where: { $0.id == replacing }) {
+            if notice == nil { notice = LibraryNotice(kind: .keyPending) }
+        } else {
+            try clearPendingKey(pending, account: account)
+        }
+    }
+
+    /// The library's other keys that can change it and that this device can ask for: its passkeys and security keys.
+    /// Another device's key cannot sign here, so with one in the library a change waits out the library's delay.
+    func otherOwnerKeys(in session: ColophonSession, excluding excluded: [String] = []) throws -> [any AsyncKeyProvider] {
+        try session.libraryKeys.compactMap { controller -> (any AsyncKeyProvider)? in
+            guard controller.id != deviceOwnerID, !excluded.contains(controller.id), controller.form == .webauthn, controller.roles.contains(.control),
+                  !controller.suspended, !controller.provisional else { return nil }
+            return webAuthnProvider(try KeyDescriptor(view: controller.key))
+        }
+    }
+
+    func webAuthnProvider(_ descriptor: KeyDescriptor) -> any AsyncKeyProvider {
+        if descriptor.relyingParty == settings.relyingParty {
+            return PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
+        }
+        return SecurityKeyProvider(descriptor: descriptor, ceremonies: ceremonies)
+    }
+
+    private func clearPendingKey(_ pending: PendingLibraryKey, account: String) throws {
+        try app.keychain.updateAccount(account) { note in
+            if note.pendingLibraryKey == pending { note.pendingLibraryKey = nil }
+        }
+        if pendingKeyHeld?.note == pending { pendingKeyHeld = nil }
+    }
+
+    public func replaceKey(_ id: String) async {
+        await manage { session in
+            guard let old = keys.first(where: { $0.id == id }) else { throw SessionError.invalidCommand }
+            guard old.kind == .passkey || old.kind == .securityKey else {
+                notice = LibraryNotice(kind: .notAvailableYet)
+                return
+            }
+            guard home != nil else {
+                notice = LibraryNotice(kind: .needsHomeFirst)
+                return
+            }
+            switch old.kind {
+            case .passkey:
+                try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: passkeyName(), to: session, replacing: id)
+            case .securityKey:
+                guard ceremonies.supportsSecurityKeys, let rp = session.libraryKeys.first(where: { $0.id == id })?.key.rp else {
+                    notice = LibraryNotice(kind: .notAvailableYet)
+                    return
+                }
+                try await addHostedKey(.securityKey, relyingParty: rp, named: old.name, to: session, replacing: id)
+            default: break
+            }
+        }
+    }
+
+    /// Rotating the vault needs the credentials for every retained WebAuthn slot.
+    private func retainedPasskeys(in session: ColophonSession, excluding ids: Set<String>) throws -> [any AsyncKeyProvider] {
+        try session.libraryKeys.compactMap { controller in
+            guard !ids.contains(controller.id), controller.form == .webauthn, controller.hasSlot else { return nil }
+            return webAuthnProvider(try KeyDescriptor(view: controller.key))
+        }
+    }
+
+    private func finishReplacement(_ id: String, with key: any AsyncKeyProvider, descriptor: KeyDescriptor,
+                                   in session: ColophonSession, account: String) async throws {
+        let replacementID = try accountKeyId(signing: descriptor.signing)
+        guard session.libraryOwnerSlots.contains(Set([replacementID])) else { throw SessionError.notReady }
+        guard session.libraryKeys.contains(where: { $0.id == id }) else { return }
+
+        let keys = try retainedPasskeys(in: session, excluding: [id, replacementID])
+        if let stored = try app.keychain.account()?.ownerPasskey,
+           try accountKeyId(signing: KeyDescriptor(stored: stored).signing) == id {
+            // Registration and home approval can span a law change.
+            let context = session.context
+            try await session.worker.checkKeyReplacement(id)
+            guard session.context == context, session.libraryID == account else { throw SessionError.destinationChanged }
+            let replacement = try descriptor.stored
+            try app.keychain.updateAccount(account) { note in
+                guard note.ownerPasskey == stored else { throw SessionError.destinationChanged }
+                note.ownerPasskey = replacement
+            }
+            await session.worker.useLibraryOwner(key)
+        }
+        try await session.removeLibraryKey(id, replacement: replacementID, keeping: [key] + keys)
+    }
+
+    public func removeKey(_ id: String) async {
+        await manage { session in
+            guard let key = keys.first(where: { $0.id == id && !$0.isLastOwner && !$0.isWaiting }) else { throw SessionError.invalidCommand }
+            try await removeLibraryKey(key, in: session)
+        }
+    }
+
+    /// Removes one key and says when, if its removal waits: the library's recovery delay (another device's key can stop
+    /// it until then), or, under rules of the library's own that make changes wait, the computer proposes it.
+    private func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession) async throws {
+        let retained = try retainedPasskeys(in: session, excluding: [key.id])
+        do {
+            try await session.removeLibraryKey(key.id, keeping: retained)
+        } catch SessionError.invalidCommand {
+            let delay = await session.changeDelay()
+            guard delay > 0 else { throw SessionError.invalidCommand }
+            notice = LibraryNotice(kind: .changeNeedsProposal(until: settings.now().addingTimeInterval(delay)))
+            return
+        }
+        if session.hasConfiguredHomes { await session.syncNow() }
+        if session.libraryKeys.contains(where: { $0.id == key.id }) {
+            let due = session.notices.pending.first { $0.removes.contains(key.id) }?.dueMs.map(Self.date)
+            notice = LibraryNotice(kind: .keyRemovalWaiting(name: key.name, until: due))
+        }
+    }
+
+    public func removeDevice(_ id: String) async {
+        await manage { session in
+            guard let device = devices.first(where: { $0.id == id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
+            // Its key of the library goes with it, or a lost phone could still change the library's keys and homes.
+            let key = device.keyID.flatMap { keyID in keys.first { $0.id == keyID && !$0.isLastOwner } }
+            do {
+                try await session.revoke(memberID: id, publish: true)
+            } catch SessionError.invalidCommand {
+                let delay = await session.changeDelay()
+                guard delay > 0 else { throw SessionError.invalidCommand }
+                notice = LibraryNotice(kind: .changeNeedsProposal(until: settings.now().addingTimeInterval(delay)))
+                return
+            }
+            if let key { try await removeLibraryKey(key, in: session) }
+        }
+    }
+
+    public func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async {
+        await manage { session in
+            guard id != session.memberID,
+                  let member = session.members.first(where: { $0.id == id && $0.revokedAt == nil && !$0.provisional && !$0.home })
+            else { throw SessionError.invalidCommand }
+            let writes = Set(member.grant?.writable ?? []), proposes = Set(member.grant?.proposalOnly ?? [])
+            let readsNow = Set(member.grant?.readable ?? [])
+            // Each part at the highest level asked for it, and only what it doesn't have yet: access only widens here.
+            var records: [[String: String]] = []
+            for part in Set(changes) where !writes.contains(part) { records.append(["namespace": part, "access": "write"]) }
+            for part in Set(suggests) where !changes.contains(part) && !writes.contains(part) && !proposes.contains(part) {
+                records.append(["namespace": part, "access": "propose"])
+            }
+            for part in Set(reads) where !changes.contains(part) && !suggests.contains(part)
+                && !writes.contains(part) && !proposes.contains(part) && !readsNow.contains(part) {
+                records.append(["namespace": part, "access": "read"])
+            }
+            records.sort { ($0["namespace"] ?? "") < ($1["namespace"] ?? "") }
+            // A new end first: access that ended starts again before it is given more.
+            let had = Self.end(member.expiresMs)
+            let now = settings.now()
+            let renew: Date? = switch (ends, had) {
+            case (nil, nil): nil
+            // No end: the protocol's last date.
+            case (nil, .some): Self.date(Self.noEndMs)
+            case (.some(let end), nil): end
+            case (.some(let end), .some(let old)): end != old || old < now ? end : nil
+            }
+            if let renew { try await session.renewAccess(memberID: id, until: renew) }
+            if !records.isEmpty {
+                let arguments = try JSONSerialization.data(withJSONObject: ["member": id, "records": records], options: [.sortedKeys])
+                let delay = await session.changeDelay()
+                try await session.performAct("member.access", arguments: arguments)
+                if delay > 0 {
+                    notice = LibraryNotice(kind: .accessWaiting(name: member.label, until: settings.now().addingTimeInterval(delay)))
+                }
+            }
+            if session.hasConfiguredHomes { await session.syncNow() }
+        }
+    }
+
+    public func removeAccess(_ id: String) async {
+        await manage { session in
+            guard access.contains(where: { $0.id == id }) else { throw SessionError.invalidCommand }
+            try await session.revoke(memberID: id, publish: true)
+        }
+    }
+
+    /// When each authority entry was signed, by seq, from the verified history; empty when it can't be told for certain.
+    static func entryDates(of session: ColophonSession) async -> [UInt64: Date] {
+        guard let head = try? await session.acceptedAuthorityHead().sequence, let ledger = try? await session.ledger() else { return [:] }
+        struct Line: Decodable { let at: String; let event: String }
+        guard let lines = try? JSONDecoder().decode([Line].self, from: ledger) else { return [:] }
+        // The history's own entries come in seq order; the other lines are about records.
+        let entries = lines.filter { !["wrote", "held", "refused"].contains($0.event) }
+        guard entries.count == Int(head) else { return [:] }
+        var dates: [UInt64: Date] = [:]
+        let precise = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        for (index, line) in entries.enumerated() {
+            if let at = (try? Date(line.at, strategy: .iso8601)) ?? (try? precise.parse(line.at)) { dates[UInt64(index + 1)] = at }
+        }
+        return dates
+    }
+}

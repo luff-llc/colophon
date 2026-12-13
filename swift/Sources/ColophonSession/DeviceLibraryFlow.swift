@@ -4,97 +4,20 @@ import Foundation
 import Observation
 import os
 
-public struct LibraryFlowSettings: Sendable {
-    public let appName: String
-    public let defaultHomeBase: URL
-    public let defaultHomeLabel: String
-    public let relyingParty: String
-    /// The relying party for external keys, distinct from the discoverable passkey relying party.
-    /// If omitted, uses the default home's host when distinct.
-    public let securityKeyRelyingParty: String?
-    public let otherApps: [String]
-    public let nudgeItemCount: Int
-    public let nudgeAge: TimeInterval
-    public let now: @Sendable () -> Date
-    /// Returns the app’s currently visible item count for the passkey nudge, if available.
-    public let itemCount: (@MainActor @Sendable (ColophonSession) -> Int)?
-    /// Returns the default home's signed request for this library before registering a passkey.
-    public let homeRequest: (@Sendable (_ account: String, _ home: URL) async throws -> Data)?
-    /// Where a library the app's service hosts lives, by its ID (what a passkey gives): its place on a home, or nil to
-    /// try the default home. Passkey sign-in asks it first, so a library on another home opens with the passkey alone.
-    public let locate: (@Sendable (_ account: String) async -> URL?)?
-    /// The library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and its place.
-    /// `HomeProvisioning.find(setupCode:)`'s answer: the library, or why none was found. Set only by an app that sells
-    /// access: an app that sells nothing offers no Find My Library at all (nothing sells a rented home yet).
-    public let findHosted: (@Sendable (_ setupCode: String?) async -> HomeProvisioning.HostedLookup)?
-
-    #if DEBUG
-    /// Lifetime for libraries created by UI tests on a staging or loopback home.
-    public var testLibraryExpiry: Duration? = nil
-    #endif
-
-    public init(appName: String, defaultHomeBase: URL, defaultHomeLabel: String, relyingParty: String,
-                otherApps: [String] = [], nudgeItemCount: Int = 20, nudgeAge: TimeInterval = 7 * 86_400,
-                now: @escaping @Sendable () -> Date = { Date() },
-                itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil,
-                securityKeyRelyingParty: String? = nil,
-                homeRequest: (@Sendable (_ account: String, _ home: URL) async throws -> Data)? = nil,
-                locate: (@Sendable (_ account: String) async -> URL?)? = nil,
-                findHosted: (@Sendable (_ setupCode: String?) async -> HomeProvisioning.HostedLookup)? = nil) {
-        self.appName = appName
-        self.defaultHomeBase = defaultHomeBase
-        self.defaultHomeLabel = defaultHomeLabel
-        self.relyingParty = relyingParty
-        self.securityKeyRelyingParty = securityKeyRelyingParty
-        self.otherApps = otherApps
-        self.nudgeItemCount = nudgeItemCount
-        self.nudgeAge = nudgeAge
-        self.now = now
-        self.itemCount = itemCount
-        self.homeRequest = homeRequest
-        self.locate = locate
-        self.findHosted = findHosted
-    }
-}
-
-/// The library already held by this app. Its old session uses the existing owner to admit the
-/// signed device request and add `deviceOwner` with control, approve and recover roles. Use
-/// `ColophonSession.addController(_:label:roles:immediate:)` with a label such as "iPhone (shared)" and
-/// `immediate: false`. Repeat after a hosted transition becomes final to provision the controller's slot.
-/// For a local library the old session and DeviceApp use the same record store. Sync both changes
-/// to the existing home if hosted, then lock the old session before returning.
-/// A retry can present the same request and owner again, so skip any admission steps already recorded.
-public struct ExistingLibrary: Sendable {
-    let account: String
-    let home: URL?
-    let homeLabel: String
-    /// Supplies the old app’s keys when it has a different identity from this device.
-    let sourceSession: ColophonSession?
-    let oldMemberID: String
-    let admit: @MainActor @Sendable (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void
-
-    public init(account: String, home: URL?, homeLabel: String, oldMemberID: String, sourceSession: ColophonSession? = nil,
-                admit: @escaping @MainActor @Sendable (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void) {
-        self.account = account
-        self.home = home
-        self.homeLabel = homeLabel
-        self.sourceSession = sourceSession
-        self.oldMemberID = oldMemberID
-        self.admit = admit
-    }
-}
-
+/// The device's library for one app: opening, making and leaving it, passkeys, and the journey for another library's
+/// records. The rest lives beside it, one part per file: `+SyncStatus`, `+Keys` (keys, devices, access), `+Homes`,
+/// `+Join` (another library, waiting, put-back), `+LetIn` (devices asking to join) and `+Suggestions`.
 @MainActor @Observable public final class DeviceLibraryFlow: LibraryFlow {
-    public private(set) var state: LibraryState = .starting
-    public private(set) var session: ColophonSession? {
+    public internal(set) var state: LibraryState = .starting
+    public internal(set) var session: ColophonSession? {
         didSet {
             oldValue?.onVerifiedRemoval = nil
             session?.onVerifiedRemoval = { [weak self] in self?.memberWasRemoved() }
             if oldValue !== session { watchKeys() }
         }
     }
-    public private(set) var isWorking = false
-    public private(set) var notice: LibraryNotice?
+    public internal(set) var isWorking = false
+    public internal(set) var notice: LibraryNotice?
     public private(set) var combineState: LibraryCombineState = .idle
     /// The journey for another library's records on this device: where the person is and which library the app opens.
     public private(set) var journey: LibraryJourney?
@@ -108,43 +31,6 @@ public struct ExistingLibrary: Sendable {
         return session.homes.isEmpty || count == 0 ? count : nil
     }
     public var protection: LibraryProtection { protection(for: session?.libraryKeys ?? []) }
-    public var isOffline: Bool {
-        guard let session else { return false }
-        if case .offline = session.settledSyncState { return true }
-        return session.homeIssues.contains { $0.problem.isUnavailable }
-            || session.homeFaults.contains { Self.isUnavailable(status: $0.fault) }
-    }
-
-    public var syncStatus: LibrarySyncStatus {
-        guard let session, session.hasConfiguredHomes else { return .deviceOnly }
-        let last = session.lastSynced
-        if isOffline { return .offline(lastSynced: last) }
-        if let refusal = Self.refusal(in: session) { return .refused(refusal, lastSynced: last) }
-        switch session.settledSyncState {
-        case .unauthorized, .error: return .notAccepted(lastSynced: last)
-        default: return .synced(at: last)
-        }
-    }
-
-    /// A refusal the home gave in the latest exchange that waiting won't fix (one with `Retry-After` is offline), or a
-    /// status or refused fault of the engine's own.
-    private static func refusal(in session: ColophonSession) -> LibraryRefusal? {
-        for issue in session.homeIssues {
-            if case .remoteCallRefused(let code, nil) = issue.problem { return LibraryRefusal(code: code) }
-        }
-        return session.homeFaults.contains { $0.fault.kind == .refused || isRefusal(status: $0.fault) } ? .other : nil
-    }
-
-    /// A home answering 4xx said no; a 5xx, a timeout or "busy" is a home that will answer later: not syncing, not refused.
-    private static func isRefusal(status fault: ExchangeFault) -> Bool {
-        guard fault.kind == .status, let status = fault.status else { return false }
-        return (400..<500).contains(status) && !isUnavailable(status: fault)
-    }
-
-    private static func isUnavailable(status fault: ExchangeFault) -> Bool {
-        guard fault.kind == .status, let status = fault.status else { return false }
-        return status >= 500 || status == 408 || status == 429
-    }
 
     /// A key held on this device changes the library's keys: the device's own key, or a passkey stored for it here.
     public var canChangeKeys: Bool {
@@ -169,240 +55,32 @@ public struct ExistingLibrary: Sendable {
             || created.map { now.timeIntervalSince($0) >= settings.nudgeAge } == true
     }
 
-    public var keys: [LibraryKey] {
-        guard let session else { return [] }
-        let ownerSlots = session.libraryOwnerSlots
-        let pending = session.notices.pending
-        let dates = entryDates
-        var rows = session.libraryKeys.filter { !$0.provisional }.map { controller in
-            let kind: LibraryKey.Kind = switch controller.form {
-            case .webauthn: controller.key.rp == settings.relyingParty ? .passkey : .securityKey
-            default: controller.id == deviceOwnerID ? .thisDevice : .otherDevice
-            }
-            var key = LibraryKey(id: controller.id, kind: kind, name: controller.label, made: dates[controller.addedSeq], lastUsed: nil,
-                                 changesKeys: controller.roles.contains(.control) && !controller.suspended,
-                                 isLastOwner: !ownerSlots.contains { !$0.contains(controller.id) })
-            if let removal = pending.first(where: { $0.removes.contains(controller.id) }) {
-                key.isBeingRemoved = true
-                key.removingAt = removal.dueMs.map(Self.date)
-            }
-            return key
-        }
-        // The key this device is still adding is not one yet: shown as waiting, with its date.
-        if let held = pendingKeyHeld, let waiting = pendingKey, !rows.contains(where: { $0.id == held.id }) {
-            var key = LibraryKey(id: held.id, kind: held.kind == .passkey ? .passkey : .securityKey, name: waiting.name,
-                                 made: nil, lastUsed: nil, changesKeys: false, isLastOwner: false)
-            key.isWaiting = true
-            key.waitingUntil = waiting.until
-            rows.append(key)
-        }
-        return rows
-    }
-
-    public var devices: [LibraryDevice] {
-        let members = currentMembers.filter { $0.kind == .device }
-        let deviceKeys = (session?.libraryKeys ?? []).filter { $0.form != .webauthn && !$0.provisional }
-        let dates = entryDates
-        return members.map { member in
-            var device = LibraryDevice(id: member.id, name: member.label, isThisDevice: member.id == session?.memberID,
-                                       added: dates[member.since], lastSeen: nil)
-            device.keyID = deviceKey(of: member, among: deviceKeys, devices: members)
-            device.reads = member.grant?.readable ?? []
-            device.changes = member.grant?.writable ?? []
-            device.suggests = member.grant?.proposalOnly ?? []
-            device.ends = Self.end(member.expiresMs)
-            return device
-        }
-    }
-
-    /// The key of the library a device holds: the one that names it as its holder (`keyRequest` does), or, for a key
-    /// made before keys named their device, the one device key with its name while only one device has that name.
-    private func deviceKey(of member: AccountMember, among keys: [Controller], devices: [AccountMember]) -> String? {
-        if member.id == session?.memberID {
-            return keys.first { $0.id == deviceOwnerID }?.id
-        }
-        if let held = keys.first(where: { $0.holder == member.id }) { return held.id }
-        let named = keys.filter { $0.label == member.label && $0.holder == nil && $0.id != deviceOwnerID }
-        guard named.count == 1, devices.filter({ $0.label == member.label }).count == 1 else { return nil }
-        return named[0].id
-    }
-
-    public var access: [LibraryAccess] {
-        let now = settings.now()
-        return (session?.members ?? []).filter {
-            ($0.kind == .app || $0.kind == .agent) && $0.revokedAt == nil && !$0.provisional
-        }.map {
-            var access = LibraryAccess(id: $0.id, name: $0.label, reads: $0.grant?.readable ?? [],
-                                       changes: $0.grant?.writable ?? [], suggests: $0.grant?.proposalOnly ?? [],
-                                       ends: Self.end($0.expiresMs))
-            // Access that ran out stays listed, so the person sees when it ended and can give it again.
-            access.hasEnded = access.ends.map { $0 < now } ?? false
-            return access
-        }
-    }
-
-    /// The parts this app can give access to.
-    public var accessParts: [String] { app.namespaces }
-
-    private var currentMembers: [AccountMember] {
-        let now = settings.now().timeIntervalSince1970 * 1000
-        return (session?.members ?? []).filter { member in
-            member.revokedAt == nil && !member.provisional && (member.expiresMs.map { Double($0) >= now } ?? true)
-        }
-    }
-
-    /// The protocol's last date (9999-12-31T23:59:59Z): an end there is no end.
-    private static let noEndMs: Int64 = 253_402_300_799_000
-    nonisolated static func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
-    private static func end(_ ms: Int64?) -> Date? {
-        guard let ms, ms < noEndMs else { return nil }
-        return date(ms)
-    }
-
-    // MARK: Dates and this device's key, kept current as the library changes
-
     /// When each authority entry was signed, by its seq: what dates keys ("made 3 Dec") and devices ("added 3 Dec").
     /// Read from the verified history once per change to the library's keys and members, never from a view.
-    private var entryDates: [UInt64: Date] = [:]
-    @ObservationIgnored private var entryDatesHead: UInt64?
-    @ObservationIgnored private var keyWatch: Task<Void, Never>?
+    var entryDates: [UInt64: Date] = [:]
+    @ObservationIgnored var entryDatesHead: UInt64?
+    @ObservationIgnored var keyWatch: Task<Void, Never>?
 
-    /// While a library is open: dates its entries, and notices this device becoming a key (Make This Device a Key), so it
-    /// can change keys at once rather than after a relaunch.
-    private func watchKeys() {
-        keyWatch?.cancel()
-        entryDates = [:]
-        entryDatesHead = nil
-        guard let watched = session else { keyWatch = nil; return }
-        keyWatch = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, let session = self.session, session === watched else { return }
-                await self.refreshDates(session)
-                await self.adoptDeviceKey(session)
-                self.reloadPendingKey()
-                await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
-                    withObservationTracking {
-                        _ = session.libraryKeys
-                        _ = session.members
-                        _ = session.notices
-                    } onChange: { resume.resume() }
-                }
-            }
-        }
-    }
+    @ObservationIgnored var requestedDeviceKey: String?
+    @ObservationIgnored var deviceKeyAdopted = false
 
-    private func refreshDates(_ session: ColophonSession) async {
-        guard let head = try? await session.acceptedAuthorityHead().sequence, head != entryDatesHead else { return }
-        let dates = await Self.entryDates(of: session)
-        guard self.session === session else { return }
-        entryDatesHead = head
-        entryDates = dates
-    }
-
-    /// The key this device asked to be (Make This Device a Key) is now one of the library's keys: from now on the
-    /// session signs changes with it, and the Keys page offers what a key can do.
-    private func adoptDeviceKey(_ session: ColophonSession) async {
-        guard let id = requestedDeviceKey, !deviceKeyAdopted,
-              session.libraryKeys.contains(where: { $0.id == id && $0.roles.contains(.control) && !$0.provisional && !$0.suspended })
-        else { return }
-        deviceOwnerID = id
-        deviceKeyAdopted = true
-        await session.worker.useLibraryOwner(app.keychain.ownerKeys)
-        notice = LibraryNotice(kind: .becameKey)
-    }
-    @ObservationIgnored private var requestedDeviceKey: String?
-    @ObservationIgnored private var deviceKeyAdopted = false
-
-    // MARK: The key this device is still adding
-
-    private struct HeldKey: Equatable {
+    struct HeldKey: Equatable {
         let note: PendingLibraryKey
         let id: String
         let kind: LibraryPendingKey.Kind
     }
     /// `DeviceAccount.pendingLibraryKey`, read from the keychain when it can change, not from a view.
-    private var pendingKeyHeld: HeldKey?
+    var pendingKeyHeld: HeldKey?
 
-    public var pendingKey: LibraryPendingKey? {
-        guard let held = pendingKeyHeld, let session else { return nil }
-        if session.libraryKeys.contains(where: { $0.id == held.id && $0.hasSlot && !$0.provisional }), held.note.replacing == nil {
-            return nil
-        }
-        let waiting = session.notices.pending.first { $0.adds.contains(held.id) }
-        let until = waiting?.dueMs.map(Self.date)
-        return LibraryPendingKey(name: held.note.label, kind: held.kind, until: until,
-                                 canFinish: waiting == nil || (until.map { $0 <= settings.now() } ?? false))
-    }
-
-    public var ownKeyIDs: Set<String> {
-        var ids = Set([deviceOwnerID, pendingKeyHeld?.id, session?.memberID].compactMap { $0 })
-        if let stored = ownerPasskeyID { ids.insert(stored) }
-        return ids
-    }
     /// The library's passkey this device signs with, when it opened the library with one (`DeviceAccount.ownerPasskey`).
-    @ObservationIgnored private var ownerPasskeyID: String?
+    @ObservationIgnored var ownerPasskeyID: String?
 
-    private func reloadPendingKey() {
-        let stored: Data? = try? app.keychain.account()?.ownerPasskey
-        ownerPasskeyID = stored.flatMap { try? KeyDescriptor(stored: $0) }.flatMap { try? accountKeyId(signing: $0.signing) }
-        guard let note = try? app.keychain.account()?.pendingLibraryKey,
-              let descriptor = try? KeyDescriptor(stored: note.descriptor),
-              let id = try? accountKeyId(signing: descriptor.signing) else {
-            if pendingKeyHeld != nil { pendingKeyHeld = nil }
-            return
-        }
-        let held = HeldKey(note: note, id: id, kind: descriptor.relyingParty == settings.relyingParty ? .passkey : .securityKey)
-        // Finished elsewhere (another app on this device, or a sync that built its slot): nothing is left to do.
-        if note.replacing == nil, let session, let account = session.libraryID,
-           session.libraryKeys.contains(where: { $0.id == id && $0.hasSlot && !$0.provisional }) {
-            try? clearPendingKey(note, account: account)
-            pendingKeyHeld = nil
-            return
-        }
-        if pendingKeyHeld != held { pendingKeyHeld = held }
-    }
-
-    public func finishPendingKey() async {
-        await manage { session in
-            guard let held = pendingKeyHeld else { return }
-            switch held.kind {
-            case .passkey:
-                try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: held.note.label, to: session,
-                                       replacing: held.note.replacing)
-            case .securityKey:
-                let rp = try KeyDescriptor(stored: held.note.descriptor).relyingParty
-                try await addHostedKey(.securityKey, relyingParty: rp, named: held.note.label, to: session,
-                                       replacing: held.note.replacing)
-            }
-        }
-        reloadPendingKey()
-    }
-    public private(set) var home: LibraryHome?
+    public internal(set) var home: LibraryHome?
     /// The end of the open test library, while it lasts; nil for a library that lasts.
     public private(set) var testLibraryEnds: Date?
 
-    /// Every home the verified history names, the main one first.
-    public var homes: [LibraryHome] {
-        guard let session else { return [] }
-        let outdated = Set(session.homeIssues.filter {
-            if case .authorityDeferred = $0.problem { true } else { false }
-        }.map(\.home))
-        let unreachable = Set(session.homeIssues.map(\.home)).subtracting(outdated)
-        let defaultBase = SessionWorker.base(settings.defaultHomeBase.absoluteString)
-        return session.homes.filter { $0.status != .unknown }.compactMap { listed -> LibraryHome? in
-            guard let first = listed.endpoints.first, let address = URL(string: first) else { return nil }
-            let isDefault = SessionWorker.base(first).hasPrefix(defaultBase)
-            let name = isDefault ? settings.defaultHomeLabel : (listed.label.isEmpty ? (address.host() ?? first) : listed.label)
-            var home = LibraryHome(id: listed.id, name: name, address: address, isDefault: isDefault,
-                                   isMain: listed.primary, unreachable: unreachable.contains(listed.id))
-            home.needsUpdate = outdated.contains(listed.id)
-            return home
-        }
-        .sorted { $0.isMain && !$1.isMain }
-    }
-
     private let originalApp: DeviceApp
-    private var app: DeviceApp
+    var app: DeviceApp
     public private(set) var asideLibraries: LibraryPair? {
         didSet {
             if oldValue != asideLibraries {
@@ -431,27 +109,27 @@ public struct ExistingLibrary: Sendable {
     }
     @ObservationIgnored private var confirmedRemoval: RemovalReview?
     @ObservationIgnored private var reviewedAside: CombinePlan?
-    private let settings: LibraryFlowSettings
-    private let ceremonies: any WebAuthnCeremonies
-    private var deviceOwnerID: String?
+    let settings: LibraryFlowSettings
+    let ceremonies: any WebAuthnCeremonies
+    var deviceOwnerID: String?
     private var created: Date?
     private struct Nudge: Codable {
         var count = 0
         var last: Date?
     }
     private var nudge = Nudge()
-    private var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
-    public private(set) var waitingRequests: [LibraryJoinRequest] = []
-    public private(set) var anotherDevice: AnotherDeviceCode?
-    public private(set) var awaitingCodeFrom: String?
+    var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
+    public internal(set) var waitingRequests: [LibraryJoinRequest] = []
+    public internal(set) var anotherDevice: AnotherDeviceCode?
+    public internal(set) var awaitingCodeFrom: String?
     /// This device's request at its library's home, while it waits: whether the home keeps it, and its Don't Allow.
-    @ObservationIgnored private var atHome: (member: String, kept: Bool, declined: Date?)?
+    @ObservationIgnored var atHome: (member: String, kept: Bool, declined: Date?)?
     /// The meeting this device opened for From Another Device, while its code shows.
-    @ObservationIgnored private var meeting: (id: String, place: String)?
+    @ObservationIgnored var meeting: (id: String, place: String)?
     /// The meeting a device of the library answered: this device's request goes there once it is made.
-    @ObservationIgnored private var answeredMeeting: (id: String, place: String, from: String, delivered: Bool)?
+    @ObservationIgnored var answeredMeeting: (id: String, place: String, from: String, delivered: Bool)?
     /// The inbox and the meeting place go over the app's transport, as sync does.
-    private var inboxTransport: any HomeTransport { app.homeTransport ?? URLSessionHomeTransport() }
+    var inboxTransport: any HomeTransport { app.homeTransport ?? URLSessionHomeTransport() }
     @ObservationIgnored private var removalLock: Task<Void, Never>?
     @ObservationIgnored private var removedSelection: (account: String, member: String, revision: UUID)?
     @ObservationIgnored private var pendingAdoption: (library: ExistingLibrary, currentAccount: String)?
@@ -459,7 +137,7 @@ public struct ExistingLibrary: Sendable {
     #if DEBUG
     private var isRehearsal = false
     #endif
-    private var allowsDeviceLibraryActions: Bool {
+    var allowsDeviceLibraryActions: Bool {
         #if DEBUG
         !isRehearsal
         #else
@@ -1669,8 +1347,8 @@ public struct ExistingLibrary: Sendable {
 
     /// `checking`: the waiting screen asks whether this device was let in. The screen stays as it is until the answer
     /// arrives, and a check that can't reach the home leaves it waiting.
-    private func performLaunch(settingAside: Bool = false, quietPasskey: Bool = true, expires: Duration? = nil,
-                               checking: Bool = false) async {
+    func performLaunch(settingAside: Bool = false, quietPasskey: Bool = true, expires: Duration? = nil,
+                       checking: Bool = false) async {
         let previous = state
         isWorking = true
         notice = nil
@@ -1778,7 +1456,7 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    private func launch(tryQuietPasskey: Bool, expires: Duration?, selectedLibrary: String? = nil) async throws {
+    func launch(tryQuietPasskey: Bool, expires: Duration?, selectedLibrary: String? = nil) async throws {
         testLibraryEnds = nil
         let records = try await LibraryRecords.inspect(app.records, now: settings.now())
         let hasKey = try app.keychain.hasMemberKey()
@@ -2022,7 +1700,7 @@ public struct ExistingLibrary: Sendable {
                                            unsentItemsKnown: records.unsentItemsKnown))
     }
 
-    private static func notice(for error: any Error) -> LibraryNotice.Kind {
+    static func notice(for error: any Error) -> LibraryNotice.Kind {
         switch error {
         case LibraryExpiryFailure.home:
             return .expiryHomeRequired
@@ -2146,9 +1824,9 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    private static let ownerRoles: [ControllerRole] = [.approve, .control, .recover]
+    static let ownerRoles: [ControllerRole] = [.approve, .control, .recover]
 
-    private func passkeyName() -> String {
+    func passkeyName() -> String {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.calendar = Calendar(identifier: .gregorian)
@@ -2165,8 +1843,8 @@ public struct ExistingLibrary: Sendable {
         case anotherLibrary
     }
 
-    private func registerKey(_ kind: CredentialKind, relyingParty: String, account: String,
-                             name: String) async throws -> KeyDescriptor {
+    func registerKey(_ kind: CredentialKind, relyingParty: String, account: String,
+                     name: String) async throws -> KeyDescriptor {
         guard ceremonies.supportsPRF(kind: kind) else { throw KeyProviderError.unsupportedHere }
         let challenge = try withEntropy(32) { $0.withUnsafeBytes { Data($0) } }
         let registration: Registration
@@ -2421,424 +2099,9 @@ public struct ExistingLibrary: Sendable {
         state = .open(.welcomedBack(itemsOnTheirWay: nil))
         return true
     }
-    public func addSecurityKey(named name: String) async {
-        await manage { session in
-            guard home != nil else {
-                notice = LibraryNotice(kind: .needsHomeFirst)
-                return
-            }
-            guard let rp = securityKeyRP, ceremonies.supportsSecurityKeys, ceremonies.supportsPRF(kind: .securityKey) else {
-                notice = LibraryNotice(kind: .notAvailableYet)
-                return
-            }
-            try await addHostedKey(.securityKey, relyingParty: rp, named: name, to: session)
-        }
-    }
 
-    private var securityKeyRP: String? {
-        guard let rp = settings.securityKeyRelyingParty ?? settings.defaultHomeBase.host(),
-              !rp.isEmpty, rp.caseInsensitiveCompare(settings.relyingParty) != .orderedSame else { return nil }
-        return rp
-    }
-
-    private func addHostedKey(_ kind: CredentialKind, relyingParty: String, named name: String,
-                              to session: ColophonSession, homes: [HomeConfiguration] = [], replacing: String? = nil) async throws {
-        guard let account = session.libraryID, let note = try app.keychain.account(),
-              note.account == account, note.home != nil else { throw SessionError.destinationChanged }
-        let context = session.context
-        if let replacing {
-            try await session.worker.checkKeyReplacement(replacing)
-            guard session.context == context else { throw SessionError.destinationChanged }
-        }
-        let pending: PendingLibraryKey
-        let descriptor: KeyDescriptor
-        var existing = note.pendingLibraryKey
-        if let completed = existing, let removed = completed.replacing,
-           !session.libraryKeys.contains(where: { $0.id == removed }) {
-            try clearPendingKey(completed, account: account)
-            existing = nil
-        }
-        if let existing {
-            descriptor = try KeyDescriptor(stored: existing.descriptor)
-            guard descriptor.relyingParty == relyingParty, existing.replacing == replacing else {
-                notice = LibraryNotice(kind: .keyPending)
-                return
-            }
-            pending = existing
-        } else {
-            guard (1...200).contains(name.utf8.count) else { throw SessionError.invalidCommand }
-            do {
-                descriptor = try await registerKey(kind, relyingParty: relyingParty, account: account, name: name)
-            } catch KeyProviderError.unsupportedHere where kind == .securityKey {
-                notice = LibraryNotice(kind: .notAvailableYet)
-                return
-            }
-            let id = try accountKeyId(signing: descriptor.signing)
-            guard !session.libraryKeys.contains(where: { $0.id == id }), replacing != id,
-                  session.context == context, session.hasUsableContent else { throw SessionError.invalidCommand }
-            pending = PendingLibraryKey(descriptor: try descriptor.stored, label: name, replacing: replacing)
-            try app.keychain.updateAccount(account) { note in
-                guard note.pendingLibraryKey == nil else { throw SessionError.destinationChanged }
-                note.pendingLibraryKey = pending
-            }
-        }
-        let key = webAuthnProvider(descriptor)
-        let newID = try accountKeyId(signing: descriptor.signing)
-        reloadPendingKey()
-        // The library's other passkeys and security keys co-sign when this device can ask for them: with every key that
-        // can change keys signing, the new key takes effect at once instead of after the recovery delay. A key being
-        // replaced is left out (it may be the lost one). If a co-signer's prompt is turned down, the change is sent
-        // without it and waits.
-        let cosigners = try otherOwnerKeys(in: session, excluding: [newID] + (replacing.map { [$0] } ?? []))
-        let outcome: HomesAppointment
-        do {
-            do {
-                outcome = try await session.appointHomes(homes, adding: (key, pending.label, Self.ownerRoles), cosigners: cosigners)
-            } catch where !cosigners.isEmpty && Self.notice(for: error) == .passkeyCancelled {
-                outcome = try await session.appointHomes(homes, adding: (key, pending.label, Self.ownerRoles))
-            }
-        } catch {
-            // A cancelled proof on a fresh registration precedes any signed change.
-            let unsupportedSecurityKey = kind == .securityKey && (error as? KeyProviderError) == .unsupportedHere
-            if existing == nil, Self.notice(for: error) == .passkeyCancelled || unsupportedSecurityKey {
-                try clearPendingKey(pending, account: account)
-            }
-            if unsupportedSecurityKey {
-                notice = LibraryNotice(kind: .notAvailableYet)
-                return
-            }
-            throw error
-        }
-        guard outcome == .done else {
-            // Waiting the library's recovery delay: say until when. The step is kept on this device, so Keys shows the
-            // key as waiting, with its date, and offers to finish it after that, after a relaunch too.
-            let due = session.notices.pending.first { $0.adds.contains(newID) }?.dueMs.map(Self.date)
-            notice = LibraryNotice(kind: .keyWaiting(name: pending.label, until: due))
-            return
-        }
-        if let replacing {
-            try await finishReplacement(replacing, with: key, descriptor: descriptor, in: session, account: account)
-        }
-        if !(await session.syncNow()) { notice = LibraryNotice(kind: .notSyncing) }
-        if let replacing, session.libraryKeys.contains(where: { $0.id == replacing }) {
-            if notice == nil { notice = LibraryNotice(kind: .keyPending) }
-        } else {
-            try clearPendingKey(pending, account: account)
-        }
-    }
-
-    // MARK: Homes
-
-    public func addHome(address: URL, setupCode: String?) async {
-        await manage { session in
-            guard let account = session.libraryID else { throw SessionError.notReady }
-            guard address.scheme?.lowercased() == "https", let host = address.host(), !host.isEmpty else {
-                notice = LibraryNotice(kind: .homeAddressInvalid)
-                return
-            }
-            // With one key a lost home could never be removed (spec §20, "A lost home in a one-unit account").
-            guard keys.filter(\.changesKeys).count >= 2 else {
-                notice = LibraryNotice(kind: .homeNeedsSecondKey)
-                return
-            }
-            var parts = URLComponents()
-            parts.scheme = "https"; parts.host = host; parts.port = address.port
-            guard let origin = parts.url else {
-                notice = LibraryNotice(kind: .homeAddressInvalid)
-                return
-            }
-            let provisioning = HomeProvisioning(origin: origin, bearerToken: setupCode)
-            let homeAddress = provisioning.libraries.appendingPathComponent(account)
-            guard !homes.contains(where: { SessionWorker.base($0.address.absoluteString) == SessionWorker.base(homeAddress.absoluteString) }) else { return }
-            let configuration = HomeConfiguration(endpoint: homeAddress, label: host, request: { requested in
-                guard requested == account else { throw SessionError.destinationChanged }
-                return try await provisioning.request(account: requested, home: homeAddress)
-            }, transport: app.homeTransport)
-            guard configuration.isAllowed else {
-                notice = LibraryNotice(kind: .homeAddressInvalid)
-                return
-            }
-            let outcome: HomesAppointment
-            do {
-                outcome = try await session.appointHomes([configuration], cosigners: try otherOwnerKeys(in: session))
-            } catch let refused as HomeProvisioning.Refused {
-                notice = LibraryNotice(kind: Self.notice(for: refused))
-                return
-            } catch is URLError {
-                notice = LibraryNotice(kind: .homeRefused)
-                return
-            }
-            let synced = await session.syncNow()
-            // Waiting only when the library does not yet name the home as current (a change that waits out the delay).
-            guard outcome == .done || homes.contains(where: { SessionWorker.base($0.address.absoluteString) == SessionWorker.base(homeAddress.absoluteString) }) else {
-                notice = LibraryNotice(kind: .keyPending)
-                return
-            }
-            if !synced { notice = LibraryNotice(kind: .notSyncing) }
-        }
-    }
-
-    public func makeMainHome(_ id: String) async {
-        await manage { session in
-            guard homes.contains(where: { $0.id == id && !$0.isMain }) else { return }
-            guard let change = SessionWorker.canonicalJSON(["policy": ["primaryHome": id]]) else { throw SessionError.invalidCommand }
-            try await session.proposeTransition(change, cosigners: try otherOwnerKeys(in: session))
-            _ = await session.syncNow()
-        }
-    }
-
-    public func removeHome(_ id: String) async {
-        await manage { session in
-            let current = homes
-            guard current.count > 1, let target = current.first(where: { $0.id == id }), !target.isMain else {
-                notice = LibraryNotice(kind: .homeCannotRemove)
-                return
-            }
-            // Signed with every key this device can ask for, so a home that is gone is not needed as a witness (§8.7).
-            guard let change = SessionWorker.canonicalJSON(["homes": ["revoke": [id]]]) else { throw SessionError.invalidCommand }
-            try await session.proposeTransition(change, cosigners: try otherOwnerKeys(in: session))
-            _ = await session.syncNow()
-        }
-    }
-
-    /// The library's other keys that can change it and that this device can ask for: its passkeys and security keys.
-    /// Another device's key cannot sign here, so with one in the library a change waits out the library's delay.
-    private func otherOwnerKeys(in session: ColophonSession, excluding excluded: [String] = []) throws -> [any AsyncKeyProvider] {
-        try session.libraryKeys.compactMap { controller -> (any AsyncKeyProvider)? in
-            guard controller.id != deviceOwnerID, !excluded.contains(controller.id), controller.form == .webauthn, controller.roles.contains(.control),
-                  !controller.suspended, !controller.provisional else { return nil }
-            return webAuthnProvider(try KeyDescriptor(view: controller.key))
-        }
-    }
-
-    private func webAuthnProvider(_ descriptor: KeyDescriptor) -> any AsyncKeyProvider {
-        if descriptor.relyingParty == settings.relyingParty {
-            return PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
-        }
-        return SecurityKeyProvider(descriptor: descriptor, ceremonies: ceremonies)
-    }
-
-    private func clearPendingKey(_ pending: PendingLibraryKey, account: String) throws {
-        try app.keychain.updateAccount(account) { note in
-            if note.pendingLibraryKey == pending { note.pendingLibraryKey = nil }
-        }
-        if pendingKeyHeld?.note == pending { pendingKeyHeld = nil }
-    }
-
-    public func replaceKey(_ id: String) async {
-        await manage { session in
-            guard let old = keys.first(where: { $0.id == id }) else { throw SessionError.invalidCommand }
-            guard old.kind == .passkey || old.kind == .securityKey else {
-                notice = LibraryNotice(kind: .notAvailableYet)
-                return
-            }
-            guard home != nil else {
-                notice = LibraryNotice(kind: .needsHomeFirst)
-                return
-            }
-            switch old.kind {
-            case .passkey:
-                try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: passkeyName(), to: session, replacing: id)
-            case .securityKey:
-                guard ceremonies.supportsSecurityKeys, let rp = session.libraryKeys.first(where: { $0.id == id })?.key.rp else {
-                    notice = LibraryNotice(kind: .notAvailableYet)
-                    return
-                }
-                try await addHostedKey(.securityKey, relyingParty: rp, named: old.name, to: session, replacing: id)
-            default: break
-            }
-        }
-    }
-
-    /// Rotating the vault needs the credentials for every retained WebAuthn slot.
-    private func retainedPasskeys(in session: ColophonSession, excluding ids: Set<String>) throws -> [any AsyncKeyProvider] {
-        try session.libraryKeys.compactMap { controller in
-            guard !ids.contains(controller.id), controller.form == .webauthn, controller.hasSlot else { return nil }
-            return webAuthnProvider(try KeyDescriptor(view: controller.key))
-        }
-    }
-
-    private func finishReplacement(_ id: String, with key: any AsyncKeyProvider, descriptor: KeyDescriptor,
-                                   in session: ColophonSession, account: String) async throws {
-        let replacementID = try accountKeyId(signing: descriptor.signing)
-        guard session.libraryOwnerSlots.contains(Set([replacementID])) else { throw SessionError.notReady }
-        guard session.libraryKeys.contains(where: { $0.id == id }) else { return }
-
-        let keys = try retainedPasskeys(in: session, excluding: [id, replacementID])
-        if let stored = try app.keychain.account()?.ownerPasskey,
-           try accountKeyId(signing: KeyDescriptor(stored: stored).signing) == id {
-            // Registration and home approval can span a law change.
-            let context = session.context
-            try await session.worker.checkKeyReplacement(id)
-            guard session.context == context, session.libraryID == account else { throw SessionError.destinationChanged }
-            let replacement = try descriptor.stored
-            try app.keychain.updateAccount(account) { note in
-                guard note.ownerPasskey == stored else { throw SessionError.destinationChanged }
-                note.ownerPasskey = replacement
-            }
-            await session.worker.useLibraryOwner(key)
-        }
-        try await session.removeLibraryKey(id, replacement: replacementID, keeping: [key] + keys)
-    }
-    public func removeKey(_ id: String) async {
-        await manage { session in
-            guard let key = keys.first(where: { $0.id == id && !$0.isLastOwner && !$0.isWaiting }) else { throw SessionError.invalidCommand }
-            try await removeLibraryKey(key, in: session)
-        }
-    }
-
-    /// Removes one key and says when, if its removal waits: the library's recovery delay (another device's key can stop
-    /// it until then), or, under rules of the library's own that make changes wait, the computer proposes it.
-    private func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession) async throws {
-        let retained = try retainedPasskeys(in: session, excluding: [key.id])
-        do {
-            try await session.removeLibraryKey(key.id, keeping: retained)
-        } catch SessionError.invalidCommand {
-            let delay = await session.changeDelay()
-            guard delay > 0 else { throw SessionError.invalidCommand }
-            notice = LibraryNotice(kind: .changeNeedsProposal(until: settings.now().addingTimeInterval(delay)))
-            return
-        }
-        if session.hasConfiguredHomes { await session.syncNow() }
-        if session.libraryKeys.contains(where: { $0.id == key.id }) {
-            let due = session.notices.pending.first { $0.removes.contains(key.id) }?.dueMs.map(Self.date)
-            notice = LibraryNotice(kind: .keyRemovalWaiting(name: key.name, until: due))
-        }
-    }
-
-    /// After `useLibrary(address:)`: opens the library once the request was approved, or stays in `.waiting`. A check
-    /// that can't reach the home keeps the code up and says so; a request past its end stops being checked.
-    public func checkAgain() async {
-        guard case .waiting(var waiting) = state else { return unavailableAction() }
-        // A check already running answers this one too.
-        guard !isWorking else { return }
-        if waiting.hasEnded { return }
-        if let ends = waiting.ends, ends <= settings.now() {
-            // Past its end no device allows the request: the screen offers Ask Again and Stop Asking instead.
-            waiting.hasEnded = true
-            state = .waiting(waiting)
-            return
-        }
-        await performLaunch(quietPasskey: false, checking: true)
-    }
     /// When the waiting screen last heard from the home that this device is still waiting.
     public private(set) var waitingCheckedAt: Date?
-
-    /// Gives up on the library this device asked to join. The library it had before is put back when there was one;
-    /// otherwise the app opens a new library of its own on this device.
-    public func stopWaiting() async {
-        guard case .waiting = state, !isWorking else { return unavailableAction() }
-        isWorking = true
-        atHome = nil
-        if let meeting = answeredMeeting {
-            answeredMeeting = nil
-            await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
-        }
-        var restored = false
-        do {
-            if let note = try app.keychain.account() {
-                if let aside = note.joiningSetAside, let library = note.joiningInsteadOf {
-                    restored = await putBack(aside, library: library, abandoning: note.account)
-                }
-                if !restored {
-                    Self.forgetPutBack(app.keychain, note.account)
-                    try app.keychain.deselect(note.account)
-                }
-            }
-        } catch {
-            isWorking = false
-            Self.trace(error)
-            notice = LibraryNotice(kind: Self.notice(for: error))
-            return
-        }
-        isWorking = false
-        await performLaunch(quietPasskey: false)
-        if case .open = state { notice = LibraryNotice(kind: .joinStopped(restored: restored)) }
-    }
-
-    /// Makes a new request after the last one ended unanswered, and waits again.
-    public func askAgain() async {
-        guard case .waiting(let waiting) = state, waiting.hasEnded || waiting.declined != nil, !isWorking else {
-            return unavailableAction()
-        }
-        isWorking = true
-        defer { isWorking = false }
-        // The new request takes the declined or ended one's place at the home, with no answer yet.
-        atHome = nil
-        do {
-            guard let note = try app.keychain.account(), let member = note.memberID,
-                  let medium = try app.records.resolve() as? FolderMedium else { throw SessionError.destinationChanged }
-            // The ended request is this device's own, unanswered: a new one (a new `created`) takes its place.
-            let stored = medium.folder.appendingPathComponent(OwnRequest.path(member))
-            if FileManager.default.fileExists(atPath: stored.path) { try FileManager.default.removeItem(at: stored) }
-            try await launch(tryQuietPasskey: false, expires: nil)
-        } catch {
-            Self.trace(error)
-            notice = LibraryNotice(kind: Self.notice(for: error))
-        }
-    }
-
-    public var canUseAnotherLibrary: Bool {
-        guard allowsDeviceLibraryActions, case .open = state, let session, !isWorking else { return false }
-        // Another device or app still using this library holds it here. The library's home is a
-        // member too, and so are requests that were never approved and grants that ended: none of
-        // them is someone using it (Sepia's gate 9: a new library with a home hid this choice).
-        let nowMs = Int64(settings.now().timeIntervalSince1970 * 1000)
-        let others = session.members.filter {
-            $0.id != session.memberID && $0.revokedAt == nil && !$0.home && !$0.provisional
-                && ($0.expiresMs.map { $0 > nowMs } ?? true)
-        }
-        // What is in the library does not hide this choice: every way to another library confirms first, naming what
-        // the library on this device holds in every app (`contentsIfSetAside()`), and puts it back if the join fails.
-        return others.isEmpty
-    }
-
-    public func contentsIfSetAside() async -> LibraryContents? {
-        guard canUseAnotherLibrary || canSignInWithPasskey, let account = session?.libraryID,
-              let parts = try? await LibraryRecords.contents(app.records), !parts.isEmpty else { return nil }
-        let note = try? app.keychain.account()
-        let apps = note?.account == account ? note?.apps ?? [] : []
-        return LibraryContents(parts: parts, otherApps: apps.filter { $0 != settings.appName })
-    }
-
-    public var signInNeedsLeaveFirst: Bool {
-        guard allowsDeviceLibraryActions, let session, case .open = state else { return false }
-        return !canSignInWithPasskey && session.hasUsableContent && (home != nil || !session.homes.isEmpty)
-    }
-
-    /// Only a key that changes the library's keys admits a device (`approve` signs with the owner).
-
-    /// Puts back the library a join set aside, and selects it again. False when it could not be put back: its records
-    /// stay in the set-aside folder, untouched.
-    private func putBack(_ aside: SetAsideRecords, library: String, abandoning target: String?,
-                         discarding: [String] = []) async -> Bool {
-        do {
-            try await LibraryRecords.putBack(aside, to: app.records, privateContainer: app.privateContainer, discarding: discarding)
-            try app.keychain.reselect(library, abandoning: target)
-            return true
-        } catch {
-            Self.log.error("put back failed: \(Self.kind(of: error), privacy: .public)")
-            Self.trace(error)
-            return false
-        }
-    }
-
-    /// Why a join failed, in the words a person reads.
-    private static func joinProblem(for error: any Error) -> JoinProblem {
-        switch error {
-        case HomeTransportError.offline: .offline
-        case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _): .homeBusy
-        case JoinError.refused, HomeTransportError.invalidRequest, HomeTransportError.insecureEndpoint, SessionError.insecureHome,
-             JoinError.rejected(code: "unavailable", detail: _): .homeUnreachable
-        default: .other
-        }
-    }
-
-    /// The verified history names this device as removed, or its access as ended (not "not yet let in").
-    private static func isRemoval(_ error: any Error) -> Bool {
-        if case JoinError.rejected(let code, _) = error { return code == "refused:revoked" || code == "refused:expired" }
-        return false
-    }
 
     // MARK: This device becomes a key of the library
 
@@ -2959,25 +2222,6 @@ public struct ExistingLibrary: Sendable {
         return true
     }
 
-    public var canFindHostedLibrary: Bool { settings.findHosted != nil && canUseAnotherLibrary }
-
-    /// Finds the library the person's purchase pays for, or that a rented home's setup code sets up, and asks to join
-    /// it, as `useLibrary(address:)` does. Nothing is set aside when nothing is found, and the notice says why. Cancelling
-    /// the calling task stops the lookup.
-    public func findHostedLibrary(setupCode: String?) async {
-        guard let find = settings.findHosted, canUseAnotherLibrary, !isWorking else { return }
-        let code = setupCode.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
-        isWorking = true
-        notice = nil
-        let lookup = await find(code)
-        isWorking = false
-        guard !Task.isCancelled else { return }
-        switch lookup {
-        case .failed(let failure): notice = LibraryNotice(kind: .hostedLookup(failure))
-        case .found(let account, let home): await useLibrary(address: Self.address(account: account, home: home))
-        }
-    }
-
     @discardableResult public func openKeptLibrary() async -> LibraryState {
         guard !isWorking, let successor = combinedInto, let source = session, let from = source.libraryID,
               let target = Self.parseAddress("\(successor.into) \(successor.address)") else {
@@ -3017,536 +2261,7 @@ public struct ExistingLibrary: Sendable {
         return state
     }
 
-    /// The note left behind once a join is given up must not promise a put-back the next time it is used.
-    private static func forgetPutBack(_ keychain: DeviceKeychain, _ account: String) {
-        try? keychain.updateAccount(account) { note in
-            note.joiningInsteadOf = nil
-            note.joiningSetAside = nil
-        }
-    }
-
-    public func useLibrary(address: String) async {
-        guard !isWorking else { return }
-        guard let target = Self.parseAddress(address) else {
-            notice = LibraryNotice(kind: .notALibraryAddress)
-            return
-        }
-        guard canUseAnotherLibrary else { return unavailableAction() }
-        await switchLibrary(to: target)
-    }
-
-    /// Whether `text` has the shape of a library address (`<library ID> <https home>`), for a screen to check as it is typed.
-    public nonisolated static func isLibraryAddress(_ text: String) -> Bool { parseAddress(text) != nil }
-
-    private func switchLibrary(to target: (account: String, home: URL)) async {
-        var aside: (records: SetAsideRecords, library: String)?
-        await manage { session in
-            // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a
-            // failed join selects it again, and the earlier library's records come back where the journey reads them.
-            guard target.account != session.libraryID, let account = session.libraryID,
-                  let selected = try app.keychain.account()?.account, target.account != selected,
-                  selected == account || asideLibraries == LibraryPair(source: account, kept: selected)
-            else { throw SessionError.destinationChanged }
-            await session.lock()
-            let keychain = app.keychain
-            let records: SetAsideRecords
-            do {
-                records = try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
-                    try keychain.deselect(selected)
-                }
-            } catch {
-                await session.unlock()
-                throw error
-            }
-            self.session = nil
-            pendingApproval = nil
-            waitingRequests = []
-            home = nil
-            state = .starting
-            aside = (records, selected)
-        }
-        guard let aside else { return }
-        isWorking = true
-        defer { isWorking = false }
-        do {
-            let opening = try await ColophonDevice.join(app, account: target.account, home: target.home,
-                                                        homeLabel: target.home.host() ?? "")
-            // Remember what to put back, with the request, so Stop Asking can do it after a relaunch too.
-            try? app.keychain.updateAccount(target.account) { note in
-                note.joiningInsteadOf = aside.library
-                note.joiningSetAside = aside.records
-                // An address join is not the kept-library journey: no earlier journey's words carry over.
-                note.joiningKeptLabel = nil
-                note.joiningKeptFrom = nil
-            }
-            switch opening {
-            case .waiting(let request):
-                state = .waiting(waitingScreen(for: request, note: try? app.keychain.account()))
-                await askAtHome(request)
-            case .noAccount: throw SessionError.destinationChanged
-            case .opened(let candidate):
-                candidate.stopSync()
-                await performLaunch(quietPasskey: false)
-            }
-        } catch {
-            Self.log.error("join failed: \(Self.kind(of: error), privacy: .public)")
-            Self.trace(error)
-            let problem = Self.joinProblem(for: error)
-            // Nothing was joined: put back the library this device had, as it was.
-            let restored = await putBack(aside.records, library: aside.library, abandoning: target.account)
-            if !restored, let note = try? app.keychain.account(), note.account == target.account {
-                Self.forgetPutBack(app.keychain, note.account)
-                try? app.keychain.deselect(note.account)
-            }
-            await performLaunch(quietPasskey: false)
-            notice = LibraryNotice(kind: .joinFailed(problem, restored: restored))
-        }
-    }
-
-    /// `<library ID> <https home>`: a 64-hex library ID and its home. The home is usually its origin
-    /// (`https://host`), and the library's place there is named by its ID, so an address carries no name; a full URL of
-    /// a place someone named is taken as given.
-    /// A home the person typed for passkey sign-in: a home's address (`https://host`, the library's place there named by
-    /// `account`) or a whole library address (`<library ID> <home address>`), which then names its own library.
-    nonisolated static func parseHome(_ text: String, account: String) -> (account: String, home: URL)? {
-        if let whole = parseAddress(text) { return whole }
-        return parseAddress("\(account) \(text)")
-    }
-
-    nonisolated static func parseAddress(_ text: String) -> (account: String, home: URL)? {
-        let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard parts.count == 2, parts[0].count == 64, parts[0].allSatisfy(\.isHexDigit),
-              let url = URL(string: parts[1]), url.scheme == "https", url.host() != nil,
-              url.query == nil, url.fragment == nil else { return nil }
-        let account = parts[0].lowercased()
-        let path = url.path(percentEncoded: false)
-        guard path.isEmpty || path == "/" else { return (account, url) }
-        var origin = url.absoluteString
-        while origin.hasSuffix("/") { origin.removeLast() }
-        guard let place = URL(string: origin + "/v1/libraries/" + account) else { return nil }
-        return (account, place)
-    }
-
-    /// The address another device or app takes: `<library ID> <home>`, with the home's origin when the library's place
-    /// there is named by its ID.
-    nonisolated static func address(account: String, home: URL) -> String {
-        var place = home.absoluteString
-        while place.hasSuffix("/") { place.removeLast() }
-        let suffix = "/v1/libraries/" + account
-        if place.hasSuffix(suffix), home.path(percentEncoded: false).trimmingCharacters(in: ["/"]) == "v1/libraries/" + account {
-            return "\(account) \(place.dropLast(suffix.count))"
-        }
-        // Any other place is given exactly as the home names it, so the joining device asks the same place.
-        return "\(account) \(home.absoluteString)"
-    }
-
-    /// How long a device's request to join can be allowed after it was made. The `colophon` CLI keeps the same rule
-    /// (`colophon_core::v05::members::JOIN_REQUEST_LIFETIME_MS`): a device allows no request older than this, and the
-    /// waiting device shows when its request ends and offers to ask again.
-    public nonisolated static let requestLifetime: TimeInterval = 7 * 86_400
-
-    /// When a device's request to join (an envelope) stops being one a device allows: its `created` plus
-    /// `requestLifetime`. Nil for an app's or agent's request, which keeps no such end.
-    nonisolated static func requestEnd(_ raw: Data) -> Date? {
-        guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,
-              let body = Data(base64Encoded: text), let value = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              value["kind"] as? String == "device",
-              let created = value["created"] as? String, let made = try? Date(created, strategy: .iso8601) else { return nil }
-        return made.addingTimeInterval(requestLifetime)
-    }
-
-    /// The waiting screen for a request: its envelope as one base64url line, which `colophon approve` and another
-    /// device's Let a Device In read.
-    static func waiting(for request: DeviceRequest, keptLabel: String? = nil) -> WaitingForDevice {
-        var waiting = WaitingForDevice(code: SessionWorker.base64url(request.request), link: nil, approvers: [], canUsePasskey: false)
-        waiting.keptLibraryLabel = keptLabel
-        waiting.ends = requestEnd(request.request)
-        return waiting
-    }
-
-    /// The waiting screen with what this device knows: whether a passkey can be asked for here, whether stopping puts a
-    /// library back, and whether the request has ended.
-    private func waitingScreen(for request: DeviceRequest, note: DeviceAccount?) -> WaitingForDevice {
-        var waiting = Self.waiting(for: request, keptLabel: note?.joiningKeptLabel)
-        waiting.canUsePasskey = ceremonies.supportsPRF(kind: .passkey)
-        waiting.putsBackLibrary = note?.joiningSetAside != nil && note?.joiningInsteadOf != nil
-        waiting.hasEnded = waiting.ends.map { $0 <= settings.now() } ?? false
-        if let atHome, atHome.member == request.memberID {
-            waiting.atHome = atHome.kept
-            waiting.declined = atHome.declined
-        }
-        waiting.answeredBy = answeredMeeting?.from
-        return waiting
-    }
-
-    /// Puts this device's request in its library's home's inbox, so the library's devices see it without scanning, and
-    /// reads the answer there on each check: a Don't Allow shows on the waiting screen. A home that keeps no inbox, or
-    /// can't be reached, leaves the code as the way in. A meeting a device of the library answered gets the request too.
-    private func askAtHome(_ request: DeviceRequest) async {
-        guard let base = URL(string: request.home) else { return }
-        let transport = inboxTransport
-        var answer: HomeInbox.Status?
-        if atHome?.member == request.memberID, atHome?.kept == true {
-            answer = try? await HomeInbox.status(memberID: request.memberID, base: base, transport: transport)
-        }
-        if answer == nil { answer = try? await HomeInbox.post(request: request.request, base: base, transport: transport) }
-        atHome = (request.memberID, answer != nil, answer?.declined)
-        if let meeting = answeredMeeting, !meeting.delivered, OwnRequest.account(request.request) == request.account {
-            if (try? await HomeInbox.deliverMeeting(id: meeting.id, request: request.request, place: meeting.place,
-                                                     transport: transport)) != nil {
-                answeredMeeting?.delivered = true
-            }
-        }
-        guard case .waiting(var waiting) = state, waiting.code == SessionWorker.base64url(request.request) else { return }
-        waiting.atHome = answer != nil
-        waiting.declined = answer?.declined
-        waiting.answeredBy = answeredMeeting?.from
-        state = .waiting(waiting)
-    }
-
-    // MARK: Devices waiting at the home
-
-    public func refreshRequests() async {
-        guard allowsDeviceLibraryActions, let session, case .open = state, session.hasConfiguredHomes else {
-            waitingRequests = []
-            return
-        }
-        let context = session.context
-        do {
-            let call = try await session.inboxCall(method: "GET", path: "/requests")
-            let entries = try await HomeInbox.list(base: call.home, authorization: call.authorization, transport: inboxTransport)
-            guard session.context == context, self.session === session else { return }
-            let now = settings.now()
-            waitingRequests = entries.compactMap { Self.joinRequest($0, library: session.libraryID, now: now) }
-                .filter { $0.id != session.memberID }
-                .sorted { $0.asked < $1.asked }
-        } catch HomeInbox.Failure.notFound {
-            // The home keeps no inbox: requests come by code only.
-            waitingRequests = []
-        } catch {
-            // Offline or refused: the last list stays until a read succeeds.
-            Self.trace(error)
-        }
-    }
-
-    public func watchRequests(every interval: Duration) async {
-        while !Task.isCancelled {
-            await refreshRequests()
-            do { try await Task.sleep(for: interval) } catch { return }
-        }
-    }
-
-    /// A request as the inbox keeps it, checked again here: signed by the key it names, a device's, for this library, and
-    /// not ended. Anything else is left out, whatever the home says.
-    nonisolated static func joinRequest(_ entry: HomeInbox.Entry, library: String?, now: Date) -> LibraryJoinRequest? {
-        guard let library, let info = try? accountRequestInfo(raw: entry.request), info.member == entry.id, info.kind == .device,
-              OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now else { return nil }
-        let asked = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: entry.request)
-        return LibraryJoinRequest(id: info.member, name: info.label, reads: asked.namespaces, changes: asked.writeNamespaces,
-                                  suggests: asked.proposeNamespaces, asked: entry.asked, ends: ends,
-                                  code: SessionWorker.base64url(entry.request))
-    }
-
-    public func dontAllow(_ request: LibraryJoinRequest) async {
-        guard canLetDevicesIn else {
-            notice = LibraryNotice(kind: .cannotLetIn)
-            return
-        }
-        await manage { session in
-            if let approval = pendingApproval, approval.asking.id == request.id {
-                pendingApproval = nil
-                try? await session.abandonApproval(approval.scanned.pairing)
-            }
-            try await declineAtHome(request.id, in: session)
-        }
-    }
-
-    private func declineAtHome(_ id: String, in session: ColophonSession) async throws {
-        let call = try await session.inboxCall(method: "POST", path: "/requests/\(id)/decline")
-        _ = try await HomeInbox.decline(id: id, base: call.home, authorization: call.authorization, transport: inboxTransport)
-        waitingRequests.removeAll { $0.id == id }
-    }
-
-    // MARK: From Another Device, by a short code
-
-    public func askAnotherDevice() async {
-        guard canAskAnotherDevice, !isWorking, let place = HomeInbox.meetingPlace(settings.defaultHomeBase) else {
-            return unavailableAction()
-        }
-        isWorking = true
-        defer { isWorking = false }
-        let transport = inboxTransport
-        if let meeting { await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: transport) }
-        meeting = nil
-        anotherDevice = nil
-        // A code already showing elsewhere is taken (409): another one is drawn.
-        for _ in 0..<3 {
-            let code = HomeInbox.newCode()
-            guard let id = HomeInbox.meetingID(code: code) else { continue }
-            do {
-                let opened = try await HomeInbox.openMeeting(id: id, label: app.deviceLabel, place: place, transport: transport)
-                meeting = (id, place)
-                anotherDevice = AnotherDeviceCode(code: code, ends: opened.ends)
-                return
-            } catch HomeInbox.Failure.refused(status: 409, code: _) {
-                continue
-            } catch {
-                Self.trace(error)
-                notice = LibraryNotice(kind: Self.notice(for: error))
-                return
-            }
-        }
-        notice = LibraryNotice(kind: .couldNotFinish)
-    }
-
-    public func watchAnotherDevice(every interval: Duration) async {
-        while !Task.isCancelled, let meeting, var code = anotherDevice {
-            if code.ends <= settings.now() { return endAnotherDevice() }
-            do {
-                let read = try await HomeInbox.readMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
-                guard self.meeting?.id == meeting.id else { return }
-                if let answer = read.answer {
-                    guard let target = Self.parseAddress("\(answer.account) \(answer.home.absoluteString)") else {
-                        return endAnotherDevice()
-                    }
-                    self.meeting = nil
-                    anotherDevice = nil
-                    answeredMeeting = (meeting.id, meeting.place, answer.from, false)
-                    // The same join as a typed address: what this device holds is set aside, and put back if it fails.
-                    await switchLibrary(to: target)
-                    if case .waiting = state { return }
-                    answeredMeeting = nil
-                    await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
-                    return
-                }
-                code.cannotReachHome = false
-            } catch HomeInbox.Failure.notFound {
-                return endAnotherDevice()
-            } catch {
-                code.cannotReachHome = true
-            }
-            if self.meeting?.id == meeting.id { anotherDevice = code }
-            do { try await Task.sleep(for: interval) } catch { return }
-        }
-    }
-
-    private func endAnotherDevice() {
-        meeting = nil
-        anotherDevice?.hasEnded = true
-    }
-
-    public func stopAskingAnotherDevice() async {
-        if let meeting { await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport) }
-        meeting = nil
-        anotherDevice = nil
-    }
-
-    public func letIn(shortCode: String) async -> DeviceAsking? {
-        guard allowsDeviceLibraryActions, !isWorking, let session, let account = session.libraryID, let home else { return nil }
-        guard canLetDevicesIn else {
-            notice = LibraryNotice(kind: .cannotLetIn)
-            return nil
-        }
-        letInProblem = .codeNotFound
-        guard let id = HomeInbox.meetingID(code: shortCode), let place = HomeInbox.meetingPlace(settings.defaultHomeBase) else {
-            return nil
-        }
-        let context = session.context
-        let transport = inboxTransport
-        do {
-            var meeting = try await HomeInbox.answerMeeting(id: id, account: account, home: home.address, from: app.deviceLabel,
-                                                            place: place, transport: transport)
-            awaitingCodeFrom = meeting.label
-            defer { awaitingCodeFrom = nil }
-            while meeting.request == nil {
-                guard meeting.ends > settings.now() else { return nil }
-                try await Task.sleep(for: .seconds(2))
-                meeting = try await HomeInbox.readMeeting(id: id, place: place, transport: transport)
-            }
-            await HomeInbox.closeMeeting(id: id, place: place, transport: transport)
-            guard let request = meeting.request, self.session === session, session.context == context else { return nil }
-            return await read(code: SessionWorker.base64url(request))
-        } catch is CancellationError {
-            letInProblem = nil
-            await HomeInbox.closeMeeting(id: id, place: place, transport: transport)
-            return nil
-        } catch HomeInbox.Failure.notFound {
-            return nil
-        } catch HomeInbox.Failure.refused(status: 409, code: _) {
-            // Answered by another device already.
-            return nil
-        } catch {
-            Self.trace(error)
-            letInProblem = .cannotReachHome
-            return nil
-        }
-    }
-
-    public private(set) var letInProblem: LetInProblem?
-
-    public func read(code: String) async -> DeviceAsking? {
-        guard allowsDeviceLibraryActions, !isWorking, let session else { return nil }
-        isWorking = true
-        letInProblem = .notARequest
-        defer { isWorking = false }
-        if let pendingApproval { try? await session.abandonApproval(pendingApproval.scanned.pairing) }
-        pendingApproval = nil
-        let context = session.context
-        guard let envelope = Self.requestEnvelope(code) else { return nil }
-        // Tell apart the codes people mix up, before the request is checked.
-        if let object = try? JSONSerialization.jsonObject(with: envelope) as? [String: Any], object["keyRequest"] != nil {
-            letInProblem = .keyRequest
-            return nil
-        }
-        if let named = OwnRequest.account(envelope), named != session.libraryID {
-            letInProblem = .otherLibrary
-            return nil
-        }
-        if let ends = Self.requestEnd(envelope), ends <= settings.now() {
-            letInProblem = .ended(ends)
-            return nil
-        }
-        guard let scanned = try? await session.scanRequest(envelope), session.context == context else { return nil }
-        let request = scanned.request
-        let kind: DeviceAsking.Kind? = switch request.kind {
-        case .device: .device
-        case .app: .app
-        case .agent: .agent
-        default: nil
-        }
-        guard let kind, request.id != session.memberID else {
-            if request.id == session.memberID { letInProblem = .thisDevice }
-            try? await session.abandonApproval(scanned.pairing)
-            return nil
-        }
-        letInProblem = nil
-        let asking = DeviceAsking(id: request.id, name: request.label, kind: kind, reads: request.namespaces,
-                                  changes: request.writeNamespaces, suggests: request.proposeNamespaces,
-                                  ends: request.requestedEnd)
-        pendingApproval = (asking, scanned, context)
-        return asking
-    }
-
-    /// The signed request a code carries: the envelope's JSON as another device's QR code shows it, or the same bytes as
-    /// one base64url line, as the `colophon` CLI, Galley and the web join print it. Nil for anything else.
-    nonisolated static func requestEnvelope(_ code: String) -> Data? {
-        let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.utf8.count <= 1 << 17 else { return nil }
-        if text.hasPrefix("{") { return text.utf8.count <= 1 << 16 ? Data(text.utf8) : nil }
-        guard text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
-        var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
-        guard let bytes = Data(base64Encoded: base64), bytes.count <= 1 << 16, bytes.first == UInt8(ascii: "{") else { return nil }
-        return bytes
-    }
-
-    /// Allows the request read by `read(code:)`. `asking.ends` may be earlier than the end the request asked for, never
-    /// later and never removed when it asked for one; the access then ends at that time (`terms.expires`).
-    public func allow(_ asking: DeviceAsking) async {
-        guard canLetDevicesIn else {
-            notice = LibraryNotice(kind: .cannotLetIn)
-            return
-        }
-        await manage { session in
-            guard let approval = pendingApproval, approval.asking.id == asking.id, approval.context == session.context else {
-                throw SessionError.destinationChanged
-            }
-            if let asked = approval.asking.askedEnd, asking.ends.map({ $0 > asked }) ?? true { throw SessionError.invalidCommand }
-            pendingApproval = nil
-            let grant = asking.ends.map {
-                RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
-            }
-            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
-            waitingRequests.removeAll { $0.id == asking.id }
-            if session.hasConfiguredHomes {
-                await session.syncNow()
-                // The other device reads its admission from the home: until the change is there, it keeps waiting.
-                if isOffline || !session.homeFaults.isEmpty { notice = LibraryNotice(kind: .letInNotSent(name: asking.name)) }
-            }
-        }
-    }
-
-    /// A date as terms write it (spec 0.5 §2: UTC `YYYY-MM-DDTHH:mm:ssZ`).
-    nonisolated static func termsDate(_ date: Date) -> String {
-        date.formatted(Date.ISO8601FormatStyle())
-    }
-
-    public func refuse(_ asking: DeviceAsking) async {
-        await manage { session in
-            guard let approval = pendingApproval, approval.asking.id == asking.id, approval.context == session.context else {
-                throw SessionError.destinationChanged
-            }
-            pendingApproval = nil
-            try await session.abandonApproval(approval.scanned.pairing)
-            // A request that also waits at the home is declined there, so the asking device hears the answer.
-            if waitingRequests.contains(where: { $0.id == asking.id }) { try? await declineAtHome(asking.id, in: session) }
-        }
-    }
-
-    public func removeDevice(_ id: String) async {
-        await manage { session in
-            guard let device = devices.first(where: { $0.id == id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
-            // Its key of the library goes with it, or a lost phone could still change the library's keys and homes.
-            let key = device.keyID.flatMap { keyID in keys.first { $0.id == keyID && !$0.isLastOwner } }
-            do {
-                try await session.revoke(memberID: id, publish: true)
-            } catch SessionError.invalidCommand {
-                let delay = await session.changeDelay()
-                guard delay > 0 else { throw SessionError.invalidCommand }
-                notice = LibraryNotice(kind: .changeNeedsProposal(until: settings.now().addingTimeInterval(delay)))
-                return
-            }
-            if let key { try await removeLibraryKey(key, in: session) }
-        }
-    }
-
-    public func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async {
-        await manage { session in
-            guard id != session.memberID,
-                  let member = session.members.first(where: { $0.id == id && $0.revokedAt == nil && !$0.provisional && !$0.home })
-            else { throw SessionError.invalidCommand }
-            let writes = Set(member.grant?.writable ?? []), proposes = Set(member.grant?.proposalOnly ?? [])
-            let readsNow = Set(member.grant?.readable ?? [])
-            // Each part at the highest level asked for it, and only what it doesn't have yet: access only widens here.
-            var records: [[String: String]] = []
-            for part in Set(changes) where !writes.contains(part) { records.append(["namespace": part, "access": "write"]) }
-            for part in Set(suggests) where !changes.contains(part) && !writes.contains(part) && !proposes.contains(part) {
-                records.append(["namespace": part, "access": "propose"])
-            }
-            for part in Set(reads) where !changes.contains(part) && !suggests.contains(part)
-                && !writes.contains(part) && !proposes.contains(part) && !readsNow.contains(part) {
-                records.append(["namespace": part, "access": "read"])
-            }
-            records.sort { ($0["namespace"] ?? "") < ($1["namespace"] ?? "") }
-            // A new end first: access that ended starts again before it is given more.
-            let had = Self.end(member.expiresMs)
-            let now = settings.now()
-            let renew: Date? = switch (ends, had) {
-            case (nil, nil): nil
-            // No end: the protocol's last date.
-            case (nil, .some): Self.date(Self.noEndMs)
-            case (.some(let end), nil): end
-            case (.some(let end), .some(let old)): end != old || old < now ? end : nil
-            }
-            if let renew { try await session.renewAccess(memberID: id, until: renew) }
-            if !records.isEmpty {
-                let arguments = try JSONSerialization.data(withJSONObject: ["member": id, "records": records], options: [.sortedKeys])
-                let delay = await session.changeDelay()
-                try await session.performAct("member.access", arguments: arguments)
-                if delay > 0 {
-                    notice = LibraryNotice(kind: .accessWaiting(name: member.label, until: settings.now().addingTimeInterval(delay)))
-                }
-            }
-            if session.hasConfiguredHomes { await session.syncNow() }
-        }
-    }
-
-    public func removeAccess(_ id: String) async {
-        await manage { session in
-            guard access.contains(where: { $0.id == id }) else { throw SessionError.invalidCommand }
-            try await session.revoke(memberID: id, publish: true)
-        }
-    }
+    public internal(set) var letInProblem: LetInProblem?
 
     /// Devices asking to open this library right now (an iPad after the records moved here): the key's device shows
     /// the prompt without being asked. Each `code` goes to `read(code:)`, then `allow` or `refuse`.
@@ -3560,111 +2275,6 @@ public struct ExistingLibrary: Sendable {
     public var libraryAddress: String? {
         guard let id = session?.libraryID, let home else { return nil }
         return Self.address(account: id, home: home.address)
-    }
-
-    public func suggestions() async -> [LibrarySuggestion] {
-        guard let session else { return [] }
-        var found: [LibrarySuggestion] = []
-        // `library` holds which app is the default for each kind: an app from another maker suggests itself there.
-        for namespace in app.namespaces + (app.namespaces.contains("library") ? [] : ["library"]) {
-            guard let waiting = try? await session.suggestions(in: namespace) else { continue }
-            found += await Self.review(waiting, session: session)
-        }
-        return found
-    }
-    public func accept(_ suggestion: LibrarySuggestion) async { await resolve(suggestion, accept: true) }
-    public func decline(_ suggestion: LibrarySuggestion) async { await resolve(suggestion, accept: false) }
-
-    private func resolve(_ suggestion: LibrarySuggestion, accept: Bool) async {
-        await manage { session in
-            let observed = session.observedRevision
-            let waiting = try await session.suggestions(in: suggestion.namespace)
-            let current = await Self.review(waiting, session: session)
-            guard current.contains(suggestion), self.session === session else { throw SessionError.destinationChanged }
-            if accept, suggestion.namespace == "library", ["app", "default"].contains(suggestion.kind),
-               suggestion.destination == nil {
-                throw SessionError.notReady
-            }
-            let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
-            try await session.resolve(selected, accept: accept, observed: observed)
-            if session.hasConfiguredHomes { await session.syncNow() }
-        }
-    }
-
-    /// A player can suggest its description and its selection separately. Show one
-    /// choice only when the two signed operations unambiguously name the same app.
-    private static func review(_ waiting: [Suggestion], session: ColophonSession) async -> [LibrarySuggestion] {
-        guard !waiting.isEmpty else { return [] }
-        let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
-        let groups = Dictionary(grouping: waiting.filter { $0.namespace == "library" }, by: \.proposer)
-        var rows: [LibrarySuggestion] = []
-        var paired = Set<String>()
-        for item in waiting {
-            var row = LibrarySuggestion(id: item.id, namespace: item.namespace, from: names[item.proposer].flatMap { $0.isEmpty ? nil : $0 } ?? LibraryFlowWords.Suggestions.unknownSuggester,
-                                        kind: item.kind, line: line(of: item.payload))
-            if item.namespace == "library", item.kind == "app" {
-                row.line = "The suggested app is unavailable."
-                if let app = try? JSONDecoder().decode(LibraryApp.self, from: item.payload),
-                   !app.name.isEmpty, !app.link.isEmpty, app.id == item.proposer {
-                    do {
-                        let existing = try await session.libraryApp(id: app.id)
-                        row.destination = existing ?? app
-                        if let existing, existing != app, existing.name == app.name, existing.publisher == app.publisher {
-                            // The same app with a new way in: say it changed, never show the link itself.
-                            row.line = "\(app.name) by \(app.publisher) changed how it opens items"
-                        } else if let existing, existing != app {
-                            row.line = "Open items with \(app.name) by \(app.publisher) instead of \(existing.name) by \(existing.publisher)"
-                        } else {
-                            row.line = "Use \(app.name) by \(app.publisher) to open items"
-                        }
-                    } catch {
-                        // A failed lookup cannot be treated as a new registration.
-                    }
-                }
-            }
-            if item.namespace == "library", item.kind == "default",
-               let target = try? JSONDecoder().decode([String: String].self, from: item.payload),
-               let part = target["id"], let id = target["app"] {
-                // A changed registration is a separate decision. A failed lookup
-                // cannot stand in for a missing app.
-                do {
-                    let existing = try await session.libraryApp(id: id)
-                    if id == item.proposer, let group = groups[id], group.count == 2,
-                       let registration = group.first(where: { $0.kind == "app" }),
-                       let offered = try? JSONDecoder().decode(LibraryApp.self, from: registration.payload),
-                       offered.id == id, !offered.name.isEmpty, !offered.link.isEmpty,
-                       existing == nil || existing == offered {
-                        row.registrationID = registration.id
-                        row.destination = offered
-                        paired.insert(registration.id)
-                    } else if let existing, !existing.name.isEmpty, !existing.link.isEmpty {
-                        row.destination = existing
-                    }
-                } catch {
-                    row.destination = nil
-                }
-                let subject = LibraryFlowWords.part(part)
-                if let app = row.destination {
-                    let action = row.registrationID == nil ? "Open" : "Add this app and open"
-                    row.line = "\(action) \(subject) with \(app.name) by \(app.publisher)"
-                } else {
-                    row.line = "The suggested app for \(subject) is unavailable."
-                }
-            }
-            rows.append(row)
-        }
-        return rows.filter { !paired.contains($0.id) }
-    }
-
-    /// The first text a payload carries under a common name, cut to one short line.
-    nonisolated static func line(of payload: Data) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return nil }
-        for key in ["title", "text", "note", "body", "name", "quote"] {
-            if let text = (object[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                return text.count > 140 ? String(text.prefix(139)) + "…" : text
-            }
-        }
-        return nil
     }
 
     /// This device's copy of the history names a passkey for the library: a removed device can come back with it.
@@ -3692,22 +2302,6 @@ public struct ExistingLibrary: Sendable {
             notice = LibraryNotice(kind: .couldNotFinish)
             return false
         }
-    }
-
-    /// When each authority entry was signed, by seq, from the verified history; empty when it can't be told for certain.
-    static func entryDates(of session: ColophonSession) async -> [UInt64: Date] {
-        guard let head = try? await session.acceptedAuthorityHead().sequence, let ledger = try? await session.ledger() else { return [:] }
-        struct Line: Decodable { let at: String; let event: String }
-        guard let lines = try? JSONDecoder().decode([Line].self, from: ledger) else { return [:] }
-        // The history's own entries come in seq order; the other lines are about records.
-        let entries = lines.filter { !["wrote", "held", "refused"].contains($0.event) }
-        guard entries.count == Int(head) else { return [:] }
-        var dates: [UInt64: Date] = [:]
-        let precise = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-        for (index, line) in entries.enumerated() {
-            if let at = (try? Date(line.at, strategy: .iso8601)) ?? (try? precise.parse(line.at)) { dates[UInt64(index + 1)] = at }
-        }
-        return dates
     }
 
     private func showRemoval(_ removed: RemovedDevice, account: String, member: String) throws {
@@ -3793,7 +2387,7 @@ public struct ExistingLibrary: Sendable {
         return try? app.keychain.account()?.account
     }
 
-    private func manage(_ action: (ColophonSession) async throws -> Void) async {
+    func manage(_ action: (ColophonSession) async throws -> Void) async {
         guard allowsDeviceLibraryActions, !isWorking, let session else { return }
         isWorking = true
         notice = nil
@@ -3803,7 +2397,7 @@ public struct ExistingLibrary: Sendable {
     }
 
     /// Debug builds only: the error behind a notice, for the developer's console. Never in a release build.
-    private static let log = Logger(subsystem: "works.luff.colophon", category: "library-flow")
+    static let log = Logger(subsystem: "works.luff.colophon", category: "library-flow")
 
     /// The kind of a failure, for the unified log: a type and case, and a home's status and result code. Never a
     /// detail string, which may name a library or key.
@@ -3841,7 +2435,7 @@ public struct ExistingLibrary: Sendable {
         #endif
     }
 
-    private func unavailableAction() {
+    func unavailableAction() {
         if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
     }
 }
