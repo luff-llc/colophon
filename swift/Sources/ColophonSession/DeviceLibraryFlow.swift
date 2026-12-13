@@ -661,13 +661,16 @@ public struct ExistingLibrary: Sendable {
     /// How long a wait restored at launch shows before the poll's first full read of both libraries, in seconds.
     nonisolated static let firstReadDelay: Double = 300
 
-    /// What can move a waiting step, as one comparable mark: the kept library's records revision, its accepted
+    /// What can move a waiting step, as one comparable mark: the kept library's records revisions, its accepted
     /// authority head (an approval, a key added, a stop recorded) and its pending changes (a permission signed and
     /// waiting). The records revision alone misses an approval made on another device.
     private static func journeyMark(_ kept: ColophonSession) async -> String? {
         guard let head = try? await kept.acceptedAuthorityHead() else { return nil }
         let pending = kept.notices.pending.map(\.digest).sorted().joined(separator: ",")
-        return "\(kept.revision) \(head.sequence) \(head.digest) \(pending)"
+        // The records by their published revisions, not `kept.revision`: that counter also moves when the reader locks
+        // and opens again, which made the first poll back in the foreground always read in full.
+        let records = kept.namespaceRevisions.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
+        return "\(records) \(head.sequence) \(head.digest) \(pending)"
     }
 
     /// The journey's poll while it waits out the kept library's safety period: true
