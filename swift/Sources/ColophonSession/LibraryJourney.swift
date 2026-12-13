@@ -44,6 +44,8 @@ public struct LibraryJourney: Sendable, Equatable {
     /// Items per collection (`listening.podcasts`, `notes`, `reading.books`, `reading.saved`, …) from the last preview:
     /// what is in the earlier library and would come in. Empty before the first preview.
     public internal(set) var earlierCounts: [String: Int] = [:]
+    /// Changes per collection already in the kept library, from this device's copy of it, for the gate's second card.
+    public internal(set) var keptCounts: [String: Int] = [:]
     /// The last preview, for the review screen and the done screen.
     public internal(set) var plan: CombinePlan?
     /// A failure of the last journey action, in words a person reads, with the next step. Nil when the last one worked.

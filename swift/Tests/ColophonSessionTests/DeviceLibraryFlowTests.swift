@@ -1724,6 +1724,8 @@ import ColophonKeys
         let review = try await flow.previewCombineAside(pair)
         #expect(!review.canBringIn)
         #expect(review.countsByCollection["reading.saved"] == 2)
+        #expect(flow.journey?.earlierCounts["reading.saved"] == 2)
+        #expect(flow.journey?.keptCounts["reading.saved"] == nil)
         await flow.bringIn(pair)
         #expect(flow.journey?.failure == nil)
         guard case .approval(let approval) = flow.journey?.step else {

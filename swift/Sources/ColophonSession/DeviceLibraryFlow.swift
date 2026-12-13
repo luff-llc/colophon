@@ -503,6 +503,7 @@ public struct ExistingLibrary: Sendable {
         reviewedAside = nil
         let (source, kept) = try await openedPair(pair)
         let facts = await keptFacts(kept)
+        let keptCounts = (try? await kept.worker.operationCounts()) ?? [:]
         if facts.thisDeviceIsKey, facts.catalogMissing {
             // A key of the kept library adds the catalog collections every app expects, as one change.
             do { try await kept.ensureCatalog() }
@@ -513,6 +514,7 @@ public struct ExistingLibrary: Sendable {
         reviewedAside = plan
         lastKeptFacts = facts
         updateJourney(pair, plan: plan)
+        journey?.keptCounts = keptCounts
         return plan
     }
 
@@ -628,7 +630,16 @@ public struct ExistingLibrary: Sendable {
                 try await requestImportAccess(pair)
                 plan = try await previewCombineAside(pair)
             }
-            if case .bringing = journey?.step, plan.canBringIn { await combineAside(pair) }
+            if case .bringing = journey?.step {
+                if plan.canBringIn { await combineAside(pair) }
+                else if journeyRecord(pair)?.bringing == true, plan.alreadyImported > 0, plan.importAccessNamespaces.isEmpty {
+                    // Everything arrived but the switch did not finish: finish it now.
+                    isWorking = true
+                    defer { isWorking = false }
+                    try await switchToKept(pair)
+                    combineState = .done(successor: nil)
+                }
+            }
         } catch is CancellationError {
         } catch {
             Self.trace(error)
@@ -729,12 +740,7 @@ public struct ExistingLibrary: Sendable {
                     throw error
                 }
             }
-            // The switch: from now on the app opens the kept library on this device.
-            try selectKept(pair)
-            record.working = .kept
-            record.bringing = false
-            try saveJourney(record)
-            guard try await reopenKept(pair) else { throw SessionError.destinationChanged }
+            try await switchToKept(pair)
             combineState = .done(successor: nil)
         } catch {
             Self.trace(error)
@@ -955,6 +961,26 @@ public struct ExistingLibrary: Sendable {
         loadNudge(for: pair.source)
         session = candidate
         state = .open(.returning)
+    }
+
+    /// The switch at the end of a bring-in: from now on the app opens the kept library on this device, and its earlier
+    /// library is not opened here again. If the kept library can't open yet, the app stays on its earlier library and
+    /// the next refresh tries the switch again.
+    private func switchToKept(_ pair: LibraryPair) async throws {
+        try selectKept(pair)
+        do {
+            guard try await reopenKept(pair) else { throw SessionError.destinationChanged }
+        } catch {
+            try? FileManager.default.removeItem(at: selectionFile(pair))
+            if let earlier = session, earlier.libraryID == pair.source { await earlier.unlock() }
+            throw error
+        }
+        if var record = journeyRecord(pair) {
+            record.working = .kept
+            record.bringing = false
+            try saveJourney(record)
+        }
+        setJourney(pair, working: .kept, step: .broughtIn)
     }
 
     /// Opens the library a journey record names as the one this app works on, and restores the journey's step.
@@ -1327,6 +1353,12 @@ public struct ExistingLibrary: Sendable {
                 let expected = settings.defaultHomeBase.appendingPathComponent(note.account)
                 let isDefault = normalizedAddress(address) == normalizedAddress(expected)
                 home = LibraryHome(name: note.homeLabel, address: address, isDefault: isDefault)
+            }
+            if selectedLibrary != nil {
+                // The kept library's own copy on this device must answer reads before the app is handed it, or the
+                // app's first read fails ("Couldn't open your library").
+                let declared = try await candidate.worker.declaredNamespaces()
+                for space in app.namespaces where declared.contains(space) { _ = try await candidate.view(namespace: space) }
             }
             let previousApps = try registerApp(in: note.account)
             let firstOpenHere = !records.hasRecords && !previousApps.contains(settings.appName)

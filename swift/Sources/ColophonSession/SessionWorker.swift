@@ -1834,6 +1834,17 @@ actor SessionWorker {
             return try await reconcile()
         }
     }
+    /// Operations per collection in this device's copy (`ops/<author>/<collection>/…`), for a person's counts.
+    func operationCounts() throws -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for entry in try storage().listing(prefix: "ops/") {
+            let parts = entry.path.split(separator: "/")
+            guard parts.count >= 4 else { continue }
+            counts[String(parts[2]), default: 0] += 1
+        }
+        return counts
+    }
+
     /// The collections this library declares.
     func declaredNamespaces() async throws -> Set<String> {
         let engine = try await requireOpenEngine()
