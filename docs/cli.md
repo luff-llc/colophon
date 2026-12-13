@@ -65,7 +65,7 @@ COLOPHON_HOME_WASM="${CARGO_TARGET_DIR:-$PWD/target}/wasm32-unknown-unknown/rele
 Install the package as shown above. In another shell at the checkout root:
 
 ```sh
-export SSL_CERT_FILE="$PWD/.cli-relay/tls.crt"   # trust the local home's certificate
+export SSL_CERT_FILE="$PWD/.cli-relay/tls.crt"   # Linux: trust the local home's certificate (see below)
 colophon() { "${CARGO_TARGET_DIR:-$PWD/target}/release/colophon" "$@"; }
 home=https://localhost/v1/libraries/project1
 colophon --dir .owner create --home "$home" --namespaces notes   # plus the shared catalog; --no-catalog leaves it out
@@ -77,6 +77,10 @@ colophon --dir .owner write notes note.put '{"id":"first","text":"Hello"}'
 colophon --dir .owner read notes
 colophon --dir .agent read notes
 ```
+
+The CLI checks certificates with the platform's TLS stack. On Linux that is OpenSSL, which reads `SSL_CERT_FILE`.
+On macOS it is the system's trust settings, which ignore `SSL_CERT_FILE`: there the local home's certificate is
+trusted only if the system trusts it, so run this walk on Linux, or on macOS only with a certificate you chose to trust.
 
 `--namespaces notes` makes a library with notes only. An app asks for the built-in parts too
 (podcasts, books, saved articles), so before letting one in, add them with

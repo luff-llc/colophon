@@ -7,7 +7,7 @@
 #   scripts/agent-journey.sh https://localhost/v1/libraries/<fresh slot>
 #
 # Run a home first (docs/cli.md, "Fifteen minutes on a local home"); trust its certificate with
-# SSL_CERT_FILE. Uses throwaway directories under $TMPDIR; never point it at a real library.
+# SSL_CERT_FILE (Linux; macOS uses the system's trust settings). Uses throwaway directories under $TMPDIR; never point it at a real library.
 set -eu
 home=$1
 C=${COLOPHON:-target/debug/colophon}
