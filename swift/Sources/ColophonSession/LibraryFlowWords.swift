@@ -114,15 +114,6 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("This is your library from another device", lines)
     }
-    func otherLibrary(_ other: OtherLibrary) -> (title: String, lines: [String]) {
-        var lines = ["\(capitalThisDevice) opens a different library. You can bring these \(items) into that library or keep them separate."]
-        if !other.unsentItemsKnown {
-            lines.insert("Some \(items) here may never have been sent.", at: 0)
-        } else if other.unsentItems > 0 {
-            lines.insert("\(count(other.unsentItems)) here \(other.unsentItems == 1 ? "was" : "were") never sent.", at: 0)
-        }
-        return ("\(appName) has \(items) from another library", lines)
-    }
     func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
         var title = "\(capitalThisDevice) was removed from the library"
         if let since = removed.since { title += " on \(Self.day(since))" }
@@ -196,6 +187,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .libraryDidNotOpen: "The library on \(thisDevice) didn’t open. Your items are still there."
         case .changedMeanwhile: "The libraries changed while this ran. Try again."
         case .homeUnreachable: "Your home couldn’t be reached. Check the connection and try again."
+        case .earlierHomeUnreachable: "The home of \(appName)’s earlier library couldn’t be reached. Check the connection and try again."
         }
     }
 

@@ -108,6 +108,8 @@ public enum LibraryJourneyFailure: Sendable, Equatable {
     case keptUnreachable
     /// The earlier library could not be read on this device.
     case earlierUnreadable
+    /// The earlier library's home did not answer while it was read for the bring-in. It still works here.
+    case earlierUnreachable
     /// Either library changed while the person was looking: review again.
     case changed
     /// This device can't ask the kept library for access (it is not in that library).
