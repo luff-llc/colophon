@@ -373,3 +373,105 @@
     cli: {status: implemented, source: [crates/colophon-cli/src/mcp.rs#serve], tests: [crates/colophon-cli/tests/journey.rs#a_waiting_agent_gets_a_server_that_says_what_it_waits_for]}
   acceptance:
     - {given: A key whose request waits, when: A chat app starts colophon mcp, then: The server answers and library_status says where to approve it}
+
+- id: account.homes-change
+  title: Make another home main, or remove a home
+  summary: "`homes main <home>` makes another home the one that orders the library's changes, and `homes remove <home>` removes one that is not main and not the last, as an app's Library > Homes does. Signed by one key it waits the recovery delay and says the date; `changes` lists it and another key can refuse it."
+  surfaces: [library]
+  interactions:
+    - {trigger: Make another home main, result: It is main now, or the date it becomes main}
+    - {trigger: Remove the main or the last home, result: Refused with the command to run first}
+  control:
+    inputs:
+      - {name: home, label: Home address, type: string}
+    argv: [--json, --dir, owner, homes, main, {input: home}, --yes]
+  states: [ready, waiting, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [homes]}
+  copy: ["is the main home now.", "Waiting:", "is the main home: make another one main first"]
+  accessibility: {label: Make another home main, identifier: account.homes-change, notes: []}
+  design: []
+  depends_on: [account.homes]
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#homes_change, crates/colophon-core/src/v05/account/read.rs#main_home]}
+  acceptance:
+    - {given: A library with one home, when: Remove it, then: Refused; it is the last home}
+    - {given: A library with one home, when: Make it main, then: It is already the main home}
+
+- id: account.access-narrow
+  title: Give a key less, in place
+  summary: "`access <key>` with `--read`, `--propose` or `--write` below what it has, `--none` for a part, or an earlier `--until` holds a device, app or agent to less with the same key, by the library's law (member.limit). The parts it stops reading get a new key; writing it loses is closed after this computer's device syncs. Leaving nothing points to revoke."
+  surfaces: [library]
+  interactions:
+    - {trigger: Let an agent only read notes and not saved articles, result: The preview says what it may do now and from then on; members shows it reading notes only}
+    - {trigger: Give it write on notes again, result: The hold lets up to its terms}
+  control:
+    inputs:
+      - {name: member, label: Member ID, type: string}
+    argv: [--json, --dir, owner, access, {input: member}, --read, notes, --none, reading.saved, --until, 1d, --yes]
+  states: [ready, held, completed, refused]
+  settings: []
+  data: {reads: [membership, law], writes: [law]}
+  copy: ["may now", "From then on:", "It stops reading", "that leaves"]
+  accessibility: {label: Give a key less, identifier: account.access-narrow, notes: []}
+  design: []
+  depends_on: [account.access]
+  impact: high
+  applies_to: [cli, core]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#access]}
+    core: {status: implemented, source: [crates/colophon-core/src/v05/history/law.rs#law_allows_records_at, crates/colophon-core/src/v05/account/action/law.rs#act_members]}
+  acceptance:
+    - {given: A device that writes books, saved articles and notes, when: "access --read notes --none reading.saved --until 1d", then: It reads notes, no saved articles, still writes books, and ends in a day}
+
+- id: account.purchases
+  title: See what the library's purchases cover
+  summary: Each proof of purchase the library keeps, in words - the app that bought it, the product, what it covers (that app's kind of data, or the whole library for a rented home), live until a date, renewing, or ended. No receipt is printed. MCP library_purchases answers the same.
+  surfaces: [library]
+  interactions:
+    - {trigger: See the purchases, result: One line per purchase with its end date and state}
+  control:
+    argv: [--json, --dir, owner, purchases]
+  states: [ready, completed]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: ["The library keeps no purchases.", "Covers", "live until", "ended"]
+  accessibility: {label: See what the library's purchases cover, identifier: account.purchases, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/purchases.rs#report]}
+  acceptance:
+    - {given: A library keeping one live purchase, when: See the purchases, then: It is live, named by app, and no receipt is printed}
+
+- id: account.conflicts
+  title: See what changed on two devices, and keep one
+  summary: "`conflicts` lists, library-wide, each part changed on two devices at once and kept aside (a book's reading plan, a note's text) with each version and who wrote it; `conflicts keep <book> <version|current>` keeps one with resolvePlan or resolveNote, naming the head and exactly the versions shown. MCP library_conflicts reads the same."
+  surfaces: [library]
+  interactions:
+    - {trigger: See what changed on two devices, result: The book, its plan now and the version kept aside, with the keep command}
+    - {trigger: Keep the version kept aside, result: The book has one plan again; a change made meanwhile is reported, not overwritten}
+  control:
+    argv: [--json, --dir, owner, conflicts]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: [records]}
+  copy: ["Nothing was changed on two devices at once", "was changed on two devices at once", "Kept."]
+  accessibility: {label: See what changed on two devices, identifier: account.conflicts, notes: []}
+  design: []
+  depends_on: [records.books]
+  impact: medium
+  applies_to: [cli, core]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/conflicts.rs#report]}
+    core: {status: implemented, source: [crates/colophon-books/src/lib.rs#open_conflicts, crates/colophon-books/src/specs.rs#fields]}
+  acceptance:
+    - {given: A book whose plan was changed on two devices, when: Keep the other version, then: Its plan is that version and nothing is listed}

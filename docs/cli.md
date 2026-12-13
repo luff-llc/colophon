@@ -128,9 +128,8 @@ A phone or tablet that was let in can open the library but not change its keys. 
 1. On the phone, open Library > Keys > Make This Device a Key, and tap Copy Request.
 2. On the computer that made the library, run `colophon keys add <request>`. It shows who asks and
    what it may do, and asks before it signs.
-3. If the library has no law of its own, the command prints a change: paste it on the phone under
-   "Change from the computer", tap Check and Sign, and paste the phone's answer back on the
-   computer. Under a law there is nothing to paste: the phone sees itself as a key when it syncs.
+3. There is nothing to paste back: the change is one of the library's law, and the phone sees
+   itself as a key when it syncs, so an agent or script finishes this in one run (`--yes`).
 4. With one key, a new key waits the library's recovery delay (3 days by default), so a lost or
    stolen key can't add keys unseen. The reply says the date (`dueAt` with `--json`). Run the same
    command again after that date to let the phone open the library on its own.
@@ -515,11 +514,13 @@ with `reading.books__book` and its notes with `reading.books__bookNotes`, or sea
 `reading.saved__items` (its `query` filters and pages) and `reading.saved__item`, with counts in
 `reading.saved__readingCounts`. Messages are in `notes__notes`.
 
-Beside those, `colophon mcp` on standard input offers four reads about the library itself:
+Beside those, `colophon mcp` on standard input offers six reads about the library itself:
 `library_status` (what this key may do and until when, changes left, last catch-up, whether
 the library keeps purchases and this key reads them), `library_changes` (what waits to change
-and when, as `colophon changes`), `library_homes` and `library_proposals` (suggestions and how
-each was answered). A key that is still waiting to be let in, has ended or was removed still
+and when, as `colophon changes`), `library_homes` (which is main, and a change that waits),
+`library_proposals` (suggestions and how each was answered), `library_purchases` (as
+`colophon purchases`, with no receipts) and `library_conflicts` (as `colophon conflicts`). No
+MCP tool lets a key in or changes keys. A key that is still waiting to be let in, has ended or was removed still
 gets a server: it lists only `library_status`, which says what it waits for, since when and
 where a person approves it (with the request line), and every other call is an error with
 that reason. Each message looks again, so the tools appear once the key is let in.
@@ -684,7 +685,9 @@ asks. A part the library does not keep yet is refused with the exact `namespace 
 | `status` | per key on this computer: what it can do and until when, changes left, last catch-up; or what it waits for and where; or when its access ended and how to extend it |
 | `members` | every device, app and agent let in, what each can change, suggest or read, and until when; one still waiting is marked |
 | `revoke <key>` | ends that access; the parts it read get a new key |
-| `access <key> ...` | gives one already in more parts or a later end, in place |
+| `access <key> ...` | changes what one already in may do, in place: `--read`, `--propose` and `--write` give each part named that level, more or less than it has; `--none` takes a part away; `--until` gives an earlier or later end. Less is held by the library's law (`member.limit`): the parts it stops reading get a new key, and writing it loses is closed after this computer's device syncs. The preview says what it may do now and from then on |
+| `conflicts` | what was changed on two devices at once and kept aside (a book's reading plan, a note's text), each version in words with who wrote it; `conflicts keep <book or note> <version|current>` keeps one, naming exactly the versions shown, so a change made since is reported, not overwritten |
+| `purchases` | the purchases the library keeps: which app bought each, what it covers (that app's kind of data, or the whole library for a rented home), and whether it is live until a date, renewing, or ended; no receipt is printed |
 | `changes` | what is waiting to change (keys, homes, access) and when each takes effect, until when it can be refused, and what changed since the last look that no key here signed; `changes refuse <id>` says no |
 | `address` | the library's address, for Use a Library You Already Have on another device |
 | `leave` | deletes this computer's key; the keeper still ends its access with `revoke` |
@@ -713,3 +716,9 @@ home the history names. The library's key is one key, so a change to its homes i
 it takes effect. Adding the home from an app with the device and a passkey together (Library >
 Homes > Add a Home) takes effect at once. `docs/self-hosting/second-home.md` runs a home on your
 own computer.
+
+`colophon homes main <home>` makes another home the one that orders the library's changes, and
+`colophon homes remove <home>` removes one (a home is named by its address, as `homes` lists it).
+The main home can't be removed (make another main first), nor the last one. Each waits the
+recovery delay like `home add` and says when it takes effect; `colophon changes` lists it, and
+another key can refuse it until then.
