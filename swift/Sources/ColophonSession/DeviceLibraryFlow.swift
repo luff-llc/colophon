@@ -725,9 +725,10 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    /// Cancel during the wait: the records will not come in by themselves, and the app stays on its own library.
-    /// A permission the kept library already recorded ends by itself; nothing is copied without the person.
-    public func cancelBringIn() async {
+    /// Stop on this device, during the wait: the records will not come in by themselves, and the app stays on its own
+    /// library. Only this app's record changes. The kept library's access for this device is a separate thing: it is
+    /// signed into that library's history, ends at its expiry, and only a key of that library removes it sooner.
+    public func stopBringingInHere() async {
         guard !isWorking, let pair = journey?.pair, var record = journeyRecord(pair), record.choice == .bringIn,
               !record.bringing else { return }
         record.choice = .notNow

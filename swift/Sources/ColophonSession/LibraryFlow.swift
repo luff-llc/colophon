@@ -309,8 +309,10 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func refreshJourney() async
     /// Checks again every `interval` while the journey waits for approval or the safety period. Call from `.task`.
     func watchJourney(every interval: Duration) async
-    /// Cancel during the wait: nothing comes in by itself; the app stays on its own library.
-    func cancelBringIn() async
+    /// Stop the bring-in on this device only: this app stops bringing the records in by itself and stays on its own
+    /// library. It does not end the access the kept library already gave this device; that access ends at its own
+    /// expiry, or earlier when a key of the kept library removes it. Nothing is written to either library.
+    func stopBringingInHere() async
     /// This device's request to become a key of the kept library, inside the approval step.
     func keptKeyRequest(named name: String) async -> String?
     /// Devices asking to open this library now, for a prompt the key's device shows unasked.
@@ -417,7 +419,7 @@ public extension LibraryFlow {
     func bringIn(_ pair: LibraryPair) async {}
     func refreshJourney() async {}
     func watchJourney(every interval: Duration) async {}
-    func cancelBringIn() async {}
+    func stopBringingInHere() async {}
     func keptKeyRequest(named name: String) async -> String? { nil }
     var devicesAsking: [LibraryDeviceRequest] { [] }
 
