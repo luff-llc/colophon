@@ -2083,7 +2083,7 @@ import ColophonKeys
         await arrived.lock()
     }
 
-    private actor FlowHome: HomeTransport {
+    actor FlowHome: HomeTransport {
         private var homes: [String: SimHome] = [:]
         var isReady: Bool { !homes.isEmpty }
 
@@ -2136,7 +2136,7 @@ import ColophonKeys
         }
     }
 
-    private final class Fixture {
+    final class Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let items = MemoryKeychainItems()
         let home = SimHome()

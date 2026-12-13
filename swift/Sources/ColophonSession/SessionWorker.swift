@@ -543,9 +543,11 @@ actor SessionWorker {
         let saved = try await loadSaved(account)
         let key = try configuration.deviceSecrets.key(for: account)
         let source = MediumSource(try storage())
-        let opened = try await ColophonEngine.open(source: source, listing: listed(entries),
-            identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.openedNamespaces,
-            saved: saved, deviceKey: key, nowMs: nowMs)
+        let opened = try await OpenTiming.measure("engine.open", detail: "\(saved == nil ? "cold" : "resumed") files \(entries.count) scope \(configuration.openedNamespaces.isEmpty ? "all" : String(configuration.openedNamespaces.count))") {
+            try await ColophonEngine.open(source: source, listing: listed(entries),
+                identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.openedNamespaces,
+                saved: saved, deviceKey: key, nowMs: nowMs)
+        }
         engine = opened; accountID = account
         // Without a baseline the next reconcile refreshes in full: never a reason to fail this one. A read the open
         // could not confirm leaves none, so the next reconcile's full refresh reads that path again. The load and
@@ -557,7 +559,7 @@ actor SessionWorker {
         // still bring the approval in. A member opens its epoch shares in `unlockIfPossible`.
         if try await opened.run({ try $0.me() }).kind != .member { try await load(opened) }
         if journal.account == nil { journal.account = account; try saveJournal() }
-        try await unlockIfPossible()
+        try await OpenTiming.measure("engine.unlock") { try await unlockIfPossible() }
     }
 
     private func refreshEngine(_ entries: [MediumEntry]) async throws {
@@ -1164,7 +1166,7 @@ actor SessionWorker {
             let engine = try await requireOpenEngine()
             // Look at what a reader opened now would: every file on disk (another session of this library may have
             // written since this engine's last pass) at the current time (an import grant may have ended since).
-            try await refresh(engine, listing: listed(try storage().listing()))
+            try await OpenTiming.measure("plan.refreshEarlier") { try await refresh(engine, listing: listed(try storage().listing())) }
             try await advance(engine, to: nowMs)
             let account = try await engine.run { $0 }
             return try await body(account)
@@ -1172,6 +1174,7 @@ actor SessionWorker {
     }
 
     func withCombineReader<T: Sendable>(_ body: @Sendable (CombineSigningSession) async throws -> T) async throws -> T {
+        let opening = ContinuousClock.now
         let reader = try await gated {
             let member = try await requireOpenEngine()
             let custody = try requireCustody()
@@ -1191,6 +1194,7 @@ actor SessionWorker {
                 throw error
             }
         }
+        OpenTiming.note("engine.combineReader", since: opening, detail: "cold")
         do {
             let result = try await body(reader)
             await reader.engine.lock()

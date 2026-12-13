@@ -300,7 +300,7 @@ public struct ExistingLibrary: Sendable {
     /// Opens this device's library.
     public func start() async {
         guard allowsDeviceLibraryActions, !isWorking, session == nil, pendingAdoption == nil else { return }
-        await performLaunch(expires: testLibraryExpiry)
+        await OpenTiming.measure("launch") { await performLaunch(expires: testLibraryExpiry) }
         scheduleRestoredJourneyRefresh()
     }
 
@@ -317,7 +317,7 @@ public struct ExistingLibrary: Sendable {
             let activity = LockActivity.hold("Colophon library journey")
             defer { activity.release() }
             guard !Task.isCancelled else { return }
-            await self?.refreshJourney()
+            await OpenTiming.measure("journey.launchRead") { await self?.refreshJourney() }
         }
     }
 
@@ -496,7 +496,8 @@ public struct ExistingLibrary: Sendable {
 
     private static func syncForCombine(_ library: ColophonSession) async throws {
         if library.hasConfiguredHomes {
-            guard await library.syncNow(), library.homeFaults.isEmpty, library.homeIssues.isEmpty
+            let synced = await OpenTiming.measure("preview.sync") { await library.syncNow() }
+            guard synced, library.homeFaults.isEmpty, library.homeIssues.isEmpty
             else { throw CombineFailure.homeRequired }
         }
         guard library.hasUsableContent || library.combinedInto != nil else { throw SessionError.notReady }
@@ -547,8 +548,12 @@ public struct ExistingLibrary: Sendable {
 
     private func openedPair(_ pair: LibraryPair) async throws -> (ColophonSession, ColophonSession) {
         try await checkAside(pair)
-        let source = try await openAsideSource(pair.source)
-        let kept = try await openAsideKept(pair.kept)
+        let source = try await OpenTiming.measure("preview.openEarlier", detail: asideReaders[pair.source] == nil ? "new" : "held") {
+            try await openAsideSource(pair.source)
+        }
+        let kept = try await OpenTiming.measure("preview.openKept", detail: asideReaders[pair.kept] == nil ? "new" : "held") {
+            try await openAsideKept(pair.kept)
+        }
         try await checkAside(pair)
         return (source, kept)
     }
@@ -647,9 +652,11 @@ public struct ExistingLibrary: Sendable {
         defer { isWorking = false }
         reviewedAside = nil
         let (source, kept) = try await openedPair(pair)
-        let facts = await keptFacts(kept)
-        let keptCounts = (try? await kept.worker.operationCounts()) ?? [:]
-        let plan = try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
+        let facts = await OpenTiming.measure("preview.keptFacts") { await keptFacts(kept) }
+        let keptCounts = await OpenTiming.measure("preview.keptCounts") { (try? await kept.worker.operationCounts()) ?? [:] }
+        let plan = try await OpenTiming.measure("preview.plan") {
+            try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
+        }
         try await checkAside(pair)
         reviewedAside = plan
         lastKeptFacts = facts
@@ -779,7 +786,7 @@ public struct ExistingLibrary: Sendable {
     public func refreshJourney() async {
         guard !isWorking, let pair = journey?.pair, asideLibraries == pair, journey?.step != .broughtIn else { return }
         do {
-            var plan = try await previewCombineAside(pair)
+            var plan = try await OpenTiming.measure("journey.preview") { try await previewCombineAside(pair) }
             // This device is a key of the kept library: once the safety period ends it finishes the permission itself.
             // Also when it became a key mid-approval: its earlier request, made for a key elsewhere, then reads as one
             // this device has yet to allow (no `importRequest`), and it allows it now. A passkey asks for Face ID, so
@@ -1420,7 +1427,7 @@ public struct ExistingLibrary: Sendable {
         guard allowsDeviceLibraryActions, !isWorking, session == nil else { return }
         pendingAdoption = nil
         adoptedEarlier = nil
-        await performAdoption(existing)
+        await OpenTiming.measure("adopt") { await performAdoption(existing) }
         scheduleRestoredJourneyRefresh()
     }
 
