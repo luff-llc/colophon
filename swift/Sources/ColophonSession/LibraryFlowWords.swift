@@ -281,9 +281,6 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .notAvailableYet: return "This key isn’t available on this device yet."
         case .keyChangeNotForThisDevice: return "That isn’t a change that only adds \(thisDevice) to your library, so nothing was signed."
         case .noHostedLibraryFound: return "No library was found for that purchase. Try a passkey, or ask a device that has your library."
-        case .hostedLookupUnreachable: return "Couldn’t reach LUFF to look for your library. Check your connection and try again."
-        case .noPurchaseHere: return "\(appName) found no purchase here that pays for a library. Try a passkey, or ask a device that has your library."
-        case .setupCodeUsed: return "That setup code has already been used. Ask for a new one where you got it."
         case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
         case .keyPending: return "Your home is still checking the key change. Try again to finish."
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
@@ -308,10 +305,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "Only a device that can change your library’s keys, or one with its passkey, can let another device in."
         case .hostedLookup(let failure):
             switch failure {
-            case .unreachable: return "Couldn’t reach LUFF. Check that \(thisDevice) is online and try again."
-            case .noPurchase: return "No purchase in \(appName) on this Apple ID pays for a library. Try a passkey, or the library’s address."
-            case .codeUsed: return "That setup code has been used. Get a new one where you rent the home."
-            case .notSold: return "\(appName) has no purchase that finds a library. Enter a rented home’s setup code, or use a passkey or the library’s address."
+            case .unreachable: return "Couldn’t reach LUFF to look for your library. Check that \(thisDevice) is online and try again."
+            case .noPurchase: return "\(appName) found no purchase here that pays for a library. Try a passkey, or ask a device that has your library."
+            case .codeUsed: return "That setup code has already been used. Ask for a new one where you got it."
             }
         case .homeBusy(let at):
             guard let at, at > now else { return "Your home is busy. Try again in a few minutes." }

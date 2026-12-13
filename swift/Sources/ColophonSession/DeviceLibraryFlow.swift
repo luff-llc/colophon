@@ -24,11 +24,9 @@ public struct LibraryFlowSettings: Sendable {
     /// try the default home. Passkey sign-in asks it first, so a library on another home opens with the passkey alone.
     public let locate: (@Sendable (_ account: String) async -> URL?)?
     /// The library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and its place.
-    /// Throws `HomeLookupFailure` to say why none was found; nil is "no purchase pays for one".
+    /// Throws `HomeLookupFailure` to say why none was found; nil is "the service holds no library for it". Set only by an
+    /// app that sells access: an app that sells nothing offers no Find My Library at all (nothing sells a rented home yet).
     public let findHosted: (@Sendable (_ setupCode: String?) async throws -> (account: String, home: URL)?)?
-    /// The app sells access, so `findHosted` can find a library from a purchase alone. False: only a rented home's setup
-    /// code finds one, and the screens ask for the code.
-    public var findsByPurchase = true
 
     #if DEBUG
     /// Lifetime for libraries created by UI tests on a staging or loopback home.
@@ -2567,7 +2565,6 @@ public struct ExistingLibrary: Sendable {
     }
 
     public var canFindHostedLibrary: Bool { settings.findHosted != nil && canUseAnotherLibrary }
-    public var canFindHostedByPurchase: Bool { canFindHostedLibrary && settings.findsByPurchase }
 
     /// Finds the library the person's purchase pays for, or that a rented home's setup code sets up, and asks to join
     /// it, as `useLibrary(address:)` does. Nothing is set aside when nothing is found, and the notice says why. Cancelling
@@ -2575,10 +2572,6 @@ public struct ExistingLibrary: Sendable {
     public func findHostedLibrary(setupCode: String?) async {
         guard let find = settings.findHosted, canUseAnotherLibrary, !isWorking else { return }
         let code = setupCode.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
-        guard code != nil || settings.findsByPurchase else {
-            notice = LibraryNotice(kind: .hostedLookup(.notSold))
-            return
-        }
         isWorking = true
         notice = nil
         let found: (account: String, home: URL)?
@@ -2593,7 +2586,7 @@ public struct ExistingLibrary: Sendable {
         }
         isWorking = false
         guard let found else {
-            notice = LibraryNotice(kind: code == nil ? .hostedLookup(.noPurchase) : .noHostedLibraryFound)
+            notice = LibraryNotice(kind: .noHostedLibraryFound)
             return
         }
         await useLibrary(address: Self.address(account: found.account, home: found.home))

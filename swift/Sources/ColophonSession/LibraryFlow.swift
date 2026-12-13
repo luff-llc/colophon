@@ -215,16 +215,15 @@ public enum LetInProblem: Sendable, Equatable {
     case ended(Date)
 }
 
-/// Why a lookup for a hosted library (`findHostedLibrary(setupCode:)`) found none.
+/// Why a lookup for a hosted library (`findHostedLibrary(setupCode:)`) found none. `HomeProvisioning.find(setupCode:)`
+/// is the one source: its `HostedLookup` answers map here (`HomeProvisioning.HostedLookup.failure`).
 public enum HomeLookupFailure: Error, Sendable, Equatable {
     /// LUFF could not be asked: offline, or the service did not answer.
     case unreachable
-    /// This Apple Account has no purchase that pays for a library.
+    /// This Apple Account has no purchase in this app that pays for a library: nothing was asked.
     case noPurchase
     /// The setup code was used already.
     case codeUsed
-    /// This app sells no access, and no setup code was given.
-    case notSold
 }
 
 public struct RemovedDevice: Sendable, Equatable {
@@ -262,12 +261,6 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case ownerChangesKeys
         /// No library is hosted for that purchase or setup code.
         case noHostedLibraryFound
-        /// Looking for a hosted library couldn't reach the service.
-        case hostedLookupUnreachable
-        /// This app holds no purchase that pays for a library.
-        case noPurchaseHere
-        /// The setup code was already used.
-        case setupCodeUsed
         /// The change pasted from the computer isn't one that only adds this device's key to this library.
         case keyChangeNotForThisDevice
         /// A second home needs a second key first (a passkey): with one key a lost home could never be removed.
@@ -286,7 +279,8 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case joinStopped(restored: Bool)
         /// The device was let in, but the change has not reached the home yet: it gets in once this device syncs.
         case letInNotSent(name: String)
-        /// No hosted library was found, and why.
+        /// Find My Library could not look, or was told no: why (`HomeProvisioning.find(setupCode:)`). A lookup that
+        /// found nothing is `noHostedLibraryFound`.
         case hostedLookup(HomeLookupFailure)
         /// Only a device that can change the library's keys, or its passkey, lets another device in.
         case cannotLetIn
@@ -539,8 +533,6 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func contentsIfSetAside() async -> LibraryContents?
     /// Passkey sign-in is not offered because this device's library has a home: it is left first.
     var signInNeedsLeaveFirst: Bool { get }
-    /// The hosted lookup can find a library from this app's purchase (not only a rented home's setup code).
-    var canFindHostedByPurchase: Bool { get }
     func allow(_ asking: DeviceAsking) async
     func refuse(_ asking: DeviceAsking) async
     func removeDevice(_ id: String) async
@@ -613,7 +605,6 @@ public extension LibraryFlow {
     var canUseAnotherLibrary: Bool { false }
     var canChangeKeys: Bool { true }
     var canFindHostedLibrary: Bool { false }
-    var canFindHostedByPurchase: Bool { canFindHostedLibrary }
     var canLetDevicesIn: Bool { canChangeKeys }
     var letInProblem: LetInProblem? { nil }
     func contentsIfSetAside() async -> LibraryContents? { nil }

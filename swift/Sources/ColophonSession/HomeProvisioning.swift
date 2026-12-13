@@ -93,13 +93,6 @@ public struct HomeProvisioning: Sendable {
         return Self.located(data, account: account)?.home
     }
 
-    /// The library a purchase pays for, or a rented home's setup code sets up, and its place: the way back in for someone
-    /// whose passkey isn't on this device. With no setup code, the app's purchase (`entitlement`) is the proof.
-    public func locate(setupCode: String?) async -> (account: String, home: URL)? {
-        guard case .found(let account, let home) = await find(setupCode: setupCode) else { return nil }
-        return (account, home)
-    }
-
     /// What looking for a hosted library found, kept apart so each answer gets its own words.
     public enum HostedLookup: Sendable, Equatable {
         case found(account: String, home: URL)
@@ -111,6 +104,17 @@ public struct HomeProvisioning: Sendable {
         case codeUsed
         /// The service couldn't be reached, or answered nothing usable.
         case unreachable
+
+        /// What `LibraryFlowSettings.findHosted` gives the flow: the library, nil for "none found", or why it couldn't look.
+        func library() throws -> (account: String, home: URL)? {
+            switch self {
+            case .found(let account, let home): return (account, home)
+            case .notFound: return nil
+            case .noPurchase: throw HomeLookupFailure.noPurchase
+            case .codeUsed: throw HomeLookupFailure.codeUsed
+            case .unreachable: throw HomeLookupFailure.unreachable
+            }
+        }
     }
 
     /// Looks for the library a purchase pays for, or a rented home's setup code sets up. Asking does not use the code up;
@@ -177,6 +181,6 @@ public extension LibraryFlowSettings {
                   homeRequest: { account, url in try await home.request(account: account, home: url) },
                   locate: { account in await home.locate(account: account) },
                   // Only an app that sells access (it hands over its purchase) offers to find a library by it.
-                  findHosted: home.entitlement == nil ? nil : { code in await home.locate(setupCode: code) })
+                  findHosted: home.entitlement == nil ? nil : { code in try await home.find(setupCode: code).library() })
     }
 }
