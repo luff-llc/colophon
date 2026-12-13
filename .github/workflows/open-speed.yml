@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 20
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: aarch64-apple-darwin, aarch64-apple-ios, aarch64-apple-ios-sim, wasm32-unknown-unknown
@@ -28,16 +28,17 @@ jobs:
         run: brew install ripgrep
       - name: Build ColophonFFI.xcframework
         run: SKIP_VISIONOS=1 bash scripts/build-apple.sh > "$RUNNER_TEMP/build.log" 2>&1 || { tail -80 "$RUNNER_TEMP/build.log"; exit 1; }
-      # The branch's last commit is the fix under test; its parent is the same code without it. Both run here, on the
+      # .github/open-speed-base names the commit without the fixes (default: the parent of the last commit). Both run here, on the
       # same machine and framework (the fix is Swift only), so the numbers compare.
-      - name: Benchmark before (HEAD^) and after (HEAD)
+      - name: Benchmark before (the base) and after (HEAD)
         env:
           OPEN_SPEED_SIZES: ${{ vars.OPEN_SPEED_SIZES || '1000,4000' }}
           COLOPHON_SOFTWARE_KEYS: '1'
         run: |
           set -o pipefail
           git fetch --depth=2 origin "$GITHUB_SHA" >/dev/null 2>&1 || true
-          git worktree add "$RUNNER_TEMP/before" HEAD^ 2>&1 | tee -a "$RUNNER_TEMP/bench.log"
+          base="$(cat .github/open-speed-base 2>/dev/null || echo HEAD^)"
+          git worktree add "$RUNNER_TEMP/before" "$base" 2>&1 | tee -a "$RUNNER_TEMP/bench.log"
           mkdir -p "$RUNNER_TEMP/before/sdk/apple" && rm -rf "$RUNNER_TEMP/before/sdk/apple/ColophonFFI.xcframework" && cp -R sdk/apple/ColophonFFI.xcframework "$RUNNER_TEMP/before/sdk/apple/ColophonFFI.xcframework"
           # The same benchmark on both sides: only the code under test differs.
           cp swift/Tests/ColophonSessionTests/OpenSpeedBenchmark.swift "$RUNNER_TEMP/before/swift/Tests/ColophonSessionTests/"

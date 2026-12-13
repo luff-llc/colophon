@@ -312,6 +312,12 @@ public struct ExistingLibrary: Sendable {
     private func scheduleRestoredJourneyRefresh() {
         guard let pair = journey?.pair, let record = journeyRecord(pair), record.choice == .bringIn, record.broughtIn != true
         else { return }
+        // A wait the last read found that has not ended: the launch shows it from the record and reads nothing more.
+        // Nothing but the kept library's own history can end it early; the journey's poll (`watchJourney`) checks that.
+        if !record.bringing, let due = record.waitingUntil, due > settings.now() {
+            OpenTiming.note("journey.launchRead", since: .now, detail: "skipped: waiting")
+            return
+        }
         journeyRefresh?.cancel()
         journeyRefresh = Task { [weak self] in
             // One background activity for the whole read, so its many short locks don't each ask for one.
@@ -649,6 +655,8 @@ public struct ExistingLibrary: Sendable {
 
     /// What the last full read of a pair saw of the kept library: the session it read and that session's revision.
     @ObservationIgnored private var lastJourneyRead: (pair: LibraryPair, kept: ObjectIdentifier, revision: UInt64)?
+    /// How long a wait restored at launch shows before the poll's first full read of both libraries, in seconds.
+    nonisolated static let firstReadDelay: Double = 300
 
     /// The journey's poll while it waits on the kept library (its safety period, or approval on another device): true
     /// when one sync of the kept library brings nothing new since the last full read, so the step that read gave still
@@ -746,6 +754,14 @@ public struct ExistingLibrary: Sendable {
         journey?.plan = plan
         journey?.earlierCounts = plan.countsByCollection
         journey?.failure = nil
+        if var saved = record {
+            let wait: LibraryWait? = if case .waiting(let wait) = step { wait } else { nil }
+            if saved.waitingUntil != wait?.due || saved.waitingOn != wait?.finishOn {
+                saved.waitingUntil = wait?.due
+                saved.waitingOn = wait?.finishOn
+                try? saveJourney(saved)
+            }
+        }
     }
 
     nonisolated static func step(plan: CombinePlan, choice: JourneyRecord.Choice?, bringing: Bool, facts: KeptFacts,
@@ -838,6 +854,12 @@ public struct ExistingLibrary: Sendable {
     /// Checks again every `interval` while the journey waits for approval elsewhere, for the safety period, or for a
     /// bring-in to finish, until it moves on or the caller's task ends (a screen calls it from `.task`).
     public func watchJourney(every interval: Duration = .seconds(30)) async {
+        // A wait restored at launch from the record (nothing read yet in this process): the first full read waits a
+        // while, or until the wait ends, so it never lands on the app's first moments. The polls after it are cheap.
+        if case .waiting(let wait) = journey?.step, lastJourneyRead == nil {
+            let left = max(0, wait.due.timeIntervalSince(settings.now()))
+            do { try await Task.sleep(for: .seconds(min(left, Self.firstReadDelay))) } catch { return }
+        }
         while !Task.isCancelled {
             switch journey?.step {
             case .approval, .waiting, .bringing: break
@@ -1141,6 +1163,11 @@ public struct ExistingLibrary: Sendable {
         /// The copy finished and the app switched to the kept library. Nothing after it asks for approval again, even
         /// when a later launch can't reach a home. Optional so a record an earlier build wrote still reads.
         var broughtIn: Bool?
+        /// The safety period the last full read found, and who finishes after it: a launch shows the wait at once and
+        /// reads both libraries only once it may have ended (or the poll finds the kept library moved). Optional so a
+        /// record an earlier build wrote still reads.
+        var waitingUntil: Date?
+        var waitingOn: [String]?
 
         /// A stop after the last write can leave no work for the first pass. Only resume a confirmed
         /// copy with evidence of imported records. Recheck under the earlier library's lock before switching.
@@ -1343,7 +1370,11 @@ public struct ExistingLibrary: Sendable {
         switch record.choice {
         case .notNow: .notNow
         case .separate: .separate
-        case .bringIn: record.broughtIn == true ? .broughtIn : record.bringing ? .bringing : .found
+        case .bringIn:
+            if record.broughtIn == true { .broughtIn }
+            else if record.bringing { .bringing }
+            else if let due = record.waitingUntil { .waiting(LibraryWait(due: due, finishOn: record.waitingOn ?? [])) }
+            else { .found }
         }
     }
 
