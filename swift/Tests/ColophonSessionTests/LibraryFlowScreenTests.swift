@@ -167,7 +167,7 @@ import Testing
         #expect(words.notice(.passkeyNotHere) == "No passkey for a library is on this iPhone.")
         let mac = LibraryFlowWords(appName: "Sepia", collection: "notes", items: "notes", device: "Mac")
         #expect(mac.nudgeTitle == "Your library lives on this Mac only")
-        #expect(mac.rowStatus(protection: .thisDeviceOnly, home: nil, offline: false) == "On this Mac only")
+        #expect(mac.rowStatus(.deviceOnly, home: nil) == "On this Mac only")
         #expect(mac.removeDeviceConfirmation("Sam’s iPhone").message
                 == "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
     }
@@ -192,7 +192,7 @@ import Testing
         sentences += [words.welcomeBack(itemsOnTheirWay: 2).title, words.welcomeBack(itemsOnTheirWay: 2).line, words.nudgeTitle, words.nudgeLine,
                       words.noPasskeyHere, words.codeLabel, words.waitingFor([]), words.waitingFor(["iPad"]), words.stopped, words.homeNone,
                       words.keyLine(key), words.deviceLine(device), words.letInDone("iPad"),
-                      words.rowStatus(protection: .passkey, home: LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true), offline: false)]
+                      words.rowStatus(.synced(at: nil), home: LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true))]
         for found in [FoundLibrary(canUsePasskey: true, unsentItems: 2), FoundLibrary(canUsePasskey: false, unsentItems: 0)] {
             sentences += [words.foundRecords(found).title] + words.foundRecords(found).lines
         }

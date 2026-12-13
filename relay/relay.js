@@ -437,7 +437,7 @@ class Slot {
       if (!this.isData(p) || added <= 0 || this.dataBytes + added <= this.limits.slotBytes) return;
       throw new HttpError(507, 'Library slot quota exceeded', {}, { result: 'refused:overQuota' });
     }
-    if (this.bytes + added > this.limits.slotBytes) throw new HttpError(507, 'Library slot quota exceeded');
+    if (this.bytes + added > this.limits.slotBytes) throw new HttpError(507, 'Library slot quota exceeded', {}, { result: 'refused:overQuota' });
   }
 
   async stage(body) {

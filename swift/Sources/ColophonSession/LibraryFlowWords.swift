@@ -232,6 +232,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .passkeyCancelled: return "No passkey was used. Nothing changed."
         case .passkeyCancelledMadeLibrary:
             return "No passkey was used, so \(appName) made a new library on \(thisDevice). To open your other library instead, go to Settings > Library > \(Page.useExisting)."
+        case .homeRefusedChanges(let refusal): return refusalLine(refusal)
         case .waitingOffline: return "Not connected. \(appName) checks again when \(thisDevice) is online; your request stays here."
         case .passkeyLibraryNotReached:
             return "Your passkey’s library couldn’t be reached, so \(appName) made a new library on \(thisDevice). You can open your other library later from Settings > Library > \(Page.useExisting)."
@@ -307,11 +308,45 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let copyAnswer = "Copy Answer"
         public static let keyAnswerLine = "Paste this answer on the computer. With one key, the change takes effect after your library’s waiting period."
     }
-    public func rowStatus(protection: LibraryProtection, home: LibraryHome?, offline: Bool) -> String {
-        if offline { return Self.notSyncing }
+    /// The Library row: where the library is kept, or what stops it syncing.
+    public func rowStatus(_ status: LibrarySyncStatus, home: LibraryHome?) -> String {
+        switch status {
+        case .offline: return Self.notSyncing
+        case .refused(.homeFull, _): return "Home full"
+        case .refused(.accessEnded, _): return "Read-only at your home"
+        case .refused, .notAccepted: return Self.notSyncing
+        case .deviceOnly, .synced: break
+        }
         // A library with a home is kept there, whoever holds its keys (a device let in to it isn't "this device only").
         guard let home else { return "On \(thisDevice) only" }
         return "Kept at \(home.name)"
+    }
+
+    /// One line under the Library page's header and over the content when something is wrong: when it last synced and
+    /// what to do. Nil for a library on this device only.
+    public func syncLine(_ status: LibrarySyncStatus, now: Date = Date()) -> String? {
+        func since(_ last: Date?) -> String { last.map { "Not synced since \(Self.time($0, now: now)). " } ?? "" }
+        switch status {
+        case .deviceOnly: return nil
+        case .synced(let at):
+            guard let at else { return nil }
+            return now.timeIntervalSince(at) < 60 ? "Synced just now" : "Synced \(Self.when(at, now: now))"
+        case .offline(let last):
+            return since(last) + "Changes stay on \(thisDevice) until your home answers; \(appName) tries again by itself."
+        case .refused(let refusal, let last):
+            return since(last) + refusalLine(refusal)
+        case .notAccepted(let last):
+            return since(last) + "Your home stopped accepting changes from \(thisDevice). They stay here. Open Settings > Library to check your keys and homes."
+        }
+    }
+
+    func refusalLine(_ refusal: LibraryRefusal) -> String {
+        switch refusal {
+        case .homeFull: "Your home is full, so new changes stay on \(thisDevice) only. Remove some \(items) or add a bigger home."
+        case .notPaidFor: "Your library’s home isn’t paid for \(items) from \(appName), so they stay on \(thisDevice). Add access in \(appName) > Settings > Library."
+        case .accessEnded: "Your home’s access ended, so your library can be read there but not changed. Renew it to sync again; changes stay on \(thisDevice) until then."
+        case .other: "Your home didn’t accept \(thisDevice)’s latest changes. They stay on \(thisDevice)."
+        }
     }
 
     public func pageLine(protection: LibraryProtection) -> String {

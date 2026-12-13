@@ -110,6 +110,26 @@ public struct ExistingLibrary: Sendable {
         return session.homeIssues.contains { $0.problem.isUnavailable }
     }
 
+    public var syncStatus: LibrarySyncStatus {
+        guard let session, session.hasConfiguredHomes else { return .deviceOnly }
+        let last = session.lastSynced
+        if isOffline { return .offline(lastSynced: last) }
+        if let refusal = Self.refusal(in: session) { return .refused(refusal, lastSynced: last) }
+        switch session.settledSyncState {
+        case .unauthorized, .error: return .notAccepted(lastSynced: last)
+        default: return .synced(at: last)
+        }
+    }
+
+    /// A refusal the home gave in the latest exchange that waiting won't fix (one with `Retry-After` is offline), or a
+    /// status or refused fault of the engine's own.
+    private static func refusal(in session: ColophonSession) -> LibraryRefusal? {
+        for issue in session.homeIssues {
+            if case .remoteCallRefused(let code, nil) = issue.problem { return LibraryRefusal(code: code) }
+        }
+        return session.homeFaults.contains { $0.fault.kind == .status || $0.fault.kind == .refused } ? .other : nil
+    }
+
     /// A key held on this device changes the library's keys: the device's own key, or a passkey stored for it here.
     public var canChangeKeys: Bool {
         guard allowsDeviceLibraryActions, session != nil else { return false }
@@ -1564,10 +1584,10 @@ public struct ExistingLibrary: Sendable {
             session = candidate
             state = .open(arrival)
             // A completed exchange can still include a rejected upload from the previous launch.
-            let refused = candidate.homeFaults.contains { $0.fault.kind == .status || $0.fault.kind == .refused }
-            if refused || isOffline || candidate.settledSyncState == .unauthorized {
-                notice = LibraryNotice(kind: .notSyncing)
-            }
+            // The home answering with a refusal is not "until your home answers": it gets its own words.
+            if let refusal = Self.refusal(in: candidate) { notice = LibraryNotice(kind: .homeRefusedChanges(refusal)) }
+            else if candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .homeRefusedChanges(.other)) }
+            else if isOffline { notice = LibraryNotice(kind: .notSyncing) }
             keepSession = true
             if note.ownerPasskey == nil, hasOwner { declareCatalog(in: candidate) }
         }

@@ -58,6 +58,42 @@ public enum LibraryProblem: Sendable, Equatable {
     }
 }
 
+/// How the open library's sync stands, for the Library row, the page header and the status line over the content.
+public enum LibrarySyncStatus: Sendable, Equatable {
+    /// No home: the library lives on this device only.
+    case deviceOnly
+    /// The last exchange finished (`at` nil: not yet this launch).
+    case synced(at: Date?)
+    /// The home did not answer. Changes stay on this device until it does; the app tries again by itself.
+    case offline(lastSynced: Date?)
+    /// The home answered and refused this device's changes, for a reason waiting won't fix.
+    case refused(LibraryRefusal, lastSynced: Date?)
+    /// The home stopped accepting this device's calls, or the exchange could not finish.
+    case notAccepted(lastSynced: Date?)
+}
+
+/// Why a home refused this device's changes, as a person can act on it.
+public enum LibraryRefusal: Sendable, Equatable {
+    /// The library's place at the home is full.
+    case homeFull
+    /// The home's access doesn't cover what this app keeps.
+    case notPaidFor
+    /// The access that paid for the home ended: the library can be read there but not changed.
+    case accessEnded
+    /// Another refusal.
+    case other
+
+    /// The refusal a home's `refused:<reason>` result names.
+    public init(code: String) {
+        switch code {
+        case "refused:overQuota", "refused:historyQuota": self = .homeFull
+        case "refused:noEntitlement": self = .notPaidFor
+        case "refused:subscriptionLapsed": self = .accessEnded
+        default: self = .other
+        }
+    }
+}
+
 /// The kept library named by the open library's verified authority history.
 public struct LibrarySuccessor: Decodable, Equatable, Sendable {
     public let into: String
@@ -149,6 +185,8 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case passkeyLibraryNotReached
         /// While waiting to be let in, the home couldn't be reached. The request stays; the check runs again.
         case waitingOffline
+        /// The home answered and refused this device's changes; they stay on the device.
+        case homeRefusedChanges(LibraryRefusal)
         /// The chosen passkey opens no library (another app's, or made before libraries had IDs).
         case passkeyNotForLibrary
         /// The chosen passkey opens a different library than the one on this device.
@@ -294,6 +332,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var protection: LibraryProtection { get }
     /// The library is open but the home is not answering.
     var isOffline: Bool { get }
+    /// How the open library's sync stands, with when it last synced.
+    var syncStatus: LibrarySyncStatus { get }
     /// The one-key nudge is due (enough items or days, not asked too often).
     var passkeyNudgeDue: Bool { get }
     /// Whether a device can ask to be let in with a code.
@@ -441,6 +481,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 
 public extension LibraryFlow {
     var testLibraryEnds: Date? { nil }
+    var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
     var waitingCheckedAt: Date? { nil }
     var combinedInto: LibrarySuccessor? { nil }
     @discardableResult func openKeptLibrary() async -> LibraryState { state }

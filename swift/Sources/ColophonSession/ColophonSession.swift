@@ -967,7 +967,12 @@ import Observation
             if result.unauthorized { syncState = .unauthorized }
             else if result.failed { syncState = .error(reason: "A home exchange could not finish.") }
             else if offline { syncState = .offline(reason: HomeWords.unavailable) }
-            else { syncState = .idle; lastSynced = .now }
+            else {
+                syncState = .idle
+                // A home that refused this device's changes did not sync them: the last sync stays when it was.
+                let refused = result.issues.contains { if case .remoteCallRefused(_, nil) = $0.problem { true } else { false } }
+                if !refused { lastSynced = .now }
+            }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
             if phase != .ready { await refresh() }
             else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
