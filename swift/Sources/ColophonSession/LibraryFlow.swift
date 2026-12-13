@@ -718,6 +718,17 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func keyRequest(named name: String) async -> String?
     /// Checks and signs the change the computer shows for that request; the answer line to paste back.
     func signKeyChange(_ line: String) async -> String?
+    /// "Keys for <library>": the open library's keys and the next step to offer (`LibraryKeySetup`). Nil without one.
+    var keySetup: LibraryKeySetup? { get }
+    /// The card for the computer that makes this device a key, after `makeThisDeviceAKey()`.
+    var keyApproval: LibraryKeyApproval? { get }
+    func makeThisDeviceAKey() async
+    /// Reads the library again after the computer ran the card's command.
+    func checkKeys() async
+    /// Retires the computers' keys once this device and a passkey are checked keys (`keySetup.retirable`).
+    func retireComputerKeys() async
+    /// Before Bring Them In: what allowing the bring-in gives this device, until when, and whether it waits.
+    func bringInTerms(for plan: CombinePlan) -> LibraryApproval?
     /// Locks what the flow holds open beside its library for a bring-in, and stops the journey's background read: the
     /// gate calls it when the app enters the background.
     func lockAsideReaders() async
@@ -730,6 +741,12 @@ public extension LibraryFlow {
     var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
     var waitingCheckedAt: Date? { nil }
     func lockAsideReaders() async {}
+    var keySetup: LibraryKeySetup? { nil }
+    var keyApproval: LibraryKeyApproval? { nil }
+    func makeThisDeviceAKey() async {}
+    func checkKeys() async {}
+    func retireComputerKeys() async {}
+    func bringInTerms(for plan: CombinePlan) -> LibraryApproval? { nil }
     var combinedInto: LibrarySuccessor? { nil }
     @discardableResult func openKeptLibrary() async -> LibraryState { state }
     var combineState: LibraryCombineState { .idle }

@@ -491,4 +491,56 @@ extension DeviceLibraryFlow {
         }
         return dates
     }
+
+    // MARK: Keys for the library
+
+    /// "Keys for <library>", for the open library: where its keys stand and the step to offer next. Its own screen,
+    /// from Settings or after a bring-in; never part of bringing records in.
+    public var keySetup: LibraryKeySetup? {
+        guard allowsDeviceLibraryActions, let session, session.hasUsableContent else { return nil }
+        let slotted = Set(session.libraryKeys.filter {
+            $0.hasSlot && !$0.provisional && !$0.suspended && $0.roles.contains(.control)
+        }.map(\.id))
+        return LibraryKeySetup.from(keys, slotted: slotted, deviceName: app.deviceLabel, name: Self.deviceName)
+    }
+
+    /// Asks the computer that holds the library's key to make this device a key: the card's command
+    /// (`colophon keys add <request>`), once. Then `checkKeys()` after the computer ran it.
+    public func makeThisDeviceAKey() async {
+        guard let setup = keySetup, setup.next == .makeThisDeviceAKey,
+              let line = await keyRequest(named: app.deviceLabel) else { return }
+        let computer = setup.keys.first { $0.kind == .computer }?.name ?? Self.deviceName("")
+        keyApproval = LibraryKeyApproval(computer: computer, command: "colophon keys add \(line)")
+    }
+
+    /// Reads the library again after the computer approved: once this device's key is current with its own slot, the
+    /// open library signs with it from now on.
+    public func checkKeys() async {
+        await manage { session in
+            _ = await session.syncNow()
+            guard try app.keychain.hasOwnerKey() else { return }
+            let owner = app.keychain.ownerKeys
+            let id = try await KeyCustody.keyID(of: owner)
+            guard ColophonDevice.hasControl(id, in: session) else { return }
+            if deviceOwnerID != id {
+                deviceOwnerID = id
+                await session.worker.useLibraryOwner(owner)
+            }
+            keyApproval = nil
+        }
+    }
+
+    /// Retires the computers' keys, once this device and a passkey are checked keys of the library (`keySetup`'s
+    /// `retirable`): added first, checked, then retired, so the library never lacks a key that can change it. The
+    /// computers keep writing as devices of the library.
+    public func retireComputerKeys() async {
+        guard let setup = keySetup, setup.next == .done, !setup.retirable.isEmpty else { return }
+        await manage { session in
+            for row in setup.retirable {
+                guard let key = keys.first(where: { $0.id == row.id && !$0.isLastOwner && !$0.isWaiting }) else { continue }
+                // Says when, if the removal waits (the library's delay, or a law that makes the computer propose it).
+                try await removeLibraryKey(key, in: session)
+            }
+        }
+    }
 }

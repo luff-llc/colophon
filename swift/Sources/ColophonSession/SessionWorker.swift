@@ -1301,7 +1301,8 @@ actor SessionWorker {
                      state: pending != nil ? .pending : member == nil ? .needsOwner : .finishing)
     }
 
-    private func authorizeImporter(_ raw: Data, id: String, spaces: [String], using owner: CombineSigningSession) async throws {
+    private func authorizeImporter(_ raw: Data, id: String, spaces: [String], using owner: CombineSigningSession,
+                                   cosigners: [any AsyncKeyProvider]) async throws {
         let engine = owner.engine
         let existing = try await engine.run { try $0.members().first { $0.id == id } }
         if existing == nil {
@@ -1316,9 +1317,24 @@ actor SessionWorker {
             try await advance(engine, to: at)
             let scanned = try AccountPairing.scanRequest(account: engine.account, request: raw,
                                                          limiter: PairingFailureLimiter.fresh(), nowMs: at)
-            let changeSigner = try await signers(engine, ownerID: owner.keyID, need: .control)
-            let written = try await engine.execute(custody: owner.custody) {
-                try $0.beginGrantTransition(changeJson: change, signers: changeSigner, rule: .control, pairing: scanned, entropy: Data())
+            var changeSigner = try await signers(engine, ownerID: owner.keyID, need: .control)
+            var custody = owner.custody
+            if !cosigners.isEmpty {
+                // Every current key this device can sign with, not the fewest that meet the rule: with at least two
+                // distinct signers and every key the law names, the core records the permission as a full set, which
+                // waives the wait. Otherwise the extra signatures change nothing and the ordinary wait runs.
+                let extra = try await KeyCustody(cosigners)
+                let current = try await engine.run { try $0.controllers() }.filter {
+                    extra.providers[$0.id] != nil && $0.roles.contains(.control) && !$0.provisional && !$0.suspended && $0.hasSlot
+                }.map(\.id)
+                if !current.isEmpty {
+                    changeSigner = Array(Set(changeSigner + current)).sorted()
+                    custody = KeyCustody(providers: custody.providers.merging(extra.providers) { held, _ in held })
+                }
+            }
+            let signing = changeSigner
+            let written = try await engine.execute(custody: custody) {
+                try $0.beginGrantTransition(changeJson: change, signers: signing, rule: .control, pairing: scanned, entropy: Data())
             }
             try await persist(written, on: engine)
             try await persistDueWrites(engine)
@@ -1375,12 +1391,13 @@ actor SessionWorker {
         try await writeCombineBatches(Self.combineBatches(json), from: source)
     }
 
-    private func grantImporter(_ raw: Data, spaces: [String], reader: ColophonEngine, owner: CombineSigningSession) async throws {
+    private func grantImporter(_ raw: Data, spaces: [String], reader: ColophonEngine, owner: CombineSigningSession,
+                               cosigners: [any AsyncKeyProvider]) async throws {
         let id = try checkImportRequest(raw, account: owner.engine.account, spaces: spaces)
         try await gated {
             // The writer whose scope we checked and the signing owner must see the same history.
             guard try await verifiedHead(reader) == verifiedHead(owner.engine) else { throw SessionError.staleRevision }
-            try await authorizeImporter(raw, id: id, spaces: spaces, using: owner)
+            try await authorizeImporter(raw, id: id, spaces: spaces, using: owner, cosigners: cosigners)
         }
         try await publishCombine(as: owner)
         try await gated {
@@ -1396,7 +1413,9 @@ actor SessionWorker {
         }
     }
 
-    func requestImportAccess(key: any AsyncKeyProvider, spaces: [String]) async throws {
+    /// `cosigners`: the library's other keys this device can ask for (its passkeys). They sign the permission too, so
+    /// that with this device's key they can make a full set, which takes effect without the library's wait.
+    func requestImportAccess(key: any AsyncKeyProvider, spaces: [String], cosigners: [any AsyncKeyProvider] = []) async throws {
         let engine = try await requireOpenEngine()
         guard !spaces.isEmpty, try await engine.run({ Set(spaces).isSubset(of: try $0.combineImportScope()) })
         else { throw CombineFailure.itemsUnavailable }
@@ -1415,16 +1434,16 @@ actor SessionWorker {
             throw SessionError.destinationChanged
         }
         guard try await canApproveImport(on: engine) else { return }
-        try await approveImportRequest(raw, spaces: spaces)
+        try await approveImportRequest(raw, spaces: spaces, cosigners: cosigners)
     }
 
-    func approveImportRequest(_ raw: Data, spaces: [String]) async throws {
+    func approveImportRequest(_ raw: Data, spaces: [String], cosigners: [any AsyncKeyProvider] = []) async throws {
         try await withCombineReader { reader in
             guard !spaces.isEmpty, try await reader.engine.run({ Set(spaces).isSubset(of: try $0.combineImportScope()) })
             else { throw CombineFailure.itemsUnavailable }
             try await self.withOwnerForMove { engine, custody, id in
                 let signer = CombineSigningSession(engine: engine, custody: custody, keyID: id)
-                try await self.grantImporter(raw, spaces: spaces, reader: reader.engine, owner: signer)
+                try await self.grantImporter(raw, spaces: spaces, reader: reader.engine, owner: signer, cosigners: cosigners)
                 try await self.publishCombine(as: signer)
             }
         }
@@ -1901,6 +1920,12 @@ actor SessionWorker {
     }
 
     /// The collections this library declares.
+    /// The library's waiting period for changes to its keys and access, in seconds.
+    func recoveryDelay() async throws -> UInt64 {
+        let engine = try await requireOpenEngine()
+        return try await engine.run { UInt64(try $0.policy().recoveryDelay) }
+    }
+
     func declaredNamespaces() async throws -> Set<String> {
         let engine = try await requireOpenEngine()
         return try Self.declaredNames(try await engine.run { try $0.namespacesJson() })

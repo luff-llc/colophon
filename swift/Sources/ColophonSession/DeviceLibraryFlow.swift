@@ -28,6 +28,8 @@ import os
     }
     public internal(set) var isWorking = false
     public internal(set) var notice: LibraryNotice?
+    /// The card for the computer that makes this device a key, after `makeThisDeviceAKey()`; nil once it did.
+    public internal(set) var keyApproval: LibraryKeyApproval?
     public private(set) var combineState: LibraryCombineState = .idle
     /// The journey for another library's records on this device: where the person is and which library the app opens.
     public private(set) var journey: LibraryJourney?
@@ -542,8 +544,11 @@ import os
         let key = try await importKey(pair, kept: kept, for: spaces)?.key
             ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))
         try await checkAside(pair)
+        // The kept library's passkeys sign with this device's key when this device is one of its keys: together they
+        // can make a full set, so the permission needs no wait. One Face ID each, asked only now that the person allowed it.
+        let cosigners = lastKeptFacts?.keysHereSignAtOnce == true ? try otherOwnerKeys(in: kept) : []
         do {
-            try await kept.worker.requestImportAccess(key: key, spaces: spaces)
+            try await kept.worker.requestImportAccess(key: key, spaces: spaces, cosigners: cosigners)
         } catch CombineFailure.pendingAccess {
             // The request reached the home. Only a fresh preview can confirm activation.
         }
@@ -589,6 +594,15 @@ import os
         var catalogMissing = false
         /// This device in the kept library.
         var member: String?
+        /// This device's key and the kept library's passkeys are all its current keys, at least two: signed together
+        /// here, a permission can take effect without the wait. The core decides when it records the change; this only
+        /// says beforehand what to expect.
+        var keysHereSignAtOnce = false
+        /// The kept library's waiting period, in seconds: an importer's access ends this long plus 7 days after it is
+        /// allowed.
+        var recoveryDelay: TimeInterval?
+        /// When each temporary key the kept library let in ends, by member.
+        var accessEnds: [String: Date] = [:]
     }
     @ObservationIgnored private var lastKeptFacts: KeptFacts?
 
@@ -607,6 +621,13 @@ import os
             ? devices : labels.map(Self.deviceName)
         facts.hasPasskey = keys.contains { $0.form == .webauthn }
         facts.passkeyIsKey = keys.contains { $0.form == .webauthn && $0.key.rp == settings.relyingParty }
+        let passkeys = keys.filter { $0.form == .webauthn && $0.key.rp == settings.relyingParty && $0.hasSlot }
+        facts.keysHereSignAtOnce = facts.thisDeviceIsKey && !passkeys.isEmpty
+            && keys.allSatisfy { $0.id == owner || passkeys.contains($0) }
+        facts.recoveryDelay = (try? await kept.worker.recoveryDelay()).map(TimeInterval.init)
+        for member in kept.members where member.grant?.import == true {
+            if let ms = member.expiresMs { facts.accessEnds[member.id] = Date(timeIntervalSince1970: Double(ms) / 1000) }
+        }
         // A lookup that failed says nothing about the catalog: only a read that succeeded can call it missing.
         if let declared = try? await kept.worker.declaredNamespaces() {
             facts.catalogMissing = !LibraryCatalog.defaultNamespaces.allSatisfy { declared.contains($0.namespace) }
@@ -631,7 +652,31 @@ import os
         setJourney(pair, working: working, step: step)
         journey?.plan = plan
         journey?.earlierCounts = plan.countsByCollection
+        let named = names(pair, plan: plan)
+        journey?.earlierName = named.earlier
+        journey?.keptName = named.kept
         journey?.failure = nil
+    }
+
+    /// What allowing the bring-in gives and when it takes effect: the collections, the access's end (the one the kept
+    /// library recorded, else the one it gets when allowed now) and whether two keys here sign it at once.
+    nonisolated static func terms(_ approval: inout LibraryApproval, plan: CombinePlan, request: CombinePlan.ImportRequest?,
+                                  facts: KeptFacts, now: Date) {
+        approval.collections = plan.importAccessNamespaces.sorted()
+        approval.atOnce = facts.keysHereSignAtOnce
+        approval.accessEnds = request.flatMap { facts.accessEnds[$0.member] }
+            ?? facts.recoveryDelay.map { now.addingTimeInterval($0 + 7 * 86_400) }
+    }
+
+    /// Before the person confirms Bring Them In: what allowing it will give this device and whether it waits, for the
+    /// review to say. Nil when no allowing is needed (the access is in place) or the kept library wasn't read yet.
+    public func bringInTerms(for plan: CombinePlan) -> LibraryApproval? {
+        guard !plan.canBringIn, let facts = lastKeptFacts else { return nil }
+        let route: LibraryApproval.Route = facts.thisDeviceIsKey ? .thisDevice
+            : facts.passkeyIsKey ? .passkey : .anotherDevice(names: facts.keyDevices)
+        var approval = LibraryApproval(route: route, request: nil)
+        Self.terms(&approval, plan: plan, request: plan.importRequest, facts: facts, now: settings.now())
+        return approval
     }
 
     nonisolated static func step(plan: CombinePlan, choice: JourneyRecord.Choice?, bringing: Bool, facts: KeptFacts,
@@ -641,9 +686,11 @@ import os
         func approval(_ request: CombinePlan.ImportRequest?, expired: Bool = false) -> LibraryJourney.Step {
             let route: LibraryApproval.Route = facts.thisDeviceIsKey ? .thisDevice
                 : facts.passkeyIsKey ? .passkey : .anotherDevice(names: facts.keyDevices)
-            return .approval(LibraryApproval(route: route, request: request?.code.flatMap { approvalCode($0, member: facts.member) },
-                                             catalogMissing: facts.catalogMissing, expired: expired,
-                                             finishing: request?.state == .finishing))
+            var approval = LibraryApproval(route: route, request: request?.code.flatMap { approvalCode($0, member: facts.member) },
+                                           catalogMissing: facts.catalogMissing, expired: expired,
+                                           finishing: request?.state == .finishing)
+            terms(&approval, plan: plan, request: request, facts: facts, now: now)
+            return .approval(approval)
         }
         guard choice == .bringIn else {
             return switch choice {
@@ -1045,9 +1092,13 @@ import os
         try AtomicFile.write(JSONEncoder().encode(record), to: journeyFile)
     }
 
-    private func names(_ pair: LibraryPair) -> (earlier: String, kept: String) {
-        (LibraryJourneyWords.fallbackName(app: settings.appName, made: LibraryRecords.creationDate(in: originalApp.records)),
-         "Your library")
+    /// The libraries' names: their verified names once a preview read them (`plan`), until then what the device knows.
+    private func names(_ pair: LibraryPair, plan: CombinePlan? = nil) -> (earlier: String, kept: String) {
+        let keychain = originalApp.keychain
+        return LibraryJourneyWords.names(earlier: plan?.closingLibraryName, kept: plan?.keptLibraryName, pair: pair,
+                                         earlierHome: (try? keychain.savedLibrary(pair.source))?.home?.host(),
+                                         keptHome: (try? keychain.savedLibrary(pair.kept))?.home?.host(),
+                                         app: settings.appName, made: LibraryRecords.creationDate(in: originalApp.records))
     }
 
     private func setJourney(_ pair: LibraryPair, working: LibrarySide, step: LibraryJourney.Step) {

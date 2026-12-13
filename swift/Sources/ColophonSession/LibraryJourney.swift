@@ -88,6 +88,14 @@ public struct LibraryApproval: Sendable, Equatable {
     public var expired: Bool
     /// The request was approved and waits for the key's device to finish sharing the library's keys.
     public var finishing: Bool
+    /// The collections this device's temporary key may read, write and bring records into.
+    public var collections: [String] = []
+    /// When that temporary key's access ends: what the kept library recorded once it allowed it, else what it records
+    /// when allowed now. Nil when the kept library's waiting period couldn't be read.
+    public var accessEnds: Date?
+    /// The keys on this device can allow it together, so it takes effect without the kept library's wait (the core
+    /// decides when it records it). Otherwise allowing it starts the wait.
+    public var atOnce = false
 
     public init(route: Route, request: String?, catalogMissing: Bool = false, expired: Bool = false, finishing: Bool = false) {
         self.route = route; self.request = request; self.catalogMissing = catalogMissing
@@ -167,6 +175,29 @@ public enum LibraryJourneyWords {
             return "\(count.formatted()) \(count == 1 ? one : many)"
         }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    /// What to call the two libraries: each one's verified name (from its history); for an earlier library without one,
+    /// the app that made it and the month; for a kept library without one, its home or a short ID. Two names that match
+    /// get their homes, or short IDs, beside them. Never "Your library": both are the person's.
+    public static func names(earlier: String?, kept: String?, pair: LibraryPair, earlierHome: String?, keptHome: String?,
+                             app: String, made: Date?) -> (earlier: String, kept: String) {
+        func verified(_ name: String?) -> String? {
+            guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+                  name.caseInsensitiveCompare("Library") != .orderedSame else { return nil }
+            return name
+        }
+        func short(_ id: String) -> String { String(id.prefix(6)) }
+        var e = verified(earlier) ?? fallbackName(app: app, made: made)
+        var k = verified(kept) ?? keptHome ?? "library \(short(pair.kept))"
+        if e.caseInsensitiveCompare(k) == .orderedSame {
+            if let earlierHome, let keptHome, earlierHome != keptHome {
+                e += " on \(earlierHome)"; k += " on \(keptHome)"
+            } else {
+                e += " (\(short(pair.source)))"; k += " (\(short(pair.kept)))"
+            }
+        }
+        return (e, k)
     }
 
     /// A library without a name of its own: the app that made it and the month, "Taupe's library from November".

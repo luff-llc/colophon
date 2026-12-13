@@ -161,7 +161,7 @@ public extension LibraryFlowSettings {
          itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil) {
         // Only an app that sells access (it hands over its purchase) offers to find a library by it.
         let findHosted: (@Sendable (_ setupCode: String?) async -> HomeProvisioning.HostedLookup)? =
-            home.entitlement == nil ? nil : { code in await home.find(setupCode: code) }
+            home.entitlement == nil ? nil : { @Sendable code in await home.find(setupCode: code) }
         self.init(appName: appName, defaultHomeBase: home.libraries, defaultHomeLabel: homeLabel,
                   relyingParty: relyingParty, otherApps: otherApps, itemCount: itemCount,
                   homeRequest: { account, url in try await home.request(account: account, home: url) },
