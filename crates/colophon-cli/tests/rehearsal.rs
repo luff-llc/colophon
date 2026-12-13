@@ -287,7 +287,7 @@ fn copy_resumes_after_a_lost_upload_ack_and_head_ahead() {
     assert_eq!(error.reason(), "unavailable");
     assert!(error
         .detail()
-        .contains("Copy library: the home's head is ahead"));
+        .contains("Copy library: The library's home has changes this computer can't check yet"));
     let copy = {
         let mut world = rig.world.borrow_mut();
         assert!(world.copy_heads_ahead.take().unwrap() >= 2);
@@ -391,10 +391,9 @@ fn long_copy_refreshes_source_and_copy_heads_mid_pass() {
 fn copy_picks_up_a_pending_source_approval() {
     let rig = Rig::at(LOOPBACK_ORIGIN);
     approve_copy_reader(&rig);
-    assert_eq!(
-        rig.agent_ok(&["status"])["members"][0]["state"],
-        "awaitingApproval"
-    );
+    // Approved at the home, not yet seen here (status would look and let it in).
+    let reader = colophon_cli::dir::select_member(&rig.agent_root, Some("reader")).unwrap();
+    assert!(!colophon_cli::state::MemberFile::load(&reader).unwrap().joined);
     let copied = rig.agent_ok(&["copy", "--from", "reader"]);
     assert!(copied["counts"]["notes"].is_object(), "{copied}");
 }
