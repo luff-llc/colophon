@@ -9,7 +9,7 @@ import { libraryAddress, parseAddress } from './address.js';
 import { HomeTransportError, KeyCustodyError } from './errors.js';
 import { dayWords, gateContent, GateActionWords, momentWords, TestLibraryWords, type GateAction } from './gate.js';
 import { IndexedDBMedium, IndexedDBPrivateStore, WebCryptoDeviceSecrets, WebCryptoKeyStore } from './indexeddb.js';
-import { WebCryptoKeyProvider } from './keys.js';
+import { base64url, WebCryptoKeyProvider } from './keys.js';
 import { ColophonSession } from './session.js';
 import { glue, init, isAccountFault } from './wasm.js';
 
@@ -160,9 +160,7 @@ export function webLibraryWords(appName: string, items: string) {
 /** The signed request as one pasteable line: unpadded base64url of its bytes, the form `colophon approve` and Let a
  *  Device In read. */
 export function requestText(bytes: Uint8Array): string {
-  let raw = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) raw += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return base64url(bytes);
 }
 
 /** The words for a failed check or open, chosen by kind; the error's own text is never shown. */
