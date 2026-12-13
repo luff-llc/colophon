@@ -363,7 +363,24 @@ impl Account {
                     &self.d.keys,
                     seed,
                 )?);
-                Ok((json!({"member": member}), carried))
+                // A member the law holds to less is let up to what it is given here.
+                let mut scope = serde_json::Map::new();
+                for r in records {
+                    if let (Some(ns), Some(level)) = (r["namespace"].as_str(), r["access"].as_str()) {
+                        scope.insert(ns.to_owned(), json!(level));
+                    }
+                }
+                Ok((json!({"member": member, "scope": scope}), carried))
+            }
+            // Holding a member to less is for a member the library let in itself: an app's or
+            // a machine's key changes with app.access, which its own account's law decides.
+            "member.limit" => {
+                let member = args["member"].as_str().unwrap_or_default();
+                require(
+                    !self.d.auth.state().runs_owned(member),
+                    "that key runs an app of this library: change its access with app.access",
+                )?;
+                Ok((args.clone(), carried))
             }
             // A key the law does not know yet comes as its descriptor: the entry carries it,
             // and the module is told its id.

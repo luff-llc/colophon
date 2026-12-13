@@ -169,6 +169,22 @@ pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliRes
     named(env, s, act, args, None)
 }
 
+/// [`do_act`] for an act that may end someone's writing (holding a member to less): what it
+/// ends is shown, this computer's device syncs first (asked, or `yes`), and the change is
+/// signed with the edits received so far, as `law do` does.
+pub fn do_act_after_final_sync(
+    env: &mut Env,
+    s: &mut Session,
+    device: MemberDir,
+    act: &str,
+    args: &Value,
+    yes: bool,
+) -> CliResult<Done> {
+    let plan = s.engine.account().act_preview(act, args)?;
+    let sync = sync_before_change(env, s, device, yes, plan)?;
+    named(env, s, act, args, Some(&sync))
+}
+
 /// Complete a named act and its read binding before one publication attempt.
 fn named(
     env: &mut Env,

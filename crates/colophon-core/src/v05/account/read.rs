@@ -773,6 +773,39 @@ impl Account {
         }
     }
 
+    /// A member's signed record terms: each namespace and the most it was given there (0 read,
+    /// 1 propose, 2 write), before any law holds it to less.
+    pub fn member_terms(&self, id: &str) -> Vec<(String, u8)> {
+        use crate::v05::terms::Access;
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+            .and_then(|m| m.terms.records().map(<[_]>::to_vec))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| {
+                let rank = match e.access {
+                    Access::Read => 0,
+                    Access::Propose => 1,
+                    Access::Write => 2,
+                };
+                (e.namespace, rank)
+            })
+            .collect()
+    }
+
+    /// When the law ends a member's membership (`member.limit` with an end), ms; none when
+    /// only its terms end it.
+    pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
+        colophon_law::modules::grants::member_grant(self.d.auth.state().law_in_force(), id)
+            .and_then(|g| g.expires)
+            .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
+    }
+
     /// The home that orders this library's changes: the law's main home while it is current,
     /// else the policy's `primaryHome`, else the first current home.
     pub fn main_home(&self) -> Option<String> {

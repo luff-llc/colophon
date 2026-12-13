@@ -150,16 +150,62 @@ pub fn member_add(law: &Law, id: &str, pass_on: bool) -> Result<Law, Refused> {
 }
 
 /// `member.access`: a member already in is given more to read or write. Its terms say what;
-/// they travel in the same entry, and the law itself only has to carry the member's grant.
-pub fn member_access(law: &Law, id: &str) -> Result<Law, Refused> {
-    if !law
-        .grants
-        .iter()
-        .any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER))
-    {
+/// they travel in the same entry, and the law itself only has to carry the member's grant. A
+/// member the law holds to less (`member.limit`) is let up to `scope` in those namespaces.
+pub fn member_access(law: &Law, id: &str, scope: &Scope) -> Result<Law, Refused> {
+    let Some(g) = member_grant(law, id) else {
         return refuse("that key is not a member");
+    };
+    let mut next = law.clone();
+    if limited(g) {
+        let mut held = scope_of(g);
+        for (ns, access) in scope {
+            let e = held.entry(ns.clone()).or_insert(*access);
+            *e = (*e).max(*access);
+        }
+        let mut g = g.clone();
+        g.acts = std::iter::once(MEMBER.to_owned()).chain(scope_acts(&held)).collect();
+        put_grant(&mut next, g);
     }
-    Ok(law.clone())
+    Ok(next)
+}
+
+/// The grant that says `id` belongs in this library, if the law carries one.
+pub fn member_grant<'a>(law: &'a Law, id: &str) -> Option<&'a Grant> {
+    law.grants
+        .iter()
+        .find(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER))
+}
+
+/// Whether a member's grant holds it to less than its terms: it lists record acts beside
+/// `member`, and those are then the most it may do in any namespace.
+pub fn limited(g: &Grant) -> bool {
+    g.acts.iter().any(|a| parse_record_act(a).is_some())
+}
+
+/// `member.limit`: a member already in may do no more than `scope` (its terms stay the most it
+/// was given; this holds it to less), and, with `expires`, its membership ends then (seconds
+/// since the Unix epoch). Reading taken away starts a new key for that namespace, and writing
+/// taken away is closed with the records the owner approved, as for any change of law. An empty
+/// scope is refused: ending a member's access is `device.remove`.
+pub fn member_limit(law: &Law, id: &str, scope: &Scope, expires: Option<u64>) -> Result<Law, Refused> {
+    let Some(g) = member_grant(law, id) else {
+        return refuse("that key is not a member");
+    };
+    if scope.is_empty() {
+        return refuse("member.limit needs at least one namespace: ending access is device.remove");
+    }
+    if scope.keys().any(|ns| ns.is_empty()) {
+        return refuse("a namespace needs a name");
+    }
+    let mut g = g.clone();
+    g.acts = std::iter::once(MEMBER.to_owned()).chain(scope_acts(scope)).collect();
+    if expires.is_some() {
+        g.expires = expires;
+    }
+    let mut next = law.clone();
+    put_grant(&mut next, g);
+    Ok(next)
 }
 
 /// Give `holder` this scope under the grant `id`, until `expires` (seconds since the Unix epoch;

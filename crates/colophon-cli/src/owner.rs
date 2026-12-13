@@ -2769,8 +2769,14 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             e.detail()
         ));
     }
-    let list = s.engine.members();
+    let mut list = s.engine.members();
     let now = env.now();
+    // The library's law can end a member's access before its terms do (`access --until`).
+    for m in &mut list {
+        if let Some(law_end) = s.engine.account().member_law_end_ms(&m.member.id) {
+            m.expires_ms = Some(m.expires_ms.map_or(law_end, |e| e.min(law_end)));
+        }
+    }
     let lines: Vec<String> = list
         .iter()
         .map(|m| {
@@ -3073,120 +3079,216 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     ))
 }
 
-/// `access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires <duration>|never]`:
-/// give a member that is already in more than it has, in place (no new key): the namespaces it
-/// may now read, suggest to or change (a `widen`, never lower), and a later end or none (a
-/// `renew`). Each step is shown and asked before it is signed.
+/// What a level is called: 0 read, 1 suggest changes to, 2 change.
+fn level_words(rank: u8) -> &'static str {
+    match rank {
+        0 => "read",
+        1 => "suggest changes to",
+        _ => "change",
+    }
+}
+
+fn level_name(rank: u8) -> &'static str {
+    match rank {
+        0 => "read",
+        1 => "propose",
+        _ => "write",
+    }
+}
+
+/// What a scope lets a key do, in words: "change books and read notes".
+fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> String {
+    let mut by: Vec<String> = Vec::new();
+    for rank in [2u8, 1, 0] {
+        let parts: Vec<&String> = scope.iter().filter(|(_, r)| **r == rank).map(|(ns, _)| ns).collect();
+        if !parts.is_empty() {
+            by.push(format!("{} {}", level_words(rank), crate::words::parts(&parts)));
+        }
+    }
+    if by.is_empty() {
+        "nothing".into()
+    } else {
+        crate::words::and_list(&by)
+    }
+}
+
+/// `access <key> [--read a,b] [--propose a,b] [--write a,b] [--none a,b]
+/// [--until|--expires <duration>|never]`: change what a device, app or agent already in may do,
+/// in place (no new key). Each part named gets that level, more or less than it has; `--none`
+/// takes a part away. More than its signed terms widens them (`member.access`); less is held by
+/// the library's law (`member.limit`), which also ends access earlier than its terms do. A later
+/// end renews it. Reading taken away starts a new key in that part; writing taken away is closed
+/// after a final sync of this computer's device, with the edits received so far. The change is
+/// shown and asked before anything is signed, and a law with a delay holds it, with a date.
 fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    use std::collections::BTreeMap;
     let o = Opts::parse(
         rest,
-        &["--read", "--propose", "--write", "--expires"],
+        &["--read", "--propose", "--write", "--none", "--expires", "--until"],
         &["--yes", "-y", "--dry-run"],
     )?;
     let [target] = o.positionals.as_slice() else {
         return Err(usage(
-            "access takes one device, app or agent (its name or the start of its ID) and what to give it",
+            "access takes one device, app or agent (its name or the start of its ID) and what it may do",
         ));
     };
-    let read = o.list("--read")?.unwrap_or_default();
-    let propose = o.list("--propose")?.unwrap_or_default();
-    let write = o.list("--write")?.unwrap_or_default();
-    let expires = o.get("--expires");
-    if read.is_empty() && propose.is_empty() && write.is_empty() && expires.is_none() {
+    let lists = [
+        (o.list("--read")?.unwrap_or_default(), 0u8),
+        (o.list("--propose")?.unwrap_or_default(), 1),
+        (o.list("--write")?.unwrap_or_default(), 2),
+    ];
+    let none = o.list("--none")?.unwrap_or_default();
+    let expires = o.get("--until").or(o.get("--expires"));
+    if lists.iter().all(|(l, _)| l.is_empty()) && none.is_empty() && expires.is_none() {
         return Err(usage(
-            "access needs --read, --propose, --write or --expires: what to give it",
+            "access needs --read, --propose, --write, --none or --until: what it may do from now on",
         ));
     }
-    let (owner, _) = dirs(env, wanted)?;
+    let (owner, device) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
     let m = member_with_access(&s, target)?;
-    if m.member.id == s.id() {
-        return Err(usage("that is this computer's own key for the library: it can't be given more"));
+    let id = m.member.id.clone();
+    let label = m.member.label.clone();
+    if id == s.id() {
+        return Err(usage("that is this computer's own key for the library: its access can't change"));
     }
-    let now = s.engine.account().now_ms();
+    let account = s.engine.account();
+    let now = account.now_ms();
     let end_ms = match expires {
         None => None,
         // The protocol's last date: in effect, no end.
         Some("never") => Some(LAST_MS),
         Some(d) => Some(expiry(d, now)?),
     };
-    // Each namespace at the highest level named for it.
-    let mut records: Vec<Value> = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for (list, level) in [(&write, "write"), (&propose, "propose"), (&read, "read")] {
+    // What it may do now (terms and law together), and what its signed terms give it.
+    let mut have: BTreeMap<String, u8> = BTreeMap::new();
+    for (list, rank) in [(&m.readable, 0u8), (&m.proposal_only, 1), (&m.writable, 2)] {
         for ns in list {
-            if !valid_namespace(ns) {
-                return Err(usage(format!("`{ns}` is not a namespace")));
-            }
-            if seen.insert(ns.clone()) {
-                records.push(json!({"namespace": ns, "access": level}));
-            }
+            let e = have.entry(ns.clone()).or_insert(rank);
+            *e = (*e).max(rank);
         }
     }
-    let mut said = Vec::new();
-    if !records.is_empty() {
-        said.push(describe(&json!({"records": records})));
+    let terms: BTreeMap<String, u8> = account.member_terms(&id).into_iter().collect();
+    let mut named: BTreeMap<String, u8> = BTreeMap::new();
+    for (list, rank) in &lists {
+        for ns in list {
+            if !valid_namespace(ns) {
+                return Err(usage(format!("`{ns}` is not a part of a library")));
+            }
+            let e = named.entry(ns.clone()).or_insert(*rank);
+            *e = (*e).max(*rank);
+        }
     }
-    if let Some(at) = end_ms {
-        said.push(if at == LAST_MS {
-            "no end".to_string()
-        } else {
-            format!("until {}", colophon_core::v05::write::format_date(at))
-        });
+    for ns in &none {
+        if named.contains_key(ns) {
+            return Err(usage(format!("`{ns}` is named twice: give it one level")));
+        }
     }
+    let mut want = have.clone();
+    want.extend(named.clone());
+    for ns in &none {
+        want.remove(ns);
+    }
+    // More than its terms: they widen. Less than it has: the law holds it to less.
+    let widen: Vec<Value> = named
+        .iter()
+        .filter(|(ns, r)| terms.get(*ns).is_none_or(|t| *r > t))
+        .map(|(ns, r)| json!({"namespace": ns, "access": level_name(*r)}))
+        .collect();
+    let (me_lib, world) = account.law_world();
+    let held = world
+        .law(&me_lib)
+        .and_then(|l| colophon_law::modules::grants::member_grant(l, &id))
+        .is_some_and(colophon_law::modules::grants::limited);
+    let law_end = account.member_law_end_ms(&id);
+    let current_end = match (m.expires_ms, law_end) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let earlier = end_ms.filter(|at| current_end.is_none_or(|c| *at < c));
+    let lift_law_end = end_ms.is_some_and(|at| law_end.is_some_and(|l| at > l));
+    let lower = have.iter().any(|(ns, r)| want.get(ns).is_none_or(|w| w < r));
+    let limit = lower || earlier.is_some() || lift_law_end || (held && want != have);
+    if limit && want.is_empty() {
+        return Err(usage(format!(
+            "that leaves \"{label}\" nothing: end its access with `colophon revoke {target}` instead"
+        )));
+    }
+    // A later end than its terms give: they are renewed (the law's own end, if any, lifts too).
+    let renew = if earlier.is_none() {
+        end_ms.filter(|at| m.expires_ms.is_some_and(|e| *at > e))
+    } else {
+        None
+    };
+    if !limit && widen.is_empty() && renew.is_none() {
+        return Ok(ok(
+            json!({"ok": true, "member": id, "label": label, "changed": false}),
+            format!("\"{label}\" already may {}: nothing to change.", scope_words(&have)),
+        ));
+    }
+    // The preview: what it may do now and from then on, and its end.
+    let end_text = |at: Option<i64>| match at {
+        Some(at) if at != LAST_MS => format!("until {}", crate::words::when(at)),
+        _ => "with no end".to_string(),
+    };
+    let after_end = match (earlier, renew) {
+        (Some(at), _) => Some(at),
+        (None, Some(at)) => Some(at),
+        (None, None) => current_end,
+    };
+    let mut lost_reading: Vec<&String> = have.keys().filter(|ns| !want.contains_key(*ns)).collect();
+    lost_reading.sort();
     env.say(&format!(
-        "\"{}\" ({}) gets: {}.",
-        m.member.label,
-        m.member.id,
-        said.join("; ")
+        "\"{label}\" ({id}) may now {}, {}.\nFrom then on: {}, {}.",
+        scope_words(&have),
+        end_text(current_end),
+        scope_words(&want),
+        end_text(after_end)
     ));
+    if !lost_reading.is_empty() {
+        env.say(&format!(
+            "It stops reading {}: what is written there next has a new key it doesn't get.",
+            crate::words::parts(&lost_reading)
+        ));
+    }
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, o.yes(), "Give it this? [y/N] ", "nothing changed")?;
+    agree(env, o.yes(), "Change its access? [y/N] ", "nothing changed")?;
     let me = s.id().to_string();
-    let mut proposal = None;
-    if !records.is_empty() {
+    let mut proposals = Vec::new();
+    if !widen.is_empty() {
         // More access for a member already in is a change of law that carries its new terms.
-        // A law with a delay holds it: it is only proposed, and takes effect once enacted.
-        proposal = crate::law::do_act(
-            env,
-            &mut s,
-            "member.access",
-            &json!({"member": m.member.id, "records": records}),
-        )?
-        .proposal;
+        if let Some(p) = crate::law::do_act(env, &mut s, "member.access", &json!({"member": id, "records": widen}))?.proposal {
+            proposals.push(p);
+        }
     }
-    // No end asked of a member that already has none: nothing to renew.
-    let renew = end_ms.filter(|at| !(*at == LAST_MS && m.expires_ms.is_none()));
     if let Some(at) = renew {
-        let action = s.engine.account().begin_renew(
-            &m.member.id,
-            at,
-            std::slice::from_ref(&me),
-            fresh()?,
-        )?;
+        let action = s.engine.account().begin_renew(&id, at, std::slice::from_ref(&me), fresh()?)?;
         s.act(action)?;
     }
-    s.sync(env)?;
-    let value = json!({"ok": true, "member": m.member.id, "label": m.member.label,
-                       "records": records, "expires": end_ms.map(colophon_core::v05::write::format_date)});
-    if let Some(id) = proposal {
-        let mut reply = held_reply(
-            value,
-            &format!("\"{}\" gets {}", m.member.label, said[0]),
-            &id,
-            held_due(&s),
-        );
-        if renew.is_some() {
-            if let (Some(text), Some(end)) = (reply.text.as_mut(), said.get(1)) {
-                text.push_str(&format!(" Its end is {end} now."));
-            }
+    if limit {
+        let scope: serde_json::Map<String, Value> =
+            want.iter().map(|(ns, r)| (ns.clone(), json!(level_name(*r)))).collect();
+        let mut args = json!({"member": id, "scope": scope});
+        if let Some(at) = earlier.or(end_ms.filter(|_| lift_law_end)) {
+            args["expires"] = json!(at.div_euclid(1000).max(0));
         }
-        return Ok(reply);
+        let done = crate::law::do_act_after_final_sync(env, &mut s, device, "member.limit", &args, o.yes())?;
+        if let Some(p) = done.proposal {
+            proposals.push(p);
+        }
     }
-    Ok(ok(value, format!("\"{}\" now has {}.", m.member.label, said.join("; "))))
+    s.sync(env)?;
+    let value = json!({"ok": true, "member": id, "label": label, "changed": true,
+        "access": want.iter().map(|(ns, r)| json!({"namespace": ns, "access": level_name(*r)})).collect::<Vec<_>>(),
+        "expires": after_end.filter(|at| *at != LAST_MS).map(format_date), "narrowed": limit});
+    let what = format!("\"{label}\" may {}, {}", scope_words(&want), end_text(after_end));
+    if let Some(p) = proposals.last() {
+        return Ok(held_reply(value, &what, p, held_due(&s)));
+    }
+    Ok(ok(value, format!("{what} now.")))
 }
 
 // ---------------------------------------------------------------------------------------------

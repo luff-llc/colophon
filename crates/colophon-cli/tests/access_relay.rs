@@ -200,8 +200,38 @@ fn a_member_is_given_more_in_place() {
     let members = run(&owner, p, &["members"]).unwrap();
     assert!(members.to_string().contains("\"notes\""), "{members}");
     // The same again changes nothing, and says so.
-    let same = run(&owner, p, &["access", &member, "--write", "notes", "--yes"]);
-    assert!(same.is_err(), "{same:?}");
+    let same = run(&owner, p, &["access", &member, "--write", "notes", "--yes"]).unwrap();
+    assert_eq!(same["changed"], false, "{same}");
+
+    // Less, in place: notes only read, saved articles not at all, and an end in a day. The
+    // library's law holds it to that; its signed terms are unchanged.
+    let row = |members: &Value| {
+        members["members"].as_array().unwrap().iter()
+            .find(|m| m["member"]["id"] == member.as_str() || m["id"] == member.as_str())
+            .cloned()
+            .unwrap_or_else(|| panic!("{members}"))
+    };
+    let less = run(
+        &owner,
+        p,
+        &["access", &member, "--read", "notes", "--none", "reading.saved", "--until", "1d", "--yes"],
+    )
+    .unwrap();
+    assert_eq!(less["narrowed"], true, "{less}");
+    assert!(less["expires"].is_string(), "{less}");
+    let now = row(&run(&owner, p, &["members"]).unwrap());
+    let has = |field: &str, ns: &str| now[field].as_array().is_some_and(|a| a.iter().any(|v| v == ns));
+    assert!(has("readable", "notes") && !has("writable", "notes"), "{now}");
+    assert!(!has("readable", "reading.saved"), "{now}");
+    assert!(has("writable", "reading.books"), "{now}");
+    // More again, up to what its terms give: the hold lets up.
+    let again = run(&owner, p, &["access", &member, "--write", "notes", "--yes"]).unwrap();
+    assert_eq!(again["changed"], true, "{again}");
+    let now = row(&run(&owner, p, &["members"]).unwrap());
+    assert!(now["writable"].as_array().unwrap().iter().any(|v| v == "notes"), "{now}");
+    // Nothing left is a removal, said as one.
+    let nothing = run(&owner, p, &["access", &member, "--none", "reading.books,notes"]);
+    assert!(nothing.is_err(), "{nothing:?}");
 
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);

@@ -51,9 +51,14 @@ keeping a library (in its own --dir):
   keys remove <name|ID start> [--yes] [--dry-run]
                       a lost passkey, security key or device key stops opening the library;
                       says when, if the library makes the removal wait
-  access <key> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes] [--dry-run]
-                      give a device, app or agent already in more, in place: parts it may
-                      read, suggest changes to or change (never less), and a later end or none
+  access <key> [--read a,b] [--propose a,b] [--write a,b] [--none a,b] [--until 30d|never]
+       [--yes] [--dry-run]
+                      change what a device, app or agent already in may do, in place: each
+                      part named gets that level, more or less than it has; --none takes a part
+                      away; --until gives an earlier or later end (--expires is the same).
+                      Less is held by the library's law: reading taken away gets a new key
+                      there, and writing taken away is closed after this computer's device
+                      syncs, with the edits received so far
   changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
                       when each takes effect, and what changed that no key here signed
   changes refuse <id> say no to a waiting change of keys or homes, before its deadline

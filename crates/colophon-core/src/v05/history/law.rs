@@ -758,20 +758,33 @@ impl State {
         need: Access,
         at_ms: i64,
     ) -> bool {
-        let runs_owned = self.constitution.owned.values().any(|law| {
-            [&law.0.use_, &law.0.sensitive]
-                .into_iter()
-                .any(|v| v.keys().iter().any(|k| k == id))
-        });
-        if !runs_owned {
-            return true;
-        }
         let act = match need {
             Access::Read => RecordAct::Read,
             Access::Propose => RecordAct::Propose,
             Access::Write => RecordAct::Write,
         };
+        // A member the law holds to less than its terms (`member.limit`): its grant's record
+        // acts are the most it may do, in every namespace.
+        if let Some(g) = colophon_law::modules::grants::member_grant(self.law_in_force(), id) {
+            if colophon_law::modules::grants::limited(g)
+                && !g.acts.contains(&record_act(namespace, act))
+            {
+                return false;
+            }
+        }
+        if !self.runs_owned(id) {
+            return true;
+        }
         self.permits_at(&[id.to_owned()], &record_act(namespace, act), at_ms)
+    }
+
+    /// Whether `id` is a key of an account this library founded (an app's or a machine's).
+    pub(crate) fn runs_owned(&self, id: &str) -> bool {
+        self.constitution.owned.values().any(|law| {
+            [&law.0.use_, &law.0.sensitive]
+                .into_iter()
+                .any(|v| v.keys().iter().any(|k| k == id))
+        })
     }
 
     /// The members whose membership ends if `law` is installed: each had its grant and the

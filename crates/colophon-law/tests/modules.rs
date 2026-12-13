@@ -329,6 +329,7 @@ fn every_act_is_reached_by_its_one_name() {
         json!({"key": "tablet"}),
         json!({"member": "reader", "passOn": false}),
         json!({"member": "reader"}),
+        json!({"member": "reader", "scope": {"notes": "read"}, "expires": 900}),
         json!({"key": "passkey"}),
         json!({"key": "yubikey"}),
         json!({"key": "passkey"}),
@@ -380,4 +381,30 @@ fn every_act_is_reached_by_its_one_name() {
     .is_err());
     assert!(build(law(&w), LIB, "home.add", &json!({})).is_err());
     assert!(build(law(&w), LIB, "app.default", &json!({})).is_err());
+}
+
+#[test]
+fn a_member_is_held_to_less_and_let_up_again() {
+    use colophon_law::modules::grants::{
+        limited, member_access, member_add, member_grant, member_limit, scope_of, Access, Scope,
+    };
+    let start = founding("phone");
+    let law0 = member_add(&start, "reader", false).unwrap();
+    assert!(!limited(member_grant(&law0, "reader").unwrap()), "a member starts with its terms");
+    let read: Scope = [("notes".to_string(), Access::Read)].into_iter().collect();
+    let held = member_limit(&law0, "reader", &read, Some(900)).unwrap();
+    let g = member_grant(&held, "reader").unwrap();
+    assert!(limited(g));
+    assert_eq!(scope_of(g), read);
+    assert_eq!(g.expires, Some(900));
+    assert!(member_limit(&law0, "reader", &Scope::new(), None).is_err(), "nothing left is a removal");
+    assert!(member_limit(&law0, "stranger", &read, None).is_err());
+    // Given more later: the hold lets up to what is given, and keeps the rest.
+    let more: Scope = [("notes".to_string(), Access::Write), ("books".to_string(), Access::Read)]
+        .into_iter()
+        .collect();
+    let widened = member_access(&held, "reader", &more).unwrap();
+    assert_eq!(scope_of(member_grant(&widened, "reader").unwrap()), more);
+    // A member with no hold is left as it is.
+    assert_eq!(member_access(&law0, "reader", &more).unwrap(), law0);
 }
