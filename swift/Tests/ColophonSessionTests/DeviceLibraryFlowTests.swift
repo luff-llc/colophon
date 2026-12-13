@@ -1941,8 +1941,23 @@ import ColophonKeys
         joined.stopSync()
         await joined.lock()
 
-        let flow = fixture.flow(phone, named: "Reader")
-        await flow.start()
+        func launch() async -> DeviceLibraryFlow {
+            let flow = fixture.flow(phone, named: "Reader")
+            await flow.start()
+            return flow
+        }
+        // A relaunch after Bring Them In from the gate opens the earlier library, never the gate again: the gate draws
+        // the journey's screen over the app (Taupe 70 showed the wait screen on every launch).
+        func relaunch(_ old: DeviceLibraryFlow, _ moment: String) async -> DeviceLibraryFlow {
+            await old.session?.lock()
+            let flow = await launch()
+            #expect(flow.session?.libraryID == earlier, "\(moment): \(String(describing: flow.session?.libraryID))")
+            if case .otherLibrary = flow.state { Issue.record("\(moment): the relaunch showed the gate, step \(String(describing: flow.journey?.step))") }
+            await flow.refreshJourney()
+            if case .otherLibrary = flow.state { Issue.record("\(moment): the gate after a refresh, step \(String(describing: flow.journey?.step))") }
+            return flow
+        }
+        var flow = await launch()
         let pair = LibraryPair(source: earlier, kept: keptID)
         guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
 
@@ -1954,6 +1969,10 @@ import ColophonKeys
         }
         #expect(asked.route == .anotherDevice(names: ["MacBook"]), "\(asked.route)")
         #expect(asked.request != nil)
+        flow = await relaunch(flow, "approval")
+        guard case .approval = flow.journey?.step else {
+            Issue.record("Lost the approval step after a relaunch: \(String(describing: flow.journey?.step))"); return
+        }
 
         // Make This iPhone a Key: the Mac adds the phone's key. With the library's one key that waits the safety
         // period; after it the Mac gives the key its own slot.
@@ -1979,6 +1998,8 @@ import ColophonKeys
         }
         #expect(wait.due > clock.date)
         #expect(flow.session?.libraryID == earlier)
+        flow = await relaunch(flow, "waiting")
+        #expect(flow.journey?.step == .waiting(wait), "\(String(describing: flow.journey?.step))")
 
         // After the safety period the records come in by themselves and the app opens the kept library.
         clock.set(Int64(wait.due.timeIntervalSince1970 * 1_000) + 1_000)
