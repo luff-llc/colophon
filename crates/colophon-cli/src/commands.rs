@@ -92,13 +92,12 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                 })
             } else {
                 let text = format!(
-                    "Joined as {} ({}).",
-                    j.value["member"].as_str().unwrap_or(""),
-                    j.value["memberId"].as_str().unwrap_or("")
+                    "Let in: this computer opens the library as `{}`.",
+                    j.value["member"].as_str().unwrap_or("")
                 );
                 if let Some(e) = &j.failed {
                     // Joined, but the sync after it failed: say so and fail with it.
-                    env.say(&format!("joined, but the sync failed: {}", e.detail()));
+                    env.say(&format!("Let in, but catching up with the home failed: {}", e.detail()));
                     return Ok(Reply {
                         value: j.value,
                         text: Some(text),

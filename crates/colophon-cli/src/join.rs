@@ -29,16 +29,13 @@ use colophon_core::v05::write::format_date;
 use colophon_core::v05::Failure;
 use serde_json::{json, Value};
 
-/// What `join` says when the account and head were not pinned by an invite.
-pub const UNPINNED: &str = "Notice: the account and the head of its history were taken from \
-the home on first use, not from an invite. They are confirmed only by the pairing check on the \
-approving device. An invite from a device of the account pins them: \
-{\"home\",\"account\",\"seq\",\"head\"}.";
+/// What `join` says when it was given a home's address, not a library's.
+pub const UNPINNED: &str = "That is a home's address, not a library's, so nothing here can show \
+which library you would join. Use the library's address instead: Copy Library Address on the \
+library page of a device that has it, or `colophon address` on the computer that keeps its key.";
 
-/// A short fingerprint of an account and a head of its history, for a person to compare with
-/// what a device of the account shows: the first 16 hex of the account ID, the seq and the first
-/// 16 hex of the head's digest.
-pub fn fingerprint(account: &str, seq: u64, head: &str) -> String {
+/// The start of a library's ID, grouped for reading: the first 16 hex of its ID.
+pub fn fingerprint(account: &str) -> String {
     let group = |s: &str| {
         s.as_bytes()
             .chunks(4)
@@ -47,7 +44,7 @@ pub fn fingerprint(account: &str, seq: u64, head: &str) -> String {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    format!("account {} at {} {}", group(account), seq, group(head))
+    format!("library {}", group(account))
 }
 
 /// Pages of history one admission check reads (2^18 entries at 64 a page).
@@ -318,16 +315,16 @@ fn start(
     if !pinned {
         // Trust on first use: nothing is created until the person accepts what the home named.
         env.say(UNPINNED);
-        let shown = fingerprint(&account, seq, &head);
+        let shown = fingerprint(&account);
         env.say(&format!("The home names {shown}."));
         if !accept_unpinned {
-            let asked = format!("Check {shown} on a device of the account. Trust it? [y/N] ");
+            let asked = "Join it anyway, trusting this home? [y/N] ".to_string();
             let yes = match env.confirm.as_mut() {
                 Some(ask) => ask(&asked),
                 None => {
                     return Err(CliError::Usage(
-                        "a bare home URL needs --accept-unpinned when there is no terminal to \
-                         confirm on; an invite from a device pins the account instead"
+                        "a home's address needs --accept-unpinned when there is no terminal to \
+                         ask on; the library's address (`<library id> <home>`) needs none"
                             .into(),
                     ))
                 }
@@ -444,8 +441,7 @@ pub fn open(env: &mut Env, dir: MemberDir) -> CliResult<Session> {
         Some(s) => Ok(s),
         None => Err(CliError::standing(
             "awaitingApproval",
-            "this member's request is not approved yet: approve it in the app's Settings or \
-             with `colophon approve`, then run the command again",
+            &awaiting_text(&MemberFile::load(&dir)?),
         )),
     }
 }
@@ -631,7 +627,7 @@ fn awaiting_json(m: &MemberFile) -> CliResult<Value> {
     Ok(json!({
         "ok": false,
         "reason": "awaitingApproval",
-        "detail": "approve this request on a device of the account, then run join again",
+        "detail": awaiting_text(m),
         "member": m.name,
         "memberId": m.member,
         "account": m.account,
@@ -645,44 +641,88 @@ fn awaiting_json(m: &MemberFile) -> CliResult<Value> {
     }))
 }
 
-/// The words a person reads while the request waits.
+/// Where the person who keeps the library lets this request in, by the kind of key asking.
+pub fn where_to_approve(kind: &str, line: &str) -> String {
+    match kind {
+        "server" => format!(
+            "A server is let in only on the computer that keeps the library's key: there, run \
+             `colophon approve {line}`."
+        ),
+        "device" => format!(
+            "On a device that has the library: Settings > Library > Let a Device In, and paste \
+             this line. Or, on the computer that keeps the library's key: `colophon approve {line}`."
+        ),
+        _ => format!(
+            "On a device that has the library: Settings > Library > Access > Give an App or \
+             Agent Access, and paste this line. Or, on the computer that keeps the library's \
+             key: `colophon approve {line}`."
+        ),
+    }
+}
+
+/// What a request asks for, in a person's words: "change books, read saved articles".
+pub fn asks_text(terms: &Value) -> String {
+    let mut by_level: Vec<(String, Vec<String>)> = Vec::new();
+    for e in terms["records"].as_array().into_iter().flatten() {
+        let level = match e["access"].as_str() {
+            Some("write") => "change",
+            Some("propose") => "suggest changes to",
+            _ => "read",
+        };
+        let ns = e["namespace"].as_str().unwrap_or_default().to_string();
+        match by_level.iter_mut().find(|(l, _)| l == level) {
+            Some((_, list)) => list.push(ns),
+            None => by_level.push((level.to_string(), vec![ns])),
+        }
+    }
+    let mut parts: Vec<String> = by_level
+        .into_iter()
+        .map(|(level, list)| format!("{level} {}", crate::words::parts(&list)))
+        .collect();
+    for s in terms["services"].as_array().into_iter().flatten() {
+        parts.push(format!(
+            "sign for {}",
+            s["audience"].as_str().unwrap_or("a service")
+        ));
+    }
+    if parts.is_empty() {
+        "nothing yet".into()
+    } else {
+        crate::words::and_list(&parts)
+    }
+}
+
+/// The words a person (or an agent relaying to one) reads while a request waits: since when,
+/// for what, where the library's keeper lets it in, the line to give them, and how to stop.
 pub fn awaiting_text(m: &MemberFile) -> String {
-    let asks: Vec<String> = m.terms["records"]
-        .as_array()
-        .map(|r| {
-            r.iter()
-                .map(|e| {
-                    let mut s = format!(
-                        "{} {}",
-                        e["namespace"].as_str().unwrap_or("?"),
-                        e["access"].as_str().unwrap_or("?")
-                    );
-                    if let Some(k) = e["kinds"].as_array() {
-                        let k: Vec<&str> = k.iter().filter_map(Value::as_str).collect();
-                        s.push_str(&format!(" ({})", k.join(", ")));
-                    }
-                    s
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let line = m
+        .request_bytes()
+        .map(|raw| encode_base64url(&raw))
+        .unwrap_or_else(|_| m.request.clone());
+    let kind = m
+        .request_bytes()
+        .ok()
+        .and_then(|raw| colophon_core::v05::account::request_info(&raw).ok())
+        .map(|i| i.kind)
+        .unwrap_or_else(|| "agent".into());
     let extra = exceptions(&m.terms);
     let extra = if extra.is_empty() {
         String::new()
     } else {
         format!(
-            "\nExceptions (kinds this domain does not offer agents by default): {}.",
+            " It also asks for kinds not offered to agents by default: {}.",
             extra.join("; ")
         )
     };
     format!(
-        "Waiting for approval of \"{}\" (agent, software key), asking for: {}.{}\n\
-         On a device of this account, approve this request by scanning or pasting it:\n\n{}\n\n\
-         Then run the same join command again, or pass --wait.",
+        "Waiting since {} for the library's owner to let \"{}\" in, to {}.{}\n{}\n\n{}\n\n\
+         Once it is let in, run this again (or pass --wait). To stop asking: `colophon leave`.",
+        crate::words::when(m.created_ms),
         m.label,
-        asks.join("; "),
+        asks_text(&m.terms),
         extra,
-        m.request
+        where_to_approve(&kind, &line),
+        line
     )
 }
 

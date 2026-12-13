@@ -250,7 +250,7 @@ fn an_agent_joins_writes_repeats_and_proposes() {
         .diag
         .borrow()
         .iter()
-        .any(|l| l.contains("taken from the home on first use")));
+        .any(|l| l.contains("not a library's")));
     assert!(r.value["requestEnvelope"].is_object());
     let request = r.value["request"].as_str().unwrap().to_string();
     let key = rig
@@ -1196,7 +1196,7 @@ fn a_bare_home_url_is_trusted_only_when_the_person_accepts() {
         .diag
         .borrow()
         .iter()
-        .any(|l| l.starts_with("The home names account ")));
+        .any(|l| l.starts_with("The home names library ")));
     // Asked on a terminal: no is no, yes goes on.
     for (answer, joined) in [(false, false), (true, true)] {
         let a = args::parse(&bare.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();

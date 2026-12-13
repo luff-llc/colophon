@@ -1126,12 +1126,13 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let member = wanted.map(|w| w.rsplit('/').next().unwrap_or(w));
     let (value, line) = crate::join::request(env, member, home, account, role, label, terms)?;
     if value["joined"] == true {
-        env.say("This member is already let in.");
+        env.say("This key is already let in.");
     } else {
-        env.say(
-            "Give this line to the library's owner: in the app, Settings > Library > Let an App \
-             or Agent In; or `colophon approve <line>`. Then run any command here.",
-        );
+        env.say(&format!(
+            "Give the line below to the person who keeps the library. {}\nThen run any command \
+             here; it picks up the approval itself.",
+            crate::join::where_to_approve(role, "<line>")
+        ));
     }
     Ok(ok(value, line))
 }

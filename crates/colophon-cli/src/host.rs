@@ -203,7 +203,7 @@ impl Session {
         if !member.joined {
             return Err(CliError::standing(
                 "awaitingApproval",
-                "this member has asked to join and is not approved yet: run `colophon join` again",
+                "this key has asked to be let in and is still waiting: `colophon status` says where to approve it",
             ));
         }
         let key = KeyFile::load(&dir)?;
