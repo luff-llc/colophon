@@ -81,8 +81,13 @@ import ColophonKeys
         #expect(head == after)
     }
 
-    @Test func everydayUseNamesTheMemberKeyTheAppAndItsCollections() throws {
-        let data = try DeviceLibraryFlow.everydayUseArguments(member: "m1", app: "Taupe", namespaces: ["listening.podcasts"])
+    @Test func everydayUseKeepsTheKeysWholeAccess() throws {
+        let grant = AccountGrant(namespaces: ["listening.podcasts", "notes", "library"], declaredWritable: [],
+                                 readable: ["listening.podcasts", "notes", "library"], writable: ["listening.podcasts", "library"],
+                                 proposalOnly: ["notes"], expires: nil, writeBudget: nil, import: false)
+        let scope = DeviceLibraryFlow.everydayScope(grant)
+        #expect(scope == ["listening.podcasts": "write", "library": "write", "notes": "propose"])
+        let data = try DeviceLibraryFlow.everydayUseArguments(member: "m1", app: "Taupe", scope: ["listening.podcasts": "write"])
         let text = String(decoding: data, as: UTF8.self)
         #expect(text == #"{"keys":["m1"],"nonce":"taupe","scope":{"listening.podcasts":"write"}}"#)
     }

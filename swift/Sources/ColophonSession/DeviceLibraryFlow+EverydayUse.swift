@@ -9,11 +9,31 @@ import Foundation
 /// the library; only the law doesn't list the app yet, and the next key of the library that opens it here writes it.
 extension DeviceLibraryFlow {
     /// The act's arguments for this app on this device: `keys` the member key the session writes with, `nonce` the
-    /// app's name (so the same app on the same key always names the same entry), `scope` its namespaces at write.
-    nonisolated static func everydayUseArguments(member: String, app: String, namespaces: [String]) throws -> Data {
-        let scope = Dictionary(uniqueKeysWithValues: namespaces.map { ($0, "write") })
+    /// app's name (so the same app on the same key always names the same entry), `scope` what that key has now.
+    ///
+    /// The scope is the key's whole access, not only the app's collections: on a phone one device key serves every
+    /// LUFF app, and an app entry that listed only its own collections would take the rest away from that key.
+    nonisolated static func everydayUseArguments(member: String, app: String, scope: [String: String]) throws -> Data {
         let object: [String: Any] = ["keys": [member], "nonce": app.lowercased(), "scope": scope]
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
+    /// A key's access as the act's scope: write where it writes, propose where it only proposes, read elsewhere.
+    nonisolated static func everydayScope(_ grant: AccountGrant) -> [String: String] {
+        var scope: [String: String] = [:]
+        for namespace in Set(grant.namespaces + grant.readable + grant.writable + grant.proposalOnly) {
+            scope[namespace] = grant.writable.contains(namespace) ? "write"
+                : grant.proposalOnly.contains(namespace) ? "propose" : "read"
+        }
+        return scope
+    }
+
+    /// What a preview says the act would end: anything at all means it isn't everyday use.
+    private struct EverydayPreview: Decodable {
+        let endsMembership: Bool?
+        let endsReading: [String]?
+        let endsWriting: [[String: String]]?
+        var takesNothing: Bool { endsMembership != true && (endsReading ?? []).isEmpty && (endsWriting ?? []).isEmpty }
     }
 
     /// Writes the app's everyday use once per library and key, when it's missing and this device can sign it at once.
@@ -34,7 +54,22 @@ extension DeviceLibraryFlow {
                     Self.log.notice("everyday use not written: the library's rules make changes wait")
                     return
                 }
-                let arguments = try Self.everydayUseArguments(member: member, app: app, namespaces: namespaces)
+                guard let grant = session.members.first(where: { $0.id == member && $0.revokedAt == nil })?.grant else {
+                    Self.log.notice("everyday use not written: this device's access isn't known")
+                    return
+                }
+                let scope = Self.everydayScope(grant)
+                guard namespaces.allSatisfy({ scope[$0] == "write" }) else {
+                    Self.log.notice("everyday use not written: this device doesn't write all of the app's collections")
+                    return
+                }
+                let arguments = try Self.everydayUseArguments(member: member, app: app, scope: scope)
+                // Only an act that takes nothing away from anyone is written without a person.
+                let preview = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.add", arguments: arguments))
+                guard preview.takesNothing else {
+                    Self.log.notice("everyday use not written: it would end some access")
+                    return
+                }
                 guard self?.session === session else { return }
                 try await session.performAct("app.add", arguments: arguments)
                 Self.log.notice("everyday use written for \(namespaces.count, privacy: .public) collections")
