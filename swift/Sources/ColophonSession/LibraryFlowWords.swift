@@ -394,6 +394,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let findingLibrary = "Looking for the library your purchase pays for…"
         public static let setupCodeField = "Setup code (rented home only)"
         public static let byPurchaseLine = "Your purchase in this app finds the library it pays for. A device that has your library then lets this one in."
+        /// Shown while Use a Library You Already Have looks for it (a passkey's library, or an address).
         public static let finding = "Looking for your library…"
         public static let asking = "Asking your library’s home…"
         public static let addressWrongShape = "A library address is a long code, a space, and its home (https://…)."
