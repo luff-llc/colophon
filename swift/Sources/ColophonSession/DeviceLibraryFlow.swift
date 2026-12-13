@@ -1069,6 +1069,32 @@ public struct ExistingLibrary: Sendable {
         let keychain = originalApp.keychain
         guard try keychain.account()?.account == pair.kept else { throw SessionError.destinationChanged }
         let note = try keychain.savedLibrary(pair.source)
+        // An app that kept its library before libraries were shared on the device (Taupe 65-68) holds that library with
+        // its own key, not the device's: it hands that key over in `adopt`. The earlier library opens with it.
+        if let adopted = pendingAdoption?.library, adopted.account == pair.source,
+           let configuration = adopted.sourceSession?.worker.configuration {
+            let member = try await KeyCustody.keyID(of: configuration.keys)
+            let candidate = ColophonSession(configuration: configuration, expectedAccount: pair.source)
+            await candidate.restore()
+            guard candidate.libraryID == pair.source, candidate.memberID == member, candidate.hasUsableContent else {
+                Self.trace("adopted earlier library did not open: library \(candidate.libraryID ?? "none"), member matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
+                candidate.stopSync()
+                throw SessionError.notReady
+            }
+            guard returning == nil else { candidate.stopSync(); throw SessionError.destinationChanged }
+            if let previous = session, previous !== candidate {
+                previous.stopSync()
+                await previous.lock()
+            }
+            app = originalApp
+            deviceOwnerID = nil
+            let address = configuration.homes.first?.endpoint ?? note?.home
+            home = address.map { LibraryHome(name: adopted.homeLabel, address: $0, isDefault: false) }
+            loadNudge(for: pair.source)
+            session = candidate
+            state = .open(.returning)
+            return
+        }
         let hasOwner = try keychain.hasOwnerKey()
         let owner: any AsyncKeyProvider = hasOwner ? keychain.ownerKeys : NoOwnerHere()
         let member = try await KeyCustody.keyID(of: keychain.keys)
@@ -1080,6 +1106,7 @@ public struct ExistingLibrary: Sendable {
                                             expectedAccount: pair.source)
             await candidate.restore()
             guard candidate.libraryID == pair.source, candidate.memberID == member, candidate.hasUsableContent else {
+                Self.trace("earlier library did not open: library \(candidate.libraryID ?? "none"), member matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
                 candidate.stopSync()
                 throw SessionError.notReady
             }
@@ -1207,11 +1234,12 @@ public struct ExistingLibrary: Sendable {
             guard !record.bringing else { throw SessionError.destinationChanged }
             record.working = side
             record.choice = choice
-            try saveJourney(record)
+            // The choice is kept only once its library is open: a failed open leaves the device as it was.
             try await resume(record)
+            try saveJourney(record)
         } catch {
             Self.trace(error)
-            notice = LibraryNotice(kind: Self.notice(for: error))
+            notice = LibraryNotice(kind: Self.notice(for: error), reason: Self.reason(error))
         }
     }
 
@@ -1330,6 +1358,8 @@ public struct ExistingLibrary: Sendable {
                     await refreshRestoredJourney()
                     return
                 }
+                // Another library's records with no journey yet: the gate is the journey's Found screen, as at launch.
+                if let pair = asideLibraries { setJourney(pair, working: .earlier, step: .found) }
                 state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
                 return
             }
@@ -2833,6 +2863,9 @@ public struct ExistingLibrary: Sendable {
             return "\(name).\(mirror.children.first?.label ?? "\(error)")"
         }
     }
+
+    /// The underlying reason, readable, for a notice that would otherwise only say it didn't finish.
+    static func reason(_ error: any Error) -> String { String(describing: error) }
 
     static func trace(_ error: any Error) {
         #if DEBUG

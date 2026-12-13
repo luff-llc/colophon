@@ -139,7 +139,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
     }
     public var id: UUID
     public var kind: Kind
-    public init(id: UUID = UUID(), kind: Kind) { self.id = id; self.kind = kind }
+    /// What went wrong underneath, for a notice that only says it didn't finish: shown small, for a report.
+    public var reason: String?
+    public init(id: UUID = UUID(), kind: Kind, reason: String? = nil) { self.id = id; self.kind = kind; self.reason = reason }
 }
 
 /// One key that can open the library, as a person would name it.
