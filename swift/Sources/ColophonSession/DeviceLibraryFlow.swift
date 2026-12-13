@@ -39,7 +39,8 @@ import os
     public var unsentItemsIfLeft: Int? {
         guard allowsDeviceLibraryActions, let session, session.hasUsableContent,
               let entries = try? app.records.resolve().listing() else { return nil }
-        let count = LibraryRecords.itemCount(entries)
+        // The app's own count of its items (a book, not its operation and state files), when the app gives one.
+        let count = LibraryRecords.itemCount(entries) == 0 ? 0 : settings.itemCount?(session) ?? LibraryRecords.itemCount(entries)
         return session.homes.isEmpty || count == 0 ? count : nil
     }
     public var protection: LibraryProtection { protection(for: session?.libraryKeys ?? []) }
