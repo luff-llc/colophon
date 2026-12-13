@@ -370,7 +370,7 @@ extension DeviceLibraryFlow {
             }
             switch old.kind {
             case .passkey:
-                try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: passkeyName(), to: session, replacing: id)
+                try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: passkeyName(for: session.libraryID), to: session, replacing: id)
             case .securityKey:
                 guard ceremonies.supportsSecurityKeys, let rp = session.libraryKeys.first(where: { $0.id == id })?.key.rp else {
                     notice = LibraryNotice(kind: .notAvailableYet)
@@ -526,15 +526,20 @@ extension DeviceLibraryFlow {
     /// from Settings or after a bring-in; never part of bringing records in.
     public var keySetup: LibraryKeySetup? {
         // "Keys for <kept library>" during a bring-in reads the kept library, not the earlier one open here.
-        if keysShowKept { return journey?.bringInKeys?.setup }
+        if keysShowKept, let pair = journey?.pair {
+            if let setup = journey?.bringInKeys?.setup { return setup }
+            return asideReaders[pair.kept].map { keySetup(in: $0) }
+        }
         guard allowsDeviceLibraryActions, let session, session.hasUsableContent else { return nil }
         return keySetup(in: session)
     }
 
     /// Whether the Keys step is for the kept library while the earlier one is open (a bring-in that read its keys).
     var keysShowKept: Bool {
-        guard let pair = journey?.pair, journey?.bringInKeys != nil else { return false }
-        return session?.libraryID != pair.kept
+        // The Keys page names the kept library whenever a journey has one (Wave 4c, Dec 13): its keys, not the earlier
+        // library's, even before a bring-in read them.
+        guard let pair = journey?.pair, let shown = session?.libraryID else { return false }
+        return shown != pair.kept
     }
 
     func keySetup(in session: ColophonSession) -> LibraryKeySetup {

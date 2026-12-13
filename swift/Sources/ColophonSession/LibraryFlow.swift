@@ -306,6 +306,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         /// Make This Device a Key while the library's other keys are another device with the app (and passkeys): no
         /// computer to run a command on, and that device can't approve a key yet. Nothing changed.
         case keyFromDeviceNotYet(device: String)
+        /// A change to the library's keys is waiting until `due` (a key being added after the library's wait), and the
+        /// core takes no other change to its keys or devices before it settles. Nothing changed.
+        case waitsForKeyChange(due: Date)
         /// At first open the person closed a passkey sheet, so the app made a new library on this device instead.
         case passkeyCancelledMadeLibrary
         /// At first open the passkey's library could not be reached, so the app made a new library on this device instead.
@@ -330,6 +333,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case ownerChangesKeys
         /// The change pasted from the computer isn't one that only adds this device's key to this library.
         case keyChangeNotForThisDevice
+        /// Sign on Both: the pasted code isn't the permission this device asked for (another request, other collections
+        /// or another library). Nothing was signed.
+        case signOnBothNotThisBringIn
         /// The code pasted from the computer was made more than five minutes ago: the computer no longer takes an answer
         /// to it. Run the command there again.
         case signOnBothTooLate

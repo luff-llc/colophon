@@ -1241,11 +1241,12 @@ actor SessionWorker {
         guard result.clean else { throw CombineFailure.homeRequired }
     }
 
-    func makeCombineImporter(key: any AsyncKeyProvider, spaces: [String], account: String) async throws -> SessionWorker {
+    /// `label`: what the library's keys see the request as ("Taupe on iPhone"), never a tool's word.
+    func makeCombineImporter(key: any AsyncKeyProvider, spaces: [String], account: String, label: String) async throws -> SessionWorker {
         let id = try await KeyCustody.keyID(of: key)
         let folder = configuration.privateContainer.appendingPathComponent("Combine access", isDirectory: true)
             .appendingPathComponent(id, isDirectory: true)
-        let config = SessionConfiguration(memberLabel: "Library combine", namespaces: spaces,
+        let config = SessionConfiguration(memberLabel: label, namespaces: spaces,
             location: .medium(try storage()), privateContainer: folder, keys: key, ownerController: ownerController,
             homes: homeConfigurations, createWithoutHome: homeConfigurations.isEmpty,
             deviceSecrets: configuration.deviceSecrets, now: configuration.now)
@@ -1255,6 +1256,11 @@ actor SessionWorker {
     // A temporary importer must never appear among ordinary device approvals.
     // Its key is scoped by the source, destination and sorted collections.
     private func importRequestPath(_ id: String) -> String { "requests/bring-in/\(id).json" }
+
+    /// The bring-in request this device saved for `key` (`requests/bring-in/…`), its exact bytes. Nil before it asked.
+    func savedImportRequest(key: any AsyncKeyProvider) async throws -> Data? {
+        try savedImportRequest(try await KeyCustody.keyID(of: key))
+    }
 
     private func savedImportRequest(_ id: String) throws -> Data? {
         let medium = try storage()
@@ -1476,7 +1482,7 @@ actor SessionWorker {
     /// that with this device's key they can make a full set, which takes effect without the library's wait.
     /// Saves this device's import request (once) and, when a key here can approve it, signs it. `signHere` false only
     /// saves it: the computer and this device sign it together (`colophon approve`).
-    func requestImportAccess(key: any AsyncKeyProvider, spaces: [String], cosigners: [any AsyncKeyProvider] = [],
+    func requestImportAccess(key: any AsyncKeyProvider, spaces: [String], label: String, cosigners: [any AsyncKeyProvider] = [],
                              signHere: Bool = true) async throws {
         let engine = try await requireOpenEngine()
         guard !spaces.isEmpty, try await engine.run({ Set(spaces).isSubset(of: try $0.combineImportScope()) })
@@ -1488,7 +1494,7 @@ actor SessionWorker {
         if let saved = try savedImportRequest(id) {
             raw = saved
         } else {
-            let importer = try await makeCombineImporter(key: key, spaces: spaces, account: engine.account)
+            let importer = try await makeCombineImporter(key: key, spaces: spaces, account: engine.account, label: label)
             raw = try await OwnRequest.make(importer.configuration, keys: key, account: engine.account, nowMs: nowMs)
             try medium.write([MediumWrite(path: path, bytes: raw)])
         }
@@ -2341,6 +2347,23 @@ actor SessionWorker {
                   let request = grant["request"] as? String else { return false }
             return requests.contains(request)
         })
+    }
+
+    /// Whether `digest` is a waiting import permission, not a full set, for `member` (this device's bring-in key): the
+    /// one thing Sign on Both asks this device to stop as it co-signs the new one.
+    func isWaitingImport(_ digest: String, for member: String) async throws -> Bool {
+        try await gated {
+            if engine == nil { _ = try await reconcile() }
+            return try await withOwner { owner, _, _ in
+                guard let pending = try await owner.run({ try $0.pending() }).first(where: { $0.digest == digest }),
+                      pending.fullSet != true,
+                      let grant = pendingChange(digest)?["grant"] as? [String: Any],
+                      (grant["terms"] as? [String: Any])?["import"] as? Bool == true,
+                      let raw = (grant["request"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                      let info = try? accountRequestInfo(raw: raw) else { return false }
+                return info.member == member
+            }
+        }
     }
 
     private func pendingChange(_ digest: String) -> [String: Any]? {

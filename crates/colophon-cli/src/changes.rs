@@ -204,8 +204,16 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
 }
 
 fn list(env: &mut Env, wanted: Option<&str>, mark: bool) -> CliResult<Reply> {
-    let mut s = open(env, wanted)?;
-    if let Err(e) = s.sync(env) {
+    // The library's key while it is one, else this computer's device (a key retired on a phone reads nothing).
+    let (mut s, synced) = match wanted {
+        None => crate::owner::reader(env, None)?,
+        Some(_) => {
+            let mut s = open(env, wanted)?;
+            let synced = s.sync(env).map(|_| ());
+            (s, synced)
+        }
+    };
+    if let Err(e) = synced {
         env.say(&format!(
             "This is what this computer last saw; it couldn't check for newer changes: {}",
             e.detail()

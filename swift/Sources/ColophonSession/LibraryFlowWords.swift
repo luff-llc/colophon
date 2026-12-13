@@ -302,6 +302,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         switch kind {
         case .notSyncing: return "Not syncing. Changes stay on \(thisDevice) until your home answers."
         case .passkeyNotHere: return noPasskeyHere
+        case .waitsForKeyChange(let due):
+            return "A change to your library’s keys is waiting until \(Self.time(due, now: now)), and devices can be let in once it has taken effect. Nothing changed. Try again after that."
         case .keyFromDeviceNotYet(let device):
             return "\(capitalThisDevice) can’t become a key from \(device) yet. Nothing changed. \(device) and your passkey can still change your library’s keys."
         case .passkeyNotMade: return "Couldn’t make a passkey on \(thisDevice). Nothing changed. Try again on your iPhone."
@@ -322,6 +324,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .expiryDurationInvalid: return LibraryExpiryFailure.duration.message
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
+        case .signOnBothNotThisBringIn: return "That code isn’t the permission \(thisDevice) asked for, so nothing was signed. Run the command shown here again on your computer, then paste its new code."
         case .keyChangeNotForThisDevice: return "That isn’t a change that only adds \(thisDevice) to your library, so nothing was signed."
         case .signOnBothTooLate: return "More than five minutes passed since your computer showed that code, so it no longer takes an answer. Nothing was signed. Run the command on your computer again."
         case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."

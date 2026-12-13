@@ -237,14 +237,14 @@ import ColophonKeys
         try #require(await kept.syncNow())
         let importer = phone.keychain.keys
         await #expect(throws: CombineFailure.pendingAccess) {
-            try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces)
+            try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces, label: "Reader on iPhone")
         }
         try #require(await kept.syncNow())
         // This device's own bring-in permission is the journey's news: it raises no key-change notice.
         #expect(!kept.notices.pending.contains { $0.components.contains("grant") })
         let waiting = try #require(try await kept.worker.importRequest(key: importer, spaces: writer.namespaces))
         clock.set(Int64(try #require(waiting.due).timeIntervalSince1970 * 1_000) + 1_000)
-        try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces)
+        try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces, label: "Reader on iPhone")
         try #require(await kept.syncNow())
         #expect(!kept.notices.unseenActivations.contains { $0.components.contains("grant") },
                 "the permission taking effect raises no notice either")
@@ -2072,24 +2072,24 @@ import ColophonKeys
         #expect(fields["for"] as? String == joined.memberID)
         let raw = try #require((fields["request"] as? String).flatMap(DeviceLibraryFlow.requestEnvelope))
 
-        // The phone co-signs only the one import permission for its own bring-in key and the reviewed collections.
-        let importer = try accountRequestInfo(raw: raw).member
-        let spaces = review.importAccessNamespaces
-        func grant(account: String = keptID, request: Data = raw, spaces: [String] = spaces, access: String = "write",
-                   extra: [String: Any] = [:]) throws -> Data {
-            var change: [String: Any] = ["grant": ["request": request.base64EncodedString(), "terms": [
-                "records": spaces.map { ["namespace": $0, "access": access] }, "import": true, "expires": "2027-01-01T00:00:00Z"]]]
+        // The phone co-signs only the one import permission for its own saved bring-in request, with the terms that
+        // request asked for (kinds included), plus import and an end.
+        let asked = try #require(try JSONSerialization.jsonObject(with: Data(accountRequestInfo(raw: raw).termsJson.utf8)) as? [String: Any])
+        func grant(account: String = keptID, request: Data = raw, records: Any? = nil, extra: [String: Any] = [:]) throws -> Data {
+            var terms = asked
+            if let records { terms["records"] = records }
+            terms["import"] = true
+            terms["expires"] = "2027-01-01T00:00:00Z"
+            var change: [String: Any] = ["grant": ["request": request.base64EncodedString(), "terms": terms]]
             change.merge(extra) { first, _ in first }
             return try JSONSerialization.data(withJSONObject: ["protocol": "colophon/transition/5", "account": account, "change": change])
         }
-        #expect(DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID, body: try grant()))
-        #expect(!DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID, body: try grant(spaces: spaces + ["notes"])))
-        #expect(!DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID, body: try grant(access: "control")))
-        #expect(!DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID, body: try grant(account: earlier)))
-        #expect(!DeviceLibraryFlow.grantsImportOnly(to: importer, spaces: spaces, account: keptID,
-                                                    body: try grant(extra: ["keyring": ["add": []]])))
-        #expect(!DeviceLibraryFlow.grantsImportOnly(to: String(repeating: "0", count: 32), spaces: spaces, account: keptID,
-                                                    body: try grant()))
+        #expect(DeviceLibraryFlow.grantsOwnImport(request: raw, account: keptID, body: try grant()))
+        #expect(!DeviceLibraryFlow.grantsOwnImport(request: raw, account: keptID,
+                                                   body: try grant(records: [["namespace": "notes", "access": "write"]])))
+        #expect(!DeviceLibraryFlow.grantsOwnImport(request: raw, account: keptID, body: try grant(account: earlier)))
+        #expect(!DeviceLibraryFlow.grantsOwnImport(request: raw, account: keptID, body: try grant(extra: ["keyring": ["add": []]])))
+        #expect(!DeviceLibraryFlow.grantsOwnImport(request: raw, account: keptID, body: try grant(request: Data(raw.reversed()))))
         await flow.session?.lock()
 
         // A relaunch restores the approval step from the kept library's history.
@@ -2676,6 +2676,14 @@ import ColophonKeys
                                          "--label", "Agent", "--read", "reading.saved", "--write", "reading.saved"])
         let agentLine = try #require(agentAsk["request"] as? String ?? agentAsk["line"] as? String, "\(text(agentAsk))")
         try cli("computer", ["approve", agentLine, "--read", "reading.saved", "--write", "reading.saved", "--expires", "7d", "--yes"])
+        // A helper that shares the computer's folder (as other tools on the same computer do).
+        let helperAsk = try cli("computer", ["request", "--account", account, "--home", base, "--role", "agent",
+                                             "--label", "Helper", "--read", "reading.saved"])
+        let helperLine = try #require(helperAsk["request"] as? String ?? helperAsk["line"] as? String, "\(text(helperAsk))")
+        try cli("computer", ["approve", helperLine, "--read", "reading.saved", "--expires", "7d", "--yes"])
+        let accountFolder = fixture.root.appendingPathComponent("cli/computer").appendingPathComponent(account)
+        let helper = try #require(try FileManager.default.contentsOfDirectory(atPath: accountFolder.path)
+            .first { !["owner", "device"].contains($0) && !$0.hasPrefix(".") }, "no helper folder")
 
         // The phone asks to join as a device; the computer lets it in.
         let transport = relay.slotTransport(base: base, slot: account)
@@ -2722,14 +2730,20 @@ import ColophonKeys
         _ = await session.syncNow()
         #expect(!session.libraryKeys.contains { computerKeys.contains($0.id) },
                 "\(session.libraryKeys.map(\.label)) notice \(String(describing: flow.notice))")
-        // The computer's own key no longer opens the library; the computer goes on as its device.
-        try cli("computer", ["keys"], expect: 3)
+        // The computer's own key no longer opens the library; the computer goes on as its device. The same commands
+        // Taupe's walk ran there (Dec 13) read through the device, with no --as, and the helper in that folder reads.
+        let listed = try cli("computer", ["keys"])
+        #expect(!text(listed).contains(computerKeys[0]), "\(text(listed).prefix(400))")
+        #expect(text(listed).contains(passkeyID), "\(text(listed).prefix(400))")
+        try cli("computer", ["members"])
+        try cli("computer", ["changes"])
 
         // 4. The phone writes after the change; the computer (now only a device), the server and the agent read it.
         let link = try #require(URL(string: "https://example.org/after-the-keys-changed"))
         _ = try await session.perform(.saveLink(url: link, title: "After the keys changed"), observed: session.observedRevision)
         try #require(await session.syncNow())
-        for (dir, binary, member) in [("computer", current, ["--as", "\(account)/device"]), ("server", older, []), ("agent", current, [])] {
+        for (dir, binary, member) in [("computer", current, ["--as", "\(account)/device"]), ("computer", current, ["--as", "\(account)/\(helper)"]),
+                                      ("server", older, []), ("agent", current, [])] {
             let read = try cli(dir, member + ["read", "reading.saved"], binary: binary)
             #expect(text(read).contains("after-the-keys-changed"), "\(dir) didn't read the new record: \(text(read).prefix(300))")
         }
@@ -3162,6 +3176,47 @@ import ColophonKeys
             return answer
         }
         #expect(signed, "the phone refused to sign: \(String(describing: flow.notice)) \(said.suffix(800))")
+        for _ in 0..<3 where flow.journey?.step != .broughtIn { await flow.refreshJourney() }
+        #expect(flow.journey?.step == .broughtIn, "\(String(describing: flow.journey?.step)) \(said.suffix(800))")
+        let arrived = try #require(flow.session)
+        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved on the phone".utf8)) != nil)
+        #expect(arrived.notices.pending.filter { $0.components.contains("grant") }.isEmpty,
+                "\(arrived.notices.pending.map(\.components))")
+    }
+
+    /// Taupe's walk (Dec 13): the computer already approved the import alone, so that permission
+    /// waits (3 days); the phone becomes a key; then Sign on Both. The core takes the waiting
+    /// permission's stop only from a key that didn't sign it, so the phone signs the stop with the new permission, and
+    /// the records come in at once. (Before: "a vetoing unit signed the transition", and nothing changed.)
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
+    func signOnBothWhileTheComputersPermissionWaits() async throws {
+        let world = try await CLIBringIn(binary: try #require(ProcessInfo.processInfo.environment["KEYS_E2E_CLI"]),
+                                         recoveryDelay: "3d", lawRecoveryDelay: 0)
+        defer { world.stop() }
+        let (flow, _) = try await world.flowAtReview()
+        defer { flow.session?.stopSync() }
+        await flow.bringIn(world.pair)
+        guard case .approval(let approval) = flow.journey?.step, let first = approval.command else {
+            Issue.record("Expected the computer's approval, got \(String(describing: flow.journey?.step))"); return
+        }
+        try world.run("computer", ["approve", try #require(first.split(separator: " ").last.map(String.init)), "--yes"], expect: 2)
+        await flow.refreshJourney()
+        await flow.makeThisDeviceAKeyForBringIn()
+        let words = try #require(flow.keyApproval).command.split(separator: " ").map(String.init)
+        try world.run("computer", ["keys", "add", words[3], "--yes"])
+        await flow.checkBringInKeys()
+        #expect(flow.journey?.bringInKeys?.pendingDue != nil, "the computer's permission still waits")
+
+        let command = try #require(await flow.signOnBothCommand(), "notice \(String(describing: flow.notice))")
+        let parts = command.split(separator: " ").map(String.init)
+        var signed = false
+        let said = try await world.runAnswering("computer", ["approve", parts[2], "--yes"]) { code in
+            let answer = await flow.signKeyChange(code)
+            signed = answer != nil
+            return answer
+        }
+        #expect(signed, "the phone refused to sign: \(String(describing: flow.notice)) \(said.suffix(800))")
+        #expect(!said.contains("vetoing unit"), "\(said.suffix(800))")
         for _ in 0..<3 where flow.journey?.step != .broughtIn { await flow.refreshJourney() }
         #expect(flow.journey?.step == .broughtIn, "\(String(describing: flow.journey?.step)) \(said.suffix(800))")
         let arrived = try #require(flow.session)

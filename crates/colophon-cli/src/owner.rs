@@ -822,10 +822,9 @@ fn appoint_first_home(
 // homes (as the library's key)
 
 fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
-    let (owner, _) = dirs(env, wanted)?;
-    let mut s = Session::open(env, owner)?;
+    let (s, synced) = reader(env, wanted)?;
     // A home that is down must not hide the list: show what this machine last verified.
-    let fault = s.sync(env).err();
+    let fault = synced.err();
     Ok(homes_report(&s, fault.as_ref()).into())
 }
 
@@ -1863,7 +1862,7 @@ fn approve_import(
     // A permission that already waits (signed here alone, or by the device alone) is replaced when the other key
     // co-signs now: the waiting one is refused in the same step, so the grant is never made twice.
     let replacing = match (&pending, others.as_slice()) {
-        (Some(p), [_]) if p.full_set != Some(true) => Some(p.digest.clone()),
+        (Some(p), [_]) if p.full_set != Some(true) => Some(p.clone()),
         _ => None,
     };
     if existing.is_none() && (pending.is_none() || replacing.is_some()) {
@@ -1871,7 +1870,7 @@ fn approve_import(
         terms["import"] = json!(true);
         terms["expires"] = json!(format_date((env.now() / 1000 + seconds as i64) * 1000));
         match others.as_slice() {
-            [other] => cosigned_import(env, &mut owner, &info.raw, terms, other, replacing.as_deref())?,
+            [other] => cosigned_import(env, &mut owner, &info.raw, terms, other, replacing.as_ref())?,
             _ => {
                 if others.len() > 1 {
                     env.say("This library has more than two keys: the grant waits the recovery delay.");
@@ -1949,7 +1948,7 @@ fn cosigned_import(
     request: &[u8],
     terms: Value,
     other: &colophon_core::v05::account::ControllerInfo,
-    replacing: Option<&str>,
+    replacing: Option<&colophon_core::v05::account::PendingTransition>,
 ) -> CliResult<()> {
     let account = owner.engine.account();
     let at = account.now_ms();
@@ -1961,7 +1960,7 @@ fn cosigned_import(
     let me = owner.id().to_string();
     let action = account.begin_grant_transition(
         &Change::grant(request, terms),
-        &[me, other.id.clone()],
+        &[me.clone(), other.id.clone()],
         TransitionRule::Control,
         pairing,
     )?;
@@ -1971,7 +1970,30 @@ fn cosigned_import(
         .find(|st| st.signer() == other.id)
         .map(|st| st.body().to_vec())
         .ok_or_else(|| CliError::local("the grant asks the other key for no signature"))?;
-    let line = key_change_line(account.id().as_str(), &other.id, &body);
+    // The waiting permission is stopped by a key that didn't sign it (the core refuses a veto from a signer's unit):
+    // this computer's key when the device signed it alone, else the device's, which signs the stop with the grant.
+    let veto = match replacing {
+        Some(p) if p.signers.iter().any(|(id, _)| id == &me) => {
+            if p.signers.iter().any(|(id, _)| id == &other.id) {
+                return Err(CliError::refused(
+                    "importPending",
+                    "both keys already signed the waiting permission: it takes effect when its wait ends",
+                ));
+            }
+            let action = account.begin_veto(&p.digest, std::slice::from_ref(&other.id))?;
+            let body = action
+                .steps()
+                .iter()
+                .find(|st| st.signer() == other.id)
+                .map(|st| st.body().to_vec())
+                .ok_or_else(|| CliError::local("the stop asks the other key for no signature"))?;
+            Some((action, Some(body)))
+        }
+        Some(p) => Some((account.begin_veto(&p.digest, std::slice::from_ref(&me))?, None)),
+        None => None,
+    };
+    let veto_body = veto.as_ref().and_then(|(_, b)| b.as_deref());
+    let line = key_change_line_with_veto(account.id().as_str(), &other.id, &body, veto_body);
     env.say(&format!(
         "On \"{}\", paste this where it asks for the code your computer shows, then tap Sign. Paste its answer here \
          within five minutes:\n\n{line}\n",
@@ -1984,10 +2006,15 @@ fn cosigned_import(
         .ok_or_else(|| usage("no answer from the device. The import was not approved. Check the library before trying again"))?;
     let signature = parse_key_signature(&answer, &other.id)?;
     // The waiting permission is refused only once the device answered, so a missing answer leaves it as it was.
-    if let Some(digest) = replacing {
-        let me = owner.id().to_string();
-        let veto = owner.engine.account().begin_veto(digest, &[me])?;
-        owner.act(veto)?;
+    match veto {
+        Some((stop, Some(_))) => {
+            let signed = parse_veto_signature(&answer, &other.id)?;
+            owner.act_with(stop, &[(other.id.clone(), signed)])?;
+        }
+        Some((stop, None)) => {
+            owner.act(stop)?;
+        }
+        None => {}
     }
     owner.act_with(action, &[(other.id.clone(), signature)])?;
     Ok(())
@@ -2064,9 +2091,9 @@ fn approve_bring_in(
         .collect();
     let others = first.value["otherKeys"].as_array().map_or(0, Vec::len);
     env.say(&format!(
-        "\"{}\" asks to bring records into library {account}: {}.{}\n{}",
+        "{} asks to bring its {} into library {account}.{}\n{}",
         info.label,
-        names.join(", "),
+        crate::words::parts(&names),
         if missing.is_empty() {
             String::new()
         } else {
@@ -2354,9 +2381,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
 // namespaces
 
 fn namespaces_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
-    let (owner, _) = dirs(env, wanted)?;
-    let mut s = Session::open(env, owner)?;
-    if let Err(e) = s.sync(env) {
+    let (s, synced) = reader(env, wanted)?;
+    if let Err(e) = synced {
         env.say(&format!(
             "This is what this computer last saw; it couldn't catch up just now: {}",
             e.detail()
@@ -2873,10 +2899,40 @@ fn inbox(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Repl
 // ---------------------------------------------------------------------------------------------
 // members and revoke
 
-fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
-    let (owner, _) = dirs(env, wanted)?;
+/// The session a read-only command (`keys`, `members`, `changes`) reads as: the library's key while it is one,
+/// else this computer's device. A key retired on another device (Keep the Keys Here on a phone) is no member of the
+/// library, so its home refuses the key's signed reads; the device keeps reading and writing (it is let in on its
+/// own), so reads go through it. `synced`: the session caught up; else what this computer last saw.
+pub(crate) fn reader(env: &mut Env, wanted: Option<&str>) -> CliResult<(Session, Result<(), CliError>)> {
+    let (owner, device) = match dirs(env, wanted) {
+        Ok(found) => found,
+        Err(_) => {
+            let mut s = Session::open(env, crate::dir::select_member(&env.root, wanted)?)?;
+            let synced = s.sync(env).map(|_| ());
+            return Ok((s, synced));
+        }
+    };
     let mut s = Session::open(env, owner)?;
-    if let Err(e) = s.sync(env) {
+    let current = |s: &Session| {
+        let me = s.id().to_string();
+        s.engine.account().controllers().iter().any(|c| c.id == me && !c.suspended)
+    };
+    if current(&s) {
+        match s.sync(env) {
+            Ok(_) if current(&s) => return Ok((s, Ok(()))),
+            Ok(_) => {}
+            Err(CliError::Standing { reason, .. }) if reason == "notGranted" => {}
+            Err(e) => return Ok((s, Err(e))),
+        }
+    }
+    let mut d = Session::open(env, device)?;
+    let synced = d.sync(env).map(|_| ());
+    Ok((d, synced))
+}
+
+fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
+    let (s, synced) = reader(env, wanted)?;
+    if let Err(e) = synced {
         env.say(&format!(
             "This is what this computer last saw; it couldn't catch up just now: {}",
             e.detail()
@@ -3462,6 +3518,34 @@ pub fn key_request_proven(line: &str, signing: &[u8]) -> CliResult<bool> {
     Ok(true)
 }
 
+/// `key_change_line` with, for Sign on Both over a permission this computer signed alone, the stop of that permission
+/// for the device to sign too (`veto`, base64 of its body): the device answers with both signatures.
+pub fn key_change_line_with_veto(account: &str, signer: &str, body: &[u8], veto: Option<&[u8]>) -> String {
+    let Some(veto) = veto else { return key_change_line(account, signer, body) };
+    URL_SAFE_NO_PAD.encode(
+        json!({"keyChange": 1, "account": account, "signer": signer,
+               "body": STANDARD.encode(body), "veto": STANDARD.encode(veto)})
+        .to_string(),
+    )
+}
+
+/// The device's signature of the stop in its answer (`vetoSignature`), raw `r ‖ s`.
+pub fn parse_veto_signature(line: &str, signer: &str) -> CliResult<Vec<u8>> {
+    let bad = || usage("the device's answer has no signature for stopping the waiting permission: update the app, then try again");
+    let bytes = URL_SAFE_NO_PAD
+        .decode(line.trim().trim_end_matches('='))
+        .map_err(|_| bad())?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    if v["signer"].as_str() != Some(signer) {
+        return Err(bad());
+    }
+    v["vetoSignature"]
+        .as_str()
+        .and_then(|s| STANDARD.decode(s).ok())
+        .filter(|s| s.len() == 64)
+        .ok_or_else(bad)
+}
+
 /// The change for the new key to check and sign, as one line: base64url of
 /// `{"keyChange": 1, "account", "signer", "body"}`, the transition body it signs (raw).
 pub fn key_change_line(account: &str, signer: &str, body: &[u8]) -> String {
@@ -3771,9 +3855,8 @@ fn key_kind(form: &str) -> &'static str {
 /// `keys` (or `keys list`): every key of the library, with its name, kind, the date it was
 /// added, whether it can change the library's keys and whether it is still waiting to take effect.
 fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
-    let (owner, _) = dirs(env, wanted)?;
-    let mut s = Session::open(env, owner)?;
-    s.sync(env)?;
+    let (s, synced) = reader(env, wanted)?;
+    synced?;
     let account = s.engine.account();
     let keys = account.controllers();
     let pending = account.pending();
