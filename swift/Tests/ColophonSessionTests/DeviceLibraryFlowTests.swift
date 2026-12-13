@@ -70,6 +70,7 @@ import ColophonKeys
         defer { session.stopSync() }
         await flow.keepEverydayUse(session)
         let everyday = Set(session.everydayNamespaces)
+        #expect(flow.everydayUseWhyNot == nil, "\(flow.everydayUseWhyNot ?? "")")
         let own = Set(flow.app.namespaces)
         #expect(!own.isEmpty)
         #expect(own.isSubset(of: everyday))
@@ -79,6 +80,20 @@ import ColophonKeys
         await flow.keepEverydayUse(session)
         let after = try await session.acceptedAuthorityHead().sequence
         #expect(head == after)
+
+        // A second app on the same device key (Sepia after Taupe) writes its own entry; neither loses anything.
+        let member = try #require(session.memberID)
+        let before = Set(session.everydayNamespaces)
+        let grant = try #require(session.members.first { $0.id == member }?.grant)
+        let second = try DeviceLibraryFlow.everydayUseArguments(member: member, app: "Sepia", scope: DeviceLibraryFlow.everydayScope(grant))
+        let preview = try #require(try JSONSerialization.jsonObject(with: try await session.previewAct("app.add", arguments: second)) as? [String: Any])
+        #expect(preview["endsMembership"] as? Bool != true)
+        #expect((preview["endsReading"] as? [Any] ?? []).isEmpty, "\(preview["endsReading"] ?? "")")
+        #expect((preview["endsWriting"] as? [Any] ?? []).isEmpty, "\(preview["endsWriting"] ?? "")")
+        try await session.performAct("app.add", arguments: second)
+        #expect(Set(session.everydayNamespaces) == before)
+        #expect(Set(session.members.first { $0.id == member }?.grant?.writable ?? []) == Set(grant.writable))
+        #expect(session.staysOpen)
     }
 
     @Test func everydayUseKeepsTheKeysWholeAccess() throws {
@@ -982,6 +997,30 @@ import ColophonKeys
         await session.lock()
     }
 
+    /// The same home, with the app sent to the background and not locked (the gate's default now): nothing is asked of
+    /// the session, the pass keeps waiting, and it holds no record file: a write here finishes at once. (Every `flock`
+    /// in FolderMedium is taken and released inside one synchronous read or write, so none can span a network wait.)
+    @Test func aHomeThatNeverAnswersInTheBackgroundHoldsNoRecordLock() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        try await fixture.createHostedLibrary(in: app)
+        var silentApp = app
+        let transport = SilentHome(answering: fixture.home)
+        silentApp.homeTransport = transport
+        let flow = fixture.flow(silentApp, named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        #expect(GateModel.sceneStep(.background, phase: session.phase, policy: .never, staysOpen: session.staysOpen) == .nothing)
+        try #require(await transport.waiting > 0)
+        let started = ContinuousClock.now
+        _ = try await session.perform(.saveLink(url: try #require(URL(string: "https://example.org/background")), title: "Background"),
+                                      observed: session.observedRevision)
+        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(await transport.waiting > 0, "the pass still waits on the home")
+        #expect(try await session.view(namespace: "reading.saved").range(of: Data("Background".utf8)) != nil)
+    }
+
     @Test func anOfflineHomeWithoutLocalRecordsIsUnreachable() async throws {
         let fixture = try Fixture()
         try await fixture.createHostedLibrary(in: fixture.app("First"))
@@ -1179,6 +1218,7 @@ import ColophonKeys
         await flow.start()
         let session = try #require(flow.session)
         try await session.ensureCatalog() // the open declares the catalog in the background: let it land first
+        await flow.keepEverydayUse(session) // and the app's everyday use, written at open
         let before = try app.keychain.account()
         let head = try await session.acceptedAuthorityHead()
         let keys = flow.keys
@@ -2733,6 +2773,14 @@ import ColophonKeys
         let session = try #require(flow.session, "\(flow.state)")
         #expect(session.libraryID == account)
 
+        // Everyday use (a law, one computer key, no delay). The phone isn't a key yet: nothing
+        // is written and the session stays open as a device.
+        let headBefore = try await session.acceptedAuthorityHead().sequence
+        await flow.keepEverydayUse(session)
+        #expect(!session.staysOpen)
+        #expect(try await session.acceptedAuthorityHead().sequence == headBefore)
+        #expect(session.phase == .ready)
+
         // 1. Only the computer holds a key: the card's command, run on the computer, makes the phone one.
         var setup = try #require(flow.keySetup)
         #expect(setup.next == .makeThisDeviceAKey, "\(setup)")
@@ -2745,6 +2793,14 @@ import ColophonKeys
         await flow.checkKeys()
         setup = try #require(flow.keySetup)
         #expect(setup.next == .makePasskey, "\(setup) notice \(String(describing: flow.notice))")
+        // Now a key, with no delay: the app's everyday use is written by itself, with no prompt.
+        for _ in 0..<20 where !session.staysOpen { try await Task.sleep(for: .milliseconds(100)) }
+        let byItself = session.staysOpen
+        await flow.keepEverydayUse(session)
+        #expect(session.staysOpen, "why not: \(flow.everydayUseWhyNot ?? "-")")
+        #expect(byItself, "written only when asked again; why not first: \(flow.everydayUseWhyNot ?? "-")")
+        // The only notice is the key step's own ("became a key"): everyday use asks nothing.
+        #expect(flow.notice == nil || flow.notice?.kind == .becameKey, "\(String(describing: flow.notice))")
 
         // 2. A fresh passkey for the library.
         await flow.addPasskey()

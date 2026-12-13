@@ -45,41 +45,64 @@ extension DeviceLibraryFlow {
         guard !namespaces.isEmpty else { return }
         let attempt = "\(library) \(member)"
         // One attempt per library and key in this process: a second caller waits for the first.
-        if let running = everydayUseTried[attempt] { await running.value; return }
+        if let running = everydayUseTried[attempt] { _ = await running.value; return }
         let app = settings.appName
-        let task = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] () -> Bool in
             do {
                 // A law with a delay would make this a proposal someone has to enact: not an everyday step.
                 guard try await session.worker.lawDelay() == 0 else {
                     Self.log.notice("everyday use not written: the library's rules make changes wait")
-                    return
+                    self?.everydayUseWhyNot = "the library's rules make changes wait"
+                    return false
                 }
                 guard let grant = session.members.first(where: { $0.id == member && $0.revokedAt == nil })?.grant else {
                     Self.log.notice("everyday use not written: this device's access isn't known")
-                    return
+                    self?.everydayUseWhyNot = "this device's access isn't known"
+                    return false
                 }
                 let scope = Self.everydayScope(grant)
                 guard namespaces.allSatisfy({ scope[$0] == "write" }) else {
                     Self.log.notice("everyday use not written: this device doesn't write all of the app's collections")
-                    return
+                    self?.everydayUseWhyNot = "this device doesn't write all of the app's collections"
+                    return false
                 }
                 let arguments = try Self.everydayUseArguments(member: member, app: app, scope: scope)
                 // Only an act that takes nothing away from anyone is written without a person.
                 let preview = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.add", arguments: arguments))
                 guard preview.takesNothing else {
                     Self.log.notice("everyday use not written: it would end some access")
-                    return
+                    self?.everydayUseWhyNot = "it would end some access"
+                    return false
                 }
-                guard self?.session === session else { return }
-                try await session.performAct("app.add", arguments: arguments)
+                guard self?.session === session else { return false }
+                do {
+                    try await session.performAct("app.add", arguments: arguments)
+                } catch SessionError.invalidCommand {
+                    // The key's access grew between the read and the act (the shared catalog added at open): the act
+                    // would then narrow it. Read the access again and write once more, still only if it ends nothing.
+                    _ = await session.syncNow()
+                    guard let fresh = session.members.first(where: { $0.id == member && $0.revokedAt == nil })?.grant else { throw SessionError.notReady }
+                    let again = try Self.everydayUseArguments(member: member, app: app, scope: Self.everydayScope(fresh))
+                    let check = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.add", arguments: again))
+                    guard check.takesNothing else {
+                        self?.everydayUseWhyNot = "it would end some access"
+                        return false
+                    }
+                    try await session.performAct("app.add", arguments: again)
+                }
                 Self.log.notice("everyday use written for \(namespaces.count, privacy: .public) collections")
+                return true
             } catch {
                 // Refused (a library with no law of its own, or rules that hold app changes back): the session stays
                 // open and writes as a device; only the law doesn't name the app.
                 Self.log.notice("everyday use not written: \(String(describing: type(of: error)), privacy: .public)")
+                self?.everydayUseWhyNot = String(describing: error)
+                return false
             }
         }
         everydayUseTried[attempt] = task
-        await task.value
+        // Only a written one is remembered: an attempt that found the access not yet known (members not read at open)
+        // or the act refused is tried again at the next call, not never again in this process.
+        if await task.value == false { everydayUseTried[attempt] = nil }
     }
 }
