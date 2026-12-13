@@ -2027,6 +2027,12 @@ fn approve_bring_in(
         return approve_import(env, Some(&actor), o, device, info);
     }
     let key = crate::dir::select_member(&env.root, Some(&actor))?;
+    // The confirmation syncs, and a sync enacts whatever has come due (the rerun after the safety period does exactly
+    // that). Preview the state confirmation will see: sync first, unless this is only a dry run.
+    if !o.has("--dry-run") {
+        let mut s = Session::open(env, key.clone())?;
+        s.sync_required(env)?;
+    }
     let (head, missing) = {
         let s = Session::open_snapshot(env, key.clone())?;
         let account = s.engine.account();

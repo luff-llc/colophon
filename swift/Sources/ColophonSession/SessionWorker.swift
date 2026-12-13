@@ -814,8 +814,16 @@ actor SessionWorker {
                     dueMs: p.dueMs, vetoDeadlineMs: p.vetoDeadlineMs, fullSet: p.fullSet, components: p.components, removes: p.removes,
                     adds: p.adds, vetoes: p.vetoes, vetoable: ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs.map { now <= $0 } ?? false))
         }
+        // This device's own bring-in permission is the journey's news, told in its own words (waiting, then "brought
+        // in"): it raises no key-change notice of its own, here or after it takes effect.
+        let own = ownImportGrants(raw.activations.map(\.transition) + pending.map(\.digest))
+        let folded = raw.activations.filter { own.contains($0.transition) && !journal.seenActivations.contains($0.seq) }
+        if !folded.isEmpty {
+            journal.seenActivations.formUnion(folded.map(\.seq))
+            try? saveJournal()
+        }
         let activations = raw.activations.filter { !journal.seenActivations.contains($0.seq) }
-        return SessionNotices(notices: Notices(pending: pending, activations: activations, owed: raw.owed,
+        return SessionNotices(notices: Notices(pending: pending.filter { !own.contains($0.digest) }, activations: activations, owed: raw.owed,
                                                controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome))
     }
     /// Marks one activation seen, and nothing else: a pending transition is never dismissed by it (it stays until it is
@@ -2267,6 +2275,20 @@ actor SessionWorker {
     }
 
     /// The `change` of a stored transition (its body's), or nil.
+    /// The transitions among `digests` that grant this device's own bring-in request (`requests/bring-in/`): an import
+    /// grant whose request is one this device saved. Only an exact request this device made matches.
+    private func ownImportGrants(_ digests: [String]) -> Set<String> {
+        guard !digests.isEmpty, let medium = try? storage(),
+              let saved = try? medium.listing(prefix: "requests/bring-in/"), !saved.isEmpty else { return [] }
+        let requests = Set(saved.compactMap { try? medium.read($0.path).base64EncodedString() })
+        return Set(digests.filter { digest in
+            guard let grant = pendingChange(digest)?["grant"] as? [String: Any],
+                  (grant["terms"] as? [String: Any])?["import"] as? Bool == true,
+                  let request = grant["request"] as? String else { return false }
+            return requests.contains(request)
+        })
+    }
+
     private func pendingChange(_ digest: String) -> [String: Any]? {
         guard let bytes = try? storage().read("transitions/\(digest).json"),
               let envelope = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],

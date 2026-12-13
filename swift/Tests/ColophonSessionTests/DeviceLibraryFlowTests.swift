@@ -240,10 +240,14 @@ import ColophonKeys
             try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces)
         }
         try #require(await kept.syncNow())
-        let pending = try #require(kept.notices.pending.first { $0.components.contains("grant") })
-        clock.set(try #require(pending.dueMs) + 1_000)
+        // This device's own bring-in permission is the journey's news: it raises no key-change notice.
+        #expect(!kept.notices.pending.contains { $0.components.contains("grant") })
+        let waiting = try #require(try await kept.worker.importRequest(key: importer, spaces: writer.namespaces))
+        clock.set(Int64(try #require(waiting.due).timeIntervalSince1970 * 1_000) + 1_000)
         try await kept.worker.requestImportAccess(key: importer, spaces: writer.namespaces)
         try #require(await kept.syncNow())
+        #expect(!kept.notices.unseenActivations.contains { $0.components.contains("grant") },
+                "the permission taking effect raises no notice either")
         let destination = try #require(kept.libraryID)
         // The kept library's ordinary writer can preview, but cannot publish import evidence.
         let originalHead = try await original.acceptedAuthorityHead()
@@ -910,6 +914,40 @@ import ColophonKeys
         #expect(flow.notice?.kind == .notSyncing)
         #expect(await transport.requests > 0)
         await flow.session?.lock()
+    }
+
+    /// A home that takes the request and never answers: launch waits for it only briefly, then opens the records on
+    /// this device and says Not syncing. Locking meanwhile ends the waiting request instead of waiting for it.
+    @Test func aHomeThatNeverAnswersStillOpensWithinSeconds() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        try await fixture.createHostedLibrary(in: app)
+        var silentApp = app
+        let transport = SilentHome(answering: fixture.home)
+        silentApp.homeTransport = transport
+        let flow = fixture.flow(silentApp, named: "First")
+        let started = ContinuousClock.now
+        await flow.start()
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(flow.state == .open(.returning))
+        #expect(flow.notice?.kind == .notSyncing)
+        #expect(await transport.requests > 0)
+        let session = try #require(flow.session)
+
+        // The app goes to the background while the pass still waits on the home: locking ends the pass, not waits.
+        try #require(await transport.waiting > 0)
+        let locking = ContinuousClock.now
+        await session.lock()
+        #expect(ContinuousClock.now - locking < .seconds(2))
+        #expect(session.phase == .locked)
+        #expect(await transport.waiting == 0, "the request in flight ended")
+
+        // Back in the foreground with the home answering: the library opens and syncs.
+        await transport.answer()
+        await session.unlock()
+        #expect(session.phase == .ready)
+        #expect(await session.syncNow())
+        await session.lock()
     }
 
     @Test func anOfflineHomeWithoutLocalRecordsIsUnreachable() async throws {
@@ -2693,6 +2731,26 @@ import ColophonKeys
             let parent = root.appendingPathComponent(name)
             let folders = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
             return FolderMedium(folder: try #require(folders.first { $0.lastPathComponent.hasPrefix("records set aside ") }))
+        }
+    }
+
+    /// Accepts every request and never answers (the request ends only when its task is cancelled), until `answer()`:
+    /// then it passes requests to the home behind it.
+    private actor SilentHome: HomeTransport {
+        let home: any HomeTransport
+        private(set) var requests = 0
+        private(set) var waiting = 0
+        private var answering = false
+        init(answering home: any HomeTransport) { self.home = home }
+
+        func answer() { answering = true }
+        func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            requests += 1
+            if answering { return try await home.send(request) }
+            waiting += 1
+            defer { waiting -= 1 }
+            try await Task.sleep(for: .seconds(3_600))
+            throw CancellationError()
         }
     }
 

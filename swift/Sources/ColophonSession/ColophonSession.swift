@@ -895,6 +895,10 @@ import Observation
         if syncState == .syncing { syncState = .idle }
         let watch = watchTask, checkpoint = checkpointTask
         stopSyncLoops()
+        // A pass waiting on a home that doesn't answer would hold lock() until its request times out, and the app's
+        // background time with it: locking cancels the passes (their requests end with CancellationError). Nothing a
+        // cancelled pass fetched is published (the lock generation moved); the next pass after unlock starts over.
+        syncChain?.cancel()
         watch?.cancel(); watchTask = nil
         batchTask?.cancel(); batchNeedsRefresh = false
         checkpoint?.cancel(); checkpointTask = nil
@@ -965,8 +969,9 @@ import Observation
         // Passes never overlap: a caller waits for the pass in flight, then runs its own.
         let previous = syncChain
         let task = Task { [weak self] () -> Bool in
-            _ = await previous?.value
-            guard let self else { return false }
+            // Cancelling the newest pass (lock() does) cancels the one it waits behind, so the chain ends together.
+            _ = await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
+            guard let self, !Task.isCancelled else { return false }
             let ok = await self.runSync()
             await self.finishWaitingSlots()
             return ok
