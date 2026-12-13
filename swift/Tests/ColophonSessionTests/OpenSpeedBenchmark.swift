@@ -1,4 +1,5 @@
 import Foundation
+import Darwin.malloc
 import Testing
 @testable import ColophonSession
 
@@ -18,6 +19,9 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
     @Test(.enabled(if: openSpeedEnabled)) func openingMidJourneyForTheSizesAsked() async throws {
         for size in openSpeedSizes { try await run(size) }
     }
+
+    /// Live heap bytes, in MB. The process footprint keeps freed pages, so it can't show a reader being let go.
+    static func footprintMB() -> Int { Int(mstats().bytes_used / 1_048_576) }
 
     private func fill(_ session: ColophonSession, count: Int, tag: String) async throws {
         var written = 0
@@ -137,10 +141,17 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
             }
             await timed(size, "launch#\(round) background read") { await flow.journeyRefreshFinished() }
             await timed(size, "poll#\(round) (watchJourney, every 30 s while waiting)") { await flow.refreshJourney() }
+            for _ in 0..<3 { await flow.refreshJourney() }
+            let holding = Self.footprintMB()
             let stillWaiting: Bool = if case .waiting = flow.journey?.step { true } else { false }
             #expect(stillWaiting)
             await flow.lockAsideReaders()
+            try await Task.sleep(for: .milliseconds(300))
+            let asideLocked = Self.footprintMB()
             await flow.session?.lock()
+            try await Task.sleep(for: .milliseconds(300))
+            let locked = Self.footprintMB()
+            print("OPENSPEED N=\(size) memory#\(round) heap \(holding) MB; the bring-in's readers (both libraries, each with its held combine reader) \(holding - asideLocked) MB; then the open session \(asideLocked - locked) MB")
             await timed(size, "foreground#\(round) (unlock, then the poll)") {
                 await flow.session?.unlock()
                 await flow.refreshJourney()

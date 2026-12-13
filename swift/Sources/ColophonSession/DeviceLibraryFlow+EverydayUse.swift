@@ -55,6 +55,10 @@ extension DeviceLibraryFlow {
                     self?.everydayUseWhyNot = "the library's rules make changes wait"
                     return false
                 }
+                // The open declares the shared catalog in the background, and that grows this key's access: wait for
+                // it, so the scope read next is the whole access and not what it was a moment before.
+                do { try await session.ensureCatalog() }
+                catch { Self.log.notice("everyday use: catalog not declared first: \(Self.kind(of: error), privacy: .public)") }
                 guard let grant = session.members.first(where: { $0.id == member && $0.revokedAt == nil })?.grant else {
                     Self.log.notice("everyday use not written: this device's access isn't known")
                     self?.everydayUseWhyNot = "this device's access isn't known"

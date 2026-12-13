@@ -134,14 +134,17 @@ import os
             reader.stopSync()
             Task { await reader.lock() }
         }
+        if let worker = session?.worker { Task { await worker.dropCombineReader() } }
     }
 
-    /// Locks the libraries held for a bring-in and stops the journey's background read: call it when the app enters the
-    /// background, beside locking the open library (`LibraryFlowGate` does both).
+    /// Locks the libraries held for a bring-in, lets go of the open library's full reader, and stops the journey's
+    /// background read: call it when the app enters the background (`LibraryFlowGate` does), whether or not the open
+    /// library locks too.
     public func lockAsideReaders() async {
         journeyRefresh?.cancel()
         journeyRefresh = nil
         for reader in asideReaders.values { await reader.lock() }
+        await session?.worker.dropCombineReader()
     }
 
     /// A held reader for `id`, unlocked if the app locked it, or nil when none is held or it can't be used any more.
@@ -592,9 +595,18 @@ import os
     }
 
     /// What the last full read of a pair saw of the kept library: the session it read and that session's revision.
-    @ObservationIgnored private var lastJourneyRead: (pair: LibraryPair, kept: ObjectIdentifier, revision: UInt64)?
+    @ObservationIgnored private var lastJourneyRead: (pair: LibraryPair, kept: ObjectIdentifier, mark: String)?
 
-    /// The journey's poll while it waits on the kept library (its safety period, or approval on another device): true
+    /// What can move a waiting step, as one comparable mark: the kept library's records revision, its accepted
+    /// authority head (an approval, a key added, a stop recorded) and its pending changes (a permission signed and
+    /// waiting). The records revision alone misses an approval made on another device.
+    private static func journeyMark(_ kept: ColophonSession) async -> String? {
+        guard let head = try? await kept.acceptedAuthorityHead() else { return nil }
+        let pending = kept.notices.pending.map(\.digest).sorted().joined(separator: ",")
+        return "\(kept.revision) \(head.sequence) \(head.digest) \(pending)"
+    }
+
+    /// The journey's poll while it waits out the kept library's safety period: true
     /// when one sync of the kept library brings nothing new since the last full read, so the step that read gave still
     /// stands and the full read of both libraries is skipped. While waiting only the kept library's history can move
     /// the step (an approval, a stop, a key added); the earlier library's own writes change counts, not the step. Any
@@ -603,14 +615,15 @@ import os
         guard let last = lastJourneyRead, last.pair == pair, let step = journey?.step else { return false }
         switch step {
         case .waiting(let wait): guard wait.due > settings.now() else { return false }
-        case .approval(let approval):
-            guard case .anotherDevice = approval.route, approval.request != nil else { return false }
+        // Not while approval waits: another device's approval arrives as a pending change this device's reader of
+        // the kept library doesn't show until a full read, so a skipped poll would keep showing approval.
         default: return false
         }
         let kept = asideReaders[pair.kept] ?? (session?.libraryID == pair.kept ? session : nil)
         guard let kept, ObjectIdentifier(kept) == last.kept, kept.phase != .locked, kept.libraryID == pair.kept,
               (try? await Self.syncForCombine(kept)) != nil else { return false }
-        return kept.revision == last.revision && lastJourneyRead?.pair == pair && journey?.step == step
+        guard let mark = await Self.journeyMark(kept) else { return false }
+        return mark == last.mark && lastJourneyRead?.pair == pair && journey?.step == step
     }
 
     private func preview(_ pair: LibraryPair) async throws -> CombinePlan {
@@ -628,7 +641,7 @@ import os
         let keyPath = await OpenTiming.measure("preview.keys") { await bringInKeys(kept, facts: facts, plan: plan) }
         reviewedAside = plan
         lastKeptFacts = facts
-        lastJourneyRead = (pair, ObjectIdentifier(kept), kept.revision)
+        lastJourneyRead = await Self.journeyMark(kept).map { (pair, ObjectIdentifier(kept), $0) }
         updateJourney(pair, plan: plan)
         journey?.keptCounts = keptCounts
         journey?.bringInKeys = keyPath
