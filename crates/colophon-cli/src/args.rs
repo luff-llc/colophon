@@ -67,7 +67,13 @@ keeping a library (in its own --dir):
   namespaces          the library's parts and their kinds
   kinds update <part> <file>
                       replace one kind document of a part (a JSON object with its name)
-  homes               the library's homes, and a change to them that waits
+  homes               the library's homes, which one is main, and a change to them that waits
+  homes main <home> [--yes] [--dry-run]
+                      make that home (its address, as `homes` lists it) the one that orders the
+                      library's changes
+  homes remove <home> [--yes] [--dry-run]
+                      a home stops keeping the library (not the main one, nor the last). With
+                      the library's key alone either change waits its recovery delay, with a date
   home add <https://host>
                       ask another home for a place and add it (COLOPHON_PROVISION_TOKEN is
                       its setup code); with the library's key alone it waits the recovery delay

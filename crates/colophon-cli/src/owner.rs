@@ -59,6 +59,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         "members" => first == Some("link"),
         "changes" => first == Some("refuse"),
         "home" => first != Some("list"),
+        "homes" => matches!(first, Some("remove" | "main")) && !rest.iter().any(|a| a == "--dry-run"),
         "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
         "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
         _ => false,
@@ -158,10 +159,16 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             namespaces_list(env, wanted)
         }
         "namespace" => namespace_add(env, wanted, rest),
-        "homes" => {
-            no_more(rest)?;
-            homes_list(env, wanted)
-        }
+        "homes" => match rest.first().map(String::as_str) {
+            None | Some("list") => {
+                no_more(&rest[rest.len().min(1)..])?;
+                homes_list(env, wanted)
+            }
+            Some(verb @ ("remove" | "main")) => homes_change(env, wanted, verb == "main", &rest[1..]),
+            Some(other) => Err(usage(format!(
+                "unknown homes command `{other}` (homes, homes main <home>, homes remove <home>)"
+            ))),
+        },
         "home" => home_command(env, wanted, rest),
         "write" => write_record(env, wanted, rest),
         "rename" => rename(env, wanted, rest),
@@ -797,10 +804,9 @@ fn homes_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
 /// `fault` is why the last catch-up failed, if it did.
 pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, String) {
     let homes = s.engine.account().homes();
-    // With no `primaryHome` in the policy (a library made with one home), its one home orders
-    // history: it is the main home.
-    let implicit = homes.len() == 1 && !homes.iter().any(|h| h.primary);
-    let main = |h: &colophon_core::v05::account::HomeInfo| h.primary || implicit;
+    // The home that orders history: the law's main home, the policy's, or the first.
+    let main_id = s.engine.account().main_home();
+    let main = |h: &colophon_core::v05::account::HomeInfo| main_id.as_deref() == Some(h.id.as_str());
     let list: Vec<Value> = homes
         .iter()
         .map(|h| json!({"id": h.id, "label": h.label, "status": h.status, "endpoints": h.endpoints, "main": main(h)}))
@@ -819,6 +825,12 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, Str
         .collect();
     if text.is_empty() {
         text.push("This library has no home yet. Add one with `colophon home add <https://host>`.".into());
+    } else if homes.len() > 1 {
+        text.push(
+            "`colophon homes main <home>` makes another the main home; `colophon homes remove <home>` \
+             removes one that isn't."
+                .into(),
+        );
     }
     let waiting = waiting_appointment(s, "");
     let due = waiting.as_ref().and_then(|p| p.due_ms);
@@ -842,6 +854,185 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, Str
                "waiting": waiting.is_some(), "dueAt": due.map(format_date)}),
         text.join("\n"),
     )
+}
+
+/// The one home `target` names: its address (or the start of it, with or without
+/// `https://`), its label, or the start of its ID.
+fn find_home(
+    s: &Session,
+    target: &str,
+) -> CliResult<colophon_core::v05::account::HomeInfo> {
+    let homes = s.engine.account().homes();
+    let bare = |e: &str| {
+        e.trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_string()
+    };
+    let t = bare(target);
+    let exact: Vec<_> = homes
+        .iter()
+        .filter(|h| h.id == target || h.label == target || h.endpoints.iter().any(|e| bare(e) == t))
+        .collect();
+    let found: Vec<_> = if exact.is_empty() {
+        homes
+            .iter()
+            .filter(|h| {
+                (t.len() >= 4 && h.id.starts_with(&t))
+                    || h.endpoints.iter().any(|e| !t.is_empty() && bare(e).starts_with(&t))
+            })
+            .collect()
+    } else {
+        exact
+    };
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(CliError::refused(
+            "unknownHome",
+            &format!("no home of this library matches `{target}` (`colophon homes` lists them)"),
+        )),
+        _ => Err(usage(format!(
+            "`{target}` matches several homes: give more of its address"
+        ))),
+    }
+}
+
+/// `homes main <home>` and `homes remove <home>` (as the library's key): the home that orders
+/// the library's changes, or one fewer home. Like an app's Library > Homes: the main home can't
+/// be removed (make another main first), nor the last one. Signed with the library's key alone,
+/// a change of homes waits the library's recovery delay; the reply says until when, and
+/// `colophon changes` lists it with a way to refuse it.
+fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &[], &["--yes", "-y", "--dry-run"])?;
+    let [target] = o.positionals.as_slice() else {
+        return Err(usage(if main {
+            "homes main <home>: its address, as `colophon homes` lists it"
+        } else {
+            "homes remove <home>: its address, as `colophon homes` lists it"
+        }));
+    };
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync_required(env)?;
+    let home = find_home(&s, target)?;
+    let address = home.endpoints.first().cloned().unwrap_or_else(|| home.id.clone());
+    let account = s.engine.account();
+    let is_main = account.main_home().as_deref() == Some(home.id.as_str());
+    if let Some(p) = waiting_appointment(&s, "") {
+        let at = p
+            .due_ms
+            .map_or_else(|| "once the homes record it".to_string(), |d| format!("at {}", crate::words::when(d)));
+        return Err(CliError::refused(
+            "pending",
+            &format!(
+                "another change to the homes is waiting (it takes effect {at}): let it take effect, \
+                 or refuse it with `colophon changes refuse <id>`, then run this again"
+            ),
+        ));
+    }
+    if main {
+        if is_main {
+            return Ok(ok(
+                json!({"ok": true, "home": address, "main": true, "changed": false}),
+                format!("{address} is already the main home."),
+            ));
+        }
+        if home.status != "home" {
+            return Err(usage(format!("{address} is being removed: it can't become the main home")));
+        }
+        env.say(&format!(
+            "Make {address} the main home? It will order the library's changes; the others keep a copy."
+        ));
+    } else {
+        if account.homes().len() < 2 {
+            return Err(usage(
+                "that is the library's only home: add another first (`colophon home add <https://host>`)",
+            ));
+        }
+        if is_main {
+            return Err(usage(format!(
+                "{address} is the main home: make another one main first (`colophon homes main <home>`)"
+            )));
+        }
+        env.say(&format!(
+            "Remove {address}? It stops keeping a copy of the library; the other homes keep theirs."
+        ));
+    }
+    if o.has("--dry-run") {
+        return Ok(dry_run());
+    }
+    agree(
+        env,
+        o.yes(),
+        if main { "Make it the main home? [y/N] " } else { "Remove this home? [y/N] " },
+        "nothing changed",
+    )?;
+    let what = if main {
+        format!("{address} becomes the main home")
+    } else {
+        format!("{address} stops being a home")
+    };
+    let value = json!({"ok": true, "home": address, "id": home.id, "main": main});
+    if s.engine.account().law_names_homes() {
+        let act = if main { "home.main" } else { "home.remove" };
+        let done = crate::law::do_act(env, &mut s, act, &json!({"home": home.id}))?;
+        if let Some(proposal) = done.proposal {
+            return Ok(held_reply(value, &what, &proposal, held_due(&s)));
+        }
+    } else {
+        let change = if main {
+            Change::policy(json!({"primaryHome": home.id}))
+        } else {
+            Change::homes(json!({"revoke": [home.id]}))
+        };
+        let me = s.id().to_string();
+        let action = s.engine.account().begin_transition(
+            &change,
+            std::slice::from_ref(&me),
+            TransitionRule::Control,
+        )?;
+        s.act(action)?;
+        for _ in 0..3 {
+            s.sync(env)?;
+            let _ = s.act_due()?;
+        }
+    }
+    let _ = s.sync(env);
+    let account = s.engine.account();
+    let done = if main {
+        account.main_home().as_deref() == Some(home.id.as_str())
+    } else {
+        account.homes().iter().all(|h| h.id != home.id)
+    };
+    if done {
+        let mut value = value;
+        value["changed"] = json!(true);
+        return Ok(ok(
+            value,
+            if main {
+                format!("{address} is the main home now.")
+            } else {
+                format!("Removed {address}: it is no longer a home of this library.")
+            },
+        ));
+    }
+    let due = waiting_appointment(&s, "").and_then(|p| p.due_ms);
+    let text = match due {
+        Some(at) => format!(
+            "Waiting: {what} at {}. With one key, a change to the homes waits the library's recovery \
+             delay, so a lost or stolen key can't move your library unseen; a device with a passkey \
+             (Library > Homes in an app) makes it take effect at once. `colophon changes` shows it, \
+             and your other keys can refuse it until then.",
+            crate::words::when(at)
+        ),
+        None => format!(
+            "Waiting: {what} once the library's homes record the change. Run `colophon homes` later."
+        ),
+    };
+    let mut value = value;
+    value["waiting"] = json!(true);
+    value["dueAt"] = json!(due.map(format_date));
+    Ok(Reply { value, text: Some(text), exit: 0 })
 }
 
 /// `home add <https://host>`: asks that home for a place for this library

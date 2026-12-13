@@ -1122,3 +1122,22 @@ fn a_phones_bring_in_code_is_approved_in_one_command() {
     let members = cli(&["--as", &owner, "members"]).to_string();
     assert!(members.contains("library.purchases"), "{members}");
 }
+
+/// `homes main` and `homes remove` with one home: the last home can't be removed, and the main
+/// home is already main. (The simulated home here serves one home key, so a second home is not
+/// exercised.)
+#[test]
+fn homes_change_keeps_the_last_home() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let owner = format!("{}/owner", made["account"].as_str().unwrap());
+    let first = made["home"].as_str().unwrap().to_string();
+    let only = rig.owner(&["--as", &owner, "homes", "remove", &first, "--yes"]);
+    assert!(only.is_err(), "the only home was removed");
+    let main = rig.owner_ok(&["--as", &owner, "homes", "main", "localhost", "--yes"]);
+    assert_eq!(main["changed"], false, "{main}");
+    let homes = rig.owner_ok(&["--as", &owner, "homes"]);
+    assert_eq!(homes["homes"][0]["main"], true, "{homes}");
+    let unknown = rig.owner(&["--as", &owner, "homes", "main", "https://elsewhere.example", "--yes"]);
+    assert!(matches!(&unknown, Err(e) if e.reason() == "unknownHome"));
+}

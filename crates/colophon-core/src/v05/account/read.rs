@@ -773,6 +773,18 @@ impl Account {
         }
     }
 
+    /// The home that orders this library's changes: the law's main home while it is current,
+    /// else the policy's `primaryHome`, else the first current home.
+    pub fn main_home(&self) -> Option<String> {
+        self.d.auth.state().main_home()
+    }
+
+    /// Whether the law in force names the library's homes (`home.add`): its homes then change
+    /// by the law's `home.main` and `home.remove`, not by a change of the keyring's homes.
+    pub fn law_names_homes(&self) -> bool {
+        !colophon_law::modules::places::homes(self.d.auth.state().law_in_force()).is_empty()
+    }
+
     /// The homes (§13.1), current and pending removal.
     pub fn homes(&self) -> Vec<HomeInfo> {
         self.homes_at(self.d.auth.state())
