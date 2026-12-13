@@ -2593,7 +2593,10 @@ public struct ExistingLibrary: Sendable {
                 if let aside = note.joiningSetAside, let library = note.joiningInsteadOf {
                     restored = await putBack(aside, library: library, abandoning: note.account)
                 }
-                if !restored { try app.keychain.deselect(note.account) }
+                if !restored {
+                    Self.forgetPutBack(app.keychain, note.account)
+                    try app.keychain.deselect(note.account)
+                }
             }
         } catch {
             isWorking = false
@@ -2837,6 +2840,9 @@ public struct ExistingLibrary: Sendable {
             note.home = target.home
             note.joiningKeptLabel = successor.label
             note.joiningKeptFrom = from
+            // A saved note from an earlier address join that failed without a put-back would otherwise promise one here.
+            note.joiningInsteadOf = nil
+            note.joiningSetAside = nil
             try app.keychain.selectSuccessor(note, replacing: from)
             await source.lock()
             app = kept
@@ -2852,6 +2858,14 @@ public struct ExistingLibrary: Sendable {
             notice = LibraryNotice(kind: Self.notice(for: error))
         }
         return state
+    }
+
+    /// The note left behind once a join is given up must not promise a put-back the next time it is used.
+    private static func forgetPutBack(_ keychain: DeviceKeychain, _ account: String) {
+        try? keychain.updateAccount(account) { note in
+            note.joiningInsteadOf = nil
+            note.joiningSetAside = nil
+        }
     }
 
     public func useLibrary(address: String) async {
@@ -2899,6 +2913,9 @@ public struct ExistingLibrary: Sendable {
             try? app.keychain.updateAccount(target.account) { note in
                 note.joiningInsteadOf = aside.library
                 note.joiningSetAside = aside.records
+                // An address join is not the kept-library journey: no earlier journey's words carry over.
+                note.joiningKeptLabel = nil
+                note.joiningKeptFrom = nil
             }
             switch opening {
             case .waiting(let request): state = .waiting(waitingScreen(for: request, note: try? app.keychain.account()))
@@ -2914,6 +2931,7 @@ public struct ExistingLibrary: Sendable {
             // Nothing was joined: put back the library this device had, as it was.
             let restored = await putBack(aside.records, library: aside.library, abandoning: target.account)
             if !restored, let note = try? app.keychain.account(), note.account == target.account {
+                Self.forgetPutBack(app.keychain, note.account)
                 try? app.keychain.deselect(note.account)
             }
             await performLaunch(quietPasskey: false)

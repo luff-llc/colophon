@@ -1706,6 +1706,75 @@ import ColophonKeys
         }
     }
 
+    /// While two libraries share the device (the earlier one in the app's own records, the kept one under Libraries/),
+    /// using another library by its address against a home that doesn't answer puts the earlier library back where the
+    /// journey reads it, and the journey carries on.
+    @Test func aFailedAddressJoinDuringTheJourneyPutsTheEarlierLibraryBackWhereTheJourneyReadsIt() async throws {
+        let fixture = try Fixture()
+        let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
+        let home = FlowHome(clock: clock)
+        var phone = fixture.app("Phone", folder: true, transport: home)
+        phone.now = { clock.date }
+        let earlierPlace = fixture.homeBase.appendingPathComponent("earlier")
+        let earlierHome = HomeConfiguration(endpoint: earlierPlace, label: "Home", request: { id in
+            try await home.request(account: id, address: earlierPlace)
+        }, transport: home)
+        let made = try await ColophonDevice.create(phone, home: earlierHome, owner: phone.keychain.ownerKeys)
+        let earlier = try #require(made.libraryID)
+        try await made.ensureCatalog()
+        let first = try #require(URL(string: "https://example.org/first"))
+        _ = try await made.perform(.saveLink(url: first, title: "Saved before"), observed: made.observedRevision)
+        try #require(await made.syncNow())
+        await made.lock()
+
+        var mac = fixture.app("Mac", items: MemoryKeychainItems(), transport: home)
+        mac.deviceLabel = "MacBook"
+        mac.now = { clock.date }
+        let keptPlace = fixture.homeBase.appendingPathComponent("kept")
+        let keptHome = HomeConfiguration(endpoint: keptPlace, label: "Home", request: { id in
+            try await home.request(account: id, address: keptPlace)
+        }, transport: home)
+        let kept = try await ColophonDevice.create(mac, home: keptHome, owner: mac.keychain.ownerKeys)
+        defer { kept.stopSync() }
+        try await kept.ensureCatalog()
+        try #require(await kept.syncNow())
+        let keptID = try #require(kept.libraryID)
+
+        try phone.keychain.deselect(earlier)
+        var joining = phone
+        joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(keptID)
+        joining.records = .privateContainer(joining.privateContainer)
+        guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: keptID, home: keptPlace, homeLabel: "Home")
+        else { Issue.record("Expected the phone to ask to join the kept library"); return }
+        let scanned = try await kept.scanRequest(ask.request)
+        try await kept.approve(scanned.request, pairing: scanned.pairing)
+        try #require(await kept.syncNow())
+        guard case .opened(let joined) = try await ColophonDevice.open(joining) else { Issue.record("Not admitted"); return }
+        joined.stopSync()
+        await joined.lock()
+
+        let pair = LibraryPair(source: earlier, kept: keptID)
+        let flow = fixture.flow(phone, named: "Reader")
+        await flow.start()
+        guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
+        await flow.continueWithoutCombining()
+        #expect(flow.session?.libraryID == earlier)
+
+        // An address on a home that doesn't answer: the join fails and the earlier library comes back.
+        let missing = fixture.homeBase.appendingPathComponent("missing")
+        await flow.useLibrary(address: String(repeating: "ab", count: 32) + " " + missing.absoluteString)
+        guard case .joinFailed(_, restored: true) = flow.notice?.kind else {
+            Issue.record("Expected a failed join that put the library back, got \(String(describing: flow.notice))")
+            return
+        }
+        #expect(flow.session?.libraryID == earlier)
+        // Where the bring-in reads the earlier library: the app's own records folder, unchanged.
+        #expect(try await LibraryRecords.inspect(phone.records, now: phone.now()).account == pair.source)
+        await flow.refreshJourney()
+        #expect(flow.journey?.pair == pair)
+        await flow.session?.lock()
+    }
+
     /// The library journey end to end on simulated homes: two libraries on one device, Not Now keeps the app on its own
     /// library (writable, not asked again), Bring In asks the kept library's key elsewhere, the safety period runs with
     /// the app still on its own library, and the records come in by themselves after it, with a relaunch at each step.
