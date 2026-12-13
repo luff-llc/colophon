@@ -188,7 +188,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         static let askToRejoin = "Ask to Rejoin"
         static let leave = "Leave"
         static let leaveLibrary = "Leave This Library"
-        static func update(_ appName: String) -> String { "Update \(appName)" }
+        public static func update(_ appName: String) -> String { "Update \(appName)" }
+        public static let tryAgainNow = "Try Again"
         static let tryAgain = "Try Again"
         public static let shareLink = "Share Link"
         public static let cancel = "Cancel"
