@@ -52,6 +52,10 @@ a library's owner (in its own --dir):
                       its setup code); with this key alone it waits the recovery delay
   write <namespace> <kind> <json> [--propose]
                       write one record as the acting member (a suggestion with --propose)
+  fill <namespace> --count <n> [--tag <t>]
+                      a test library only: n items of the app that owns the namespace
+                      (listening.podcasts: shows, episodes, progress, finished, queue;
+                      reading.saved: articles), published once at the end
   rename <id> <name>  a write-level display name change; undo it by renaming again
   say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
   inbox [--since <cursor>] [--watch]
@@ -484,7 +488,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
-        | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
+        | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
         | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
             name: name.clone(),

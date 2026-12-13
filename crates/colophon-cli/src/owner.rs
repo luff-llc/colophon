@@ -54,7 +54,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
     let first = rest.first().map(String::as_str);
     match name {
         "approve" | "revoke" | "access" | "keys" | "kinds" | "accept" | "decline" | "namespace"
-        | "write" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
+        | "write" | "fill" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
         "members" => first == Some("link"),
         "home" => first != Some("list"),
         "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
@@ -142,6 +142,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         }
         "home" => home_command(env, wanted, rest),
         "write" => write_record(env, wanted, rest),
+        "fill" => fill_records(env, wanted, rest),
         "rename" => rename(env, wanted, rest),
         "say" => say(env, wanted, rest),
         "sign" => sign(env, wanted, rest),
@@ -2227,6 +2228,81 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         " (not yet published)"
     };
     reply.text = Some(format!("Wrote {kind} in {ns}{suffix}."));
+    Ok(reply)
+}
+
+/// The operations `fill` writes for item `i` of `n` in `ns`: realistic shapes of the app that owns it, so a test
+/// library grows to the size a person's has. Deterministic in `i` and `tag`, so two runs with different tags add, and
+/// a rerun with the same tag updates the same items.
+fn fill_operations(ns: &str, tag: &str, i: usize, n: usize) -> CliResult<Vec<(&'static str, Value)>> {
+    Ok(match ns {
+        "listening.podcasts" => {
+            let shows = (n / 40).max(1);
+            let show = format!("{tag}-show-{}", i % shows);
+            let episode = format!("{tag}-ep-{i}");
+            let duration = 1200.0 + (i % 50) as f64 * 60.0;
+            let day = 1 + (i % 28);
+            let mut ops = Vec::new();
+            if i < shows {
+                ops.push(("follow", json!({"id": show, "url": format!("https://example.org/{tag}/feeds/{i}.xml"),
+                    "title": format!("Show {i}")})));
+            }
+            ops.push(("episode", json!({"id": episode, "show": show,
+                "feed": format!("https://example.org/{tag}/feeds/{}.xml", i % shows),
+                "guid": format!("{tag}-guid-{i}"), "title": format!("Episode {i}"), "showTitle": format!("Show {}", i % shows),
+                "audioURL": format!("https://example.org/{tag}/audio/{i}.mp3"), "duration": duration,
+                "published": format!("2024-{:02}-{day:02}T08:00:00Z", 1 + (i % 12))})));
+            // Most episodes were listened to, some more than once; a third were finished.
+            if i % 5 != 0 {
+                for step in 1..=(1 + i % 3) {
+                    ops.push(("position", json!({"id": episode, "show": show,
+                        "seconds": duration * step as f64 / 4.0, "duration": duration})));
+                }
+            }
+            if i % 3 == 0 {
+                ops.push(("setState", json!({"id": episode, "show": show, "consumption": "completed"})));
+            }
+            if i % 100 == 99 {
+                let queued: Vec<String> = (i.saturating_sub(19)..=i).map(|k| format!("{tag}-ep-{k}")).collect();
+                ops.push(("queue", json!({"episodes": queued})));
+            }
+            ops
+        }
+        "reading.saved" => vec![("capture", json!({"id": format!("{tag}-link-{i}"),
+            "url": format!("https://example.org/{tag}/articles/{i}"), "title": format!("Article {i}")}))],
+        _ => return Err(usage("fill knows listening.podcasts and reading.saved")),
+    })
+}
+
+/// `fill <namespace> --count N [--tag t]`: N items of the namespace's app, written as the acting member and published
+/// once at the end. A test-library tool for the size a real library has; never point it at a person's library.
+fn fill_records(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &["--count", "--tag"], &[])?;
+    let [ns] = o.positionals.as_slice() else {
+        return Err(usage("fill <namespace> --count <n> [--tag <t>]"));
+    };
+    let n: usize = o.get("--count").and_then(|v| v.parse().ok()).filter(|n| *n >= 1)
+        .ok_or_else(|| usage("--count is a whole number of items, 1 or more"))?;
+    let tag = o.get("--tag").unwrap_or("fill");
+    fill_operations(ns, tag, 0, n)?;
+    let mut s = acting(env, wanted)?;
+    let mut written = 0usize;
+    for i in 0..n {
+        for (kind, payload) in fill_operations(ns, tag, i, n)? {
+            let action = match s.engine.account().begin_write(ns, kind, payload,
+                colophon_core::v05::records::Level::Write, fresh()?)? {
+                Ok(a) => a,
+                Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
+            };
+            // Stored now, saved once below: saving after every write would make a large fill quadratic.
+            s.act_stored(action)?;
+            written += 1;
+        }
+    }
+    s.persist()?;
+    let value = json!({"ok": true, "namespace": ns, "items": n, "operations": written});
+    let mut reply = publish_write(env, &mut s, value);
+    reply.text = Some(format!("Wrote {n} items ({written} operations) in {ns}."));
     Ok(reply)
 }
 

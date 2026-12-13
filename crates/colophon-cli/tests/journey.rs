@@ -105,8 +105,9 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    fn new() -> Self {
-        let mut f = create(&[NS]);
+    fn new() -> Self { Self::with_namespaces(&[NS]) }
+    fn with_namespaces(namespaces: &[&str]) -> Self {
+        let mut f = create(namespaces);
         let home = appoint_home(&mut f);
         let now = f.account.now_ms() + 60 * SEC;
         f.account.advance(now).unwrap();
@@ -593,8 +594,9 @@ fn a_rate_limited_home_is_left_alone_until_it_says() {
 
 impl Rig {
     /// A member `name` joined with `access`, approved on the device.
-    fn joined(&self, name: &str, access: &str) {
-        let ask = format!("{NS}:{access}");
+    fn joined(&self, name: &str, access: &str) { self.joined_to(NS, name, access) }
+    fn joined_to(&self, ns: &str, name: &str, access: &str) {
+        let ask = format!("{ns}:{access}");
         let join = [
             "join",
             BASE,
@@ -1652,4 +1654,23 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     let new = &new["result"]["value"]["value"];
     assert_eq!(new["currentReading"]["status"], "wantToRead", "{new}");
     assert_eq!(new["extensions"]["source"]["added"], "December 1, 2026");
+}
+
+#[test]
+fn fill_grows_a_test_library_and_publishes_once() {
+    const PODCASTS: &str = "listening.podcasts";
+    let rig = Rig::with_namespaces(&[PODCASTS, NS]);
+    rig.joined_to(PODCASTS, "filler", "write");
+    rig.later(5 * SEC);
+    let before = rig.home_ops().len();
+    let filled = rig.ok(&["--as", "filler", "fill", PODCASTS, "--count", "120"]);
+    assert_eq!(filled["items"], 120, "{filled}");
+    assert_eq!(filled["published"], true, "{filled}");
+    let written = filled["operations"].as_u64().unwrap() as usize;
+    assert!(written > 240, "shows, episodes, progress, finished and queues: {written}");
+    assert_eq!(rig.home_ops().len() - before, written);
+    let read = rig.ok(&["--as", "filler", "read", PODCASTS]);
+    assert!(read.to_string().contains("fill-ep-119"), "{}", read.to_string().len());
+    // fill knows the apps' namespaces only.
+    assert!(rig.cli(&["--as", "filler", "fill", NS, "--count", "3"]).is_err());
 }
