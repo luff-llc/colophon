@@ -402,9 +402,13 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func keyRequest(named name: String) async -> String?
     /// Checks and signs the change the computer shows for that request; the answer line to paste back.
     func signKeyChange(_ line: String) async -> String?
+    /// Locks what the flow holds open beside its library for a bring-in, and stops the journey's background read: the
+    /// gate calls it when the app enters the background.
+    func lockAsideReaders() async
 }
 
 public extension LibraryFlow {
+    func lockAsideReaders() async {}
     var combinedInto: LibrarySuccessor? { nil }
     @discardableResult func openKeptLibrary() async -> LibraryState { state }
     var combineState: LibraryCombineState { .idle }

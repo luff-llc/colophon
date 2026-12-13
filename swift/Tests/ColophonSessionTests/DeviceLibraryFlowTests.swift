@@ -1727,6 +1727,8 @@ import ColophonKeys
         func launch() async -> DeviceLibraryFlow {
             let flow = fixture.flow(phone, named: "Reader")
             await flow.start()
+            // The journey's read runs after launch, in the background: wait for it to see its step.
+            await flow.journeyRefreshFinished()
             return flow
         }
         let pair = LibraryPair(source: earlier, kept: keptID)
@@ -1946,6 +1948,8 @@ import ColophonKeys
         func launch() async -> DeviceLibraryFlow {
             let flow = fixture.flow(phone, named: "Reader")
             await flow.start()
+            // The journey's read runs after launch, in the background: wait for it to see its step.
+            await flow.journeyRefreshFinished()
             return flow
         }
         // A relaunch after Bring Them In from the gate opens the earlier library, never the gate again: the gate draws
@@ -1965,6 +1969,13 @@ import ColophonKeys
             let flow = fixture.flow(phone, named: "Reader")
             let member = try await KeyCustody.keyID(of: phone.keychain.keys)
             await flow.adopt(ExistingLibrary(account: earlier, home: nil, homeLabel: "Home", oldMemberID: member) { _, _ in })
+            // Adoption returns once the library is open: the journey's read of both libraries comes after, in the
+            // background (build 71 made launch wait for it).
+            switch flow.journey?.step {
+            case .approval, .waiting: Issue.record("\(moment): adopt waited for the journey's read")
+            default: break
+            }
+            await flow.journeyRefreshFinished()
             #expect(flow.session?.libraryID == earlier, "\(moment): \(String(describing: flow.session?.libraryID))")
             if case .otherLibrary = flow.state { Issue.record("\(moment): adoption showed the gate, step \(String(describing: flow.journey?.step))") }
             return flow

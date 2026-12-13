@@ -1149,6 +1149,16 @@ actor SessionWorker {
     // MARK: Owner operations
 
     /// Read the full scope of this device's verified access without changing the app's open scope.
+    /// A read-only look through this session's own open engine, for a bring-in's preview: the session was just synced,
+    /// and nothing else runs on its worker meanwhile (the gate), so the preview needs no second engine loaded from disk.
+    func withPlanReader<T: Sendable>(_ body: @Sendable (AccountEngine) async throws -> T) async throws -> T {
+        try await gated {
+            let engine = try await requireOpenEngine()
+            let account = try await engine.run { $0 }
+            return try await body(account)
+        }
+    }
+
     func withCombineReader<T: Sendable>(_ body: @Sendable (CombineSigningSession) async throws -> T) async throws -> T {
         let reader = try await gated {
             let member = try await requireOpenEngine()
