@@ -128,6 +128,25 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "keys" => keys_command(env, wanted, rest),
         "proposals" => proposals(env, wanted, rest),
         "changes" => crate::changes::cli(env, wanted, rest),
+        "address" => {
+            no_more(rest)?;
+            let d = match wanted {
+                None => list_members(&env.root)?
+                    .into_iter()
+                    .find(|m| m.name == OWNER)
+                    .map_or_else(|| crate::dir::select_member(&env.root, None), Ok)?,
+                Some(_) => crate::dir::select_member(&env.root, wanted)?,
+            };
+            let m = MemberFile::load(&d)?;
+            let address = crate::join::address(&m.account, &m.home);
+            Ok(ok(
+                json!({"ok": true, "account": m.account, "home": m.home, "address": address}),
+                format!(
+                    "{address}\nOn a phone or tablet: Settings > Library > Use a Library You Already \
+                     Have, and paste this address."
+                ),
+            ))
+        }
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
         "mcp" => crate::relay::serve(env, wanted, rest),
         "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => {
@@ -698,16 +717,21 @@ fn create(
     let mut value = json!({"ok": true, "account": account_id, "home": home, "device": device_member,
                "namespaces": spaces, "seq": seq, "head": head,
                "address": crate::join::address(&account_id, &home)});
+    let mut text = format!(
+        "Made library {account_id}, kept at {home}.\nIts address: {}\nTo open it in an app: \
+         Settings > Library > Use a Library You Already Have, paste the address, then let that \
+         device in here with `colophon approve <the line it shows>`. `colophon address` prints \
+         the address again.",
+        crate::join::address(&account_id, &home)
+    );
     if let Some(end) = deadline {
         value["expiresAt"] = json!(format_date(end as i64));
+        text.push_str(&format!(
+            "\nThis is a test library: its home deletes it {}.",
+            crate::words::when(end as i64)
+        ));
     }
-    Ok(ok(
-        value,
-        format!(
-            "Made library {account_id} at {home}.\nIts address, for another device: {}",
-            crate::join::address(&account_id, &home)
-        ),
-    ))
+    Ok(ok(value, text))
 }
 
 // ---------------------------------------------------------------------------------------------

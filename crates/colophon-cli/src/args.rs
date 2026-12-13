@@ -49,6 +49,7 @@ a library's owner (in its own --dir):
   namespaces          the library's namespaces and their kinds
   kinds update <namespace> <file>
                       replace one kind document of a namespace (a JSON object with its name)
+  address             the library's address, for another device to open it
   homes               the library's homes
   home add <https://host>
                       ask another home for a place and appoint it (COLOPHON_PROVISION_TOKEN is
@@ -486,7 +487,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
-        | "proposals" | "changes" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
+        | "proposals" | "changes" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
         | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
