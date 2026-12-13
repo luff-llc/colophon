@@ -1663,14 +1663,31 @@ fn fill_grows_a_test_library_and_publishes_once() {
     rig.joined_to(PODCASTS, "filler", "write");
     rig.later(5 * SEC);
     let before = rig.home_ops().len();
-    let filled = rig.ok(&["--as", "filler", "fill", PODCASTS, "--count", "120"]);
+    let feeds = std::env::temp_dir().join(format!("colophon-fill-feeds-{}", std::process::id()));
+    let filled = rig.ok(&["--as", "filler", "fill", PODCASTS, "--count", "120",
+        "--feed-base", "https://localhost:18444/", "--write-feeds", feeds.to_str().unwrap()]);
     assert_eq!(filled["items"], 120, "{filled}");
+    assert_eq!(filled["feeds"], 3, "{filled}");
     assert_eq!(filled["published"], true, "{filled}");
     let written = filled["operations"].as_u64().unwrap() as usize;
     assert!(written > 240, "shows, episodes, progress, finished and queues: {written}");
     assert_eq!(rig.home_ops().len() - before, written);
     let read = rig.ok(&["--as", "filler", "read", PODCASTS]);
-    assert!(read.to_string().contains("fill-ep-119"), "{}", read.to_string().len());
+    // The apps' identity rule: show = SHA-256(feed URL), episode = SHA-256("<feed URL>\n<guid>"), 32 hex.
+    let hex = |v: &str| -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(v.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+    };
+    let feed = "https://localhost:18444/2.xml";
+    let text = read.to_string();
+    assert!(text.contains(&hex(feed)), "show ID from its feed");
+    assert!(text.contains(&hex(&format!("{feed}\nfill-guid-119"))), "episode 119 is on show 2");
+    // The feed the app fetches lists the same episode by guid, with an enclosure.
+    let xml = std::fs::read_to_string(feeds.join("2.xml")).unwrap();
+    assert!(xml.contains("<guid isPermaLink=\"false\">fill-guid-119</guid>"), "{xml}");
+    assert!(xml.contains("<enclosure url=\"https://localhost:18444/audio/119.mp3\""), "{xml}");
+    assert_eq!(xml.matches("<item>").count(), 40);
+    let _ = std::fs::remove_dir_all(&feeds);
     // fill knows the apps' namespaces only.
     assert!(rig.cli(&["--as", "filler", "fill", NS, "--count", "3"]).is_err());
 }

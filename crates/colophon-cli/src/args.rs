@@ -52,7 +52,7 @@ a library's owner (in its own --dir):
                       its setup code); with this key alone it waits the recovery delay
   write <namespace> <kind> <json> [--propose]
                       write one record as the acting member (a suggestion with --propose)
-  fill <namespace> --count <n> [--tag <t>]
+  fill <namespace> --count <n> [--tag <t>] [--feed-base <url>] [--write-feeds <dir>]
                       a test library only: n items of the app that owns the namespace
                       (listening.podcasts: shows, episodes, progress, finished, queue;
                       reading.saved: articles), published once at the end
