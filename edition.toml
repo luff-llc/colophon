@@ -157,6 +157,10 @@ checks = ["rust"]
 run = ["{var.home_kit_script}", "release", "{commit}"]
 env = { COLOPHON_HOME_SITE = "{var.staging_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
 probe = ["curl", "-fsS", "https://colophon.toolsperson.com/healthz"]
+# One session owns each home at a time (Galley D99/D100): the deploy runs inside
+# `galley deploy run`, which refuses unless this session owns the host. `pass` tells it
+# which session is calling, since Edition clears the environment.
+owner = { run = ["galley", "deploy", "run", "{target_host}", "--op", "deploy", "--commit", "{commit}", "--"], pass = ["GALLEY_SESSION", "GALLEY_HARNESS", "GALLEY_HOST", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GROK_SESSION_ID", "MUSE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "OPENCLAW_SESSION_ID"] }
 
 # prod: a final vX.Y.Z tag on release/X.Y, on the remote. The home kit additionally
 # accepts only the commit its production settings pin, so an upgrade is a reviewed
@@ -171,3 +175,7 @@ checks = ["rust"]
 run = ["{var.home_kit_script}", "release", "{commit}"]
 env = { COLOPHON_HOME_SITE = "{var.production_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
 probe = ["curl", "-fsS", "https://colophon.luff.works/healthz"]
+# One session owns each home at a time (Galley D99/D100): the deploy runs inside
+# `galley deploy run`, which refuses unless this session owns the host. `pass` tells it
+# which session is calling, since Edition clears the environment.
+owner = { run = ["galley", "deploy", "run", "{target_host}", "--op", "deploy", "--commit", "{commit}", "--"], pass = ["GALLEY_SESSION", "GALLEY_HARNESS", "GALLEY_HOST", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GROK_SESSION_ID", "MUSE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "OPENCLAW_SESSION_ID"] }
