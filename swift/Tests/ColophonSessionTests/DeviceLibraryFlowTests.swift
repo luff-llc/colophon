@@ -67,6 +67,33 @@ import ColophonKeys
     /// Taupe 70 on a phone upgraded through 69: the app's earlier library is held with the app's own earlier key, the
     /// device belongs to another library, and no journey was saved. Adoption shows Found, Not Now opens the earlier
     /// library with its items, writes survive the next adoption, and Bring Them In reaches its review.
+    /// The app that makes a library has everyday use of its own collections from the start, with no question: the
+    /// session never locks on leaving the front, and a second call writes nothing more.
+    @Test func theAppThatMakesALibraryKeepsItsOwnCollectionsOpen() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("Maker"), named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        await flow.keepEverydayUse(session)
+        let everyday = Set(session.everydayNamespaces)
+        let own = Set(session.worker.configuration.namespaces)
+        #expect(!own.isEmpty)
+        #expect(own.isSubset(of: everyday))
+        #expect(session.staysOpen)
+        #expect(GateModel.sceneStep(.background, phase: session.phase, policy: .after(.seconds(30)), staysOpen: session.staysOpen) == .nothing)
+        let head = try await session.acceptedAuthorityHead().sequence
+        await flow.keepEverydayUse(session)
+        let after = try await session.acceptedAuthorityHead().sequence
+        #expect(head == after)
+    }
+
+    @Test func everydayUseNamesTheMemberKeyTheAppAndItsCollections() throws {
+        let data = try DeviceLibraryFlow.everydayUseArguments(member: "m1", app: "Taupe", namespaces: ["listening.podcasts"])
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(text == #"{"keys":["m1"],"nonce":"taupe","scope":{"listening.podcasts":"write"}}"#)
+    }
+
     @Test func notNowOpensAnUpgradedEarlierLibraryWithItsOwnKey() async throws {
         let fixture = try Fixture()
         let home = fixture.home

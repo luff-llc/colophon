@@ -141,6 +141,7 @@ extension DeviceLibraryFlow {
                 guard let self, let session = self.session, session === watched else { return }
                 await self.refreshDates(session)
                 await self.adoptDeviceKey(session)
+                await self.keepEverydayUse(session)
                 self.reloadPendingKey()
                 await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
                     withObservationTracking {
