@@ -46,6 +46,18 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
     public let canBringIn: Bool
     /// Collections eligible for a separate, time-limited import key after owner approval.
     public let importAccessNamespaces: [String]
+    /// Restored from the exact signed request and the kept library's verified history.
+    public internal(set) var importRequest: ImportRequest?
+
+    public struct ImportRequest: Equatable, Sendable {
+        public let member: String
+        /// A signed request for the owner's CLI. Nil when this device can finish the grant.
+        public let code: String?
+        public let due: Date?
+        public enum State: Equatable, Sendable { case needsOwner, pending, finishing, ended }
+        public let state: State
+    }
+
     /// A new review is needed after import. Signing is still subject to the source library's law.
     public let canCloseSource: Bool
     let review: String?

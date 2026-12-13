@@ -443,7 +443,13 @@ public struct ExistingLibrary: Sendable {
         let requested = device.importAccessNamespaces
         guard let grant = try await importKey(pair, kept: kept, for: requested),
               try await kept.worker.importAccessReady(member: grant.id, spaces: requested) else {
-            return try await body(device, nil, spaces)
+            var review = device
+            let scope = importerScope(pair, namespaces: requested.sorted())
+            if !requested.isEmpty, try originalApp.keychain.hasCombineKey(for: scope) {
+                let key = originalApp.keychain.combineKey(for: scope)
+                review.importRequest = try await kept.worker.importRequest(key: key, spaces: requested)
+            }
+            return try await body(review, nil, spaces)
         }
         let importer = try await kept.worker.makeCombineImporter(key: grant.key, spaces: requested, account: pair.kept)
         do {
@@ -465,8 +471,10 @@ public struct ExistingLibrary: Sendable {
         defer { isWorking = false }
         reviewedAside = nil
         let (source, kept) = try await openedPair(pair)
-        let current = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: originalApp.namespaces)
-        guard current == plan else { throw SessionError.destinationChanged }
+        let current = try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
+        guard current == plan, current.importRequest?.state != .ended else { throw SessionError.destinationChanged }
+        // A device waiting for a separate owner can refresh, never re-sign for that owner.
+        if current.importRequest?.code != nil { return }
         let spaces = plan.importAccessNamespaces
         let key = try await importKey(pair, kept: kept, for: spaces)?.key
             ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))

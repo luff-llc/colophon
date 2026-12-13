@@ -1224,20 +1224,68 @@ actor SessionWorker {
         return SessionWorker(configuration: config, expectedAccount: account)
     }
 
-    /// Reuse the signed request when the owner reopens the sheet during a delay.
-    private func authorizeImporter(_ importer: SessionWorker, using owner: CombineSigningSession) async throws {
-        let key = importer.configuration.keys
+    // A temporary importer must never appear among ordinary device approvals.
+    // Its key is scoped by the source, destination and sorted collections.
+    private func importRequestPath(_ id: String) -> String { "requests/bring-in/\(id).json" }
+
+    private func savedImportRequest(_ id: String) throws -> Data? {
+        let medium = try storage()
+        let path = importRequestPath(id)
+        guard try medium.listing(prefix: "requests/bring-in/").contains(where: { $0.path == path }) else { return nil }
+        return try medium.read(path)
+    }
+
+    private func checkImportRequest(_ raw: Data, account: String, spaces: [String]) throws -> String {
+        let info = try accountRequestInfo(raw: raw)
+        guard OwnRequest.account(raw) == account, info.kind == .device,
+              info.termsJson == Self.terms(namespaces: spaces, access: [.write], expires: nil, budget: nil)
+        else { throw SessionError.destinationChanged }
+        return info.member
+    }
+
+    private func canApproveImport(on engine: ColophonEngine) async throws -> Bool {
+        guard !(ownerController is NoOwnerHere) else { return false }
+        let id = try await KeyCustody.keyID(of: ownerController)
+        return try await engine.run {
+            try $0.controllers().contains { $0.id == id && !$0.suspended && !$0.provisional && $0.roles.contains(.control) }
+        }
+    }
+
+    func importRequest(key: any AsyncKeyProvider, spaces: [String]) async throws -> CombinePlan.ImportRequest? {
         let id = try await KeyCustody.keyID(of: key)
+        let engine = try await requireOpenEngine()
+        guard let raw = try savedImportRequest(id) else { return nil }
+        guard try checkImportRequest(raw, account: engine.account, spaces: spaces) == id else {
+            throw SessionError.destinationChanged
+        }
+        let member = try await engine.run { try $0.members().first { $0.id == id } }
+        if let member, member.revokedAt != nil || (member.expiresMs ?? 0) <= nowMs || member.grant?.import != true {
+            return .init(member: id, code: nil, due: nil, state: .ended)
+        }
+        // Pending.adds describes keyring changes, not device grants. Bind the
+        // deadline to the grant for this exact request, even with other approvals in flight.
+        let pending = try await engine.run { try $0.pending() }.first {
+            guard let grant = pendingChange($0.digest)?["grant"] as? [String: Any],
+                  let terms = grant["terms"] as? [String: Any], terms["import"] as? Bool == true else { return false }
+            return grant["request"] as? String == raw.base64EncodedString()
+        }
+        let local = try await canApproveImport(on: engine)
+        // A declined or interrupted local grant needs confirmation again.
+        if local && pending == nil && member == nil { return nil }
+        return .init(member: id, code: local ? nil : Self.base64url(raw),
+                     due: pending?.dueMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) },
+                     state: pending != nil ? .pending : member == nil ? .needsOwner : .finishing)
+    }
+
+    private func authorizeImporter(_ raw: Data, id: String, spaces: [String], using owner: CombineSigningSession) async throws {
         let engine = owner.engine
         let existing = try await engine.run { try $0.members().first { $0.id == id } }
         if existing == nil {
-            let raw = try await OwnRequest.ensure(importer.configuration, medium: storage(), keys: key, account: engine.account,
-                                                  memberID: id, nowMs: nowMs)
             if try await engine.run({ try $0.combineImportPending(request: raw) }) { return }
             let at = nowMs
             let policy = try await engine.run { try $0.policy() }
             let expires = try accountFormatDate(ms: (at / 1_000 + Int64(policy.recoveryDelay) + 7 * 86_400) * 1_000)
-            let records = importer.configuration.namespaces.map { ["namespace": $0, "access": "write"] }
+            let records = spaces.map { ["namespace": $0, "access": "write"] }
             guard let change = Self.canonicalJSON(["grant": ["request": raw.base64EncodedString(),
                 "terms": ["records": records, "import": true, "expires": expires]]])
             else { throw CombineFailure.itemsUnavailable }
@@ -1303,14 +1351,14 @@ actor SessionWorker {
         try await writeCombineBatches(Self.combineBatches(json), from: source)
     }
 
-    private func grantImporter(spaces: Set<String>, owner: CombineSigningSession,
-                               reader: AccountEngine, key: any AsyncKeyProvider) async throws {
-        let scope = try reader.combineImportScope()
-        guard spaces.isSubset(of: scope) else { throw CombineFailure.itemsUnavailable }
-        let importer = try await makeCombineImporter(key: key, spaces: spaces.sorted(), account: owner.engine.account)
-        try await gated { try await authorizeImporter(importer, using: owner) }
+    private func grantImporter(_ raw: Data, spaces: [String], reader: ColophonEngine, owner: CombineSigningSession) async throws {
+        let id = try checkImportRequest(raw, account: owner.engine.account, spaces: spaces)
+        try await gated {
+            // The writer whose scope we checked and the signing owner must see the same history.
+            guard try await verifiedHead(reader) == verifiedHead(owner.engine) else { throw SessionError.staleRevision }
+            try await authorizeImporter(raw, id: id, spaces: spaces, using: owner)
+        }
         try await publishCombine(as: owner)
-        let id = try await KeyCustody.keyID(of: key)
         try await gated {
             try await persistDueWrites(owner.engine)
             guard let access = try await owner.engine.run({ try $0.members().first { $0.id == id } }),
@@ -1325,12 +1373,34 @@ actor SessionWorker {
     }
 
     func requestImportAccess(key: any AsyncKeyProvider, spaces: [String]) async throws {
-        guard !spaces.isEmpty else { throw SessionError.notReady }
+        let engine = try await requireOpenEngine()
+        guard !spaces.isEmpty, try await engine.run({ Set(spaces).isSubset(of: try $0.combineImportScope()) })
+        else { throw CombineFailure.itemsUnavailable }
+        let id = try await KeyCustody.keyID(of: key)
+        let path = importRequestPath(id)
+        let medium = try storage()
+        let raw: Data
+        if let saved = try savedImportRequest(id) {
+            raw = saved
+        } else {
+            let importer = try await makeCombineImporter(key: key, spaces: spaces, account: engine.account)
+            raw = try await OwnRequest.make(importer.configuration, keys: key, account: engine.account, nowMs: nowMs)
+            try medium.write([MediumWrite(path: path, bytes: raw)])
+        }
+        guard try checkImportRequest(raw, account: engine.account, spaces: spaces) == id else {
+            throw SessionError.destinationChanged
+        }
+        guard try await canApproveImport(on: engine) else { return }
+        try await approveImportRequest(raw, spaces: spaces)
+    }
+
+    func approveImportRequest(_ raw: Data, spaces: [String]) async throws {
         try await withCombineReader { reader in
-            let device = try await reader.engine.run { $0 }
+            guard !spaces.isEmpty, try await reader.engine.run({ Set(spaces).isSubset(of: try $0.combineImportScope()) })
+            else { throw CombineFailure.itemsUnavailable }
             try await self.withOwnerForMove { engine, custody, id in
                 let signer = CombineSigningSession(engine: engine, custody: custody, keyID: id)
-                try await self.grantImporter(spaces: Set(spaces), owner: signer, reader: device, key: key)
+                try await self.grantImporter(raw, spaces: spaces, reader: reader.engine, owner: signer)
                 try await self.publishCombine(as: signer)
             }
         }

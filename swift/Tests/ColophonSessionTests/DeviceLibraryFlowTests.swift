@@ -249,7 +249,8 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.requestEnvelope(waiting.code) != nil)
     }
 
-    @Test func combinesIntoAnExistingLibraryAfterAccessTakesEffect() async throws {
+    @Test(arguments: [false, true])
+    func combinesIntoAnExistingLibraryAfterAccessTakesEffect(remoteOwner: Bool) async throws {
         let fixture = try Fixture()
         let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
         let home = fixture.home
@@ -265,7 +266,8 @@ import ColophonKeys
             home.setAccount(id)
             return try home.memberRequest(account: id, createdMs: clock.now)
         }, transport: home)
-        let kept = try await ColophonDevice.create(keptApp, home: configuration, owner: keptApp.keychain.ownerKeys)
+        let owner = remoteOwner ? fixture.keychain(MemoryKeychainItems()).ownerKeys : keptApp.keychain.ownerKeys
+        let kept = try await ColophonDevice.create(keptApp, home: configuration, owner: owner)
         defer { kept.stopSync() }
         try #require(await kept.syncNow())
 
@@ -298,7 +300,7 @@ import ColophonKeys
         var reader = closingApp
         reader.keychain = keptApp.keychain
         reader.homeTransport = home
-        let repair = fixture.flow(reader, named: "Reader")
+        var repair = fixture.flow(reader, named: "Reader")
         await repair.adopt(prior)
         let pair = try #require(repair.asideLibraries)
         #expect(pair.kept == kept.libraryID)
@@ -307,7 +309,31 @@ import ColophonKeys
         #expect(blocked.keptLibraryName == "Kept library")
         #expect(blocked.countsByKind == [.init(label: "saved items", count: 1), .init(label: "notes", count: 1)])
         try #require(blocked.importAccessNamespaces == ["notes", "reading.saved"])
+        #expect(blocked.importRequest == nil)
         try await repair.requestImportAccess(pair)
+        var request: Data?
+        if remoteOwner {
+            #expect(try !keptApp.keychain.hasOwnerKey())
+            let asking = try await repair.previewCombineAside(pair)
+            let handoff = try #require(asking.importRequest)
+            #expect(handoff.state == .needsOwner)
+            let code = try #require(handoff.code)
+            let raw = try #require(DeviceLibraryFlow.requestEnvelope(code))
+            request = raw
+            try #require(await kept.syncNow())
+            #expect(!kept.members.contains { $0.id == handoff.member })
+            #expect(!kept.notices.pending.contains { $0.components.contains("grant") })
+            repair = fixture.flow(reader, named: "Reader")
+            await repair.adopt(prior)
+            let recovered = try await repair.previewCombineAside(pair)
+            #expect(recovered.importRequest == handoff)
+            await #expect(throws: SessionError.destinationChanged) {
+                try await kept.worker.approveImportRequest(raw, spaces: ["notes"])
+            }
+            await #expect(throws: CombineFailure.pendingAccess) {
+                try await kept.worker.approveImportRequest(raw, spaces: blocked.importAccessNamespaces)
+            }
+        }
         let retry = try await repair.previewCombineAside(pair)
         #expect(retry.importAccessNamespaces == blocked.importAccessNamespaces)
         try await repair.requestImportAccess(pair)
@@ -315,15 +341,29 @@ import ColophonKeys
         let grants = kept.notices.pending.filter { $0.components.contains("grant") }
         try #require(grants.count == 1)
         let pending = try #require(grants.first)
-        clock.set(try #require(pending.dueMs) + 1_000)
+        let due = try #require(pending.dueMs)
+        repair = fixture.flow(reader, named: "Reader")
+        await repair.adopt(prior)
+        let waiting = try await repair.previewCombineAside(pair)
+        let saved = try #require(waiting.importRequest)
+        #expect(saved.state == .pending)
+        #expect(saved.due == Date(timeIntervalSince1970: Double(due) / 1_000))
+        #expect(saved.code.flatMap(DeviceLibraryFlow.requestEnvelope) == request)
+        clock.set(due + 1_000)
         // A different session can publish activation before the owner supplies the shares.
         _ = try await kept.worker.recordDue()
         try #require(await kept.syncNow())
         let afterWait = try await repair.previewCombineAside(pair)
         #expect(afterWait.importAccessNamespaces == blocked.importAccessNamespaces)
-        try await repair.requestImportAccess(pair)
+        if let request {
+            #expect(afterWait.importRequest?.code.flatMap(DeviceLibraryFlow.requestEnvelope) == request)
+            try await kept.worker.approveImportRequest(request, spaces: blocked.importAccessNamespaces)
+        } else {
+            try await repair.requestImportAccess(pair)
+        }
         let ready = try await repair.previewCombineAside(pair)
         try #require(ready.canBringIn)
+        #expect(ready.importRequest == nil)
         #expect(source.combinedInto == nil)
         await repair.combineAside(pair)
         guard case .done(nil) = repair.combineState else {
@@ -348,6 +388,22 @@ import ColophonKeys
         await reopened.combineAside(pair)
         let updated = try #require(reopened.session)
         #expect(try await updated.view(namespace: "reading.saved").range(of: Data("Later".utf8)) != nil)
+        // New work in the same collections must stay reviewable when this grant ends.
+        let expiry = try #require(updated.members.first { $0.id == saved.member }?.expiresMs)
+        let last = try #require(URL(string: "https://example.org/after"))
+        _ = try await source.perform(.saveLink(url: last, title: "Another item"), observed: source.observedRevision)
+        let another = try DomainCommand(namespace: "notes", kind: "createNotebook",
+            payloadJSON: Data(#"{"id":"another","title":"Another notebook"}"#.utf8))
+        _ = try await source.perform(another, observed: source.observedRevision)
+        clock.set(expiry + 1_000)
+        let ended = try await reopened.previewCombineAside(pair)
+        #expect(!ended.canBringIn)
+        #expect(ended.importRequest?.member == saved.member)
+        #expect(ended.importRequest?.state == .ended)
+        #expect(ended.importRequest?.code == nil)
+        await #expect(throws: SessionError.destinationChanged) {
+            try await reopened.requestImportAccess(pair)
+        }
         #expect(source.combinedInto == nil)
     }
 

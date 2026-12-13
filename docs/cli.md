@@ -305,13 +305,25 @@ for the grant's duration, including records unrelated to this source. Ask only
 for the namespaces needed. Each must already allow unrestricted writing by the
 kept device. The original device's permissions stay unchanged.
 
-Use the kept library's member URL for `KEPT_HOME`. Choose a fresh local key
-name for this request. Review the key, namespaces, waiting period and duration
-before the owner confirms.
+If the app shows **Copy Request** during Bring In, send that request privately
+to the kept library's owner. The temporary key stays on the requesting device.
+Use the copied code as `REQUEST` and skip the key creation step below.
+
+For a CLI import instead, use the kept library's member URL for `KEPT_HOME`
+and choose a fresh local key name. Use the resulting code as `REQUEST`.
 
 ```sh
 colophon --as incoming request --account "$KEPT" --home "$KEPT_HOME" \
   --label "Temporary import" --role device --write notes
+```
+
+The owner needs both the kept library's owner key and a separate writing
+device for that library in the CLI. Preview with `--import-for`. Ordinary
+device approval grants different access. Check the library, temporary key
+ID, collections, waiting period and duration with the requester before
+confirming with the returned `REVIEW`.
+
+```sh
 colophon --json --as "$KEPT/owner" approve "$REQUEST" --import-for "$KEPT/device"
 colophon --json --as "$KEPT/owner" approve "$REQUEST" --import-for "$KEPT/device" \
   --yes --review "$REVIEW"
@@ -319,10 +331,12 @@ colophon --json --as "$KEPT/owner" approve "$REQUEST" --import-for "$KEPT/device
 
 The grant expires seven days plus the library's recovery delay after approval.
 If the result is `importPending`, wait until `dueMs` if given, then preview
-and confirm the same request again. Reuse the original request. Once approved,
-run `colophon --as incoming sync` and use `incoming` as `KEPT_KEY` for a
-new bring-in preview. This step gives no controller link for display names and
-does not import data or close a library.
+and confirm the same request again to finish sharing the keys. After reopening
+the app, return to the same library pair and choose **Check Again**. Review
+any changes to the collections before requesting access again. For a CLI
+import, run `colophon --as incoming sync` and use `incoming` as `KEPT_KEY`
+for a new bring-in preview. Approval alone gives no controller link for
+display names, imports no data and leaves both libraries open.
 
 ## Import saved articles from Reader
 

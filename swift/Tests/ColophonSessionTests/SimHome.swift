@@ -59,6 +59,9 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         if account == nil, let a = inner["account"] as? String { account = a }
         return (inner["seq"] as? NSNumber)?.uint64Value
     }
+    // Like the relay, serve the stored signature. Two witnesses of the same
+    // head must embed identical evidence when they independently record final.
+    private var signedHead: (body: Data, envelope: Data)?
     private func headEnvelope() -> Data? {
         guard let seq = entries.keys.max(), let entry = entries[seq], let account,
               let object = try? JSONSerialization.jsonObject(with: entry) as? [String: Any], let body = object["body"] as? String,
@@ -66,8 +69,11 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         let head: [String: Any] = ["protocol": "colophon/head/5", "account": account, "authority": ["seq": seq, "digest": Self.hex(decoded)],
                                    "by": id, "issued": (try? accountFormatDate(ms: now())) ?? ""]
         let headBody = Self.canonical(head)
+        if let signedHead, signedHead.body == headBody { return signedHead.envelope }
         guard let signature = try? key.signature(for: headBody).rawRepresentation else { return nil }
-        return Self.canonical(["body": headBody.base64EncodedString(), "signature": signature.base64EncodedString()])
+        let envelope = Self.canonical(["body": headBody.base64EncodedString(), "signature": signature.base64EncodedString()])
+        signedHead = (headBody, envelope)
+        return envelope
     }
     private func response(_ status: Int, _ value: Any = [String: Any]()) -> HttpAnswer {
         HttpAnswer(status: UInt32(status), headers: [], body: Self.canonical(value))
