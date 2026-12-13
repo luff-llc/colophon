@@ -205,6 +205,12 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case ownerChangesKeys
         /// No library is hosted for that purchase or setup code.
         case noHostedLibraryFound
+        /// Looking for a hosted library couldn't reach the service.
+        case hostedLookupUnreachable
+        /// This app holds no purchase that pays for a library.
+        case noPurchaseHere
+        /// The setup code was already used.
+        case setupCodeUsed
         /// The change pasted from the computer isn't one that only adds this device's key to this library.
         case keyChangeNotForThisDevice
         /// A second home needs a second key first (a passkey): with one key a lost home could never be removed.

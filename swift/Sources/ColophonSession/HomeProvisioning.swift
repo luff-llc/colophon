@@ -96,19 +96,54 @@ public struct HomeProvisioning: Sendable {
     /// The library a purchase pays for, or a rented home's setup code sets up, and its place: the way back in for someone
     /// whose passkey isn't on this device. With no setup code, the app's purchase (`entitlement`) is the proof.
     public func locate(setupCode: String?) async -> (account: String, home: URL)? {
+        guard case .found(let account, let home) = await find(setupCode: setupCode) else { return nil }
+        return (account, home)
+    }
+
+    /// What looking for a hosted library found, kept apart so each answer gets its own words.
+    public enum HostedLookup: Sendable, Equatable {
+        case found(account: String, home: URL)
+        /// The service answered: no library for this purchase or setup code.
+        case notFound
+        /// No setup code was given and this app holds no purchase to look with: nothing was asked.
+        case noPurchase
+        /// The setup code was already used.
+        case codeUsed
+        /// The service couldn't be reached, or answered nothing usable.
+        case unreachable
+    }
+
+    /// Looks for the library a purchase pays for, or a rented home's setup code sets up. Asking does not use the code up;
+    /// whether the service spends it on a lookup is the service's own rule.
+    public func find(setupCode: String?) async -> HostedLookup {
         let proof: [String: String]
         if let setupCode = setupCode?.trimmingCharacters(in: .whitespacesAndNewlines), !setupCode.isEmpty {
             proof = ["store": "site", "siteGrant": setupCode]
         } else if let entitlement, let jws = await entitlement(), !jws.isEmpty {
             proof = ["store": "appstore", "signedTransaction": jws]
         } else {
-            return nil
+            return .noPurchase
         }
-        guard let data = await ask(locate: ["proof": proof]) else { return nil }
-        return Self.located(data, account: nil)
+        guard let (status, data) = await answer(locate: ["proof": proof]) else { return .unreachable }
+        switch status {
+        case 200:
+            if let found = Self.located(data, account: nil) { return .found(account: found.account, home: found.home) }
+            let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return answer?["found"] as? Bool == false ? .notFound : .unreachable
+        case 404: return .notFound
+        case 409, 410:
+            let refused = Refused(status: status, body: data)
+            return ["used", "spent", "refused:used", "refused:spent"].contains(refused.result ?? "") || status == 410 ? .codeUsed : .notFound
+        default: return .unreachable
+        }
     }
 
     private func ask(locate body: [String: Any]) async -> Data? {
+        guard let (status, data) = await answer(locate: body), status == 200 else { return nil }
+        return data
+    }
+
+    private func answer(locate body: [String: Any]) async -> (status: Int, data: Data)? {
         var request = URLRequest(url: origin.appending(path: "v1/locate"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -117,8 +152,8 @@ public struct HomeProvisioning: Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         guard let (data, response) = try? await URLSession(configuration: configuration).data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return data
+              let http = response as? HTTPURLResponse else { return nil }
+        return (http.statusCode, data)
     }
 
     /// The library and its first https home in a locate answer; when `account` is given, only if it is that library.
@@ -141,6 +176,7 @@ public extension LibraryFlowSettings {
                   relyingParty: relyingParty, otherApps: otherApps, itemCount: itemCount,
                   homeRequest: { account, url in try await home.request(account: account, home: url) },
                   locate: { account in await home.locate(account: account) },
-                  findHosted: { code in await home.locate(setupCode: code) })
+                  // Only an app that sells access (it hands over its purchase) offers to find a library by it.
+                  findHosted: home.entitlement == nil ? nil : { code in await home.locate(setupCode: code) })
     }
 }
