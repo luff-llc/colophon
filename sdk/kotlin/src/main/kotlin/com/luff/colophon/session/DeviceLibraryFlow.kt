@@ -95,13 +95,13 @@ interface LibraryPasskeys {
 }
 
 sealed class LibraryFlowState {
-    object Starting : LibraryFlowState() { override fun toString() = "Starting" }
+    data object Starting : LibraryFlowState()
     /**
      * No LUFF app on this device is in a library. Nothing is made until the person chooses: a new library
      * ([DeviceLibraryFlow.startNewLibrary]), or the one they already have, by its address, with its passkey
      * ([DeviceLibraryFlow.signInWithPasskey]) or by asking a device that has it ([DeviceLibraryFlow.askAnotherDevice]).
      */
-    object FirstOpen : LibraryFlowState() { override fun toString() = "FirstOpen" }
+    data object FirstOpen : LibraryFlowState()
     /** The library is open in this app. [hasPasskey]: false until the person adds one (the nudge). */
     class Open(val session: ColophonSession, val hasPasskey: Boolean) : LibraryFlowState()
     /**
@@ -139,11 +139,11 @@ sealed class LibraryFlowState {
      */
     class TestLibraryEnded(val endedMs: Long?) : LibraryFlowState()
     /** The library's home did not answer before anything opened. Nothing here is lost; [DeviceLibraryFlow.start] tries again. */
-    object Unreachable : LibraryFlowState() { override fun toString() = "Unreachable" }
+    data object Unreachable : LibraryFlowState()
     /** The local records and the selected library are separate. Both stay in place. */
     class OtherLibrary(val sourceLibrary: String, val kept: DeviceNote) : LibraryFlowState()
     /** Nothing opened; [LibraryFlowNotice] says why. Starting again is safe. */
-    object Unavailable : LibraryFlowState() { override fun toString() = "Unavailable" }
+    data object Unavailable : LibraryFlowState()
 }
 
 /**
