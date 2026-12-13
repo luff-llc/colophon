@@ -117,7 +117,7 @@ sealed class DeviceOpening {
      */
     class NeedsPasskey(val note: DeviceNote) : DeviceOpening()
     /** No LUFF app on this device is in a library, and every one installed answered: create or join. */
-    object NoLibrary : DeviceOpening() { override fun toString() = "NoLibrary" }
+    data object NoLibrary : DeviceOpening()
     /** Other LUFF apps on this device name different libraries: the person chooses which one this app opens. */
     class DifferentLibraries(val choices: List<LibraryChoice>) : DeviceOpening()
     /**

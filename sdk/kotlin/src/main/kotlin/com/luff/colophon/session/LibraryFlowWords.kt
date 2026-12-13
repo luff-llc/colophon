@@ -42,7 +42,7 @@ class LibraryFlowWords(
     /** "on 12 Dec 2026" or "today"/"yesterday"/"tomorrow", mid-sentence. */
     private fun onDay(ms: Long, nowMs: Long): String = day(ms, nowMs).let { if (it in setOf("today", "yesterday", "tomorrow")) it else "on $it" }
 
-    /** "on 14 Dec 2026, 09:00", mid-sentence; "later" when not known. */
+    /** "on 14 Dec 2026, 09:00", mid-sentence; "after the library’s waiting time" when not known. */
     private fun at(ms: Long?): String = ms?.let { "on ${moment(it)}" } ?: "after the library’s waiting time"
 
     private fun names(apps: List<String>, joiner: String = "or"): String = when (apps.size) {
@@ -51,6 +51,10 @@ class LibraryFlowWords(
         else -> apps.dropLast(1).joinToString(", ") + " $joiner " + apps.last()
     }
     private fun count(n: Int): String = if (n == 1) "1 change" else "$n changes"
+    private fun String.capitalized(): String = replaceFirstChar { it.uppercase() }
+    /** What may only be read: [reads] less what may be changed or suggested. */
+    private fun readOnly(reads: List<String>, changes: List<String>, suggests: List<String>): List<String> =
+        reads - changes.toSet() - suggests.toSet()
 
     /** The screen for a state; null for [LibraryFlowState.Open] and [LibraryFlowState.Starting]. */
     fun screen(state: LibraryFlowState, nowMs: Long = System.currentTimeMillis()): Screen? = when (state) {
@@ -60,8 +64,8 @@ class LibraryFlowWords(
             "New to LUFF? Start a library on $thisDevice. Nothing is sent anywhere until you add a passkey."))
         is LibraryFlowState.NeedsPasskey -> Screen("Your library is on $thisDevice",
             if (state.note.passkey == null && state.note.home == null) listOf(
-                "${names(state.apps).replaceFirstChar { it.uppercase() }} has your library but no passkey yet. Open ${names(state.apps)}, add a passkey in Library, then come back here.")
-            else listOf("${names(state.apps).replaceFirstChar { it.uppercase() }} already uses your library on $thisDevice. Use your passkey once to open it in $appName."))
+                "${names(state.apps).capitalized()} has your library but no passkey yet. Open ${names(state.apps)}, add a passkey in Library, then come back here.")
+            else listOf("${names(state.apps).capitalized()} already uses your library on $thisDevice. Use your passkey once to open it in $appName."))
         is LibraryFlowState.Waiting -> if (state.hasEnded(nowMs)) Screen("Your other device didn’t let $thisDevice in", listOf(
             "The request ended ${onDay(state.endsMs, nowMs)} before a device that has your library allowed it. Ask again for a new code, or start over."))
         else Screen("Let $thisDevice in", listOf(
@@ -72,14 +76,14 @@ class LibraryFlowWords(
             "The LUFF apps on $thisDevice use different libraries. Choose the one $appName opens.") +
             state.choices.map { choice(it) })
         is LibraryFlowState.AppsNotAnswering -> Screen("Finding your library", listOf(
-            "${names(state.apps).replaceFirstChar { it.uppercase() }} may already have your library, but didn’t answer. Open ${names(state.apps)} once, then try again.",
+            "${names(state.apps).capitalized()} may already have your library, but didn’t answer. Open ${names(state.apps)} once, then try again.",
             "A new library here would stay separate from it."))
         is LibraryFlowState.Removed -> Screen(
             "$capitalThisDevice was removed from your library" + (state.sinceMs?.let { " ${onDay(it, nowMs)}" } ?: ""),
             listOfNotNull(
                 "What is already here stays on $thisDevice.",
                 "You can ask a device that has your library to let $thisDevice back in, or leave and start again.",
-                state.unsentItems?.takeIf { it > 0 }?.let { "${count(it).replaceFirstChar { c -> c.uppercase() }} here never reached your library’s home. Leaving removes them from $thisDevice." }))
+                state.unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here never reached your library’s home. Leaving removes them from $thisDevice." }))
         is LibraryFlowState.TestLibraryEnded -> Screen(
             state.endedMs?.let { "This test library ended ${onDay(it, nowMs)}" } ?: "This test library has ended",
             listOf("What is on $thisDevice stays here, but it no longer syncs. Leave it to start a new library; nothing else is deleted."))
@@ -106,7 +110,6 @@ class LibraryFlowWords(
         const val startOver = "Start Over"                     // stopAsking()
         const val askAgain = "Ask to Be Let Back In"           // askAgain()
         const val leave = "Leave Library"                      // leave()
-        const val choose = "Open This Library"                 // choose(account)
         const val tryAgain = "Try Again"                       // start()
         const val dismiss = "Dismiss"                          // dismissNotice()
     }
@@ -124,7 +127,8 @@ class LibraryFlowWords(
         is LibraryFlowNotice.KeyWaiting -> "“${kind.name}” is being added. It becomes a key of your library ${at(kind.untilMs)}; come back then and choose Finish."
         is LibraryFlowNotice.KeyRemovalWaiting -> "“${kind.name}” stops being a key ${at(kind.untilMs)}. Until then a device with another key can stop the removal."
         is LibraryFlowNotice.ChangeNeedsProposal -> "Your library’s own rules make this change wait. Propose it with colophon on a computer that has your library’s key; it takes effect ${at(kind.untilMs)}."
-        is LibraryFlowNotice.ChangeWaiting -> "This change takes effect ${at(kind.untilMs)}, after your library’s waiting time."
+        is LibraryFlowNotice.ChangeWaiting -> kind.untilMs?.let { "This change takes effect on ${moment(it)}, after your library’s waiting time." }
+            ?: "This change takes effect after your library’s waiting time."
         is LibraryFlowNotice.AccessWaiting -> "The new access for ${kind.name} takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.LetInNotSent -> "${kind.name} was let in, but the change hasn’t reached your library’s home yet. It gets in once $thisDevice syncs."
         LibraryFlowNotice.CannotLetIn -> "Only a device that can change your library’s keys lets another device in. Use the device where you made your library, or its passkey."
@@ -174,9 +178,6 @@ class LibraryFlowWords(
         const val none = "None yet"
         const val askingNow = "Asking to use your library"
         const val chatApps = "Chat Apps"
-        const val reads = "Reads"
-        const val suggests = "Suggests changes to"
-        const val changes = "Changes"
         const val ends = "Access ends"
         const val noEnd = "No end"
         const val save = "Save"
@@ -217,8 +218,8 @@ class LibraryFlowWords(
     fun access(a: LibraryAccess, nowMs: Long = System.currentTimeMillis()): String = buildList {
         if (a.changes.isNotEmpty()) add("changes ${a.changes.joinToString(", ")}")
         if (a.suggests.isNotEmpty()) add("suggests changes to ${a.suggests.joinToString(", ")}")
-        val readOnly = a.reads - a.changes.toSet() - a.suggests.toSet()
-        if (readOnly.isNotEmpty()) add("reads ${readOnly.joinToString(", ")}")
+        val reads = readOnly(a.reads, a.changes, a.suggests)
+        if (reads.isNotEmpty()) add("reads ${reads.joinToString(", ")}")
         a.endsMs?.let { add(if (a.hasEnded) "access ended ${day(it, nowMs)}" else "until ${day(it, nowMs)}") }
     }.joinToString(" · ")
 
@@ -237,7 +238,7 @@ class LibraryFlowWords(
             "$what asks to use your library.",
             a.changes.takeIf { it.isNotEmpty() }?.let { "It could change ${it.joinToString(", ")}." },
             a.suggests.takeIf { it.isNotEmpty() }?.let { "It could suggest changes to ${it.joinToString(", ")}; you approve them." },
-            (a.reads - a.changes.toSet() - a.suggests.toSet()).takeIf { it.isNotEmpty() }?.let { "It could read ${it.joinToString(", ")}." },
+            readOnly(a.reads, a.changes, a.suggests).takeIf { it.isNotEmpty() }?.let { "It could read ${it.joinToString(", ")}." },
             a.endsMs?.let { "Its access ends ${onDay(it, nowMs)}." } ?: "Its access has no end until you remove it.",
             "Only let it in if you just asked for this on your own device."))
     }
@@ -285,5 +286,5 @@ class LibraryFlowWords(
 
     fun confirmLeave(unsentItems: Int?): Screen = Screen("Leave your library on $thisDevice?", listOfNotNull(
         "$appName stops opening your library here. Your other devices and apps keep it.",
-        unsentItems?.takeIf { it > 0 }?.let { "${count(it).replaceFirstChar { c -> c.uppercase() }} here haven’t reached your library’s home yet. Leaving removes them from $thisDevice." }))
+        unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here haven’t reached your library’s home yet. Leaving removes them from $thisDevice." }))
 }

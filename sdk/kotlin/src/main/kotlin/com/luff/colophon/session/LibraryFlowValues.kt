@@ -7,21 +7,21 @@ package com.luff.colophon.session
 /** A sentence for the person when something could not finish or is waiting. Never an SDK error's text. */
 sealed class LibraryFlowNotice {
     /** The person closed the passkey or security key prompt. */
-    object PasskeyCancelled : LibraryFlowNotice() { override fun toString() = "PasskeyCancelled" }
+    data object PasskeyCancelled : LibraryFlowNotice()
     /** No passkey of the relying party is on this device. */
-    object PasskeyNotHere : LibraryFlowNotice() { override fun toString() = "PasskeyNotHere" }
+    data object PasskeyNotHere : LibraryFlowNotice()
     /** The library known on this device has no passkey yet: add one in the app that made it ([apps]), or ask another device. */
     data class NoPasskeyYet(val apps: List<String> = listOf()) : LibraryFlowNotice()
     /** The text is not a library address (`<library ID> <https home>`). */
-    object NotAnAddress : LibraryFlowNotice() { override fun toString() = "NotAnAddress" }
+    data object NotAnAddress : LibraryFlowNotice()
     /** Checked: the request is not let in yet. */
-    object NotLetInYet : LibraryFlowNotice() { override fun toString() = "NotLetInYet" }
+    data object NotLetInYet : LibraryFlowNotice()
     /** The home did not answer (offline, or a network failure). */
-    object HomeNotAnswering : LibraryFlowNotice() { override fun toString() = "HomeNotAnswering" }
+    data object HomeNotAnswering : LibraryFlowNotice()
     /** The home answered that it is busy; try again in a moment. */
-    object HomeBusy : LibraryFlowNotice() { override fun toString() = "HomeBusy" }
+    data object HomeBusy : LibraryFlowNotice()
     /** The change was made on this device but did not reach the home yet. */
-    object NotSyncing : LibraryFlowNotice() { override fun toString() = "NotSyncing" }
+    data object NotSyncing : LibraryFlowNotice()
     /** A new key ([name]) waits out the library's delay before it takes effect: until [untilMs], when known. */
     data class KeyWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** Removing a key ([name]) waits out the library's delay: until [untilMs], when known. */
@@ -35,22 +35,22 @@ sealed class LibraryFlowNotice {
     /** [name] was let in, but the change has not reached the home yet: it gets in once this device syncs. */
     data class LetInNotSent(val name: String) : LibraryFlowNotice()
     /** Only a device that can change the library's keys lets another device in. */
-    object CannotLetIn : LibraryFlowNotice() { override fun toString() = "CannotLetIn" }
+    data object CannotLetIn : LibraryFlowNotice()
     /** A security key needs the library to have a home first (add a passkey, which gives it one). */
-    object NeedsHomeFirst : LibraryFlowNotice() { override fun toString() = "NeedsHomeFirst" }
+    data object NeedsHomeFirst : LibraryFlowNotice()
     /** This device can't make that kind of key (no security key support here). */
-    object NotAvailableYet : LibraryFlowNotice() { override fun toString() = "NotAvailableYet" }
+    data object NotAvailableYet : LibraryFlowNotice()
     /** A second home needs a second key that changes keys: with one key a lost home could never be removed. */
-    object HomeNeedsSecondKey : LibraryFlowNotice() { override fun toString() = "HomeNeedsSecondKey" }
+    data object HomeNeedsSecondKey : LibraryFlowNotice()
     /** The home's address isn't one this app can reach (it must be `https://`). */
-    object HomeAddressInvalid : LibraryFlowNotice() { override fun toString() = "HomeAddressInvalid" }
+    data object HomeAddressInvalid : LibraryFlowNotice()
     /** The home did not accept the setup code, or answered nothing usable. */
-    object HomeRefused : LibraryFlowNotice() { override fun toString() = "HomeRefused" }
+    data object HomeRefused : LibraryFlowNotice()
     /** The main home, or the only home, can't be removed; make another home the main one first. */
-    object HomeCannotRemove : LibraryFlowNotice() { override fun toString() = "HomeCannotRemove" }
+    data object HomeCannotRemove : LibraryFlowNotice()
     /** The last key that changes keys can't be removed. */
-    object LastKey : LibraryFlowNotice() { override fun toString() = "LastKey" }
-    object CouldNotFinish : LibraryFlowNotice() { override fun toString() = "CouldNotFinish" }
+    data object LastKey : LibraryFlowNotice()
+    data object CouldNotFinish : LibraryFlowNotice()
 }
 
 /** One key that opens the library, as a person would name it. */
@@ -131,11 +131,11 @@ data class DeviceAsking(
 
 /** Why a code read in Let a Device In is not a request this device can allow. */
 sealed class LetInProblem {
-    object NotARequest : LetInProblem() { override fun toString() = "NotARequest" }
-    object OtherLibrary : LetInProblem() { override fun toString() = "OtherLibrary" }
-    object ThisDevice : LetInProblem() { override fun toString() = "ThisDevice" }
+    data object NotARequest : LetInProblem()
+    data object OtherLibrary : LetInProblem()
+    data object ThisDevice : LetInProblem()
     /** A request to become a key, which the computer that made the library takes. */
-    object KeyRequest : LetInProblem() { override fun toString() = "KeyRequest" }
+    data object KeyRequest : LetInProblem()
     /** The request ended unanswered at [atMs]; the other device asks again. */
     data class Ended(val atMs: Long) : LetInProblem()
 }

@@ -1,5 +1,5 @@
 import { KeyCustodyError } from './errors.js';
-import type { AsyncKeyProvider, KeyAssertion } from './keys.js';
+import { base64url, type AsyncKeyProvider, type KeyAssertion } from './keys.js';
 import type { KeyDescriptor, PublicKeys } from './records.js';
 import { SecretBytes } from './secrets.js';
 import { glue } from './wasm.js';
@@ -133,9 +133,7 @@ export class PasskeyProvider implements AsyncKeyProvider {
   /** Opening an existing slot is a fresh get ceremony evaluating the slot's exact salt. */
   async prf(salt: Uint8Array, signal?: AbortSignal): Promise<SecretBytes> {
     const challenge = crypto.getRandomValues(new Uint8Array(32));
-    let text = '';
-    for (const b of challenge) text += String.fromCharCode(b);
-    const result = await this.assert(btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), salt, signal);
+    const result = await this.assert(base64url(challenge), salt, signal);
     if (!result.prf) throw new KeyCustodyError('unsupportedHere', 'The passkey returned no PRF output');
     return result.prf;
   }

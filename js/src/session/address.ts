@@ -27,11 +27,6 @@ export function parseAddress(text: string): LibraryAddress | undefined {
   return { libraryId, home: url.origin + libraryPlace(libraryId) };
 }
 
-/** A home the person typed for a library they already named: a home's origin, or a whole library address. */
-export function parseHome(text: string, libraryId: string): LibraryAddress | undefined {
-  return parseAddress(text) ?? parseAddress(`${libraryId} ${text}`);
-}
-
 /** The address another device or app takes: the home's origin when the library's place there is named by its ID. */
 export function libraryAddress(libraryId: string, home: string): string {
   const place = home.replace(/\/+$/, '');
