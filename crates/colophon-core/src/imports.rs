@@ -249,9 +249,7 @@ impl ImportState {
             }
             let module = module.ok_or_else(|| Error("Unknown import child kind".into()))?;
             let spec = module
-                .operations()
-                .into_iter()
-                .find(|s| s.name == child.kind)
+                .operation_spec(&child.kind)
                 .ok_or_else(|| Error("Unknown import child kind".into()))?;
             ensure(
                 module.validate_input(&spec.input_schema, &child.payload),
@@ -1390,7 +1388,7 @@ impl Account {
                 op.version == 1
                     && !op.declared
                     && self.modules().module(&op.namespace).is_some_and(|module| {
-                        module.operations().iter().any(|kind| kind.name == op.kind)
+                        module.operation_spec(&op.kind).is_some()
                     }),
                 "the kept library needs a supported source kind and version",
             )
@@ -1645,7 +1643,7 @@ impl Account {
     fn combine_known_kinds(&self) -> BTreeMap<String, Vec<String>> {
         self.d.auth.namespaces().iter().filter_map(|space| {
             let module = self.modules().module(space)?;
-            let kinds = module.operations().into_iter().map(|operation| operation.name).collect();
+            let kinds = module.cached_operations().iter().map(|operation| operation.name.clone()).collect();
             Some((space.clone(), kinds))
         }).collect()
     }
@@ -1963,7 +1961,7 @@ impl Account {
                         None => {
                             !op.declared
                                 && into.modules().module(&op.namespace).is_some_and(|m| {
-                                    m.operations().iter().any(|kind| kind.name == op.kind)
+                                    m.operation_spec(&op.kind).is_some()
                                 })
                         }
                     });

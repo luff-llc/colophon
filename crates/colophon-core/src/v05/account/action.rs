@@ -1899,7 +1899,7 @@ impl Account {
         }
         let declared = self.d.auth.kinds(namespace).is_some();
         if let Some(module) = self.modules().module(namespace).filter(|_| !declared) {
-            if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
+            if let Some(spec) = module.operation_spec(kind) {
                 require(
                     module.validate_input(&spec.input_schema, &payload),
                     "the payload does not match the operation schema",

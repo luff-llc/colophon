@@ -597,20 +597,24 @@ import os
     /// What the last full read of a pair saw of the kept library: the session it read and that session's revision.
     @ObservationIgnored private var lastJourneyRead: (pair: LibraryPair, kept: ObjectIdentifier, mark: String)?
 
-    /// What can move a waiting step, as one comparable mark: the kept library's records revision, its accepted
+    /// What can move a waiting step, as one comparable mark: the kept library's records revisions, its accepted
     /// authority head (an approval, a key added, a stop recorded) and its pending changes (a permission signed and
     /// waiting). The records revision alone misses an approval made on another device.
     private static func journeyMark(_ kept: ColophonSession) async -> String? {
         guard let head = try? await kept.acceptedAuthorityHead() else { return nil }
         let pending = kept.notices.pending.map(\.digest).sorted().joined(separator: ",")
-        return "\(kept.revision) \(head.sequence) \(head.digest) \(pending)"
+        // The records by their published revisions, not `kept.revision`: that counter also moves when the reader locks
+        // and opens again, which made the first poll back in the foreground always read in full.
+        let records = kept.namespaceRevisions.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
+        return "\(records) \(head.sequence) \(head.digest) \(pending)"
     }
 
     /// The journey's poll while it waits out the kept library's safety period: true
     /// when one sync of the kept library brings nothing new since the last full read, so the step that read gave still
     /// stands and the full read of both libraries is skipped. While waiting only the kept library's history can move
     /// the step (an approval, a stop, a key added); the earlier library's own writes change counts, not the step. Any
-    /// other step, a wait that has ended, a kept library not held, or a sync that fails reads in full.
+    /// other step, a wait that has ended, a kept library not held, or a sync that fails reads in full. A held reader
+    /// locked in the background is unlocked first, so the first poll back in the foreground stays cheap too.
     private func journeyUnchanged(_ pair: LibraryPair) async -> Bool {
         guard let last = lastJourneyRead, last.pair == pair, let step = journey?.step else { return false }
         switch step {
@@ -619,7 +623,13 @@ import os
         // the kept library doesn't show until a full read, so a skipped poll would keep showing approval.
         default: return false
         }
-        let kept = asideReaders[pair.kept] ?? (session?.libraryID == pair.kept ? session : nil)
+        // A held reader the app locked when it left the foreground opens again from its own checkpoint, which costs
+        // far less than the full read of both libraries a locked reader used to send this poll to.
+        let kept: ColophonSession? = if asideReaders[pair.kept] != nil {
+            await heldReader(pair.kept)
+        } else {
+            session?.libraryID == pair.kept ? session : nil
+        }
         guard let kept, ObjectIdentifier(kept) == last.kept, kept.phase != .locked, kept.libraryID == pair.kept,
               (try? await Self.syncForCombine(kept)) != nil else { return false }
         guard let mark = await Self.journeyMark(kept) else { return false }
