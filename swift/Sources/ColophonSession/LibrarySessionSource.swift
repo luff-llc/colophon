@@ -8,6 +8,8 @@ import Foundation
     var notices: SessionNotices { get }
     /// What the host must do and say beyond `notices` (§17.5).
     var duties: HostDuties { get }
+    /// The names of the library's keys and members by ID, so notices name them (`GateModel.notices(names:)`).
+    var keyNames: [String: String] { get }
     /// One call to veto a pending change; the session stores it and submits it to every home.
     func veto(_ transition: String) async throws
     /// The person saw one activation. Pending transitions are not affected.
@@ -24,4 +26,16 @@ import Foundation
     func refresh() async
 }
 
-extension ColophonSession: LibrarySessionSource {}
+public extension LibrarySessionSource {
+    var keyNames: [String: String] { [:] }
+}
+
+extension ColophonSession: LibrarySessionSource {
+    /// The name of every key and member the library knows, by ID, for notices that name them.
+    public var keyNames: [String: String] {
+        var names: [String: String] = [:]
+        for member in members where !member.label.isEmpty { names[member.id] = member.label }
+        for key in libraryKeys where !key.label.isEmpty { names[key.id] = key.label }
+        return names
+    }
+}

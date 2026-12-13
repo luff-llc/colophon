@@ -71,18 +71,27 @@ public enum GateModel {
     /// Every notice, in the order a person should read them. A library on one device with no home is an ordinary
     /// state (the passkey nudge and the Library page speak to it), so it raises no card; nor does a home that
     /// cannot send notices, which the Home page says. A change
-    /// is waiting (with its one-tap veto), a change is dead, changes took effect.
-    public static func notices(_ notices: SessionNotices, duties: HostDuties = .none, now: Date = Date()) -> [NoticeCard] {
+    /// is waiting (with its veto, which the screen confirms first), a change is dead, changes took effect.
+    /// Keys and devices are named by `names` (`LibrarySessionSource.keyNames`), never by ID; `mine` are the keys this
+    /// device holds or is adding (`LibraryFlow.ownKeyIDs`), so the person's own change doesn't read like someone else's.
+    public static func notices(_ notices: SessionNotices, duties: HostDuties = .none, names: [String: String] = [:],
+                               mine: Set<String> = [], now: Date = Date()) -> [NoticeCard] {
         var cards: [NoticeCard] = []
         let dead = Set(duties.deadTransitions.map(\.digest))
+        func name(_ id: String, _ label: String? = nil) -> String {
+            let known = (label?.isEmpty == false ? label : nil) ?? names[id]
+            return known.map { "“\($0)”" } ?? NoticeWords.unnamedKey
+        }
         for pending in notices.pending where !dead.contains(pending.digest) {
-            // Names only, never IDs: who changed it and when, what it does, and until when it can be stopped.
-            let names = pending.signers.map(\.label).filter { !$0.isEmpty }
-            var lines = ["Changed by " + (names.isEmpty ? "a key of your library" : names.formatted(.list(type: .and)))
-                         + " on " + NoticeWords.date(pending.issuedMs)]
-            if !pending.adds.isEmpty { lines.append(NoticeWords.keys(pending.adds.count, verb: "Adds")) }
-            if !pending.removes.isEmpty { lines.append(NoticeWords.keys(pending.removes.count, verb: "Removes")) }
-            lines.append(NoticeWords.vetoDeadline(pending.vetoDeadlineMs))
+            let ownChange = !pending.signers.isEmpty && pending.signers.allSatisfy { mine.contains($0.id) }
+            let ownKey = !pending.adds.isEmpty && pending.adds.allSatisfy { mine.contains($0) }
+            var lines: [String] = []
+            if !pending.adds.isEmpty { lines.append("Adds " + NoticeWords.list(pending.adds.map { name($0) }) + " as a key.") }
+            if !pending.removes.isEmpty { lines.append("Removes " + NoticeWords.list(pending.removes.map { name($0) }) + ".") }
+            lines.append(ownChange ? NoticeWords.madeHere
+                         : "Made by " + NoticeWords.list(pending.signers.map { name($0.id, $0.label) }) + ".")
+            if let due = pending.dueMs { lines.append("It takes effect " + NoticeWords.when(due, now: now) + ".") }
+            if pending.vetoable, !ownChange { lines.append(NoticeWords.vetoDeadline(pending.vetoDeadlineMs, now: now)) }
             for submission in duties.submissions {
                 if (submission.kind == .transition && submission.object == pending.digest)
                     || (submission.kind == .veto && pending.vetoes.contains(submission.object)) {
@@ -90,33 +99,39 @@ public enum GateModel {
                 }
             }
             lines.append(NoticeWords.waiting)
-            let controls = pending.vetoable ? [GateControl(.veto(pending.digest), "Veto", "library.notice.veto.\(pending.digest.prefix(8))", .destructive)] : []
-            cards.append(NoticeCard(id: "library.notice.pending.\(pending.digest.prefix(8))", title: "A change to your library’s keys is waiting",
+            let controls = pending.vetoable ? [GateControl(.veto(pending.digest), NoticeWords.stop, "library.notice.veto.\(pending.digest.prefix(8))", .destructive)] : []
+            let title = ownKey ? NoticeWords.yourKeyWaiting
+                : !pending.adds.isEmpty ? NoticeWords.keyBeingAdded
+                : !pending.removes.isEmpty ? NoticeWords.keyBeingRemoved
+                : NoticeWords.changeWaiting
+            cards.append(NoticeCard(id: "library.notice.pending.\(pending.digest.prefix(8))", title: title,
                                     lines: lines, controls: controls))
         }
         for transition in duties.deadTransitions {
-            cards.append(NoticeCard(id: "library.notice.dead.\(transition.digest.prefix(8))", title: "A change did not take hold",
+            cards.append(NoticeCard(id: "library.notice.dead.\(transition.digest.prefix(8))", title: NoticeWords.deadTitle,
                 lines: [NoticeWords.dead(receipted: transition.receipted, quorum: transition.quorum)],
                 controls: transition.canResign ? [GateControl(.resign(transition.digest), "Sign It Again", "library.notice.resign.\(transition.digest.prefix(8))", .prominent)] : []))
         }
         for removal in duties.removals {
-            var lines = ["A key that was removed let others in while its removal was waiting."]
-            if !removal.members.isEmpty { lines.append("Devices, apps and agents it let in: " + removal.members.map(\.label).formatted(.list(type: .and))) }
-            if !removal.controllers.isEmpty { lines.append("Keys it added: " + removal.controllers.map(\.label).formatted(.list(type: .and))) }
-            lines.append("Remove them unless you added them yourself.")
-            cards.append(NoticeCard(id: "library.notice.removal.\(removal.seq)", title: "Remove what the removed key added?", lines: lines,
+            var lines = ["A key you removed (" + NoticeWords.list(removal.removed.map { name($0) })
+                         + ") let others in while its removal was waiting."]
+            if !removal.members.isEmpty { lines.append("Devices, apps and agents it let in: " + NoticeWords.list(removal.members.map { name($0.id, $0.label) }) + ".") }
+            if !removal.controllers.isEmpty { lines.append("Keys it added: " + NoticeWords.list(removal.controllers.map { name($0.id, $0.label) }) + ".") }
+            lines.append("Remove them unless you let them in yourself.")
+            cards.append(NoticeCard(id: "library.notice.removal.\(removal.seq)", title: "Remove what the removed key let in?", lines: lines,
                 controls: [GateControl(.removeFollowUp(removal.seq), "Remove Them", "library.notice.removeFollowUp.\(removal.seq)", .destructive),
                            GateControl(.keepFollowUp(removal.seq), "Keep Them", "library.notice.keepFollowUp.\(removal.seq)")]))
         }
         for activation in notices.unseenActivations {
-            var lines: [String] = []
+            var lines = ["Made by " + NoticeWords.list(activation.signers.map { name($0) }) + ", not by a key on this device."]
             if activation.receipted.isEmpty { lines.append("No home has recorded it yet.") }
             for receipt in activation.receipted.sorted(by: { $0.receivedMs < $1.receivedMs }) {
-                let name = duties.homeLabels[receipt.home] ?? "Your home"
-                lines.append("\(name) recorded it on " + NoticeWords.date(receipt.receivedMs) + ".")
+                let home = duties.homeLabels[receipt.home] ?? "Your home"
+                lines.append("\(home) recorded it " + NoticeWords.when(receipt.receivedMs, now: now) + ".")
             }
+            lines.append("If you didn’t expect it, look at Library > Keys and remove any key you don’t know.")
             lines.append(NoticeWords.waiting)
-            cards.append(NoticeCard(id: "library.notice.activation.\(activation.seq)", title: "This change took effect, and no key on this device signed it",
+            cards.append(NoticeCard(id: "library.notice.activation.\(activation.seq)", title: "A change to your library’s keys took effect",
                                     lines: lines, controls: [GateControl(.acknowledgeActivation(activation.seq), "I’ve Seen This", "library.notice.acknowledge.\(activation.seq)")]))
         }
         return cards

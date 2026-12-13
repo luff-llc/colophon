@@ -60,7 +60,7 @@ private func activation() -> SeenActivation {
         let cards = GateModel.notices(SessionNotices(notices: Notices(pending: [pending()], activations: [activation()], owed: [], controllersWithoutSlot: [],
                                                                     vaultRetiring: false, noHome: false)))
         let veto = try #require(cards.flatMap(\.controls).first { if case .veto = $0.action { true } else { false } })
-        #expect(veto.title == "Veto" && veto.weight == .destructive && veto.identifier == "library.notice.veto.abababab")
+        #expect(veto.title == "Stop This Change" && veto.weight == .destructive && veto.identifier == "library.notice.veto.abababab")
         await GateModel.perform(veto.action, session: session, model: model)
         #expect(session.vetoed == [pending().digest])
         let seen = try #require(cards.flatMap(\.controls).first { $0.title == "I’ve Seen This" })
@@ -86,14 +86,19 @@ private func activation() -> SeenActivation {
                                      "library.notice.pending.efefefef", "library.notice.activation.7"])
         #expect(!cards.contains { $0.id.contains("noHome") || $0.id.contains("oneDevice") || $0.id.contains("routes") })
         let waiting = cards[0]
-        #expect(waiting.lines.first?.hasPrefix("Changed by Laptop on ") == true, "names, never IDs: \(waiting.lines)")
-        #expect(!waiting.lines.contains { $0.contains("2222") || $0.contains("entry") })
-        #expect(waiting.lines.contains { $0.hasPrefix("You can say no until") } && waiting.lines.last == NoticeWords.waiting)
-        #expect(waiting.lines.contains("Veto received by 1 of 2 homes."))
-        #expect(cards[1].lines.contains("Veto received by 1 of 2 homes.") == false)
+        #expect(waiting.lines.contains("Made by “Laptop”."), "named, never by ID: \(waiting.lines)")
+        #expect(!waiting.lines.contains { $0.contains("2222") || $0.contains("entry") }, "no IDs or history entries: \(waiting.lines)")
+        #expect(waiting.lines.contains { $0.hasPrefix("If this wasn’t you, tap Stop This Change before") } && waiting.lines.last == NoticeWords.waiting)
+        #expect(waiting.lines.contains { $0.hasPrefix("It takes effect ") })
+        #expect(waiting.lines.contains("1 of 2 homes have your no."))
+        #expect(cards[1].lines.contains("1 of 2 homes have your no.") == false)
+        // The person's own change says so, and offers no deadline to stop themselves.
+        let own = GateModel.notices(notices, duties: duties, mine: ["22222222222222222222222222222222"])
+        #expect(own[0].lines.contains(NoticeWords.madeHere) && !own[0].lines.contains { $0.hasPrefix("If this wasn’t you") })
         #expect(cards[1].controls.isEmpty, "a change this device cannot veto offers no veto")
         let took = cards[2]
-        #expect(took.lines.contains { $0.hasPrefix("My Home recorded it on ") }, "each home's receipt time is shown: \(took.lines)")
+        #expect(took.lines.contains { $0.hasPrefix("My Home recorded it ") }, "each home's receipt time is shown: \(took.lines)")
+        #expect(!took.lines.contains { $0.contains("3333") || $0.hasPrefix("Entry") }, "no IDs or entry numbers: \(took.lines)")
         // A dead transition replaces its pending card, and is offered to be signed again when this device kept it.
         duties.deadTransitions = [DeadTransition(digest: pending().digest, receipted: 0, quorum: 2, canResign: true)]
         let after = GateModel.notices(notices, duties: duties)
@@ -111,8 +116,8 @@ private func activation() -> SeenActivation {
             controllers: [.init(id: "88888888888888888888888888888888", label: "Laptop")])]
         let cards = GateModel.notices(.empty, duties: duties)
         let card = try #require(cards.first { $0.id == "library.notice.removal.12" })
-        #expect(card.lines.contains("Devices, apps and agents it let in: Unknown phone") && card.lines.contains("Keys it added: Laptop"))
-        #expect(card.lines.first?.contains("66666666") == true)
+        #expect(card.lines.contains("Devices, apps and agents it let in: “Unknown phone”.") && card.lines.contains("Keys it added: “Laptop”."))
+        #expect(card.lines.first?.contains("66666666") == false, "the removed key is named, not shown by ID")
         #expect(card.controls.map(\.action) == [.removeFollowUp(12), .keepFollowUp(12)])
         #expect(card.controls[0].weight == .destructive && card.controls[0].identifier == "library.notice.removeFollowUp.12")
         #expect(!GateModel.notices(.empty, duties: .none).contains { $0.id.hasPrefix("library.notice.removal") }, "no removal, no card")

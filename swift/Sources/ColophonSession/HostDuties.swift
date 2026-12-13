@@ -40,10 +40,11 @@ public struct Submission: Equatable, Sendable {
     }
     public var complete: Bool { homes > 0 && receipted >= homes }
     public var words: String {
-        if homes == 0 { return "No home to submit it to." }
-        if kind == .veto { return "Veto received by \(receipted) of \(homes) homes." }
-        if complete { return "All \(homes) homes received the change." }
-        return "\(receipted) of \(homes) homes received the change."
+        if homes == 0 { return "No home has it yet." }
+        if kind == .veto { return homes == 1 ? (receipted == 1 ? "Your home has your no." : "Your home doesn’t have your no yet.")
+                                              : "\(receipted) of \(homes) homes have your no." }
+        if complete { return homes == 1 ? "Your home has the change." : "All \(homes) homes have the change." }
+        return "\(receipted) of \(homes) homes have the change."
     }
 }
 
