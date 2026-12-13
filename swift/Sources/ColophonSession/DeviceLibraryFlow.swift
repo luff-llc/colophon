@@ -497,6 +497,14 @@ public struct ExistingLibrary: Sendable {
     }
 
     public func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan {
+        do { return try await preview(pair) }
+        catch {
+            if journey?.pair == pair, !(error is CancellationError) { journey?.failure = Self.failure(for: error) }
+            throw error
+        }
+    }
+
+    private func preview(_ pair: LibraryPair) async throws -> CombinePlan {
         guard !isWorking else { throw SessionError.notReady }
         isWorking = true
         defer { isWorking = false }
@@ -674,6 +682,13 @@ public struct ExistingLibrary: Sendable {
         }
         do {
             try await requestImportAccess(pair)
+            // Asked from the gate: the app goes on with its own library while the kept one decides.
+            if case .otherLibrary = state {
+                isWorking = true
+                defer { isWorking = false }
+                try await openEarlier(pair)
+                asideLibraries = pair
+            }
             await refreshJourney()
         } catch is CancellationError {
         } catch {
@@ -907,7 +922,11 @@ public struct ExistingLibrary: Sendable {
             return
         }
         let named = names(pair)
-        journey = LibraryJourney(pair: pair, working: working, step: step, earlierName: named.earlier, keptName: named.kept)
+        var started = LibraryJourney(pair: pair, working: working, step: step, earlierName: named.earlier, keptName: named.kept)
+        let keychain = originalApp.keychain
+        started.earlierHome = (try? keychain.savedLibrary(pair.source))?.home?.host()
+        started.keptHome = (try? keychain.savedLibrary(pair.kept))?.home?.host()
+        journey = started
     }
 
     private static func step(for choice: JourneyRecord.Choice) -> LibraryJourney.Step {

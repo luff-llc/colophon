@@ -43,13 +43,16 @@ public struct LibraryJourney: Sendable, Equatable {
     public internal(set) var keptName: String
     /// Items per collection (`listening.podcasts`, `notes`, `reading.books`, `reading.saved`, …) from the last preview:
     /// what is in the earlier library and would come in. Empty before the first preview.
-    public internal(set) var earlierCounts: [String: Int] = [:]
+    public var earlierCounts: [String: Int] = [:]
     /// Changes per collection already in the kept library, from this device's copy of it, for the gate's second card.
-    public internal(set) var keptCounts: [String: Int] = [:]
+    public var keptCounts: [String: Int] = [:]
+    /// Where each library is kept, as a person names the home ("toolsperson.com"); nil while it lives on this device only.
+    public var earlierHome: String?
+    public var keptHome: String?
     /// The last preview, for the review screen and the done screen.
-    public internal(set) var plan: CombinePlan?
+    public var plan: CombinePlan?
     /// A failure of the last journey action, in words a person reads, with the next step. Nil when the last one worked.
-    public internal(set) var failure: LibraryJourneyFailure?
+    public var failure: LibraryJourneyFailure?
 
     public init(pair: LibraryPair, working: LibrarySide, step: Step, earlierName: String, keptName: String) {
         self.pair = pair; self.working = working; self.step = step
