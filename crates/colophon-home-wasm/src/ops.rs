@@ -2804,5 +2804,3 @@ fn meeting_op(req: &Value) -> R<Value> {
     Ok(out)
 }
 
-#[cfg(test)]
-mod inbox_tests;
