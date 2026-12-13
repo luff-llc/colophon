@@ -8,10 +8,9 @@ use crate::commands::{ok, Reply, Report};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::transport::{busy, home_result, HttpRequest};
-use colophon_core::v05::engine::exchange::Response;
 use colophon_core::v05::account::request_info;
 use colophon_core::v05::encoding::{decode_base64, encode_base64url};
-use colophon_core::v05::engine::exchange::Method;
+use colophon_core::v05::engine::exchange::{Method, Response};
 use colophon_core::v05::ids::is_key_id;
 use colophon_core::v05::inbox::INBOX_REQUEST_BYTES;
 use serde_json::{json, Value};
@@ -56,11 +55,7 @@ fn send(env: &mut Env, s: &mut Session, method: Method, path: &str) -> CliResult
     })?;
     match r.status {
         200 => Ok(r),
-        404 if path != "/requests" => Err(CliError::refused(
-            "notFound",
-            "no device is waiting with that ID: it was let in, its request ended, or the ID is mistyped. \
-             Run `colophon requests` to see who is waiting",
-        )),
+        404 if path != "/requests" => Err(not_waiting()),
         // An older home keeps no inbox.
         404 | 405 => Err(CliError::refused(
             "unavailable",
@@ -157,11 +152,13 @@ pub(crate) fn request_of(env: &mut Env, s: &mut Session, id: &str) -> CliResult<
         .into_iter()
         .find(|w| w.id == id)
         .map(|w| w.raw)
-        .ok_or_else(|| {
-            CliError::refused(
-                "notFound",
-                "no device is waiting with that ID: it was let in, its request ended, or the ID is mistyped. \
-                 Run `colophon requests` to see who is waiting",
-            )
-        })
+        .ok_or_else(not_waiting)
+}
+
+fn not_waiting() -> CliError {
+    CliError::refused(
+        "notFound",
+        "no device is waiting with that ID: it was let in, its request ended, or the ID is mistyped. \
+         Run `colophon requests` to see who is waiting",
+    )
 }
