@@ -303,3 +303,73 @@
     cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#status]}
   acceptance:
     - {given: A member that left, when: List local memberships, then: List no local memberships}
+
+- id: account.changes
+  title: See what is waiting to change
+  summary: Every waiting change of keys, homes, access or the library's rules, with when it takes effect and until when it can be refused, and what changed since the last look that no key here signed. `changes refuse <id>` says no.
+  surfaces: [library]
+  interactions:
+    - {trigger: See what is waiting to change, result: List each waiting change with its date and the command that finishes or refuses it}
+  control:
+    inputs:
+      - {name: actor, label: Key directory, type: string, choices: [owner, player, helper]}
+    argv: [--json, --dir, {input: actor}, changes, --keep]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership, law], writes: []}
+  copy: ["Nothing is waiting to change.", "Waiting to change:", "Changed since you last looked, by no key on this computer:"]
+  accessibility: {label: See what is waiting to change, identifier: account.changes, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/changes.rs#cli, crates/colophon-core/src/v05/account/read.rs#law_waiting]}
+  acceptance:
+    - {given: A library whose rules hold changes for a delay, when: A device is approved, then: approve says when it takes effect and changes lists it with the enact and cancel commands}
+
+- id: account.address
+  title: Print the library's address
+  summary: The library's address (`<library ID> <home>`) again, with where another device pastes it.
+  surfaces: [library]
+  interactions:
+    - {trigger: Print the library's address, result: The address and Use a Library You Already Have}
+  control:
+    argv: [--json, --dir, owner, address]
+  states: [ready, completed]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: ["On a phone or tablet: Settings > Library > Use a Library You Already Have, and paste this address."]
+  accessibility: {label: Print the library's address, identifier: account.address, notes: []}
+  design: []
+  depends_on: [ways-in.address]
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#run]}
+  acceptance:
+    - {given: A library made with create, when: Print the library's address, then: The same address create printed}
+
+- id: account.mcp-waiting
+  title: An agent's MCP server while it waits to be let in
+  summary: colophon mcp starts for a key that waits, ended or was removed, lists library_status, which says what it waits for, since when and where a person approves it, and serves the key's tools once it is let in. Joined keys also get library_status, library_changes, library_homes and library_proposals.
+  surfaces: [library]
+  interactions:
+    - {trigger: A chat app lists the tools before the owner approved, result: library_status alone, saying where to approve and the request line}
+    - {trigger: The owner approves, result: The next listing serves the key's tools}
+  states: [waiting, joined, ended]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: ["Waiting since <date> for the library's owner to let \"<label>\" in"]
+  accessibility: {label: Library status, identifier: account.mcp-waiting, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/mcp.rs#serve], tests: [crates/colophon-cli/tests/journey.rs#a_waiting_agent_gets_a_server_that_says_what_it_waits_for]}
+  acceptance:
+    - {given: A key whose request waits, when: A chat app starts colophon mcp, then: The server answers and library_status says where to approve it}
