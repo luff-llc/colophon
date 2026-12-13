@@ -61,10 +61,18 @@ extension LibraryPurchaseProof {
     /// When the store signed the transaction.
     public var signed: Date? { Self.claim("signedDate", in: jws) }
 
-    /// The proofs worth sending to a paid service: live ones (or in a billing grace period, when a renewal proof is
-    /// kept), newest first, at most `sendLimit`. An expired proof without a renewal only gets the library refused.
+    /// When the billing grace period ends, as the kept renewal proof says (nil without a renewal proof or a grace
+    /// period). Read unverified, like `expires`.
+    public var graceExpires: Date? { renewal.flatMap { Self.claim("gracePeriodExpiresDate", in: $0) } }
+
+    /// The proofs worth sending to a paid service: live ones, or past their date but still in a billing grace period
+    /// that the kept renewal proof shows, newest first, at most `sendLimit`. Any other expired proof only gets the
+    /// library refused, so it is kept but not sent.
     public static func toSend(_ proofs: [LibraryPurchaseProof], now: Date = .now) -> [LibraryPurchaseProof] {
-        proofs.filter { proof in proof.renewal != nil || (proof.expires.map { $0 > now } ?? true) }
+        proofs.filter { proof in
+            guard let expires = proof.expires, expires <= now else { return true }
+            return proof.graceExpires.map { $0 > now } ?? false
+        }
             .sorted { ($0.signed ?? .distantPast) > ($1.signed ?? .distantPast) }
             .prefix(sendLimit).map { $0 }
     }
