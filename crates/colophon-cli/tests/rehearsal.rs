@@ -720,22 +720,25 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
 
     let blocked = cli(&["combine", "--from", left, "--into", &member, "--bring-in"]);
     assert!(!blocked["blockers"].as_array().unwrap().is_empty());
+    let request_device = |name: &str| {
+        cli(&[
+            "--as",
+            name,
+            "request",
+            "--account",
+            kept,
+            "--home",
+            kept_reply["home"].as_str().unwrap(),
+            "--role",
+            "device",
+            "--label",
+            name,
+            "--write",
+            "notes",
+        ])
+    };
     let importer = "temporary-import";
-    let request = cli(&[
-        "--as",
-        importer,
-        "request",
-        "--account",
-        kept,
-        "--home",
-        kept_reply["home"].as_str().unwrap(),
-        "--role",
-        "device",
-        "--label",
-        "Temporary import",
-        "--write",
-        "notes",
-    ]);
+    let request = request_device(importer);
     let request = request["request"].as_str().unwrap();
     let permission = [
         "--as",
@@ -748,6 +751,20 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
     assert!(rig
         .owner(&["--as", &member, "approve", request, "--import-for", &member])
         .is_err());
+    // The owner just admitted the phone. The writer is still one change behind.
+    let phone = request_device("phone");
+    cli(&[
+        "--as",
+        &owner,
+        "approve",
+        phone["request"].as_str().unwrap(),
+        "--yes",
+    ]);
+    let stale = rig.owner(&permission).unwrap_err();
+    assert_eq!(stale.reason(), "conflict");
+    // Preview did not synchronize the writer on the person's behalf.
+    assert_eq!(rig.owner(&permission).unwrap_err().reason(), "conflict");
+    cli(&["--as", &member, "sync"]);
     let preview = cli(&permission);
     assert_eq!(
         preview["records"],

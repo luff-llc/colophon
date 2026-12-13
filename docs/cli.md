@@ -318,12 +318,16 @@ colophon --as incoming request --account "$KEPT" --home "$KEPT_HOME" \
 ```
 
 The owner needs both the kept library's owner key and a separate writing
-device for that library in the CLI. Preview with `--import-for`. Ordinary
-device approval grants different access. Check the library, temporary key
-ID, collections, waiting period and duration with the requester before
-confirming with the returned `REVIEW`.
+device for that library in the CLI. After admitting a phone, the writer can
+still be one change behind. The preview reads local copies only. When ready
+to publish any pending work, sync both keys before previewing. Use
+`--import-for` because ordinary device approval grants different access.
+Check the library, temporary key ID, collections, waiting period and duration
+with the requester before confirming with the returned `REVIEW`.
 
 ```sh
+colophon --as "$KEPT/owner" sync
+colophon --as "$KEPT/device" sync
 colophon --json --as "$KEPT/owner" approve "$REQUEST" --import-for "$KEPT/device"
 colophon --json --as "$KEPT/owner" approve "$REQUEST" --import-for "$KEPT/device" \
   --yes --review "$REVIEW"
@@ -331,8 +335,11 @@ colophon --json --as "$KEPT/owner" approve "$REQUEST" --import-for "$KEPT/device
 
 The grant expires seven days plus the library's recovery delay after approval.
 If the result is `importPending`, wait until `dueMs` if given, then preview
-and confirm the same request again to finish sharing the keys. After reopening
-the app, return to the same library pair and choose **Check Again**. Review
+and confirm the same request again to finish sharing the keys. On a conflict,
+sync both keys and review the same request afresh. Keep the original key
+and discard the old review.
+
+After reopening the app, return to the same library pair and choose **Check Again**. Review
 any changes to the collections before requesting access again. For a CLI
 import, run `colophon --as incoming sync` and use `incoming` as `KEPT_KEY`
 for a new bring-in preview. Approval alone gives no controller link for

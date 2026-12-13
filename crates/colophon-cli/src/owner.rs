@@ -1426,10 +1426,12 @@ fn approve_import(
             "request a new device with only the writing device's unrestricted write namespaces",
         ));
     }
-    if review.is_some() && account.head() != device.engine.account().head() {
+    // A read-only preview cannot reconcile two different histories. Do not
+    // offer a review that confirmation would invalidate on its first sync.
+    if account.head() != device.engine.account().head() {
         return Err(CliError::refused(
             "conflict",
-            "sync both kept keys and review again",
+            "sync the kept owner and writing device, then preview the same request again",
         ));
     }
 
