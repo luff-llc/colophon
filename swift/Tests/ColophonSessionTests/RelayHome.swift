@@ -22,7 +22,7 @@ final class RelayHome: @unchecked Sendable {
     /// The public base the account names (an `https://` name; spec §9.1).
     let base: String
     private var boundPort: UInt16 = 0
-    private var port: UInt16 { lock.withLock { boundPort } }
+    var port: UInt16 { lock.withLock { boundPort } }
     private var resolveFile: URL { dir.appendingPathComponent("resolve.json") }
     private let lock = NSLock()
     private var process: Process?
@@ -40,8 +40,11 @@ final class RelayHome: @unchecked Sendable {
     let scheduling: Bool
 
     /// A relay on `source` (the device's clock) runs its scheduler only on `tick()` unless `scheduling` says otherwise.
-    init(base: String, clock source: (@Sendable () -> Int64)? = nil, scheduling: Bool? = nil) {
-        self.base = base; self.clockSource = source; self.scheduling = scheduling ?? (source == nil)
+    /// Whether the relay keeps wall time with no test clock: for journeys with a separate process (the CLI) on wall time.
+    let wallClock: Bool
+
+    init(base: String, clock source: (@Sendable () -> Int64)? = nil, scheduling: Bool? = nil, wallClock: Bool = false) {
+        self.base = base; self.clockSource = source; self.scheduling = scheduling ?? (source == nil); self.wallClock = wallClock
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("colophon-swift-relay-\(UUID().uuidString)")
         clock = dir.appendingPathComponent("clock")
     }
@@ -86,7 +89,7 @@ final class RelayHome: @unchecked Sendable {
         try JSONSerialization.data(withJSONObject: settings).write(to: config)
         let p = Process()
         p.executableURL = bun
-        p.arguments = [Self.repository.appendingPathComponent("relay/server.js").path, "--test-clock", "--config", config.path]
+        p.arguments = [Self.repository.appendingPathComponent("relay/server.js").path] + (wallClock ? [] : ["--test-clock"]) + ["--config", config.path]
         var env = ProcessInfo.processInfo.environment
         // Let Bun bind port zero itself. A restart keeps the original endpoint.
         env["COLOPHON_RELAY_PORT"] = String(self.port)
@@ -96,7 +99,7 @@ final class RelayHome: @unchecked Sendable {
         env["COLOPHON_HOME_KEY"] = jwk
         env["COLOPHON_HOME_WASM"] = module.path
         env["COLOPHON_PEER_ALLOW_PRIVATE"] = "1"
-        env["COLOPHON_RELAY_CLOCK_FILE"] = clock.path
+        env["COLOPHON_RELAY_CLOCK_FILE"] = wallClock ? nil : clock.path
         env["COLOPHON_RELAY_TICK_MS"] = scheduling ? "50" : "0"
         p.environment = env
         let out = Pipe(), inPipe = Pipe()

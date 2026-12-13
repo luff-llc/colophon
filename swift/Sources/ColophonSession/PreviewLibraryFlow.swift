@@ -173,6 +173,31 @@ import Observation
         }
     }
 
+    /// The library's keys for a preview of "Keys for <library>" ("a computer holds the only key", say).
+    public func showKeys(_ keys: [LibraryKey]) { self.keys = keys }
+    public var keySetup: LibraryKeySetup? {
+        LibraryKeySetup.from(keys, slotted: Set(keys.map(\.id)), deviceName: "This \(Self.device)", name: { $0 })
+    }
+    public private(set) var keyApproval: LibraryKeyApproval?
+    public func makeThisDeviceAKey() async {
+        calls.append("makeThisDeviceAKey")
+        let computer = keys.first { $0.kind == .otherDevice }?.name ?? "the computer that made your library"
+        keyApproval = LibraryKeyApproval(computer: computer, command: "colophon keys add eyJrZXlSZXF1ZXN0IjoxfQ")
+    }
+    public func checkKeys() async {
+        calls.append("checkKeys")
+        guard keyApproval != nil else { return }
+        keyApproval = nil
+        keys.removeAll { $0.kind == .thisDevice }
+        keys.insert(LibraryKey(id: "device", kind: .thisDevice, name: "This \(Self.device)", made: Date(), lastUsed: Date(),
+                               changesKeys: true, isLastOwner: false), at: 0)
+    }
+    public func retireComputerKeys() async {
+        calls.append("retireComputerKeys")
+        guard let setup = keySetup else { return }
+        keys.removeAll { key in setup.retirable.contains { $0.id == key.id } }
+    }
+
     public func removeKey(_ id: String) async {
         calls.append("removeKey")
         await work {
