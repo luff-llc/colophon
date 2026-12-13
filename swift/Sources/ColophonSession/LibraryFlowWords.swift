@@ -53,9 +53,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public func arrivalLines(otherApps: [String]) -> [String] {
         let first: String
         switch otherApps.count {
-        case 0: first = "Another LUFF app made your library on \(thisDevice), and \(appName) just opened it."
-        case 1: first = "\(otherApps[0]) made your library on \(thisDevice), and \(appName) just opened it."
-        default: first = "\(Self.andList(otherApps)) already use your library on \(thisDevice), and \(appName) just opened it."
+        // Where the library was made is not known here (another device, or the colophon command): only that it is open.
+        case 0: first = "Your library is already open on \(thisDevice), and \(appName) just opened it."
+        default: first = "Your library is already open in \(Self.andList(otherApps)) on \(thisDevice), and \(appName) just opened it."
         }
         return [first,
                 "The difference: the library is yours, not ours. Later, apps from other makers can ask to use it, and you decide."]

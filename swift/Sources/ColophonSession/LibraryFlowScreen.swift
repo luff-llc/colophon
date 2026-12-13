@@ -56,13 +56,16 @@ public enum LibraryFlowScreen: Equatable, Sendable {
     case message(LibraryFlowMessage)
     case waiting(WaitingForDevice)
 
-    public static func decide(_ state: LibraryState, words: LibraryFlowWords, canAskAnotherDevice: Bool = true) -> LibraryFlowScreen {
+    /// `canChangeKeys`: whether this device can add a passkey (`LibraryFlow.canChangeKeys`). Add Passkey is offered on
+    /// arrival only where it can work.
+    public static func decide(_ state: LibraryState, words: LibraryFlowWords, canAskAnotherDevice: Bool = true,
+                              canChangeKeys: Bool = true) -> LibraryFlowScreen {
         typealias C = LibraryFlowWords.Controls
         switch state {
         case .starting, .signingIn: return .welcome
         case .open(.created), .open(.returning): return .content(nil)
         case .open(.sharedWithOtherApps(let apps, let protection)):
-            return .content(.sharedWithOtherApps(otherApps: apps, offersPasskey: protection == .thisDeviceOnly))
+            return .content(.sharedWithOtherApps(otherApps: apps, offersPasskey: protection == .thisDeviceOnly && canChangeKeys))
         case .open(.welcomedBack(let count)): return .content(.welcomedBack(itemsOnTheirWay: count))
         case .waiting(let waiting): return .waiting(waiting)
         case .foundRecords(let found):
