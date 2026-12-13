@@ -256,11 +256,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         static let askToRejoin = "Ask to Rejoin"
         public static let comeBackWithPasskey = "Use Passkey to Come Back"
         public static let startNewHere = "Start a New Library Here"
-        static let leave = "Leave"
         static let leaveLibrary = "Leave This Library"
         public static func update(_ appName: String) -> String { "Update \(appName)" }
-        public static let tryAgainNow = "Try Again"
-        static let tryAgain = "Try Again"
+        public static let tryAgain = "Try Again"
         public static let shareLink = "Share Link"
         public static let cancel = "Cancel"
         public static let unlock = "Open Library"
@@ -438,7 +436,6 @@ public struct LibraryFlowWords: Sendable, Equatable {
         // This device becomes a key of the library, from the computer that made it.
         public static let becomeKey = "Make This Device a Key"
         public static let becomeKeyLine = "On the computer that made your library, run colophon keys add with this request. If it shows a change, paste it below: this device checks it only adds itself before signing. If it says this device is a key now, you’re done."
-        public static let copyKeyRequest = "Copy Request"
         public static let keyChangeField = "Change from the computer"
         public static let signKeyChange = "Check and Sign"
         public static let copyAnswer = "Copy Answer"
@@ -505,7 +502,6 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let finishAdding = "Finish Adding"
     public static let waitingFooter = "A new key waits your library’s waiting period before it takes effect, so a lost or stolen key can’t add keys unseen."
     public static let keyRequestFailed = "This device’s request couldn’t be made. Try again."
-    public static let tryAgain = "Try Again"
     public func removeKeyConfirmation(_ name: String) -> (title: String, message: String) {
         ("Remove “\(name)”?", "It will no longer open your library.")
     }
@@ -649,7 +645,6 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let cancel = "Cancel"
         /// Devices waiting at the library's home.
         public static let waitingTitle = "Asking to join"
-        public static let waitingNone = "No device is asking to join right now."
         public static let enterCode = "Enter a Code"
         public static let codePrompt = "K7Q4-MP2X"
         public static let codeLine = "If the other device shows a short code, type it here."
