@@ -274,7 +274,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// Never the SDK's own text (`unavailable(reason:)`, `failed(.other(detail:))`).
     public func phaseLine(_ phase: SessionPhase) -> String? {
         switch phase {
-        case .stopped: stopped
+        case .stopped: self.stopped
         case .updateRequired: "Update \(appName) to keep using your library. Nothing is lost."
         case .failed(.keysUnavailable): "Unlock \(thisDevice) to open your library."
         case .failed(.other): "\(appName) couldn’t read your library just now. Nothing here was changed."
