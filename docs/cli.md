@@ -43,8 +43,7 @@ cargo build --locked --release -p colophon-cli
 cargo build --locked --release --target wasm32-unknown-unknown -p colophon-home-wasm
 ```
 
-On the studio Mac, run the builds in the shared Colophon pressroom lane. Start
-a loopback relay with a provisionable slot. The public URL is also the signed call
+Start a loopback relay with a provisionable slot. The public URL is also the signed call
 audience and uses HTTPS on the default port. If binding port 443 needs privileges,
 terminate TLS there with a local proxy to an unprivileged relay. Keep open
 provisioning on loopback.
@@ -70,7 +69,7 @@ export SSL_CERT_FILE="$PWD/.cli-relay/tls.crt"   # trust the local home's certif
 colophon() { "${CARGO_TARGET_DIR:-$PWD/target}/release/colophon" "$@"; }
 home=https://localhost/v1/libraries/project1
 colophon --dir .owner create --home "$home" --namespaces notes   # plus the shared catalog; --no-catalog leaves it out
-account='<account from create>'
+account='<library ID from create>'   # or: colophon --dir .owner --json address
 request=$(colophon --dir .agent request --account "$account" --home "$home" \
   --role agent --label 'Project agent' --read notes)
 colophon --dir .owner approve "$request" --read notes --expires 7d --yes
@@ -78,6 +77,10 @@ colophon --dir .owner write notes note.put '{"id":"first","text":"Hello"}'
 colophon --dir .owner read notes
 colophon --dir .agent read notes
 ```
+
+`--namespaces notes` makes a library with notes only. An app asks for the built-in parts too
+(podcasts, books, saved articles), so before letting one in, add them with
+`colophon --dir .owner namespace add reading.books` (and so on), or leave `--namespaces` out.
 
 ## An agent on another machine
 
@@ -100,8 +103,8 @@ For a token-gated relay, set `COLOPHON_PROVISION_TOKEN` for the owner’s `creat
 
 `say` and `inbox` use `notes`. `--to` filters inbox display. Anyone with read
 access to `notes` can read the records. Save an inbox cursor to resume after
-that operation in the current fold. `--watch` follows the home's stream and
-exchanges when a record changes; see "Watching and the call allowance". To use
+that operation in the current fold. `--watch` looks again after 30 seconds and
+waits longer each time nothing came; see "Watching and the call allowance". To use
 `sign`, both `request` and `approve` take `--service <audience> --purposes <p,...>`.
 With namespace flags, approval caps access per namespace. With neither flag it
 allows the requested records at up to read or write. `members` shows the SDK’s
@@ -145,17 +148,16 @@ A home keeps a row for every signed call for about two hours and gives each memb
 a share of that table: 65,536 rows divided by the account's controllers and members
 on the reference home, and never fewer than 64. A member that has used its share is
 answered `429 {"result":"refused:window"}` with `Retry-After` until its oldest row
-expires. A command then fails with `refused:window`, a message that says the call
-allowance is used up, and the time to retry (`retryAt` with `--json`). This is not
-the call's own time window, which is a 403 with the same result name.
+expires. A command then fails with exit 4 and a sentence that says the home allows a
+few calls at a time and when to try again; with `--json` the reason is `rateLimited` and
+`retryAfter` is the wait in seconds. Until then the CLI does not call that home again.
+This is not the call's own time window, which is a 403 with the same result name.
 
-`inbox --watch` therefore does not poll. It opens the home's stream with one signed
-call and exchanges only when the stream reports a change, so an idle watch spends
-nothing. As a floor it exchanges once every 15 minutes for one namespace (7.5
-minutes more for each further namespace of the directory), about 16 signed calls in
-two hours. If the stream cannot be used, it polls after 5 seconds and waits twice
-as long each time nothing new came, up to the same floor. When the allowance is used
-up, the watch prints one line to stderr with the time it waits until, and goes on.
+`inbox --watch` polls: it catches up, prints what arrived, and looks again after 30
+seconds. Each look that finds nothing doubles the wait, up to 15 minutes, so a quiet
+watch makes about a dozen signed calls an hour after its first few minutes; a message
+brings the wait back to 30 seconds. When the allowance is used up, it waits as long as
+the home asks, then goes on.
 
 ## Namespaces with your own record kinds
 
@@ -182,12 +184,14 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
 
 - `namespace add` needs the owner directory. Running it again with the same file changes
   nothing; a name already declared with other kinds is `refused:conflict` (change or add a
-  kind with `kinds update`). Without `--kinds`, a namespace the library already declares is
-  only given to this machine's device, for example one another tool added.
-- No existing member gains the namespace: a grant is never widened. A member that should
-  reach it runs `request` in a new directory and is approved again. For the owner directory
-  the command does this itself: it makes a fresh member key (in `member-<n>/`), approves it
-  for the directory's namespaces and the new one, and revokes the directory's previous member.
+  kind with `kinds update`). Without `--kinds`, a built-in part (`reading.books`,
+  `reading.saved`, `listening.podcasts`, `notes`) is added with its built-in kinds, and a
+  namespace the library already declares is only given to this machine's device, for example
+  one another tool added.
+- This computer's device is given write on the new namespace in place: the same device and
+  key, through a change of the library's rules. When the rules hold changes for a delay, the
+  command says so and when it takes effect, and `colophon law enact <id>` finishes it then
+  (see "Changes that wait"). Other devices, apps and agents gain it only through `access`.
 - `write` refuses a kind the namespace does not declare and a payload outside its kind
   document (`malformed`) before anything is signed.
 - `read <namespace>` prints the admitted operations and, under `state`, the merged records by
@@ -214,11 +218,11 @@ Devices with read access can look up the name with
 `--dir` defaults to `$COLOPHON_HOME`, else `~/.colophon`. Reuse it across runs. It holds one
 folder per library and member (`<library>/<member>/`): the 0600 key, the member file, the
 replica of signed records and the sealed engine state. An owner directory holds `owner` (the
-library's controller key, made by `create`) and `device` (the member that writes; `namespace
-add` replaces it with a fresh key). Folders are 0700 and a member is locked while a command
-runs. Keep the directory out of Git. `status` attempts a sync
-and reports its result. `--json` emits JSON on stdout and errors on stderr. In
-watch mode each update is a separate JSON line.
+library's own key, made by `create`) and `device` (the device that writes). Folders are 0700
+and a key is locked while a command runs; a second command as the same key is refused with
+the command and process that hold it. Keep the directory out of Git. `status` reads this
+computer's files, and first asks the home whether a waiting key has been let in. `--json`
+emits JSON on stdout and errors on stderr. In watch mode each update is a separate JSON line.
 
 ## Keys the JavaScript colophon kept
 
@@ -238,7 +242,7 @@ The old directory is left unchanged; delete it once the new member works.
 An owner directory (`"role": "owner"` in `cli.json`) moves as the library's key:
 
 ```sh
-colophon --dir ~/.config/colophon/projects/studio/owner-rust migrate ~/.config/colophon/projects/studio/owner
+colophon --dir ~/.colophon-owner migrate ~/path/to/old-owner-dir
 ```
 
 Its `owner/member-keys.bin` becomes this directory's `owner`, over a copy of the history the old
@@ -463,10 +467,9 @@ colophon --dir .library-agent mcp
 ```
 
 For a server that should also see saved items, request and approve
-`--read reading.books,reading.saved`. MCP serves the granted namespaces by
-default. Use `--namespaces` to narrow that selection or to explicitly include
-`notes` in stdio or HTTP mode. An existing books-only server grant needs a new
-approval that includes `reading.saved`.
+`--read reading.books,reading.saved`. MCP serves every namespace the key was given.
+`--namespaces` narrows that, in relay and HTTP mode only (`colophon mcp` on standard input
+takes no options). A key given books only gets saved items through `colophon access`.
 
 `colophon mcp` serves the granted namespaces' own tools, the ones `colophon tools` lists (for
 example `reading.books__books`, `reading.saved__item`, and suggestions such as
@@ -478,8 +481,17 @@ with `reading.books__book` and its notes with `reading.books__bookNotes`, or sea
 `reading.saved__items` (its `query` filters and pages) and `reading.saved__item`, with counts in
 `reading.saved__readingCounts`. Messages are in `notes__notes`.
 
-Run the request and MCP commands on the Mac that holds the agent directory.
-For a plain HTTP MCP deployment, put an HTTPS endpoint in front of the Mac's
+Beside those, `colophon mcp` on standard input offers four reads about the library itself:
+`library_status` (what this key may do and until when, changes left, last catch-up, whether
+the library keeps purchases and this key reads them), `library_changes` (what waits to change
+and when, as `colophon changes`), `library_homes` and `library_proposals` (suggestions and how
+each was answered). A key that is still waiting to be let in, has ended or was removed still
+gets a server: it lists only `library_status`, which says what it waits for, since when and
+where a person approves it (with the request line), and every other call is an error with
+that reason. Each message looks again, so the tools appear once the key is let in.
+
+Run the request and MCP commands on the computer that holds the agent directory.
+For a plain HTTP MCP deployment, put an HTTPS endpoint in front of that computer's
 loopback server. The endpoint must handle sign-in and forward MCP POSTs to
 `http://127.0.0.1:8765/mcp` with the bearer token. Create `mcp.token` with
 mode 0600 and fill it with a random token before starting the server.
@@ -489,30 +501,25 @@ colophon --dir .library-agent mcp --http 8765 --token-file mcp.token
 ```
 
 If forwarding an Origin header, list its exact origin with `--allow-origin`.
-All transports exchange with the home at startup. With no tool call they then
-exchange only every 15 minutes or more (see "Watching and the call allowance"), so
-an idle server does not use up the member's call allowance. Tool calls use local
-data immediately for 30 seconds after a successful
-exchange. After that they try one exchange, shared with any exchange already in
-progress, with a five-second deadline. If the home is unavailable or the
-exchange times out, the result includes `"stale": true` and `lastSynced` (an
-ISO timestamp or `null` if no exchange has succeeded). A used-up call allowance
-is served the same way, as stale data. An expired, revoked, or
-refused member receives an error while the server stays up.
+The server catches up with the home when the tools are listed and before each call; a read
+within five seconds of the last catch-up uses this computer's copy, so a run of reads costs
+one round trip. An idle server makes no calls. A catch-up that fails makes that call an error
+with its reason (`rateLimited` with `retryAfter` when the home asked to wait); a write is
+kept on this computer and sent with the next catch-up (`"published": false`).
 
 ### Ligature relay
 
-Keep the read-only library member running on the Mac mini. Relay mode opens one outbound
-WebSocket and no local listener. Use the same member
+Keep the read-only agent key running on an always-on computer. Relay mode opens one outbound
+WebSocket and no local listener. Use the same agent
 directory for the server and its pairing commands. Run one MCP server per state
 directory.
 
 ```sh
-colophon --dir .library-agent mcp --relay https://relay.toolsperson.com
+colophon --dir .library-agent mcp --relay https://relay.example
 ```
 
-`relay.toolsperson.com` is production; use `https://relay-staging.toolsperson.com` against a
-staging home. Apps reach the same relay through `ChatGateway` on their own path (`/<app>/mcp`,
+`https://relay.example` stands for the Ligature relay you use; a staging home pairs with
+its staging relay. Apps reach the same relay through `ChatGateway` on their own path (`/<app>/mcp`,
 for example `/taupe/mcp`), where the relay passes only the tools it lists for that app and,
 when it asks for proof of purchase, needs `ChatGateway.entitlement(jws:)` set (a StoreKit
 transaction's JWS, sent after every connect). The CLI's path needs neither.
@@ -523,10 +530,10 @@ keeps one live code per library. A fresh code replaces the previous one and
 works once within ten minutes.
 
 1. Add a custom MCP connector in ChatGPT or Claude with
-   `https://relay.toolsperson.com/mcp` and start its OAuth sign-in.
+   `https://relay.example/mcp` and start its OAuth sign-in.
 2. On the relay's “Connect … to your library” screen, enter the six-character
    selection code from `mcp-code` and click **Continue**. The same field also
-   accepts the full library address, `https://relay.toolsperson.com/t/TUNNEL_ID/mcp`,
+   accepts the full library address, `https://relay.example/t/TUNNEL_ID/mcp`,
    using the tunnel ID from stdout.
 3. On the “Approve … on your device” screen, compare the verification code with the
    request printed by `mcp-approve --wait`. Enter the code shown in the browser
@@ -578,7 +585,7 @@ absolute paths for the `colophon` binary, the agent directory and the log file. 
   <key>ProgramArguments</key><array>
     <string>/absolute/path/to/colophon</string>
     <string>--dir</string><string>/absolute/path/to/.library-agent</string>
-    <string>mcp</string><string>--relay</string><string>https://relay.toolsperson.com</string>
+    <string>mcp</string><string>--relay</string><string>https://relay.example</string>
   </array>
   <key>KeepAlive</key><true/>
   <key>StandardErrorPath</key><string>/absolute/path/to/colophon-mcp.log</string>
@@ -596,7 +603,7 @@ Save this as `~/.config/systemd/user/colophon-mcp.service` and replace the paths
 Description=Colophon MCP relay
 
 [Service]
-ExecStart=/absolute/path/to/colophon --dir %h/.library-agent mcp --relay https://relay.toolsperson.com
+ExecStart=/absolute/path/to/colophon --dir %h/.library-agent mcp --relay https://relay.example
 Restart=on-failure
 
 [Install]
@@ -605,6 +612,49 @@ WantedBy=default.target
 
 Start with `systemctl --user enable --now colophon-mcp.service`. Read the log with
 `journalctl --user -u colophon-mcp.service`.
+
+## Devices, apps and agents
+
+An app, agent, device or server asks to be let in with `request` (or an agent with `join`,
+given the library's address). It prints one line, and on standard error where the library's
+keeper approves it: in an app, Settings > Library > Access > Give an App or Agent Access for
+an app or agent, Settings > Library > Let a Device In for a device; or `colophon approve <line>`
+on the computer that keeps the library's key. A server is let in only with `colophon approve`.
+A phone that shows "On a computer, copy the request and run colophon approve with it" means
+the same: paste its request line into `approve`.
+
+Until it is let in, every command as that key exits 3 (`awaitingApproval`) and says since when
+it waits, what it asked for, where to approve it, the line again, and `colophon leave` to stop
+asking. The first command after approval lets it in by itself.
+
+`approve` shows what the request asks for in words (the parts it would change, suggest
+changes to or read, and until when), any kinds outside what agents are offered by default, and
+what it would not give (a service it asked to sign for, unless `--service` names it), then
+asks. A part the library does not keep yet is refused with the exact `namespace add` command.
+
+| Command | What it says |
+| --- | --- |
+| `status` | per key on this computer: what it can do and until when, changes left, last catch-up; or what it waits for and where; or when its access ended and how to extend it |
+| `members` | every device, app and agent let in, what each can change, suggest or read, and until when; one still waiting is marked |
+| `revoke <key>` | ends that access; the parts it read get a new key |
+| `access <key> ...` | gives one already in more parts or a later end, in place |
+| `changes` | what is waiting to change (keys, homes, access) and when each takes effect, until when it can be refused, and what changed since the last look that no key here signed; `changes refuse <id>` says no |
+| `address` | the library's address, for Use a Library You Already Have on another device |
+| `leave` | deletes this computer's key; the keeper still ends its access with `revoke` |
+
+### Changes that wait
+
+A library whose rules hold changes for a delay (after `law adopt` of a law with one) does
+not let a device in, give access or add a part at once. `approve` and `namespace add` then
+say "... waits until 16 Dec 2026, 14:05 UTC", the `colophon law enact <id>` that
+finishes it after that, and `colophon law cancel` to call it off before; with `--json`,
+`held: true`, `proposal` and `dueAt`. `colophon changes` lists everything waiting with its date.
+
+### Exit codes
+
+`0` success; `1` a usage mistake or a local failure; `2` refused, with a reason code; `3` not
+let in yet, ended or removed (ask the person who keeps the library); `4` the home could not be
+reached or asked to wait (retry later, after `retryAfter` seconds when given).
 
 ## A second home
 
