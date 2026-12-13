@@ -864,7 +864,7 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> (Value, Str
                 .into(),
         );
     }
-    let waiting = waiting_appointment(s, "");
+    let waiting = waiting_appointment(s);
     let due = waiting.as_ref().and_then(|p| p.due_ms);
     if let Some(p) = &waiting {
         text.push(match p.due_ms {
@@ -950,7 +950,7 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
     let address = home.endpoints.first().cloned().unwrap_or_else(|| home.id.clone());
     let account = s.engine.account();
     let is_main = account.main_home().as_deref() == Some(home.id.as_str());
-    if let Some(p) = waiting_appointment(&s, "") {
+    if let Some(p) = waiting_appointment(&s) {
         let at = p
             .due_ms
             .map_or_else(|| "once the homes record it".to_string(), |d| format!("at {}", crate::words::when(d)));
@@ -1048,23 +1048,19 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
             },
         ));
     }
-    let due = waiting_appointment(&s, "").and_then(|p| p.due_ms);
-    let text = match due {
-        Some(at) => format!(
-            "Waiting: {what} at {}. With one key, a change to the homes waits the library's recovery \
-             delay, so a lost or stolen key can't move your library unseen; a device with a passkey \
-             (Library > Homes in an app) makes it take effect at once. `colophon changes` shows it, \
-             and your other keys can refuse it until then.",
-            crate::words::when(at)
-        ),
-        None => format!(
-            "Waiting: {what} once the library's homes record the change. Run `colophon homes` later."
-        ),
-    };
-    let mut value = value;
-    value["waiting"] = json!(true);
-    value["dueAt"] = json!(due.map(format_date));
-    Ok(Reply { value, text: Some(text), exit: 0 })
+    Ok(pending_reply(
+        value,
+        waiting_appointment(&s).and_then(|p| p.due_ms),
+        |when| {
+            format!(
+                "Waiting: {what} at {when}. With one key, a change to the homes waits the library's \
+                 recovery delay, so a lost or stolen key can't move your library unseen; a device \
+                 with a passkey (Library > Homes in an app) makes it take effect at once. \
+                 `colophon changes` shows it, and your other keys can refuse it until then."
+            )
+        },
+        format!("Waiting: {what} once the library's homes record the change. Run `colophon homes` later."),
+    ))
 }
 
 /// `home add <https://host>`: asks that home for a place for this library
@@ -1102,8 +1098,8 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         ));
     }
     // An appointment of this home already waiting: report it rather than sign a second one.
-    if let Some(p) = waiting_appointment(&s, &home) {
-        return Ok(waiting_reply(&home, &account, p.due_ms));
+    if let Some(p) = waiting_appointment(&s) {
+        return Ok(home_waiting(&home, &account, p.due_ms));
     }
     let (request, _) = provision(env, &origin, &slot, &home, &account)?;
     let me = s.id().to_string();
@@ -1127,8 +1123,8 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         }
     }
     if !added {
-        let due = waiting_appointment(&s, &home).and_then(|p| p.due_ms);
-        return Ok(waiting_reply(&home, &account, due));
+        let due = waiting_appointment(&s).and_then(|p| p.due_ms);
+        return Ok(home_waiting(&home, &account, due));
     }
     Ok(ok(
         json!({"ok": true, "home": home, "homes": s.engine.account().homes().len()}),
@@ -1138,10 +1134,7 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
 
 /// A change to this library's homes that is waiting to take effect, if any. (One at a time is
 /// enough: a second would only wait as long.)
-fn waiting_appointment(
-    s: &Session,
-    _home: &str,
-) -> Option<colophon_core::v05::account::PendingTransition> {
+fn waiting_appointment(s: &Session) -> Option<colophon_core::v05::account::PendingTransition> {
     s.engine
         .account()
         .pending()
@@ -1149,26 +1142,32 @@ fn waiting_appointment(
         .find(|p| p.components.iter().any(|c| c == "homes"))
 }
 
-/// A home whose appointment waits: with only the library's one key, a change to the homes is
-/// not a full set (spec §8.7) and waits the library's recovery delay. A device and a passkey
-/// together (an app's Library > Homes > Add a Home) make it take effect at once.
-fn waiting_reply(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
-    let when = due_ms.map(colophon_core::v05::write::format_date);
-    let text = match &when {
-        Some(w) => format!(
-            "{home} becomes a home of library {account} at {w}. With one key, a new home waits the \
-             library's recovery delay; adding it from an app with the device and a passkey takes \
-             effect at once."
-        ),
-        None => format!(
-            "{home} is waiting to become a home of library {account}: run `colophon homes` later."
-        ),
-    };
-    Reply {
-        value: json!({"ok": true, "home": home, "waiting": true, "dueAt": when}),
-        text: Some(text),
-        exit: 0,
-    }
+/// The reply for a change to the library's keys or homes that waits the library's recovery delay:
+/// with only one key such a change is not a full set (spec §8.7), so a lost or stolen key can't
+/// make it unseen. `value` gains `waiting` and `dueAt`; `at` says what happens on the date,
+/// `later` what to do while the date is not known yet.
+fn pending_reply(mut value: Value, due_ms: Option<i64>, at: impl FnOnce(&str) -> String, later: String) -> Reply {
+    value["waiting"] = json!(true);
+    value["dueAt"] = json!(due_ms.map(format_date));
+    let text = due_ms.map_or(later, |due| at(&crate::words::when(due)));
+    ok(value, text)
+}
+
+/// A home whose appointment waits. A device and a passkey together (an app's Library > Homes >
+/// Add a Home) make it take effect at once.
+fn home_waiting(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
+    pending_reply(
+        json!({"ok": true, "home": home}),
+        due_ms,
+        |when| {
+            format!(
+                "{home} becomes a home of library {account} at {when}. With one key, a new home waits \
+                 the library's recovery delay; adding it from an app with the device and a passkey \
+                 takes effect at once."
+            )
+        },
+        format!("{home} is waiting to become a home of library {account}: run `colophon homes` later."),
+    )
 }
 
 /// A device member for this machine with write on `spaces`, let in by the library's key and
@@ -3526,10 +3525,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             &json!({"key": controller, "standing": standing}),
         )?;
         if let Some(proposal) = done.proposal {
-            let mut reply = key_waiting(&label, &id, None);
-            reply.value["proposal"] = json!(proposal);
-            reply.text = Some(format!("{label} is waiting to become a key. After the delay, run `colophon law enact {proposal}`."));
-            return Ok(reply);
+            return Ok(held(
+                &s,
+                json!({"ok": true, "key": id, "label": label, "waiting": true}),
+                &format!("\"{label}\" becomes a key of this library"),
+                &proposal,
+            ));
         }
         // In force now: give it its own way in, in the same command, so the device has nothing left to wait for.
         s.sync(env)?;
@@ -3628,22 +3629,18 @@ fn describe_roles(roles: &[String]) -> String {
 }
 
 fn key_waiting(label: &str, id: &str, due_ms: Option<i64>) -> Reply {
-    let when = due_ms.map(format_date);
-    let text = match &when {
-        Some(w) => format!(
-            "\"{label}\" becomes a key of this library at {w}. With one key, adding another waits \
-             the library's recovery delay, so a lost or stolen key can't add keys unseen. Run \
-             this command again after that to let it open the library on its own."
-        ),
-        None => format!(
-            "\"{label}\" is waiting to become a key of this library: run this command again later."
-        ),
-    };
-    Reply {
-        value: json!({"ok": true, "key": id, "label": label, "waiting": true, "dueAt": when}),
-        text: Some(text),
-        exit: 0,
-    }
+    pending_reply(
+        json!({"ok": true, "key": id, "label": label}),
+        due_ms,
+        |when| {
+            format!(
+                "\"{label}\" becomes a key of this library at {when}. With one key, adding another \
+                 waits the library's recovery delay, so a lost or stolen key can't add keys unseen. \
+                 Run this command again after that to let it open the library on its own."
+            )
+        },
+        format!("\"{label}\" is waiting to become a key of this library: run this command again later."),
+    )
 }
 
 /// What a key is, in the words a person uses.
@@ -3821,22 +3818,18 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
         .into_iter()
         .find(|p| p.removes.iter().any(|r| r == &key.id))
         .and_then(|p| p.due_ms);
-    let when = due.map(format_date);
-    let text = match &when {
-        Some(at) => format!(
-            "\"{label}\" stops being a key at {at}. Removing a key waits the library's recovery \
-             delay, so a stolen key can't remove your others unseen; your other devices can stop \
-             it before then."
-        ),
-        None => format!(
-            "\"{label}\" is being removed. Run `colophon keys` later to see it gone."
-        ),
-    };
-    Ok(Reply {
-        value: json!({"ok": true, "key": key.id, "label": label, "removed": false, "waiting": true, "dueAt": when}),
-        text: Some(text),
-        exit: 0,
-    })
+    Ok(pending_reply(
+        json!({"ok": true, "key": key.id, "label": label, "removed": false}),
+        due,
+        |when| {
+            format!(
+                "\"{label}\" stops being a key at {when}. Removing a key waits the library's \
+                 recovery delay, so a stolen key can't remove your others unseen; your other \
+                 devices can stop it before then."
+            )
+        },
+        format!("\"{label}\" is being removed. Run `colophon keys` later to see it gone."),
+    ))
 }
 
 // ---------------------------------------------------------------------------------------------
