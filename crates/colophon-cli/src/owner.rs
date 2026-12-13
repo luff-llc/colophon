@@ -130,6 +130,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "keys" => keys_command(env, wanted, rest),
         "proposals" => proposals(env, wanted, rest),
         "changes" => crate::changes::cli(env, wanted, rest),
+        "purchases" => {
+            no_more(rest)?;
+            crate::purchases::cli(&acting(env, wanted)?)
+        }
         "conflicts" => {
             let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
             let s = acting(env, wanted)?;

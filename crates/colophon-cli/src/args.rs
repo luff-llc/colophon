@@ -57,6 +57,8 @@ keeping a library (in its own --dir):
   changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
                       when each takes effect, and what changed that no key here signed
   changes refuse <id> say no to a waiting change of keys or homes, before its deadline
+  purchases           what the library's purchases cover, which app bought each, until when,
+                      and whether it is live or ended (no receipt is printed)
   conflicts           what was changed on two devices at once and kept aside (a book's
                       reading plan, a note's text), with each version and who wrote it
   conflicts keep <book or note> <alternative|current> [--yes]

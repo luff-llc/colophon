@@ -24,6 +24,7 @@ mod requests;
 pub mod mcp;
 pub mod migrate;
 pub mod owner;
+mod purchases;
 pub mod relay;
 pub mod saved;
 pub mod state;

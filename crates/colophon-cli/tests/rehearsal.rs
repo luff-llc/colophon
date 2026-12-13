@@ -1226,3 +1226,26 @@ fn conflicts_lists_a_plan_changed_twice_and_keeps_one() {
     let book = rig.owner_ok(&["--as", &device, "read", "reading.books", "book", r#"{"id":"b"}"#]);
     assert_eq!(book["value"]["value"]["currentReading"]["status"], "paused", "{book}");
 }
+
+/// `colophon purchases` says what a kept proof covers and until when, and prints no receipt.
+#[test]
+fn purchases_are_said_without_their_receipts() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "reading.books"]);
+    let device = format!("{}/device", made["account"].as_str().unwrap());
+    let none = rig.owner_ok(&["--as", &device, "purchases"]);
+    assert_eq!(none["purchases"], json!([]), "{none}");
+    let claims = json!({"expiresDate": 4_000_000_000_000i64, "signedDate": 1_700_000_000_000i64});
+    let jws = format!("e30.{}.c2lnbmF0dXJl", URL_SAFE_NO_PAD.encode(claims.to_string()));
+    let record = json!({"id": "2000000000000001", "app": "Reader", "product": "reader.yearly", "jws": jws});
+    rig.clock.set(rig.clock.get() + SEC);
+    rig.owner_ok(&["--as", &device, "write", "library.purchases", "purchase", &record.to_string()]);
+    let listed = rig.owner_ok(&["--as", &device, "purchases"]);
+    let rows = listed["purchases"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["state"], "live", "{listed}");
+    assert_eq!(rows[0]["app"], "Reader");
+    assert!(!listed.to_string().contains("c2lnbmF0dXJl"), "a receipt was printed: {listed}");
+}
