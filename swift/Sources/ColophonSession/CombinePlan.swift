@@ -39,6 +39,11 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
     /// Items that would come in, per collection (`listening.podcasts`, `notes`, …), for screens that name their own words.
     public let countsByCollection: [String: Int]
     public let itemsPresentInBoth: Int
+    /// Records the earlier library holds, per collection and the collection's own category (`show`, `episode`,
+    /// `book`, `note`, `item`…): things a person counts, where `countsByCollection` counts changes.
+    public let items: [String: [String: Int]]
+    /// The same for the kept library, as this device can read it. Empty when it holds nothing here yet.
+    public let keptItems: [String: [String: Int]]
     /// Nil when some items could not be projected.
     public let conflictsExpected: Int?
     public let newAccess: [String]
@@ -75,7 +80,7 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case review, alreadyImported, canCloseSource, importAccessNamespaces
-        case closingLibraryName, keptLibraryName, operations, knownKinds, itemsPresentInBoth, conflictsExpected
+        case closingLibraryName, keptLibraryName, operations, knownKinds, itemsPresentInBoth, conflictsExpected, items, keptItems
         case keyAccess, deviceAccess, appAccess, operationBlockers, notices, intoNew, cantBringHere, blockers
     }
 
@@ -103,6 +108,8 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
             kinds.map { kind, count in (Self.label(namespace: namespace, kind: kind, known: known), count) }
         })
         itemsPresentInBoth = try values.decodeIfPresent(Int.self, forKey: .itemsPresentInBoth) ?? 0
+        items = try values.decodeIfPresent([String: [String: Int]].self, forKey: .items) ?? [:]
+        keptItems = try values.decodeIfPresent([String: [String: Int]].self, forKey: .keptItems) ?? [:]
         blockers = try values.decodeIfPresent([String].self, forKey: .blockers) ?? []
         let keys = try values.decodeIfPresent([String].self, forKey: .keyAccess) ?? []
         let devices = try values.decodeIfPresent([String].self, forKey: .deviceAccess) ?? []

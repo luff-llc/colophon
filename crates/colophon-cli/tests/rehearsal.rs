@@ -834,6 +834,9 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
     assert!(!tools.iter().any(|t| t["name"] == "combine"));
     let first = &replies[1]["result"]["structuredContent"];
     assert_eq!(first["operations"]["notes"]["createNotebook"], 1);
+    // Records, not changes: one notebook arrives, and the kept library has none yet.
+    assert_eq!(first["items"], json!({"notes": {"notebook": 1}}));
+    assert_eq!(first.get("keptItems"), None);
     assert_eq!(first["review"], cli(&bring)["review"]);
     cli(&[
         "--as",
@@ -848,6 +851,7 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
 
     // Lose the upload acknowledgement. A fresh preview sees the durable publication.
     let plan = cli(&bring);
+    assert_eq!(plan["keptItems"], json!({"notes": {"notebook": 1}}));
     rig.world.borrow_mut().lose_copy_ack = true;
     assert_eq!(apply(&bring, &plan).unwrap_err().reason(), "unavailable");
     assert!(rig.world.borrow_mut().copy_heads_ahead.take().is_some());

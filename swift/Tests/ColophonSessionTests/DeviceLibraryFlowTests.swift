@@ -15,6 +15,7 @@ import ColophonKeys
               "knownKinds": {"notes":["putCell"],"reading.books":["addBook"],"reading.saved":["capture"],
                 "listening.podcasts":["position"]},
               "itemsPresentInBoth": 2, "conflictsExpected": 1,
+              "items": {"listening.podcasts":{"show":2,"episode":9}}, "keptItems": {"notes":{"notebook":1}},
               "keyAccess": ["Mac"], "deviceAccess": ["iPad"], "appAccess": [{"label":"Sepia"}],
               "operationBlockers": [{"namespace":"reading.books","kind":"cards","count":3}]
             }
@@ -25,6 +26,8 @@ import ColophonKeys
         #expect(plan.countsByKind.map(\.label) == ["books", "saved items", "notes", "listening positions", "cards"])
         #expect(plan.countsByKind.map(\.count) == [2, 3, 1, 4, 5])
         #expect(plan.itemsPresentInBoth == 2)
+        #expect(plan.items["listening.podcasts"]?["episode"] == 9)
+        #expect(plan.keptItems["notes"]?["notebook"] == 1)
         #expect(plan.conflictsExpected == 1)
         #expect(plan.newAccess == ["Mac", "Sepia", "iPad"])
         #expect(plan.itemsThatCannotBeCarried == [.init(label: "cards", count: 3)])

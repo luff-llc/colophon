@@ -880,6 +880,14 @@ pub struct CombinePlan {
     pub already_imported: usize,
     /// Distinct shared objects recognized by the domain reducers.
     pub items_present_in_both: usize,
+    /// What the source holds for a person to read: distinct records by namespace and the
+    /// domain's own category (`show`, `episode`, `book`, `note`…), counted from the records the
+    /// operations above are about. `operations` counts changes; this counts things.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub items: BTreeMap<String, BTreeMap<String, usize>>,
+    /// The same for the kept library, as this reader sees it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub kept_items: BTreeMap<String, BTreeMap<String, usize>>,
     /// New domain conflicts, when every operation could be projected.
     pub conflicts_expected: Option<usize>,
     /// Changes the current reader cannot carry out.
@@ -1513,6 +1521,33 @@ impl Account {
         Ok(self.preview_empty_destination(imports, operations, counts))
     }
 
+    /// Distinct records the operations are about, by namespace and category: a record is its
+    /// payload `id` under the category the domain gives the operation (a declared kind is its own
+    /// category). Operations without an `id`, and blobs, name no record.
+    fn item_counts(&self, ops: &[VerifiedOperation]) -> BTreeMap<String, BTreeMap<String, usize>> {
+        let mut seen = BTreeSet::<(String, String, String)>::new();
+        for op in ops {
+            if blob_kind(&op.kind) || op.kind == BATCH_KIND {
+                continue;
+            }
+            let Some(id) = op.payload["id"].as_str() else { continue };
+            let category = if op.declared {
+                op.kind.clone()
+            } else {
+                self.modules()
+                    .module(&op.namespace)
+                    .map_or("object", |module| module.identity_category(&op.kind))
+                    .to_owned()
+            };
+            seen.insert((op.namespace.clone(), category, id.to_owned()));
+        }
+        let mut counts = BTreeMap::<String, BTreeMap<String, usize>>::new();
+        for (ns, category, _) in seen {
+            *counts.entry(ns).or_default().entry(category).or_default() += 1;
+        }
+        counts
+    }
+
     fn scoped_import_operations(&self) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
         Ok(
             self.scan_import(self.read_import_operations(true, None)?, |op| {
@@ -1789,6 +1824,8 @@ impl Account {
             known_kinds: from.combine_known_kinds(),
             already_imported: prepared.already_imported,
             items_present_in_both: prepared.shared.len(),
+            items: BTreeMap::new(),
+            kept_items: BTreeMap::new(),
             conflicts_expected: imports
                 .operation_blockers
                 .is_empty()
@@ -1871,6 +1908,13 @@ impl Account {
         require(from.id() != into.id(), "choose two different libraries")?;
         into.require_writable()?;
         let (mut imports, mut source) = from.scoped_import_operations()?;
+        // What each library holds, for the person: counted before the kept library's access
+        // narrows what comes in. A kept library this reader can't scan reads as unknown (empty).
+        let items = from.item_counts(&source);
+        let kept_items = into
+            .scoped_import_operations()
+            .map(|(_, ops)| into.item_counts(&ops))
+            .unwrap_or_default();
         let mut operations = BTreeMap::<String, BTreeMap<String, usize>>::new();
         let mut cant_bring_here = BTreeMap::<String, BTreeMap<String, usize>>::new();
         let member = into.d.auth.member(into.identity().id());
@@ -1994,6 +2038,8 @@ impl Account {
                 known_kinds: from.combine_known_kinds(),
                 already_imported: prepared.already_imported,
                 items_present_in_both: prepared.shared.len(),
+                items,
+                kept_items,
                 conflicts_expected: imports
                     .operation_blockers
                     .is_empty()
