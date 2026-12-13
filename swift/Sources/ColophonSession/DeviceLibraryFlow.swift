@@ -528,11 +528,6 @@ public struct ExistingLibrary: Sendable {
         let (source, kept) = try await openedPair(pair)
         let facts = await keptFacts(kept)
         let keptCounts = (try? await kept.worker.operationCounts()) ?? [:]
-        if facts.thisDeviceIsKey, facts.catalogMissing {
-            // A key of the kept library adds the catalog collections every app expects, as one change.
-            do { try await kept.ensureCatalog() }
-            catch { Self.log.notice("kept catalog not declared: \(Self.kind(of: error), privacy: .public)") }
-        }
         let plan = try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
         try await checkAside(pair)
         reviewedAside = plan
@@ -552,6 +547,7 @@ public struct ExistingLibrary: Sendable {
         var hasPasskey = false
         /// A passkey of this app's relying party is a key of the kept library: this device confirms with it (6c).
         var passkeyIsKey = false
+        /// The kept library's declared collections were read and lack the catalog. A failed read leaves this false.
         var catalogMissing = false
         /// This device in the kept library.
         var member: String?
@@ -573,8 +569,10 @@ public struct ExistingLibrary: Sendable {
             ? devices : labels.map(Self.deviceName)
         facts.hasPasskey = keys.contains { $0.form == .webauthn }
         facts.passkeyIsKey = keys.contains { $0.form == .webauthn && $0.key.rp == settings.relyingParty }
-        let declared = (try? await kept.worker.declaredNamespaces()) ?? []
-        facts.catalogMissing = !LibraryCatalog.defaultNamespaces.allSatisfy { declared.contains($0.namespace) }
+        // A lookup that failed says nothing about the catalog: only a read that succeeded can call it missing.
+        if let declared = try? await kept.worker.declaredNamespaces() {
+            facts.catalogMissing = !LibraryCatalog.defaultNamespaces.allSatisfy { declared.contains($0.namespace) }
+        }
         return facts
     }
 
@@ -698,9 +696,26 @@ public struct ExistingLibrary: Sendable {
     /// Bring Them In, from the review: brings the records in when the kept library allows it, or asks it for access
     /// first. A failure lands on `journey.failure`, never on a screen that waits forever.
     public func bringIn(_ pair: LibraryPair) async {
-        guard !isWorking, let plan = reviewedAside, asideLibraries == pair else {
+        guard !isWorking, var plan = reviewedAside, asideLibraries == pair else {
             journey?.failure = .changed
             return
+        }
+        if lastKeptFacts?.thisDeviceIsKey == true, lastKeptFacts?.catalogMissing == true {
+            // Part of what the person just confirmed: a key of the kept library adds the catalog collections every
+            // app expects, as one change, then reads the plan again. The same records must still be the ones coming.
+            do {
+                try await openAsideKept(pair.kept).ensureCatalog()
+                let fresh = try await previewCombineAside(pair)
+                guard fresh.countsByCollection == plan.countsByCollection else {
+                    journey?.failure = .changed
+                    return
+                }
+                plan = fresh
+            } catch {
+                Self.trace(error)
+                journey?.failure = Self.failure(for: error)
+                return
+            }
         }
         if plan.canBringIn {
             await combineAside(pair)
