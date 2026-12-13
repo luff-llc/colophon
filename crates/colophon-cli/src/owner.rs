@@ -2800,7 +2800,7 @@ fn member_with_access(
             &format!("no device, app or agent with access matches `{target}` (`colophon members` lists them)"),
         )),
         _ => Err(usage(format!(
-            "`{target}` matches several members: give more of the ID"
+            "`{target}` matches several devices, apps or agents: give more of its ID"
         ))),
     }
 }
@@ -2817,24 +2817,26 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     s.sync_required(env)?;
     let m = member_with_access(&s, target)?;
     if m.member.id == s.id() {
-        return Err(usage("this is the library's own key"));
+        return Err(usage("that is this computer's own key for the library: it can't remove itself"));
     }
     // Removing a member is a change of law: its key leaves every rule and grant, and the
     // namespaces it read get a new key. What it wrote before stays.
     let done = crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
     if let Some(id) = done.proposal {
-        return Ok(ok(
-            json!({"ok": true, "held": true, "label": m.member.label, "proposal": id}),
-            format!(
-                "Access for {} has not ended. After the delay, run `colophon law enact {id}`.",
-                m.member.label
-            ),
+        return Ok(held_reply(
+            json!({"ok": true, "label": m.member.label}),
+            &format!("\"{}\" loses its access", m.member.label),
+            &id,
+            held_due(&s),
         ));
     }
     let members = s.engine.members();
     let current = members.iter().rev().find(|row| row.member.id == m.member.id);
     if current.is_none_or(|row| row.member.revoked_at.is_none()) {
-        return Err(CliError::refused("unavailable", "the member removal is unconfirmed"));
+        return Err(CliError::refused(
+            "unavailable",
+            "the removal isn't confirmed yet: run `colophon sync`, then check `colophon members`",
+        ));
     }
     Ok(ok(
         json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),
@@ -2854,7 +2856,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     )?;
     let [target] = o.positionals.as_slice() else {
         return Err(usage(
-            "access takes one member (its ID, a prefix of it, or its label) and what to give it",
+            "access takes one device, app or agent (its name or the start of its ID) and what to give it",
         ));
     };
     let read = o.list("--read")?.unwrap_or_default();
@@ -2863,7 +2865,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let expires = o.get("--expires");
     if read.is_empty() && propose.is_empty() && write.is_empty() && expires.is_none() {
         return Err(usage(
-            "access needs --read, --propose, --write or --expires: what to give the member",
+            "access needs --read, --propose, --write or --expires: what to give it",
         ));
     }
     let (owner, _) = dirs(env, wanted)?;
@@ -2871,7 +2873,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     s.sync(env)?;
     let m = member_with_access(&s, target)?;
     if m.member.id == s.id() {
-        return Err(usage("this is the library's own key"));
+        return Err(usage("that is this computer's own key for the library: it can't be given more"));
     }
     let now = s.engine.account().now_ms();
     let end_ms = match expires {
@@ -2915,14 +2917,17 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     }
     agree(env, o.yes(), "Give it this? [y/N] ", "nothing changed")?;
     let me = s.id().to_string();
+    let mut proposal = None;
     if !records.is_empty() {
         // More access for a member already in is a change of law that carries its new terms.
-        crate::law::do_act(
+        // A law with a delay holds it: it is only proposed, and takes effect once enacted.
+        proposal = crate::law::do_act(
             env,
             &mut s,
             "member.access",
             &json!({"member": m.member.id, "records": records}),
-        )?;
+        )?
+        .proposal;
     }
     // No end asked of a member that already has none: nothing to renew.
     let renew = end_ms.filter(|at| !(*at == LAST_MS && m.expires_ms.is_none()));
@@ -2936,11 +2941,23 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         s.act(action)?;
     }
     s.sync(env)?;
-    Ok(ok(
-        json!({"ok": true, "member": m.member.id, "label": m.member.label,
-               "records": records, "expires": end_ms.map(colophon_core::v05::write::format_date)}),
-        format!("\"{}\" now has {}.", m.member.label, said.join("; ")),
-    ))
+    let value = json!({"ok": true, "member": m.member.id, "label": m.member.label,
+                       "records": records, "expires": end_ms.map(colophon_core::v05::write::format_date)});
+    if let Some(id) = proposal {
+        let mut reply = held_reply(
+            value,
+            &format!("\"{}\" gets {}", m.member.label, said[0]),
+            &id,
+            held_due(&s),
+        );
+        if renew.is_some() {
+            if let (Some(text), Some(end)) = (reply.text.as_mut(), said.get(1)) {
+                text.push_str(&format!(" Its end is {end} now."));
+            }
+        }
+        return Ok(reply);
+    }
+    Ok(ok(value, format!("\"{}\" now has {}.", m.member.label, said.join("; "))))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3006,12 +3023,22 @@ pub fn parse_key_signature(line: &str, signer: &str) -> CliResult<Vec<u8>> {
 fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     use colophon_core::v05::descriptor::Controller;
     let o = Opts::parse(rest, &[], &["--yes", "-y", "--dry-run"])?;
-    let [verb, line] = o.positionals.as_slice() else {
-        return Err(usage("keys add <the key request the device shows>"));
+    let line = match o.positionals.as_slice() {
+        [] => return keys_list(env, wanted),
+        [verb] if verb == "list" => return keys_list(env, wanted),
+        [verb, target] if verb == "remove" => return keys_remove(env, wanted, target, &o),
+        [verb, line] if verb == "add" => line,
+        [verb, ..] if !["add", "remove", "list"].contains(&verb.as_str()) => {
+            return Err(usage(format!(
+                "unknown keys command `{verb}` (keys, keys add <request>, keys remove <name>)"
+            )))
+        }
+        _ => {
+            return Err(usage(
+                "keys lists them; keys add <the key request the device shows>; keys remove <name or the start of its ID>",
+            ))
+        }
     };
-    if verb != "add" {
-        return Err(usage(format!("unknown keys command `{verb}` (keys add)")));
-    }
     let (asked_account, controller) = parse_key_request(line)?;
     let parsed = Controller::parse(controller.clone(), "controller")
         .map_err(|e| CliError::refused("malformed", &format!("that key request: {e}")))?;
@@ -3049,7 +3076,14 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .find(|c| c.id == id)
     {
         if c.provisional || c.suspended {
-            return Ok(key_waiting(&label, &id, None));
+            let due = s
+                .engine
+                .account()
+                .pending()
+                .into_iter()
+                .find(|p| p.adds.iter().any(|a| a == &id))
+                .and_then(|p| p.due_ms);
+            return Ok(key_waiting(&label, &id, due));
         }
         if c.has_slot {
             return Ok(ok(
@@ -3114,16 +3148,21 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             &json!({"key": controller, "standing": standing}),
         )?;
         if let Some(proposal) = done.proposal {
-            let mut reply = key_waiting(&label, &id, None);
-            reply.value["proposal"] = json!(proposal);
-            reply.text = Some(format!("{label} is waiting to become a key. After the delay, run `colophon law enact {proposal}`."));
-            return Ok(reply);
+            return Ok(held_reply(
+                json!({"ok": true, "key": id, "label": label, "waiting": true}),
+                &format!("\"{label}\" becomes a key of this library"),
+                &proposal,
+                held_due(&s),
+            ));
         }
+        // The change of law needs no signature from the device, so there is nothing to paste
+        // there: it sees itself as a key on its next sync.
         return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "waiting": false}),
+            json!({"ok": true, "key": id, "label": label, "waiting": false, "nothingToPaste": true}),
             format!(
-                "\"{label}\" is a key of this library. Run this command again to let it open the \
-                 library on its own."
+                "\"{label}\" is a key of this library now. Nothing to paste on \"{label}\": it \
+                 sees the change when it syncs, and can then add its own passkey from Library > \
+                 Keys. Run this command again to let it open the library on its own."
             ),
         ));
     }
@@ -3217,6 +3256,228 @@ fn key_waiting(label: &str, id: &str, due_ms: Option<i64>) -> Reply {
         text: Some(text),
         exit: 0,
     }
+}
+
+/// When a change the law in force holds now can be enacted: the law's delay from now, or
+/// nil when changes take effect at once.
+fn held_due(s: &Session) -> Option<i64> {
+    let account = s.engine.account();
+    let delay = account.law_amend_delay_ms();
+    (delay > 0).then(|| account.now_ms().saturating_add(delay))
+}
+
+/// The reply for a change the library's law holds for its delay: what will happen, when, and the
+/// command that makes it happen then. `value` gains `held`, `proposal` and `dueAt`.
+fn held_reply(mut value: Value, what: &str, proposal: &str, due_ms: Option<i64>) -> Reply {
+    let when = due_ms.map(format_date);
+    value["held"] = json!(true);
+    value["proposal"] = json!(proposal);
+    value["dueAt"] = json!(when);
+    let at = when
+        .as_deref()
+        .map(|w| format!(" at {w}"))
+        .unwrap_or_else(|| " once the library's waiting period ends".to_string());
+    Reply {
+        value,
+        text: Some(format!(
+            "Proposed: {what}{at}. This library's rules make changes wait, so a lost or stolen key \
+             can't change it unseen. Then run `colophon law enact {proposal}`."
+        )),
+        exit: 0,
+    }
+}
+
+/// What a key is, in the words a person uses.
+fn key_kind(form: &str) -> &'static str {
+    if form == "webauthn" {
+        "passkey or security key"
+    } else {
+        "device key"
+    }
+}
+
+/// `keys` (or `keys list`): every key of the library, with its name, kind, the date it was
+/// added, whether it can change the library's keys and whether it is still waiting to take effect.
+fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync(env)?;
+    let account = s.engine.account();
+    let keys = account.controllers();
+    let pending = account.pending();
+    let seqs: std::collections::BTreeSet<u64> = keys.iter().map(|k| k.added_seq).collect();
+    let issued = account.entry_issued_ms(&seqs);
+    let me = s.id().to_string();
+    let mut rows = Vec::new();
+    let mut lines = Vec::new();
+    for k in &keys {
+        let added = issued.get(&k.added_seq).copied().map(format_date);
+        let changes = k.roles.iter().any(|r| r == "control") && !k.suspended;
+        let waiting = pending
+            .iter()
+            .find(|p| p.adds.iter().any(|a| a == &k.id))
+            .map(|p| p.due_ms.map(format_date));
+        let removing = pending
+            .iter()
+            .find(|p| p.removes.iter().any(|r| r == &k.id))
+            .map(|p| p.due_ms.map(format_date));
+        rows.push(json!({
+            "key": k.id, "label": k.label, "form": k.form, "roles": k.roles,
+            "addedAt": added, "changesKeys": changes, "thisComputer": k.id == me,
+            "provisional": k.provisional, "hasSlot": k.has_slot,
+            "waitingUntil": waiting.clone().flatten(), "removingAt": removing.clone().flatten(),
+        }));
+        let mut line = format!("{}  {} ({})", &k.id[..k.id.len().min(8)], k.label, key_kind(&k.form));
+        if k.id == me {
+            line.push_str(", this computer");
+        }
+        if let Some(a) = &added {
+            line.push_str(&format!(", added {a}"));
+        }
+        line.push_str(if changes { ", can change keys" } else { ", opens the library only" });
+        if let Some(w) = waiting {
+            line.push_str(&match w {
+                Some(at) => format!(", waiting: becomes a key at {at}"),
+                None => ", waiting to become a key".to_string(),
+            });
+        }
+        if let Some(r) = removing {
+            line.push_str(&match r {
+                Some(at) => format!(", being removed: gone at {at}"),
+                None => ", being removed".to_string(),
+            });
+        }
+        lines.push(line);
+    }
+    let text = if lines.is_empty() {
+        "This library has no keys this computer can see.".to_string()
+    } else {
+        lines.join("\n")
+    };
+    Ok(ok(json!({"ok": true, "keys": rows}), text))
+}
+
+/// `keys remove <name|start of its ID> [--yes]`: a key stops opening the library or changing
+/// it (a lost passkey or security key, a lost phone's key). The last key that can change the
+/// library's keys can't be removed, nor this computer's own. Asks first; prints when the removal
+/// takes effect when the library makes it wait.
+fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> CliResult<Reply> {
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync_required(env)?;
+    let me = s.id().to_string();
+    let keys = s.engine.account().controllers();
+    let exact: Vec<_> = keys.iter().filter(|k| k.id == target).collect();
+    let found: Vec<_> = if exact.is_empty() {
+        keys.iter()
+            .filter(|k| k.id.starts_with(target) || k.label == target)
+            .collect()
+    } else {
+        exact
+    };
+    let key = match found.as_slice() {
+        [one] => (*one).clone(),
+        [] => {
+            return Err(CliError::refused(
+                "unknownKey",
+                &format!("no key matches `{target}` (`colophon keys` lists them)"),
+            ))
+        }
+        _ => return Err(usage(format!("`{target}` matches several keys: give more of its ID"))),
+    };
+    if key.id == me {
+        return Err(usage(
+            "that is this computer's own key: remove it from another device's Library > Keys",
+        ));
+    }
+    let others_change = keys
+        .iter()
+        .any(|k| k.id != key.id && k.roles.iter().any(|r| r == "control") && !k.suspended && !k.provisional);
+    if !others_change {
+        return Err(usage(
+            "that is the library's only key that can change its keys: add another first",
+        ));
+    }
+    let label = key.label.clone();
+    env.say(&format!(
+        "Remove \"{label}\" ({}, {})? It will no longer open your library or change it.",
+        key_kind(&key.form),
+        key.id
+    ));
+    if o.has("--dry-run") {
+        return Ok(dry_run());
+    }
+    agree(env, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
+    if s.engine.account().law_installed() {
+        let done = crate::law::do_act(env, &mut s, "key.remove", &json!({"key": key.id}))?;
+        if let Some(proposal) = done.proposal {
+            return Ok(held_reply(
+                json!({"ok": true, "key": key.id, "label": label, "removed": false}),
+                &format!("\"{label}\" stops being a key"),
+                &proposal,
+                held_due(&s),
+            ));
+        }
+    } else {
+        // A key that unlocks the library must leave the lock with it: the passkeys that stay
+        // must agree to the new lock, which only a device can ask them for.
+        let slotted_passkeys = s
+            .engine
+            .account()
+            .slots()?
+            .iter()
+            .any(|slot| slot.kind != "sealed");
+        if key.has_slot && slotted_passkeys {
+            return Err(CliError::refused(
+                "unavailable",
+                "remove this key on a device that has your library: Library > Keys, then the key, \
+                 then Remove Key. Your passkeys must agree to the new lock, and only a device can \
+                 ask them",
+            ));
+        }
+        let rotate = if key.has_slot { Some((fresh()?, fresh()?)) } else { None };
+        let action = s.engine.account().begin_remove_controller(
+            std::slice::from_ref(&key.id),
+            &[],
+            std::slice::from_ref(&me),
+            TransitionRule::Control,
+            rotate,
+        )?;
+        s.act(action)?;
+        for _ in 0..3 {
+            s.sync(env)?;
+            let _ = s.act_due()?;
+        }
+    }
+    s.sync(env)?;
+    let account = s.engine.account();
+    if account.controllers().iter().all(|k| k.id != key.id) {
+        return Ok(ok(
+            json!({"ok": true, "key": key.id, "label": label, "removed": true}),
+            format!("Removed \"{label}\": it no longer opens your library."),
+        ));
+    }
+    let due = account
+        .pending()
+        .into_iter()
+        .find(|p| p.removes.iter().any(|r| r == &key.id))
+        .and_then(|p| p.due_ms);
+    let when = due.map(format_date);
+    let text = match &when {
+        Some(at) => format!(
+            "\"{label}\" stops being a key at {at}. Removing a key waits the library's recovery \
+             delay, so a stolen key can't remove your others unseen; your other devices can stop \
+             it before then."
+        ),
+        None => format!(
+            "\"{label}\" is being removed. Run `colophon keys` later to see it gone."
+        ),
+    };
+    Ok(Reply {
+        value: json!({"ok": true, "key": key.id, "label": label, "removed": false, "waiting": true, "dueAt": when}),
+        text: Some(text),
+        exit: 0,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------

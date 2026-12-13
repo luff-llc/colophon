@@ -36,10 +36,16 @@ keeping a library (in its own --dir):
   members link <key> --proof <proof>
                       in the project library: check the person's proof at their home and keep it
   revoke <key>        end a device's, app's or agent's access (its ID, the start of it, or its label)
+  keys                every key of the library: its name, kind, when it was added, whether it
+                      can change keys, and when a waiting change takes effect
   keys add <request> [--yes] [--dry-run]
                       make another device's key a key of the library (it can then change
-                      keys, let devices in and add its own passkey): the device checks the
-                      change and signs it, pasted back here; run again once it is in effect
+                      keys, let devices in and add its own passkey). Without a law of its own
+                      the device checks the change and signs it, pasted back here; under one
+                      there is nothing to paste. Run again once it is in effect
+  keys remove <name|ID start> [--yes] [--dry-run]
+                      a lost passkey, security key or device key stops opening the library;
+                      says when, if the library makes the removal wait
   access <key> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes] [--dry-run]
                       give a device, app or agent already in more, in place: parts it may
                       read, suggest changes to or change (never less), and a later end or none

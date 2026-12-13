@@ -653,6 +653,43 @@ impl Account {
         out
     }
 
+    /// When each of `seqs` was signed: the `issued` time of the authority entry at that seq on
+    /// the verified branch, in milliseconds. A seq the branch doesn't hold is left out. For a
+    /// host to date a key (`ControllerInfo::added_seq`) or a member (`since`, `revoked_at`).
+    pub fn entry_issued_ms(&self, seqs: &BTreeSet<u64>) -> BTreeMap<u64, i64> {
+        let wanted: BTreeMap<&String, u64> = seqs
+            .iter()
+            .filter_map(|seq| {
+                let i = usize::try_from(*seq).ok()?.checked_sub(1)?;
+                Some((self.d.verdict.branch.get(i)?, *seq))
+            })
+            .collect();
+        let mut out = BTreeMap::new();
+        if wanted.is_empty() {
+            return out;
+        }
+        for b in &self.objects.entries {
+            let Ok(e) = crate::v05::history::envelope::AuthEnvelope::parse(
+                b,
+                crate::v05::encoding::bounds::AUTHORITY_BODY,
+                crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
+                false,
+            ) else {
+                continue;
+            };
+            let Some(seq) = wanted.get(&e.digest) else { continue };
+            if let Some(ms) = e
+                .value
+                .get("issued")
+                .and_then(serde_json::Value::as_str)
+                .and_then(crate::v05::encoding::parse_date)
+            {
+                out.insert(*seq, ms);
+            }
+        }
+        out
+    }
+
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.
     pub fn members(&self) -> Vec<MemberInfo> {
         let st = self.d.auth.state();
@@ -1359,6 +1396,14 @@ impl Account {
     /// while it locks everything else: nothing there asks for a person.
     pub fn everyday_writes(&self) -> Vec<String> {
         self.d.auth.state().everyday_writes(self.me.id(), self.now_ms)
+    }
+
+    /// How long a change of the law in force waits between its proposal and its effect, in
+    /// milliseconds (`amendDelay`, which the law states in seconds). Zero when changes take effect
+    /// at once. A host adds it to the time a proposal was made to say when it can be enacted.
+    pub fn law_amend_delay_ms(&self) -> i64 {
+        let seconds = self.d.auth.state().law_in_force().amend_delay;
+        i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX)
     }
 
     /// The revision of the law in force: a law entry's statement names it.

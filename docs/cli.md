@@ -110,6 +110,30 @@ With namespace flags, approval caps access per namespace. With neither flag it
 allows the requested records at up to read or write. `members` shows the SDK’s
 aggregate record access.
 
+## Make a phone a key of your library
+
+A phone or tablet that was let in can open the library but not change its keys. To make it a key
+(so it can add its own passkey, let devices in and remove lost ones):
+
+1. On the phone, open Library > Keys > Make This Device a Key, and tap Copy Request.
+2. On the computer that made the library, run `colophon keys add <request>`. It shows who asks and
+   what it may do, and asks before it signs.
+3. If the library has no law of its own, the command prints a change: paste it on the phone under
+   "Change from the computer", tap Check and Sign, and paste the phone's answer back on the
+   computer. Under a law there is nothing to paste: the phone sees itself as a key when it syncs.
+4. With one key, a new key waits the library's recovery delay (3 days by default), so a lost or
+   stolen key can't add keys unseen. The reply says the date (`dueAt` with `--json`). Run the same
+   command again after that date to let the phone open the library on its own.
+
+`colophon keys` lists every key: its name, whether it is a device key or a passkey or security key,
+when it was added, whether it can change the library's keys, and the date a waiting change takes
+effect. `colophon keys remove <name or the start of its ID>` removes a lost one after asking. The
+last key that can change keys, and the computer's own, can't be removed. A key that unlocks the
+library alongside passkeys is removed on a device (Library > Keys), where the passkeys can agree
+to the new lock. When the library's rules hold a change (`revoke`, `access`, `keys add`, `keys
+remove` under a law with a delay), the reply says it is proposed, when it can take effect, and
+the `colophon law enact <id>` to run then.
+
 ## Before reducing an app’s access
 
 Use `law try <act> <json>` or `law preview <file>` to inspect the last verified local
