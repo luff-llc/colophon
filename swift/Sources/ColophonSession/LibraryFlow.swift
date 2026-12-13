@@ -732,6 +732,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Locks what the flow holds open beside its library for a bring-in, and stops the journey's background read: the
     /// gate calls it when the app enters the background.
     func lockAsideReaders() async
+    /// The person names a library once (`journey.keptNeedsName`). Kept on this device at once; written into the
+    /// library's own names too when this device may write them (a key of that library), so every app sees it.
+    func nameLibrary(_ id: String, _ name: String) async
 }
 
 /// What `PreviewLibraryFlow` does not act out. `DeviceLibraryFlow` implements every requirement itself; a default here

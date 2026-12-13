@@ -49,6 +49,9 @@ public struct LibraryJourney: Sendable, Equatable {
     /// Where each library is kept, as a person names the home ("toolsperson.com"); nil while it lives on this device only.
     public var earlierHome: String?
     public var keptHome: String?
+    /// The kept library has no name of its own yet (none in its history, none the person gave on this device): the
+    /// screens offer to name it, once. Two libraries never both read as their home's name.
+    public internal(set) var keptNeedsName = false
     /// The last preview, for the review screen and the done screen.
     public var plan: CombinePlan?
     /// A confirmed removal still needs to finish syncing or opening the earlier library.
@@ -177,10 +180,11 @@ public enum LibraryJourneyWords {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    /// What to call the two libraries: each one's verified name (from its history); for an earlier library without one,
-    /// the app that made it and the month; for a kept library without one, its home or a short ID. Two names that match
-    /// get their homes, or short IDs, beside them. Never "Your library": both are the person's.
-    public static func names(earlier: String?, kept: String?, pair: LibraryPair, earlierHome: String?, keptHome: String?,
+    /// What to call the two libraries: each one's verified name (from its history), else the name the person gave it
+    /// on this device (`given`); for an earlier library without either, the app that made it and the month; for a kept
+    /// library, "your library" until the person names it. Never a home's name: two libraries on one home would read the
+    /// same. Two names that still match get short IDs beside them.
+    public static func names(earlier: String?, kept: String?, pair: LibraryPair, given: [String: String] = [:],
                              app: String, made: Date?) -> (earlier: String, kept: String) {
         func verified(_ name: String?) -> String? {
             guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
@@ -188,17 +192,16 @@ public enum LibraryJourneyWords {
             return name
         }
         func short(_ id: String) -> String { String(id.prefix(6)) }
-        var e = verified(earlier) ?? fallbackName(app: app, made: made)
-        var k = verified(kept) ?? keptHome ?? "library \(short(pair.kept))"
+        var e = verified(earlier) ?? verified(given[pair.source]) ?? fallbackName(app: app, made: made)
+        var k = verified(kept) ?? verified(given[pair.kept]) ?? unnamedKept
         if e.caseInsensitiveCompare(k) == .orderedSame {
-            if let earlierHome, let keptHome, earlierHome != keptHome {
-                e += " on \(earlierHome)"; k += " on \(keptHome)"
-            } else {
-                e += " (\(short(pair.source)))"; k += " (\(short(pair.kept)))"
-            }
+            e += " (\(short(pair.source)))"; k += " (\(short(pair.kept)))"
         }
         return (e, k)
     }
+
+    /// The kept library before the person names it.
+    public static let unnamedKept = "your library"
 
     /// A library without a name of its own: the app that made it and the month, "Taupe's library from November".
     public static func fallbackName(app: String, made: Date?) -> String {

@@ -1901,8 +1901,15 @@ import ColophonKeys
         guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
         #expect(flow.journey?.pair == pair)
         #expect(flow.journey?.step == .found)
-        #expect(flow.journey?.keptName == "home.example", "\(String(describing: flow.journey?.keptName))")
+        // Never a home's name: the kept library is "your library" until the person names it, once.
+        #expect(flow.journey?.keptName == LibraryJourneyWords.unnamedKept, "\(String(describing: flow.journey?.keptName))")
+        #expect(flow.journey?.keptNeedsName == true)
         #expect(flow.journey?.earlierName.hasPrefix("Reader’s library from ") == true)
+        await flow.nameLibrary(keptID, "  Reading together ")
+        #expect(flow.journey?.keptName == "Reading together" && flow.journey?.keptNeedsName == false)
+        // The name stays on this device across launches.
+        #expect(LibraryJourneyWords.names(earlier: nil, kept: nil, pair: pair, given: [keptID: "Reading together"],
+                                          app: "Reader", made: nil).kept == "Reading together")
 
         // 3. Not Now: the app works on its earlier library, read-write.
         await flow.continueWithoutCombining()

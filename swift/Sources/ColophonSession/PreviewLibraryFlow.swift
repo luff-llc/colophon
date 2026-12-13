@@ -192,6 +192,10 @@ import Observation
         keys.insert(LibraryKey(id: "device", kind: .thisDevice, name: "This \(Self.device)", made: Date(), lastUsed: Date(),
                                changesKeys: true, isLastOwner: false), at: 0)
     }
+    public func nameLibrary(_ id: String, _ name: String) async {
+        calls.append("nameLibrary")
+    }
+
     public func retireComputerKeys() async {
         calls.append("retireComputerKeys")
         guard let setup = keySetup else { return }

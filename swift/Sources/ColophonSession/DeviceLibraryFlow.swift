@@ -658,9 +658,7 @@ import os
         setJourney(pair, working: working, step: step)
         journey?.plan = plan
         journey?.earlierCounts = plan.countsByCollection
-        let named = names(pair, plan: plan)
-        journey?.earlierName = named.earlier
-        journey?.keptName = named.kept
+        applyNames(pair, plan: plan)
         journey?.failure = nil
     }
 
@@ -1106,11 +1104,49 @@ import os
 
     /// The libraries' names: their verified names once a preview read them (`plan`), until then what the device knows.
     private func names(_ pair: LibraryPair, plan: CombinePlan? = nil) -> (earlier: String, kept: String) {
-        let keychain = originalApp.keychain
-        return LibraryJourneyWords.names(earlier: plan?.closingLibraryName, kept: plan?.keptLibraryName, pair: pair,
-                                         earlierHome: (try? keychain.savedLibrary(pair.source))?.home?.host(),
-                                         keptHome: (try? keychain.savedLibrary(pair.kept))?.home?.host(),
-                                         app: settings.appName, made: LibraryRecords.creationDate(in: originalApp.records))
+        LibraryJourneyWords.names(earlier: plan?.closingLibraryName ?? lastVerifiedNames[pair.source],
+                                  kept: plan?.keptLibraryName ?? lastVerifiedNames[pair.kept], pair: pair,
+                                  given: givenNames(), app: settings.appName,
+                                  made: LibraryRecords.creationDate(in: originalApp.records))
+    }
+
+    /// The names the last preview read from each library's history, so a later rename keeps them.
+    private var lastVerifiedNames: [String: String] = [:]
+
+    private var givenNamesFile: URL { originalApp.privateContainer.appendingPathComponent("library-names.json") }
+
+    /// The names the person gave libraries on this device (`nameLibrary`), by library ID.
+    private func givenNames() -> [String: String] {
+        guard let bytes = try? AtomicFile.read(givenNamesFile, maximumBytes: 16_384),
+              let names = try? JSONDecoder().decode([String: String].self, from: bytes) else { return [:] }
+        return names
+    }
+
+    private func applyNames(_ pair: LibraryPair, plan: CombinePlan? = nil) {
+        if let plan {
+            lastVerifiedNames[pair.source] = plan.closingLibraryName
+            if let kept = plan.keptLibraryName { lastVerifiedNames[pair.kept] = kept }
+        }
+        let named = names(pair, plan: plan)
+        journey?.earlierName = named.earlier
+        journey?.keptName = named.kept
+        journey?.keptNeedsName = named.kept == LibraryJourneyWords.unnamedKept
+    }
+
+    public func nameLibrary(_ id: String, _ name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 80, id.count == 64, id.allSatisfy(\.isHexDigit) else { return }
+        var names = givenNames()
+        names[id] = trimmed
+        do { try AtomicFile.write(JSONEncoder().encode(names), to: givenNamesFile) }
+        catch { notice = failed(error); return }
+        if let session, session.libraryID == id, let owner = deviceOwnerID,
+           session.libraryKeys.contains(where: { $0.id == owner && $0.roles.contains(.control) && !$0.suspended }) {
+            // A name in the library's own history is what every app and the CLI show. Only a key may write it; on a
+            // device that isn't one yet, the name stays here until it is.
+            do { try await session.rename(id, trimmed) } catch { recordFailure(error) }
+        }
+        if let pair = journey?.pair { applyNames(pair) }
     }
 
     private func setJourney(_ pair: LibraryPair, working: LibrarySide, step: LibraryJourney.Step) {
@@ -1122,6 +1158,7 @@ import os
         }
         let named = names(pair)
         var started = LibraryJourney(pair: pair, working: working, step: step, earlierName: named.earlier, keptName: named.kept)
+        started.keptNeedsName = named.kept == LibraryJourneyWords.unnamedKept
         let keychain = originalApp.keychain
         started.earlierHome = (try? keychain.savedLibrary(pair.source))?.home?.host()
         started.keptHome = (try? keychain.savedLibrary(pair.kept))?.home?.host()
