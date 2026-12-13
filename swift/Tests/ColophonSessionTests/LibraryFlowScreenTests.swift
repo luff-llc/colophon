@@ -42,13 +42,8 @@ import Testing
         #expect(unknown.lines.last == "Some books written here may not have been sent. Setting them aside keeps them on this iPhone.")
         #expect(unknown.secondary?.action == .setAside(unsent: nil), "no number when the count is not known")
         #expect(words.setAsideConfirmation(unsent: nil).title == "Set aside books that may not have been sent?")
-        let otherUnknown = try message(.otherLibrary(OtherLibrary(unsentItems: 0, unsentItemsKnown: false)))
-        #expect(otherUnknown.lines.first == "Some books here may never have been sent." && otherUnknown.alternative?.action == .setAside(unsent: nil))
-
-        let other = try message(.otherLibrary(OtherLibrary(unsentItems: 12)))
-        #expect(other.title == "Tawny has books from another library")
-        #expect(other.lines.first == "12 books here were never sent.", "the count comes before anything is set aside")
-        #expect(other.controls.map(\.action) == [.bringIn, .setAside(unsent: 12), .notNow])
+        // Another library's records are the journey's: no full screen of controls of its own.
+        #expect(LibraryFlowScreen.decide(.otherLibrary(OtherLibrary(unsentItems: 12)), words: words) == .journey)
 
         let day = try #require(Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 3)))
         let removed = try message(.removed(RemovedDevice(since: day, canStillRead: true)))
@@ -74,7 +69,6 @@ import Testing
     @Test func everyFullScreenIsAFewSentencesAndAButton() throws {
         let states: [LibraryState] = [.foundRecords(FoundLibrary(canUsePasskey: false, unsentItems: 0)),
                                       .foundRecords(FoundLibrary(canUsePasskey: true, unsentItems: 5)),
-                                      .otherLibrary(OtherLibrary(unsentItems: 0)), .otherLibrary(OtherLibrary(unsentItems: 2)),
                                       .removed(RemovedDevice(since: nil, canStillRead: false)), .unreachable,
                                       .cannotOpen(.updateRequired), .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull),
                                       .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other)]
@@ -201,7 +195,6 @@ import Testing
         for found in [FoundLibrary(canUsePasskey: true, unsentItems: 2), FoundLibrary(canUsePasskey: false, unsentItems: 0)] {
             sentences += [words.foundRecords(found).title] + words.foundRecords(found).lines
         }
-        sentences += [words.otherLibrary(OtherLibrary(unsentItems: 4)).title] + words.otherLibrary(OtherLibrary(unsentItems: 4)).lines
         sentences += [words.removed(RemovedDevice(since: Date(), canStillRead: true)).title] + words.removed(RemovedDevice(since: nil, canStillRead: false)).lines
         sentences += [words.unreachable.title] + words.unreachable.lines + [words.waiting(waiting).title] + words.waiting(waiting).lines
         sentences += words.accessLines(access) + [words.letIn(asking).title] + words.letIn(asking).lines

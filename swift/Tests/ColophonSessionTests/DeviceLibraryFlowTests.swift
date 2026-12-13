@@ -107,8 +107,8 @@ import ColophonKeys
         guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
         #expect(flow.journey?.step == .found, "The gate needs a Found journey for Bring Them In")
 
-        // Keep Separate on the plain screen chooses this app's library only: the device stays on the kept one.
-        await flow.setAsideAndContinue()
+        // Keep Them Separate chooses this app's library only: the device stays on the kept one.
+        await flow.keepSeparate(using: .earlier)
         #expect(try reader.keychain.account()?.account == pair.kept)
         #expect(flow.session?.libraryID == id, "Keep Separate: \(flow.state), \(flow.lastFailure ?? "-")")
         #expect(flow.journey?.step == .separate)
@@ -575,7 +575,7 @@ import ColophonKeys
                                      oldMemberID: existing.oldMemberID, sourceSession: old, admit: existing.admit)
         flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
         await flow.adopt(handed)
-        await flow.setAsideAndContinue()
+        await flow.keepSeparate(using: .earlier)
         #expect(try app.keychain.account() == earlierNote, "Keep Separate must not take the device off its library")
         #expect(flow.state == .open(.returning), "\(flow.state) \(flow.lastFailure ?? "-")")
         #expect(flow.session?.libraryID == existing.account)
@@ -736,7 +736,9 @@ import ColophonKeys
         #expect(flow.session == nil)
     }
 
-    @Test func recordsOfAnotherLibraryAreMovedBeforeOpeningTheCurrentLibrary() async throws {
+    /// Keep Them Separate, working in the device's library: the app opens it beside its other apps, and its own earlier
+    /// records stay where they are (nothing is set aside or moved).
+    @Test func keepingSeparateInTheCurrentLibraryLeavesTheEarlierRecords() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First", folder: true)
         let original = fixture.flow(app, named: "First")
@@ -753,11 +755,12 @@ import ColophonKeys
         let flow = fixture.flow(otherApp, named: "First")
         await flow.start()
         #expect(flow.state == .otherLibrary(OtherLibrary(unsentItems: 0)))
+        #expect(flow.journey?.step == .found)
         #expect(flow.session == nil)
-        await flow.setAsideAndContinue()
-        #expect(flow.state == .open(.sharedWithOtherApps(otherApps: ["Current"], protection: .thisDeviceOnly)))
-        #expect(flow.session?.libraryID == second.libraryID)
-        #expect(try fixture.archive(for: "First").listing(prefix: "authority/").isEmpty == false)
+        await flow.keepSeparate(using: .kept)
+        #expect(flow.session?.libraryID == second.libraryID, "\(flow.state) \(flow.lastFailure ?? "-")")
+        #expect(flow.journey?.step == .separate)
+        #expect(try await LibraryRecords.inspect(app.records, now: Date()).account == first.libraryID)
         await flow.session?.lock()
         await second.lock()
     }

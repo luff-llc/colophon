@@ -8,7 +8,10 @@ import os
 /// records. The rest lives beside it, one part per file: `+SyncStatus`, `+Keys` (keys, devices, access), `+Homes`,
 /// `+Join` (another library, waiting, put-back), `+LetIn` (devices asking to join) and `+Suggestions`.
 @MainActor @Observable public final class DeviceLibraryFlow: LibraryFlow {
-    public internal(set) var state: LibraryState = .starting
+    public internal(set) var state: LibraryState = .starting {
+        // Another library's records always come with the journey's Found screen (`arrive(at:records:)`).
+        didSet { if case .otherLibrary = state { assert(journey != nil, "otherLibrary without a journey") } }
+    }
     public internal(set) var session: ColophonSession? {
         didSet {
             oldValue?.onVerifiedRemoval = nil
@@ -132,7 +135,11 @@ import os
     var inboxTransport: any HomeTransport { app.homeTransport ?? URLSessionHomeTransport() }
     @ObservationIgnored private var removalLock: Task<Void, Never>?
     @ObservationIgnored private var removedSelection: (account: String, member: String, revision: UUID)?
-    @ObservationIgnored private var pendingAdoption: (library: ExistingLibrary, currentAccount: String)?
+    @ObservationIgnored private var pendingAdoption: ExistingLibrary?
+    /// The session that holds the earlier library with the app's own key, for an app that kept its library before
+    /// libraries were shared on the device (Taupe 65-68). Set once, when `adopt` finds the pair; nil when the device's
+    /// key holds the earlier library. Every reader of the earlier library uses it: opening, previewing, copying.
+    @ObservationIgnored private var adoptedEarlier: (account: String, session: ColophonSession)?
 
     #if DEBUG
     private var isRehearsal = false
@@ -297,11 +304,10 @@ import os
     }
 
     private func openAsideSource(_ id: String, localOnly: Bool = false) async throws -> ColophonSession {
-        let old = pendingAdoption?.library
         let note = try originalApp.keychain.savedLibrary(id)
-        let credentials = old?.sourceSession?.worker.configuration
+        let credentials = adoptedEarlier?.account == id ? adoptedEarlier?.session.worker.configuration : nil
         if credentials == nil, try !originalApp.keychain.hasMemberKey() { throw SessionError.notReady }
-        let home = old?.home ?? note?.home
+        let home = credentials?.homes.first?.endpoint ?? note?.home
         let folder = originalApp.privateContainer.appendingPathComponent("Sources", isDirectory: true)
             .appendingPathComponent(id, isDirectory: true)
         func read(home: URL?) async throws -> ColophonSession {
@@ -325,12 +331,18 @@ import os
         // A local note can predate a home added by another device. Use the endpoint in verified history.
         if home == nil, !source.homes.isEmpty {
             guard let address = (source.homes.first(where: { $0.primary }) ?? source.homes.first)?.endpoints.first,
-                  let endpoint = URL(string: address) else { throw CombineFailure.homeRequired }
+                  let endpoint = URL(string: address) else { throw EarlierHomeUnreachable() }
             source = try await read(home: endpoint)
         }
-        if !localOnly { try await Self.syncForCombine(source) }
+        if !localOnly {
+            do { try await Self.syncForCombine(source) }
+            catch CombineFailure.homeRequired { throw EarlierHomeUnreachable() }
+        }
         return source
     }
+
+    /// The earlier library's home didn't answer while it was read for a bring-in (not the kept library's home).
+    struct EarlierHomeUnreachable: Error {}
 
     private static func syncForCombine(_ library: ColophonSession) async throws {
         if library.hasConfiguredHomes {
@@ -464,7 +476,7 @@ import os
     public func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan {
         do { return try await preview(pair) }
         catch {
-            if journey?.pair == pair, !(error is CancellationError) { journey?.failure = Self.failure(for: error) }
+            if journey?.pair == pair, !(error is CancellationError) { journey?.failure = journeyFailed(error) }
             throw error
         }
     }
@@ -588,6 +600,7 @@ import os
 
     private static func failure(for error: any Error) -> LibraryJourneyFailure {
         switch error {
+        case is EarlierHomeUnreachable: .earlierUnreachable
         case CombineFailure.homeRequired, HomeTransportError.offline, SessionError.syncRequired: .keptUnreachable
         case SessionError.destinationChanged, SessionError.staleRevision: .changed
         default: .couldNotFinish
@@ -619,8 +632,7 @@ import os
             }
         } catch is CancellationError {
         } catch {
-            Self.trace(error)
-            journey?.failure = Self.failure(for: error)
+            journey?.failure = journeyFailed(error)
         }
     }
 
@@ -656,8 +668,7 @@ import os
                 }
                 plan = fresh
             } catch {
-                Self.trace(error)
-                journey?.failure = Self.failure(for: error)
+                journey?.failure = journeyFailed(error)
                 return
             }
         }
@@ -678,7 +689,7 @@ import os
             await refreshJourney()
         } catch is CancellationError {
         } catch {
-            journey?.failure = Self.failure(for: error)
+            journey?.failure = journeyFailed(error)
             notice = failed(error)
         }
     }
@@ -752,9 +763,8 @@ import os
             try await switchToKept(pair, kept: kept)
             combineState = .done(successor: nil)
         } catch {
-            Self.trace(error)
             combineState = .failed(message: CombineFailure.message(for: error))
-            journey?.failure = Self.failure(for: error)
+            journey?.failure = journeyFailed(error)
         }
     }
 
@@ -770,7 +780,7 @@ import os
         guard current.canCloseSource, current.review == reviewed.review else { throw SessionError.destinationChanged }
         var keys: [any AsyncKeyProvider] = [originalApp.keychain.keys]
         if try originalApp.keychain.hasOwnerKey() { keys.append(originalApp.keychain.ownerKeys) }
-        if let old = pendingAdoption?.library.sourceSession {
+        if let old = adoptedEarlier?.session {
             let owner = old.worker.configuration.ownerController
             if !(owner is NoOwnerHere) { keys.append(owner) }
             keys.append(old.worker.configuration.keys)
@@ -972,87 +982,52 @@ import os
         journey = started
     }
 
-    private nonisolated static func step(for choice: JourneyRecord.Choice) -> LibraryJourney.Step {
-        switch choice {
-        case .notNow: .notNow
-        case .separate: .separate
-        case .bringIn: .bringing
-        }
-    }
-
     /// Opens the app's earlier library, read-write, as the library the app works on. The device keeps the kept library
-    /// selected for its other apps; this app opens the kept library only to preview, ask for access and copy.
-    /// An app that kept its library before libraries were shared on the device (Taupe 65-68) holds that library with
-    /// its own key, not the device's, and hands that key over in `adopt`. When the device's key doesn't open the
-    /// earlier library, it opens with that session: the same one `adopt` was given, never a second one on the records.
-    private func openAdoptedEarlier(_ pair: LibraryPair, note: DeviceAccount?) async throws -> Bool {
-        guard let adopted = pendingAdoption?.library, adopted.account == pair.source, let candidate = adopted.sourceSession
-        else { return false }
-        let configuration = candidate.worker.configuration
-        let member = try await KeyCustody.keyID(of: configuration.keys)
-        if candidate.phase == .locked { await candidate.unlock() } else if candidate.libraryID != pair.source { await candidate.restore() }
-        guard candidate.libraryID == pair.source, candidate.memberID == member, candidate.hasUsableContent else {
-            Self.trace("adopted earlier library did not open: right library \(candidate.libraryID == pair.source), member matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
-            return false
-        }
-        if let previous = session, previous !== candidate {
-            previous.stopSync()
-            await previous.lock()
-        }
-        app = originalApp
-        deviceOwnerID = nil
-        let address = configuration.homes.first?.endpoint ?? note?.home
-        home = address.map { LibraryHome(name: adopted.homeLabel, address: $0, isDefault: false) }
-        loadNudge(for: pair.source)
-        session = candidate
-        state = .open(.returning)
-        return true
-    }
-
+    /// selected for its other apps; this app opens the kept library only to preview, ask for access and copy. It opens
+    /// with the key that holds it: the app's own session from `adopt` when there is one (never a second session on
+    /// the same records), otherwise the device's key.
     private func openEarlier(_ pair: LibraryPair, returning: ReturnChoice? = nil) async throws {
         if session?.libraryID == pair.source { return }
         let keychain = originalApp.keychain
         guard try keychain.account()?.account == pair.kept else { throw SessionError.destinationChanged }
         let note = try keychain.savedLibrary(pair.source)
-        let hasOwner = try keychain.hasOwnerKey()
-        let owner: any AsyncKeyProvider = hasOwner ? keychain.ownerKeys : NoOwnerHere()
-        let member = try await KeyCustody.keyID(of: keychain.keys)
-        func open(_ address: URL?) async throws -> ColophonSession {
-            let configured = address.map {
-                HomeConfiguration(endpoint: $0, label: note?.homeLabel ?? ($0.host() ?? ""), transport: originalApp.homeTransport)
-            }
-            let candidate = ColophonSession(configuration: originalApp.configuration(home: configured, owner: owner),
-                                            expectedAccount: pair.source)
-            await candidate.restore()
-            guard candidate.libraryID == pair.source, candidate.memberID == member, candidate.hasUsableContent else {
-                Self.trace("earlier library did not open: right library \(candidate.libraryID == pair.source), member matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
-                candidate.stopSync()
-                throw SessionError.notReady
-            }
-            return candidate
-        }
-        let first: ColophonSession
-        do { first = try await open(note?.home) }
-        catch SessionError.notReady where returning == nil {
-            if try await openAdoptedEarlier(pair, note: note) { return }
-            throw SessionError.notReady
-        }
-        var candidate = first
-        var address = note?.home
-        // A note can predate a home another device added: the verified history names it.
-        if address == nil, let listed = (candidate.homes.first(where: { $0.primary }) ?? candidate.homes.first)?.endpoints.first,
-           let endpoint = URL(string: listed) {
-            candidate.stopSync()
-            await candidate.lock()
-            candidate = try await open(endpoint)
-            address = endpoint
-        }
+        let candidate: ColophonSession
+        let address: URL?
         let ownerID: String?
-        do {
-            ownerID = hasOwner ? try await KeyCustody.keyID(of: keychain.ownerKeys) : nil
-        } catch {
-            candidate.stopSync()
-            throw error
+        if let adopted = adoptedEarlier, adopted.account == pair.source {
+            candidate = adopted.session
+            if candidate.phase == .locked { await candidate.unlock() } else if candidate.libraryID != pair.source { await candidate.restore() }
+            try await Self.checkEarlier(candidate, pair, member: KeyCustody.keyID(of: candidate.worker.configuration.keys))
+            address = candidate.worker.configuration.homes.first?.endpoint ?? note?.home
+            ownerID = nil
+        } else {
+            let hasOwner = try keychain.hasOwnerKey()
+            let owner: any AsyncKeyProvider = hasOwner ? keychain.ownerKeys : NoOwnerHere()
+            let member = try await KeyCustody.keyID(of: keychain.keys)
+            func open(_ address: URL?) async throws -> ColophonSession {
+                let configured = address.map {
+                    HomeConfiguration(endpoint: $0, label: note?.homeLabel ?? ($0.host() ?? ""), transport: originalApp.homeTransport)
+                }
+                let opened = ColophonSession(configuration: originalApp.configuration(home: configured, owner: owner),
+                                             expectedAccount: pair.source)
+                await opened.restore()
+                do { try Self.checkEarlier(opened, pair, member: member) } catch { opened.stopSync(); throw error }
+                return opened
+            }
+            var opened = try await open(note?.home)
+            var listedAddress = note?.home
+            // A note can predate a home another device added: the verified history names it.
+            if listedAddress == nil, let listed = (opened.homes.first(where: { $0.primary }) ?? opened.homes.first)?.endpoints.first,
+               let endpoint = URL(string: listed) {
+                opened.stopSync()
+                await opened.lock()
+                opened = try await open(endpoint)
+                listedAddress = endpoint
+            }
+            do { ownerID = hasOwner ? try await KeyCustody.keyID(of: keychain.ownerKeys) : nil }
+            catch { opened.stopSync(); throw error }
+            candidate = opened
+            address = listedAddress
         }
         if let returning {
             // Selection takes precedence on launch. Clear it last, after the earlier library is usable.
@@ -1065,7 +1040,7 @@ import os
                 try saveJourney(JourneyRecord(source: pair.source, kept: pair.kept, working: .earlier, choice: .notNow))
                 try FileManager.default.removeItem(at: selectionFile(pair))
             } catch {
-                candidate.stopSync()
+                if candidate !== adoptedEarlier?.session { candidate.stopSync() }
                 throw error
             }
         }
@@ -1075,10 +1050,17 @@ import os
         }
         app = originalApp
         deviceOwnerID = ownerID
-        home = address.map { LibraryHome(name: note?.homeLabel ?? ($0.host() ?? ""), address: $0, isDefault: false) }
+        home = address.map { LibraryHome(name: note?.homeLabel ?? pendingAdoption?.homeLabel ?? ($0.host() ?? ""), address: $0, isDefault: false) }
         loadNudge(for: pair.source)
         session = candidate
         state = .open(.returning)
+    }
+
+    private static func checkEarlier(_ candidate: ColophonSession, _ pair: LibraryPair, member: String) throws {
+        guard candidate.libraryID == pair.source, candidate.memberID == member, candidate.hasUsableContent else {
+            trace("earlier library did not open: right library \(candidate.libraryID == pair.source), key matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
+            throw SessionError.notReady
+        }
     }
 
     /// The switch at the end of a bring-in: from now on the app opens the kept library on this device, and its earlier
@@ -1118,6 +1100,17 @@ import os
         setJourney(pair, working: record.working, step: Self.restoredStep(record))
     }
 
+    /// The device's records belong to `pair.source` while its key note names `pair.kept`, from a launch or from `adopt`.
+    /// The one place that decides what opens: the kept library the person chose, the journey they began, or the
+    /// journey's Found screen. `.otherLibrary` always carries that Found journey.
+    private func arrive(at pair: LibraryPair, records: LibraryRecords) async throws {
+        asideLibraries = pair
+        if try await reopenKept(pair) { return }
+        if try await resumeJourney(pair) { return }
+        setJourney(pair, working: .earlier, step: .found)
+        state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
+    }
+
     /// The device's records belong to `pair.source` while its key note names `pair.kept`. A journey the person already
     /// began for this pair decides which library opens: never the gate again (Taupe 70 showed the journey over the app on
     /// every launch). Returns false when there is no journey, so the gate asks.
@@ -1126,7 +1119,7 @@ import os
         do { try await resume(record) }
         catch where record.working == .earlier {
             // The earlier library can't open here any more: the kept one still can, and the journey says why.
-            Self.trace(error)
+            recordFailure(error)
             try await showKept(pair.kept)
             asideLibraries = pair
             setJourney(pair, working: .kept, step: Self.restoredStep(record))
@@ -1135,13 +1128,14 @@ import os
         return true
     }
 
-    /// The step a launch restores before both libraries are read. Bringing only when a copy really started (a screen
-    /// resumes it then); after Bring Them In, until the first read, the journey stands at Found, which shows nothing
-    /// over the app. `refreshRestoredJourney` replaces it with approval, the safety period or the copy.
+    /// The step the record gives before both libraries are read: the person's choice, and Bringing only when a copy
+    /// really started (a screen resumes it). After Bring Them In, until the first read, the journey stands at Found,
+    /// which the open library shows nothing for; `refreshRestoredJourney` gives approval, the safety period or the copy.
     nonisolated static func restoredStep(_ record: JourneyRecord) -> LibraryJourney.Step {
         switch record.choice {
+        case .notNow: .notNow
+        case .separate: .separate
         case .bringIn: record.bringing ? .bringing : .found
-        default: step(for: record.choice)
         }
     }
 
@@ -1249,42 +1243,30 @@ import os
     public func adopt(_ existing: ExistingLibrary) async {
         guard allowsDeviceLibraryActions, !isWorking, session == nil else { return }
         pendingAdoption = nil
+        adoptedEarlier = nil
         await performAdoption(existing)
+        await refreshRestoredJourney()
     }
 
-    private func performAdoption(_ existing: ExistingLibrary, settingAside current: String? = nil) async {
+    private func performAdoption(_ existing: ExistingLibrary) async {
         isWorking = true
         notice = nil
         defer { isWorking = false }
         do {
-            if let current {
-                guard try app.keychain.account()?.account == current else { throw SessionError.destinationChanged }
-                let records = try await LibraryRecords.inspect(app.records, now: settings.now())
-                let keychain = app.keychain
-                try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now(),
-                                                  keepingSource: records.account == existing.account) {
-                    try keychain.deselect(current)
-                }
-                pendingAdoption = nil
-                state = .starting
-            }
             let note = try app.keychain.account()
             if let note, note.account != existing.account {
+                // The device belongs to another library, which its other apps use. An app adopts on every launch until
+                // the journey settles, so this runs mid-journey too.
                 let records = try await LibraryRecords.inspect(app.records, now: settings.now())
-                pendingAdoption = (existing, note.account)
-                asideLibraries = records.account == existing.account
-                    ? LibraryPair(source: existing.account, kept: note.account) : nil
-                if let pair = asideLibraries, try await reopenKept(pair) { return }
-                // An app that adopts on every launch until it settles comes through here mid-journey too: the journey
-                // opens the earlier library, as a plain launch does.
-                if let pair = asideLibraries, try await resumeJourney(pair) {
-                    isWorking = false
-                    await refreshRestoredJourney()
+                guard records.account == existing.account else {
+                    // None of the app's earlier records are on this device: it opens the device's library like any app.
+                    state = .starting
+                    try await launch(tryQuietPasskey: false, expires: nil)
                     return
                 }
-                // Another library's records with no journey yet: the gate is the journey's Found screen, as at launch.
-                if let pair = asideLibraries { setJourney(pair, working: .earlier, step: .found) }
-                state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
+                pendingAdoption = existing
+                adoptedEarlier = existing.sourceSession.map { (existing.account, $0) }
+                try await arrive(at: LibraryPair(source: existing.account, kept: note.account), records: records)
                 return
             }
             let ownerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
@@ -1366,22 +1348,12 @@ import os
 
     public func dismissNotice() { notice = nil }
 
+    /// Found records this device can't open (`.foundRecords`): moves them aside and opens the device's library.
+    /// Another library's records (`.otherLibrary`) are never set aside from here: the journey decides for them, and
+    /// Keep Them Separate only chooses the library this app uses.
     public func setAsideAndContinue() async {
-        guard allowsDeviceLibraryActions, !isWorking else { return }
-        switch state {
-        case .otherLibrary where asideLibraries != nil && pendingAdoption != nil:
-            // The device belongs to another library, which its other apps use: Keep Separate only chooses the library
-            // this app uses. It never deselects that library from the device or adopts this one in its place.
-            await keepSeparate(using: .earlier)
-        case .otherLibrary:
-            if let pendingAdoption {
-                await performAdoption(pendingAdoption.library, settingAside: pendingAdoption.currentAccount)
-            } else {
-                await performLaunch(settingAside: true)
-            }
-        case .foundRecords: await performLaunch(settingAside: true)
-        default: break
-        }
+        guard allowsDeviceLibraryActions, !isWorking, case .foundRecords = state else { return }
+        await performLaunch(settingAside: true)
     }
 
     /// `checking`: the waiting screen asks whether this device was let in. The screen stays as it is until the answer
@@ -1397,11 +1369,6 @@ import os
         do {
             if settingAside {
                 try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now())
-                if let aside = asideLibraries, try app.keychain.account()?.account == aside.kept {
-                    let kept = try keptApp(aside.kept)
-                    if try await LibraryRecords.inspect(kept.records, now: settings.now()).account == aside.kept { app = kept }
-                }
-                asideLibraries = nil
             }
             if !checking { state = .starting }
             try await launch(tryQuietPasskey: quietPasskey && !settingAside && expires == nil, expires: expires)
@@ -1510,16 +1477,13 @@ import os
         if records.hasRecords {
             if hasCurrentKey, let note, let account = records.account, account != note.account {
                 let pair = LibraryPair(source: account, kept: note.account)
-                asideLibraries = pair
                 if note.joiningKeptFrom == account {
+                    asideLibraries = pair
                     app = try keptApp(note.account)
                     try await launch(tryQuietPasskey: false, expires: nil, selectedLibrary: note.account)
                     return
                 }
-                if try await reopenKept(pair) { return }
-                if try await resumeJourney(pair) { return }
-                setJourney(pair, working: .earlier, step: .found)
-                state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
+                try await arrive(at: pair, records: records)
                 return
             }
             guard hasCurrentKey, let note, records.account == note.account else {
@@ -2468,15 +2432,26 @@ import os
     /// The notice for a failure, with its cause in plain words. The failure's kind goes to the unified log and
     /// `lastFailure`, in release builds too.
     func failed(_ error: any Error) -> LibraryNotice {
+        recordFailure(error)
+        return LibraryNotice(kind: Self.notice(for: error), cause: Self.cause(of: error))
+    }
+
+    /// The journey's failure for an error, recorded the same way as a notice's.
+    func journeyFailed(_ error: any Error) -> LibraryJourneyFailure {
+        recordFailure(error)
+        return Self.failure(for: error)
+    }
+
+    private func recordFailure(_ error: any Error) {
         Self.trace(error)
         lastFailure = Self.kind(of: error)
-        return LibraryNotice(kind: Self.notice(for: error), cause: Self.cause(of: error))
     }
 
     static func cause(of error: any Error) -> LibraryNotice.Cause? {
         switch error {
         case SessionError.notReady: .libraryDidNotOpen
         case SessionError.destinationChanged, SessionError.staleRevision: .changedMeanwhile
+        case is EarlierHomeUnreachable: .earlierHomeUnreachable
         case CombineFailure.homeRequired, is HomeTransportError, is JoinError: .homeUnreachable
         default: nil
         }

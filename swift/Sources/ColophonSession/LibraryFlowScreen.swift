@@ -2,7 +2,6 @@ import Foundation
 
 /// What a full-screen control asks the library flow to do.
 public enum LibraryFlowAction: Hashable, Sendable {
-    case bringIn, notNow
     case usePasskey
     case askAnotherDevice
     /// Set this app's records aside and continue. `unsent` items are counted on the screen and in the confirmation; nil
@@ -55,6 +54,8 @@ public enum LibraryFlowScreen: Equatable, Sendable {
     case content(LibraryFlowMoment?)
     case message(LibraryFlowMessage)
     case waiting(WaitingForDevice)
+    /// Another library's records are on this device: the app's journey screens, from Found (`LibraryFlow.journey`).
+    case journey
 
     /// `canChangeKeys`: whether this device can add a passkey (`LibraryFlow.canChangeKeys`). Add Passkey is offered on
     /// arrival only where it can work.
@@ -79,12 +80,7 @@ public enum LibraryFlowScreen: Equatable, Sendable {
             return .message(LibraryFlowMessage(identifier: "library.found", symbol: "books.vertical", title: text.title, lines: text.lines,
                 primary: canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.showCode, "library.found.code") : setAside,
                 secondary: canAskAnotherDevice ? setAside : nil, alternative: nil))
-        case .otherLibrary(let other):
-            let text = words.otherLibrary(other)
-            return .message(LibraryFlowMessage(identifier: "library.other", symbol: "tray.2", title: text.title, lines: text.lines,
-                primary: LibraryFlowControl(.bringIn, "Bring In", "library.other.bringIn"),
-                secondary: LibraryFlowControl(.notNow, "Not now", "library.other.notNow"),
-                alternative: LibraryFlowControl(.setAside(unsent: other.unsentItemsKnown ? other.unsentItems : nil), "Keep Separate", "library.other.keepAside")))
+        case .otherLibrary: return .journey
         case .removed(let removed):
             let text = words.removed(removed, canAskAnotherDevice: canAskAnotherDevice)
             // Leaving opens a new, empty library here: the button says so.
@@ -131,9 +127,6 @@ extension LibraryFlowAction {
     /// What the control calls on the flow. The set-aside confirmation is asked by the view before this runs.
     @MainActor public func perform(on flow: any LibraryFlow) async {
         switch self {
-        // The app presents the review for this control. A generic tap cannot confirm it.
-        case .bringIn: return
-        case .notNow: await flow.continueWithoutCombining()
         case .usePasskey: await flow.signInWithPasskey()
         case .askAnotherDevice: await flow.askAnotherDevice()
         case .setAside: await flow.setAsideAndContinue()
