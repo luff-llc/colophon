@@ -1443,14 +1443,6 @@ impl Account {
         self.d.auth.state().everyday_writes(self.me.id(), self.now_ms)
     }
 
-    /// How long a change of the law in force waits between its proposal and its effect, in
-    /// milliseconds (`amendDelay`, which the law states in seconds). Zero when changes take effect
-    /// at once. A host adds it to the time a proposal was made to say when it can be enacted.
-    pub fn law_amend_delay_ms(&self) -> i64 {
-        let seconds = self.d.auth.state().law_in_force().amend_delay;
-        i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX)
-    }
-
     /// The revision of the law in force: a law entry's statement names it.
     pub fn law_revision(&self) -> u64 {
         self.d.auth.state().law_revision()

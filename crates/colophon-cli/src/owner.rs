@@ -1009,7 +1009,7 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
         let act = if main { "home.main" } else { "home.remove" };
         let done = crate::law::do_act(env, &mut s, act, &json!({"home": home.id}))?;
         if let Some(proposal) = done.proposal {
-            return Ok(held_reply(value, &what, &proposal, held_due(&s)));
+            return Ok(held(&s, value, &what, &proposal));
         }
     } else {
         let change = if main {
@@ -1332,30 +1332,33 @@ pub(crate) fn approve_request(
     }
 }
 
-/// A change the library's rules hold for their delay, for a person and a script: when it can
-/// take effect, the one command that then finishes it, and how to call it off before then.
-/// `what` names the change ("Letting \"Sam's iPhone\" in"). The JSON carries `held`,
-/// `proposal` and `dueAt`.
-pub(crate) fn held(s: &Session, proposal: &str, what: &str) -> (Value, String) {
-    let account = s.engine.account();
-    let due = account
+/// A change the library's law holds for its delay, for a person and a script: when it can take
+/// effect, the one command that then finishes it, and how to call it off before then. `what`
+/// names the change ("letting \"Sam's iPhone\" in"). `value` gains `held`, `proposal` and `dueAt`.
+pub(crate) fn held(s: &Session, mut value: Value, what: &str, proposal: &str) -> Reply {
+    let due = s
+        .engine
+        .account()
         .law_waiting()
         .into_iter()
         .find(|w| w.id == proposal)
         .map(|w| w.due_ms);
-    let when = due.map_or_else(
-        || "the library's rules allow it".to_string(),
-        crate::words::when,
-    );
-    let text = format!(
-        "{what} waits until {when}: this library's rules hold every change of access for a while,          so a lost or stolen key can't make one unseen. Nothing has changed yet.\n\
-         After {when}, run `colophon law enact {proposal}` to finish it.\n\
-         To call it off before then: `colophon law cancel` (this calls off every waiting change).\n\
-         `colophon changes` lists what is waiting."
-    );
-    (
-        json!({"held": true, "proposal": proposal, "dueAt": due.map(format_date)}),
-        text,
+    value["held"] = json!(true);
+    value["proposal"] = json!(proposal);
+    value["dueAt"] = json!(due.map(format_date));
+    let (wait, after) = match due.map(crate::words::when) {
+        Some(when) => (format!("Waiting until {when}"), format!("After {when}")),
+        None => ("Waiting".to_string(), "Once the library's waiting period ends".to_string()),
+    };
+    ok(
+        value,
+        format!(
+            "{wait}: {what}. This library's rules hold changes like this for a while, so a lost or \
+             stolen key can't make one unseen. Nothing has changed yet.\n\
+             {after}, run `colophon law enact {proposal}` to finish it.\n\
+             To call it off before then: `colophon law cancel` (this calls off every waiting change).\n\
+             `colophon changes` lists what is waiting."
+        ),
     )
 }
 
@@ -2244,12 +2247,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let waiting = approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
     if let Some(id) = waiting {
-        let (mut value, text) = held(&s, &id, &format!("Letting \"{}\" in", info.label));
-        value["ok"] = json!(true);
-        value["label"] = json!(info.label);
-        value["role"] = json!(info.kind);
-        value["granted"] = terms;
-        return Ok(ok(value, text));
+        let value = json!({"ok": true, "label": info.label, "role": info.kind, "granted": terms});
+        return Ok(held(&s, value, &format!("letting \"{}\" in", info.label), &id));
     }
     Ok(ok(
         json!({"ok": true, "approved": info.member, "label": info.label, "role": info.kind,
@@ -2422,18 +2421,16 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
             )?;
             if let Some(id) = done.proposal {
                 // The library keeps it now; this machine's device waits for the law's delay.
-                let (mut value, text) = self::held(
+                let mut reply = self::held(
                     &owner,
+                    json!({"ok": true, "namespace": name, "device": new_member}),
+                    &format!("letting this computer's device change {}", crate::words::part(name)),
                     &id,
-                    &format!("Letting this computer's device change {}", crate::words::part(name)),
                 );
-                value["ok"] = json!(true);
-                value["namespace"] = json!(name);
-                value["device"] = json!(new_member);
-                return Ok(ok(
-                    value,
-                    format!("This library keeps {} now.\n{text}", crate::words::part(name)),
-                ));
+                reply.text = reply
+                    .text
+                    .map(|text| format!("This library keeps {} now.\n{text}", crate::words::part(name)));
+                return Ok(reply);
             }
         }
         drop(owner);
@@ -3081,11 +3078,11 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     // namespaces it read get a new key. What it wrote before stays.
     let done = crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
     if let Some(id) = done.proposal {
-        return Ok(held_reply(
+        return Ok(held(
+            &s,
             json!({"ok": true, "label": m.member.label}),
             &format!("\"{}\" loses its access", m.member.label),
             &id,
-            held_due(&s),
         ));
     }
     let members = s.engine.members();
@@ -3296,7 +3293,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         "expires": after_end.filter(|at| *at != LAST_MS).map(format_date), "narrowed": limit});
     let what = format!("\"{label}\" may {}, {}", scope_words(&want), end_text(after_end));
     if let Some(p) = proposals.last() {
-        return Ok(held_reply(value, &what, p, held_due(&s)));
+        return Ok(self::held(&s, value, &what, p));
     }
     Ok(ok(value, format!("{what} now.")))
 }
@@ -3649,35 +3646,6 @@ fn key_waiting(label: &str, id: &str, due_ms: Option<i64>) -> Reply {
     }
 }
 
-/// When a change the law in force holds now can be enacted: the law's delay from now, or
-/// nil when changes take effect at once.
-fn held_due(s: &Session) -> Option<i64> {
-    let account = s.engine.account();
-    let delay = account.law_amend_delay_ms();
-    (delay > 0).then(|| account.now_ms().saturating_add(delay))
-}
-
-/// The reply for a change the library's law holds for its delay: what will happen, when, and the
-/// command that makes it happen then. `value` gains `held`, `proposal` and `dueAt`.
-fn held_reply(mut value: Value, what: &str, proposal: &str, due_ms: Option<i64>) -> Reply {
-    let when = due_ms.map(format_date);
-    value["held"] = json!(true);
-    value["proposal"] = json!(proposal);
-    value["dueAt"] = json!(when);
-    let at = when
-        .as_deref()
-        .map(|w| format!(" at {w}"))
-        .unwrap_or_else(|| " once the library's waiting period ends".to_string());
-    Reply {
-        value,
-        text: Some(format!(
-            "Proposed: {what}{at}. This library's rules make changes wait, so a lost or stolen key \
-             can't change it unseen. Then run `colophon law enact {proposal}`."
-        )),
-        exit: 0,
-    }
-}
-
 /// What a key is, in the words a person uses.
 fn key_kind(form: &str) -> &'static str {
     if form == "webauthn" {
@@ -3802,11 +3770,11 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     if s.engine.account().law_installed() {
         let done = crate::law::do_act(env, &mut s, "key.remove", &json!({"key": key.id}))?;
         if let Some(proposal) = done.proposal {
-            return Ok(held_reply(
+            return Ok(held(
+                &s,
                 json!({"ok": true, "key": key.id, "label": label, "removed": false}),
                 &format!("\"{label}\" stops being a key"),
                 &proposal,
-                held_due(&s),
             ));
         }
     } else {
