@@ -1199,6 +1199,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_librarygateway_entries(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_librarygateway_extend(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_librarygateway_opened(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json(
@@ -1863,6 +1865,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_librarygateway_entitlement(`ptr`: Long,`jws`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_librarygateway_entries(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_extend(`ptr`: Long,`id`: RustBuffer.ByValue,`endsMs`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_librarygateway_opened(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2972,6 +2976,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_entries() and 0xFFFF) != 7134) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_extend() and 0xFFFF) != 20160) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_opened() and 0xFFFF) != 58649) {
@@ -11021,6 +11028,12 @@ public interface LibraryGatewayInterface {
     fun `entries`(): List<GatewayEntry>
     
     /**
+     * Moves an approved pairing's end to `ends_ms` (never past the device's own access: the host
+     * passes the earlier of the two). Save `entries` after.
+     */
+    fun `extend`(`id`: kotlin.String, `endsMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String
+    
+    /**
      * The socket opened: frames to send now.
      */
     fun `opened`(`nowMs`: kotlin.Long): List<kotlin.String>
@@ -11341,6 +11354,27 @@ open class LibraryGateway: Disposable, AutoCloseable, LibraryGatewayInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_entries(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Moves an approved pairing's end to `ends_ms` (never past the device's own access: the host
+     * passes the earlier of the two). Save `entries` after.
+     */
+    @Throws(AccountException::class)override fun `extend`(`id`: kotlin.String, `endsMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_librarygateway_extend(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterLong.lower(`endsMs`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )
@@ -16770,7 +16804,10 @@ public object FfiConverterTypeGatewayHeader: FfiConverterRustBuffer<GatewayHeade
 /**
  * Something the host shows or logs: the relay's selection code (`code`); a chat app asking
  * to pair (`name`, `client` and the `code` the person matches); a pairing that called the
- * library (`pairing`).
+ * library (`pairing`); the relay could not give a code yet (`CodeUnavailable`); the relay's
+ * word on paid access (`Access`: `access`, what pays in `by` — "app" or "home" —, until when
+ * in `until_ms`, the kinds of data paid for in `kinds`, and the origin to sign a membership
+ * proof for in `checker`).
  */
 data class GatewayNotice (
     val `kind`: GatewayNoticeKind
@@ -16782,6 +16819,16 @@ data class GatewayNotice (
     val `client`: kotlin.String?
     , 
     val `pairing`: kotlin.String?
+    , 
+    val `access`: GatewayAccessState?
+    , 
+    val `by`: kotlin.String?
+    , 
+    val `untilMs`: kotlin.Long?
+    , 
+    val `kinds`: List<kotlin.String>
+    , 
+    val `checker`: kotlin.String?
     
 ){
     
@@ -16803,6 +16850,11 @@ public object FfiConverterTypeGatewayNotice: FfiConverterRustBuffer<GatewayNotic
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeGatewayAccessState.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -16811,7 +16863,12 @@ public object FfiConverterTypeGatewayNotice: FfiConverterRustBuffer<GatewayNotic
             FfiConverterOptionalString.allocationSize(value.`code`) +
             FfiConverterOptionalString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`client`) +
-            FfiConverterOptionalString.allocationSize(value.`pairing`)
+            FfiConverterOptionalString.allocationSize(value.`pairing`) +
+            FfiConverterOptionalTypeGatewayAccessState.allocationSize(value.`access`) +
+            FfiConverterOptionalString.allocationSize(value.`by`) +
+            FfiConverterOptionalLong.allocationSize(value.`untilMs`) +
+            FfiConverterSequenceString.allocationSize(value.`kinds`) +
+            FfiConverterOptionalString.allocationSize(value.`checker`)
     )
 
     override fun write(value: GatewayNotice, buf: ByteBuffer) {
@@ -16820,6 +16877,11 @@ public object FfiConverterTypeGatewayNotice: FfiConverterRustBuffer<GatewayNotic
             FfiConverterOptionalString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`client`, buf)
             FfiConverterOptionalString.write(value.`pairing`, buf)
+            FfiConverterOptionalTypeGatewayAccessState.write(value.`access`, buf)
+            FfiConverterOptionalString.write(value.`by`, buf)
+            FfiConverterOptionalLong.write(value.`untilMs`, buf)
+            FfiConverterSequenceString.write(value.`kinds`, buf)
+            FfiConverterOptionalString.write(value.`checker`, buf)
     }
 }
 
@@ -22201,6 +22263,49 @@ public object FfiConverterTypeExchangeStepKind: FfiConverterRustBuffer<ExchangeS
 
 
 /**
+ * Whether the relay serves chat apps for this library (`GatewayNotice.access`): covered (or a
+ * relay that does not charge, `Free`), or why not.
+ */
+
+enum class GatewayAccessState {
+    
+    COVERED,
+    NOT_COVERED,
+    OTHER_KIND,
+    UNCHECKED,
+    UNNAMED,
+    BAD_PROOF,
+    FREE;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGatewayAccessState: FfiConverterRustBuffer<GatewayAccessState> {
+    override fun read(buf: ByteBuffer) = try {
+        GatewayAccessState.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: GatewayAccessState) = 4UL
+
+    override fun write(value: GatewayAccessState, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * What a `GatewayNotice` reports.
  */
 
@@ -22208,7 +22313,9 @@ enum class GatewayNoticeKind {
     
     SELECTION_CODE,
     PAIRING_REQUESTED,
-    USED;
+    USED,
+    CODE_UNAVAILABLE,
+    ACCESS;
 
     
 
@@ -24295,6 +24402,38 @@ public object FfiConverterOptionalTypeStatus: FfiConverterRustBuffer<Status?> {
         } else {
             buf.put(1)
             FfiConverterTypeStatus.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeGatewayAccessState: FfiConverterRustBuffer<GatewayAccessState?> {
+    override fun read(buf: ByteBuffer): GatewayAccessState? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeGatewayAccessState.read(buf)
+    }
+
+    override fun allocationSize(value: GatewayAccessState?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeGatewayAccessState.allocationSize(value)
+        }
+    }
+
+    override fun write(value: GatewayAccessState?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeGatewayAccessState.write(value, buf)
         }
     }
 }

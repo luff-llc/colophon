@@ -1,6 +1,8 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.GatewayAccessState
 import com.luff.colophon.GatewayEntry
+import com.luff.colophon.GatewayNotice
 import com.luff.colophon.GatewayNoticeKind
 import com.luff.colophon.LibraryGateway
 import com.luff.colophon.hosts.ColophonWebSocketFactory
@@ -57,7 +59,42 @@ class ChatGateway @JvmOverloads constructor(
         data class PairingRequested(val name: String, val client: String, val code: String) : Notice
         /** A pairing read the library. */
         data class Used(val pairing: String) : Notice
+        /** True once the relay answered on a new connection; false when it closed. */
         data class Connected(val connected: Boolean) : Notice
+        /** The relay could not give a selection code yet; the gateway asks again by itself. */
+        data object CodeUnavailable : Notice
+        /** The relay could not be reached; the gateway tries again at [retryAtMs] (or at once after [retryNow]). */
+        data class Unreachable(val retryAtMs: Long) : Notice
+        /** The relay's word on paid access for this library, sent after every connect and every proof. */
+        data class Access(val access: ChatAccess) : Notice
+    }
+
+    /** Whether the relay serves chat apps for this library, as it said last. */
+    data class ChatAccess(
+        val state: State,
+        /** What pays: "app" (a purchase) or "home" (a rented home); null when unknown or unpaid. */
+        val paidBy: String?,
+        /** Until when it is paid (ms), when known. */
+        val untilMs: Long?,
+        /** The kinds of data paid for (`podcasts`, `books`, `saved`, `notes`). */
+        val kinds: List<String>,
+    ) {
+        enum class State {
+            /** Paid access covers what this app serves. */
+            COVERED,
+            /** Nothing pays for chat apps in this library. */
+            NOT_COVERED,
+            /** Paid access covers other kinds of data ([kinds]), not this app's. */
+            OTHER_KIND,
+            /** The relay could not check paid access now; chat apps may be refused until it can. */
+            UNCHECKED,
+            /** The relay could not tie this device to its library. */
+            UNCONFIRMED,
+            /** The relay does not charge (a development relay). */
+            FREE,
+        }
+        /** Whether chat apps can read now. */
+        val serves: Boolean get() = state == State.COVERED || state == State.FREE
     }
 
     /** A pairing as the device keeps it. */
@@ -85,6 +122,8 @@ class ChatGateway @JvmOverloads constructor(
     val noticeFlow: SharedFlow<Notice> = notices.asSharedFlow()
 
     @Volatile private var job: Job? = null
+    /** Set by [retryNow]: the wait between attempts ends early. */
+    @Volatile private var retryRequested = false
     @Volatile private var socket: HostSocket? = null
     /** Signs a fresh membership proof for a tunnel, sent after every connect ([proveMembership]). */
     @Volatile private var membership: (suspend (tunnel: String) -> String?)? = null
@@ -135,6 +174,15 @@ class ChatGateway @JvmOverloads constructor(
     /** Denies the pending pairing showing [code]. */
     fun deny(code: String) {
         g { decide(code, false, false, 0, now()) }
+        save()
+    }
+
+    /**
+     * Moves an approved pairing's end to [endsMs] (the person keeps it longer). Never later than this device's own
+     * access: the app passes the earlier of the two.
+     */
+    fun extend(pairing: String, endsMs: Long) {
+        g { extend(pairing, endsMs, now()) }
         save()
     }
 
@@ -233,13 +281,20 @@ class ChatGateway @JvmOverloads constructor(
         job = scope.launch {
             var backoff = 1_000L
             while (isActive) {
-                if (connectOnce()) backoff = 1_000L
+                val answered = connectOnce()
+                if (answered) backoff = 1_000L
                 if (!isActive) break
-                delay(backoff)
+                if (!answered) notices.tryEmit(Notice.Unreachable(now() + backoff))
+                retryRequested = false
+                var waited = 0L
+                while (waited < backoff && isActive && !retryRequested) { delay(250); waited += 250 }
                 backoff = minOf(backoff * 2, 60_000L)
             }
         }
     }
+
+    /** Ends the wait after a failed attempt and tries again now. */
+    fun retryNow() { retryRequested = true }
 
     @Synchronized fun stop() {
         job?.cancel()
@@ -255,7 +310,7 @@ class ChatGateway @JvmOverloads constructor(
         data object Ended : Event
     }
 
-    /** One connection, until it closes. True when it opened. */
+    /** One connection, until it closes. True when the relay answered on it. */
     private suspend fun connectOnce(): Boolean {
         val events = Channel<Event>(Channel.UNLIMITED)
         val headers = try {
@@ -274,13 +329,16 @@ class ChatGateway @JvmOverloads constructor(
         socket = opened
         if (events.receive() != Event.Open) { opened.close(1000); socket = null; return false }
         val ticker = scope.launch { while (isActive) { delay(1_000); events.trySend(Event.Tick) } }
+        var answered = false
         try {
             send(g { opened(now()) })
             sendMembership()
-            notices.tryEmit(Notice.Connected(true))
             while (true) {
                 when (val e = events.receive()) {
-                    is Event.Message -> handle(e.text)
+                    is Event.Message -> {
+                        if (!answered) { answered = true; notices.tryEmit(Notice.Connected(true)) }
+                        handle(e.text)
+                    }
                     Event.Tick -> try { send(g { tick(now()) }) } catch (_: Exception) { break }
                     Event.Ended -> break
                     Event.Open -> {}
@@ -291,9 +349,9 @@ class ChatGateway @JvmOverloads constructor(
             try { g { closed() } } catch (_: Exception) {}
             opened.close(1000)
             if (socket === opened) socket = null
-            notices.tryEmit(Notice.Connected(false))
+            if (answered) notices.tryEmit(Notice.Connected(false))
         }
-        return true
+        return answered
     }
 
     private fun handle(text: String) {
@@ -305,6 +363,8 @@ class ChatGateway @JvmOverloads constructor(
                 GatewayNoticeKind.PAIRING_REQUESTED ->
                     notices.tryEmit(Notice.PairingRequested(n.name ?: "", n.client ?: "", n.code ?: ""))
                 GatewayNoticeKind.USED -> n.pairing?.let { notices.tryEmit(Notice.Used(it)) }
+                GatewayNoticeKind.CODE_UNAVAILABLE -> notices.tryEmit(Notice.CodeUnavailable)
+                GatewayNoticeKind.ACCESS -> access(n)?.let { notices.tryEmit(Notice.Access(it)) }
             }
         }
         send(step.frames)
@@ -316,6 +376,18 @@ class ChatGateway @JvmOverloads constructor(
                 if (frame != null) send(listOf(frame))
             }
         }
+    }
+
+    private fun access(n: GatewayNotice): ChatAccess? {
+        val state = when (n.access ?: return null) {
+            GatewayAccessState.COVERED -> ChatAccess.State.COVERED
+            GatewayAccessState.NOT_COVERED -> ChatAccess.State.NOT_COVERED
+            GatewayAccessState.OTHER_KIND -> ChatAccess.State.OTHER_KIND
+            GatewayAccessState.UNCHECKED -> ChatAccess.State.UNCHECKED
+            GatewayAccessState.UNNAMED, GatewayAccessState.BAD_PROOF -> ChatAccess.State.UNCONFIRMED
+            GatewayAccessState.FREE -> ChatAccess.State.FREE
+        }
+        return ChatAccess(state, n.by?.takeIf { it == "app" || it == "home" }, n.untilMs, n.kinds)
     }
 
     private fun send(frames: List<String>) {

@@ -5589,6 +5589,12 @@ public protocol LibraryGatewayProtocol: AnyObject, Sendable {
     func entries() throws  -> [GatewayEntry]
     
     /**
+     * Moves an approved pairing's end to `ends_ms` (never past the device's own access: the host
+     * passes the earlier of the two). Save `entries` after.
+     */
+    func extend(id: String, endsMs: Int64, nowMs: Int64) throws  -> String
+    
+    /**
      * The socket opened: frames to send now.
      */
     func opened(nowMs: Int64) throws  -> [String]
@@ -5816,6 +5822,22 @@ open func entries()throws  -> [GatewayEntry]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_librarygateway_entries(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Moves an approved pairing's end to `ends_ms` (never past the device's own access: the host
+     * passes the earlier of the two). Save `entries` after.
+     */
+open func extend(id: String, endsMs: Int64, nowMs: Int64)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_librarygateway_extend(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterInt64.lower(endsMs),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
 })
 }
@@ -10301,7 +10323,10 @@ public func FfiConverterTypeGatewayHeader_lower(_ value: GatewayHeader) -> RustB
 /**
  * Something the host shows or logs: the relay's selection code (`code`); a chat app asking
  * to pair (`name`, `client` and the `code` the person matches); a pairing that called the
- * library (`pairing`).
+ * library (`pairing`); the relay could not give a code yet (`CodeUnavailable`); the relay's
+ * word on paid access (`Access`: `access`, what pays in `by` — "app" or "home" —, until when
+ * in `until_ms`, the kinds of data paid for in `kinds`, and the origin to sign a membership
+ * proof for in `checker`).
  */
 public struct GatewayNotice: Equatable, Hashable {
     public let kind: GatewayNoticeKind
@@ -10309,15 +10334,25 @@ public struct GatewayNotice: Equatable, Hashable {
     public let name: String?
     public let client: String?
     public let pairing: String?
+    public let access: GatewayAccessState?
+    public let by: String?
+    public let untilMs: Int64?
+    public let kinds: [String]
+    public let checker: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(kind: GatewayNoticeKind, code: String?, name: String?, client: String?, pairing: String?) {
+    public init(kind: GatewayNoticeKind, code: String?, name: String?, client: String?, pairing: String?, access: GatewayAccessState?, by: String?, untilMs: Int64?, kinds: [String], checker: String?) {
         self.kind = kind
         self.code = code
         self.name = name
         self.client = client
         self.pairing = pairing
+        self.access = access
+        self.by = by
+        self.untilMs = untilMs
+        self.kinds = kinds
+        self.checker = checker
     }
 
     
@@ -10340,7 +10375,12 @@ public struct FfiConverterTypeGatewayNotice: FfiConverterRustBuffer {
                 code: FfiConverterOptionString.read(from: &buf), 
                 name: FfiConverterOptionString.read(from: &buf), 
                 client: FfiConverterOptionString.read(from: &buf), 
-                pairing: FfiConverterOptionString.read(from: &buf)
+                pairing: FfiConverterOptionString.read(from: &buf), 
+                access: FfiConverterOptionTypeGatewayAccessState.read(from: &buf), 
+                by: FfiConverterOptionString.read(from: &buf), 
+                untilMs: FfiConverterOptionInt64.read(from: &buf), 
+                kinds: FfiConverterSequenceString.read(from: &buf), 
+                checker: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -10350,6 +10390,11 @@ public struct FfiConverterTypeGatewayNotice: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.client, into: &buf)
         FfiConverterOptionString.write(value.pairing, into: &buf)
+        FfiConverterOptionTypeGatewayAccessState.write(value.access, into: &buf)
+        FfiConverterOptionString.write(value.by, into: &buf)
+        FfiConverterOptionInt64.write(value.untilMs, into: &buf)
+        FfiConverterSequenceString.write(value.kinds, into: &buf)
+        FfiConverterOptionString.write(value.checker, into: &buf)
     }
 }
 
@@ -17426,6 +17471,111 @@ public func FfiConverterTypeExchangeStepKind_lower(_ value: ExchangeStepKind) ->
 
 
 /**
+ * Whether the relay serves chat apps for this library (`GatewayNotice.access`): covered (or a
+ * relay that does not charge, `Free`), or why not.
+ */
+
+public enum GatewayAccessState: Equatable, Hashable {
+    
+    case covered
+    case notCovered
+    case otherKind
+    case unchecked
+    case unnamed
+    case badProof
+    case free
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GatewayAccessState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGatewayAccessState: FfiConverterRustBuffer {
+    typealias SwiftType = GatewayAccessState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GatewayAccessState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .covered
+        
+        case 2: return .notCovered
+        
+        case 3: return .otherKind
+        
+        case 4: return .unchecked
+        
+        case 5: return .unnamed
+        
+        case 6: return .badProof
+        
+        case 7: return .free
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GatewayAccessState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .covered:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .notCovered:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .otherKind:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unchecked:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .unnamed:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .badProof:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .free:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGatewayAccessState_lift(_ buf: RustBuffer) throws -> GatewayAccessState {
+    return try FfiConverterTypeGatewayAccessState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGatewayAccessState_lower(_ value: GatewayAccessState) -> RustBuffer {
+    return FfiConverterTypeGatewayAccessState.lower(value)
+}
+
+
+
+/**
  * What a `GatewayNotice` reports.
  */
 
@@ -17434,6 +17584,8 @@ public enum GatewayNoticeKind: Equatable, Hashable {
     case selectionCode
     case pairingRequested
     case used
+    case codeUnavailable
+    case access
 
 
 
@@ -17461,6 +17613,10 @@ public struct FfiConverterTypeGatewayNoticeKind: FfiConverterRustBuffer {
         
         case 3: return .used
         
+        case 4: return .codeUnavailable
+        
+        case 5: return .access
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -17479,6 +17635,14 @@ public struct FfiConverterTypeGatewayNoticeKind: FfiConverterRustBuffer {
         
         case .used:
             writeInt(&buf, Int32(3))
+        
+        
+        case .codeUnavailable:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .access:
+            writeInt(&buf, Int32(5))
         
         }
     }
@@ -20986,6 +21150,30 @@ fileprivate struct FfiConverterOptionTypeStatus: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeGatewayAccessState: FfiConverterRustBuffer {
+    typealias SwiftType = GatewayAccessState?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGatewayAccessState.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGatewayAccessState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSignatureCheck: FfiConverterRustBuffer {
     typealias SwiftType = SignatureCheck?
 
@@ -23516,6 +23704,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_entries() != 7134) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_librarygateway_extend() != 20160) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_opened() != 58649) {

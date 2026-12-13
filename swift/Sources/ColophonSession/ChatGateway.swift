@@ -22,7 +22,46 @@ public actor ChatGateway {
         case selectionCode(String)
         case pairingRequested(name: String, client: String, code: String)
         case used(pairing: String)
+        /// True once the relay answered on a new connection (not when the socket was only asked for); false when it closed.
         case connected(Bool)
+        /// The relay could not give a selection code yet; the gateway asks again by itself.
+        case codeUnavailable
+        /// The relay could not be reached; the gateway tries again at `retryAt` (or at once after `retryNow()`).
+        case unreachable(retryAt: Date)
+        /// The relay's word on paid access for this library (sent after every connect and every proof).
+        case access(Access)
+    }
+
+    /// Whether the relay serves chat apps for this library, as it said last.
+    public struct Access: Sendable, Equatable {
+        public enum State: Sendable, Equatable {
+            /// Paid access covers what this app serves.
+            case covered
+            /// Nothing pays for chat apps in this library.
+            case notCovered
+            /// Paid access covers other kinds of data (`kinds`), not this app's.
+            case otherKind
+            /// The relay could not check paid access now; chat apps may be refused until it can.
+            case unchecked
+            /// The relay could not tie this device to its library (no library named, or a proof it could not read).
+            case unconfirmed
+            /// The relay does not charge (a development relay).
+            case free
+        }
+        public let state: State
+        /// What pays: a purchase in an app (`.app`) or a rented home (`.home`); nil when unknown or unpaid.
+        public let paidBy: PaidBy?
+        public enum PaidBy: Sendable, Equatable { case app, home }
+        /// Until when it is paid, when known.
+        public let until: Date?
+        /// The kinds of data paid for (`podcasts`, `books`, `saved`, `notes`).
+        public let kinds: [String]
+        /// Whether chat apps can read now.
+        public var serves: Bool { state == .covered || state == .free }
+
+        public init(state: State, paidBy: PaidBy?, until: Date?, kinds: [String]) {
+            self.state = state; self.paidBy = paidBy; self.until = until; self.kinds = kinds
+        }
     }
 
     /// A pairing as the device keeps it.
@@ -52,6 +91,8 @@ public actor ChatGateway {
     public nonisolated let noticeStream: AsyncStream<Notice>
     private var socket: URLSessionWebSocketTask?
     private var running = false
+    /// Set by `retryNow()`: the wait between attempts ends early.
+    private var retryRequested = false
     /// Signs a fresh membership proof for a tunnel, sent after every connect (`proveMembership`).
     private var membership: (@Sendable (_ tunnel: String) async -> String?)?
 
@@ -111,6 +152,13 @@ public actor ChatGateway {
     /// Denies the pending pairing showing `code`.
     public func deny(code: String) throws {
         _ = try gateway.decide(code: code, approve: false, propose: false, endsMs: 0, nowMs: Self.now())
+        try persist()
+    }
+
+    /// Moves an approved pairing's end to `ends` (the person keeps it longer). Never later than this device's own
+    /// access: the app passes the earlier of the two.
+    public func extend(pairing id: String, until ends: Date) throws {
+        _ = try gateway.extend(id: id, endsMs: Int64(ends.timeIntervalSince1970 * 1000), nowMs: Self.now())
         try persist()
     }
 
@@ -209,18 +257,28 @@ public actor ChatGateway {
         socket = nil
     }
 
+    /// Ends the wait after a failed attempt and tries again now.
+    public func retryNow() { retryRequested = true }
+
     private func run() async {
         var backoff: UInt64 = 1_000
         while running {
             let opened = await connectOnce()
             if opened { backoff = 1_000 }
             guard running else { break }
-            try? await Task.sleep(nanoseconds: backoff * 1_000_000)
+            // A connection that never answered is worth saying so, with when the next try is.
+            if !opened { notices.yield(.unreachable(retryAt: Date.now.addingTimeInterval(Double(backoff) / 1000))) }
+            retryRequested = false
+            var waited: UInt64 = 0
+            while waited < backoff, running, !retryRequested {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                waited += 250
+            }
             backoff = min(backoff * 2, 60_000)
         }
     }
 
-    /// One connection, until it closes. True when it opened.
+    /// One connection, until it closes. True when the relay answered on it.
     private func connectOnce() async -> Bool {
         guard let urlString = try? gateway.connectUrl(), let url = URL(string: urlString),
               let headers = try? gateway.connectHeaders(platform: platform) else { return false }
@@ -233,24 +291,26 @@ public actor ChatGateway {
         guard let first = try? gateway.opened(nowMs: Self.now()) else { return false }
         await send(first)
         await sendMembership()
-        notices.yield(.connected(true))
         let ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, await self.tick() else { break }
             }
         }
+        var answered = false
         defer {
             ticker.cancel()
             try? gateway.closed()
-            notices.yield(.connected(false))
+            if answered { notices.yield(.connected(false)) }
         }
         while running, socket === task {
-            guard let message = try? await task.receive() else { return true }
+            // The socket counts as open only once the relay answered on it: a refused or unreachable relay fails here.
+            guard let message = try? await task.receive() else { return answered }
+            if !answered { answered = true; notices.yield(.connected(true)) }
             guard case .string(let text) = message else { continue }
             await handle(text)
         }
-        return true
+        return answered
     }
 
     /// Pings and code retries; false when the relay stopped answering (the socket is closed).
@@ -274,6 +334,8 @@ public actor ChatGateway {
             case .pairingRequested:
                 notices.yield(.pairingRequested(name: n.name ?? "", client: n.client ?? "", code: n.code ?? ""))
             case .used: if let p = n.pairing { notices.yield(.used(pairing: p)) }
+            case .codeUnavailable: notices.yield(.codeUnavailable)
+            case .access: if let access = Self.access(n) { notices.yield(.access(access)) }
             }
         }
         await send(step.frames)
@@ -284,6 +346,25 @@ public actor ChatGateway {
                 await send([frame])
             }
         }
+    }
+
+    private static func access(_ n: GatewayNotice) -> Access? {
+        guard let raw = n.access else { return nil }
+        let state: Access.State = switch raw {
+        case .covered: .covered
+        case .notCovered: .notCovered
+        case .otherKind: .otherKind
+        case .unchecked: .unchecked
+        case .unnamed, .badProof: .unconfirmed
+        case .free: .free
+        }
+        let paidBy: Access.PaidBy? = switch n.by {
+        case "app"?: .app
+        case "home"?: .home
+        default: nil
+        }
+        return Access(state: state, paidBy: paidBy, until: n.untilMs.map { Date(timeIntervalSince1970: Double($0) / 1000) },
+                      kinds: n.kinds)
     }
 
     private func send(_ frames: [String]) async {
