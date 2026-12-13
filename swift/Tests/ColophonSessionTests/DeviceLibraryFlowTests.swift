@@ -905,13 +905,13 @@ import ColophonKeys
     }
 
     /// A home that takes the request and never answers: launch waits for it only briefly, then opens the records on
-    /// this device and says Not syncing.
+    /// this device and says Not syncing. Locking meanwhile ends the waiting request instead of waiting for it.
     @Test func aHomeThatNeverAnswersStillOpensWithinSeconds() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First")
         try await fixture.createHostedLibrary(in: app)
         var silentApp = app
-        let transport = SilentHome()
+        let transport = SilentHome(answering: fixture.home)
         silentApp.homeTransport = transport
         let flow = fixture.flow(silentApp, named: "First")
         let started = ContinuousClock.now
@@ -920,8 +920,22 @@ import ColophonKeys
         #expect(flow.state == .open(.returning))
         #expect(flow.notice?.kind == .notSyncing)
         #expect(await transport.requests > 0)
-        // Not locked here: locking waits for the pass in flight, which this home never ends.
-        flow.session?.stopSync()
+        let session = try #require(flow.session)
+
+        // The app goes to the background while the pass still waits on the home: locking ends the pass, not waits.
+        try #require(await transport.waiting > 0)
+        let locking = ContinuousClock.now
+        await session.lock()
+        #expect(ContinuousClock.now - locking < .seconds(2))
+        #expect(session.phase == .locked)
+        #expect(await transport.waiting == 0, "the request in flight ended")
+
+        // Back in the foreground with the home answering: the library opens and syncs.
+        await transport.answer()
+        await session.unlock()
+        #expect(session.phase == .ready)
+        #expect(await session.syncNow())
+        await session.lock()
     }
 
     @Test func anOfflineHomeWithoutLocalRecordsIsUnreachable() async throws {
@@ -2249,12 +2263,21 @@ import ColophonKeys
         }
     }
 
-    /// Accepts every request and never answers (until the task is cancelled).
+    /// Accepts every request and never answers (the request ends only when its task is cancelled), until `answer()`:
+    /// then it passes requests to the home behind it.
     private actor SilentHome: HomeTransport {
+        let home: any HomeTransport
         private(set) var requests = 0
+        private(set) var waiting = 0
+        private var answering = false
+        init(answering home: any HomeTransport) { self.home = home }
 
+        func answer() { answering = true }
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
             requests += 1
+            if answering { return try await home.send(request) }
+            waiting += 1
+            defer { waiting -= 1 }
             try await Task.sleep(for: .seconds(3_600))
             throw CancellationError()
         }
