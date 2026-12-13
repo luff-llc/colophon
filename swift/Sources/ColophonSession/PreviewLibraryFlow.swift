@@ -242,11 +242,8 @@ import Observation
 
     public func setAsideAndContinue() async {
         calls.append("setAsideAndContinue")
-        switch state {
-        case .foundRecords(let found): setAside += found.unsentItems
-        case .otherLibrary(let other): setAside += other.unsentItems
-        default: break
-        }
+        guard case .foundRecords(let found) = state else { return }
+        setAside += found.unsentItems
         state = .open(.created)
     }
 
