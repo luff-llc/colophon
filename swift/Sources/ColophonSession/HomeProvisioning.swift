@@ -93,28 +93,10 @@ public struct HomeProvisioning: Sendable {
         return Self.located(data, account: account)?.home
     }
 
-    /// What looking for a hosted library found, kept apart so each answer gets its own words.
+    /// What looking for a hosted library found: the library, or why there is none (the flow's notice says it).
     public enum HostedLookup: Sendable, Equatable {
         case found(account: String, home: URL)
-        /// The service answered: no library for this purchase or setup code.
-        case notFound
-        /// No setup code was given and this app holds no purchase to look with: nothing was asked.
-        case noPurchase
-        /// The setup code was already used.
-        case codeUsed
-        /// The service couldn't be reached, or answered nothing usable.
-        case unreachable
-
-        /// What `LibraryFlowSettings.findHosted` gives the flow: the library, nil for "none found", or why it couldn't look.
-        func library() throws -> (account: String, home: URL)? {
-            switch self {
-            case .found(let account, let home): return (account, home)
-            case .notFound: return nil
-            case .noPurchase: throw HomeLookupFailure.noPurchase
-            case .codeUsed: throw HomeLookupFailure.codeUsed
-            case .unreachable: throw HomeLookupFailure.unreachable
-            }
-        }
+        case failed(HomeLookupFailure)
     }
 
     /// Looks for the library a purchase pays for, or a rented home's setup code sets up. Asking does not use the code up;
@@ -126,19 +108,20 @@ public struct HomeProvisioning: Sendable {
         } else if let entitlement, let jws = await entitlement(), !jws.isEmpty {
             proof = ["store": "appstore", "signedTransaction": jws]
         } else {
-            return .noPurchase
+            return .failed(.noPurchase)
         }
-        guard let (status, data) = await answer(locate: ["proof": proof]) else { return .unreachable }
+        guard let (status, data) = await answer(locate: ["proof": proof]) else { return .failed(.unreachable) }
         switch status {
         case 200:
             if let found = Self.located(data, account: nil) { return .found(account: found.account, home: found.home) }
             let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            return answer?["found"] as? Bool == false ? .notFound : .unreachable
-        case 404: return .notFound
+            return .failed(answer?["found"] as? Bool == false ? .notFound : .unreachable)
+        case 404: return .failed(.notFound)
         case 409, 410:
             let refused = Refused(status: status, body: data)
-            return ["used", "spent", "refused:used", "refused:spent"].contains(refused.result ?? "") || status == 410 ? .codeUsed : .notFound
-        default: return .unreachable
+            let used = ["used", "spent", "refused:used", "refused:spent"].contains(refused.result ?? "") || status == 410
+            return .failed(used ? .codeUsed : .notFound)
+        default: return .failed(.unreachable)
         }
     }
 
@@ -177,10 +160,8 @@ public extension LibraryFlowSettings {
     init(appName: String, home: HomeProvisioning, homeLabel: String, relyingParty: String, otherApps: [String] = [],
          itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil) {
         // Only an app that sells access (it hands over its purchase) offers to find a library by it.
-        var findHosted: (@Sendable (_ setupCode: String?) async throws -> (account: String, home: URL)?)?
-        if home.entitlement != nil {
-            findHosted = { code in try await home.find(setupCode: code).library() }
-        }
+        let findHosted: (@Sendable (_ setupCode: String?) async -> HomeProvisioning.HostedLookup)? =
+            home.entitlement == nil ? nil : { code in await home.find(setupCode: code) }
         self.init(appName: appName, defaultHomeBase: home.libraries, defaultHomeLabel: homeLabel,
                   relyingParty: relyingParty, otherApps: otherApps, itemCount: itemCount,
                   homeRequest: { account, url in try await home.request(account: account, home: url) },

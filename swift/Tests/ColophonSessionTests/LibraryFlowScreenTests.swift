@@ -218,11 +218,10 @@ import Testing
                                          .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
                                          .joinStopped(restored: true), .joinStopped(restored: false),
                                          .letInNotSent(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
-                                         .hostedLookup(.noPurchase), .hostedLookup(.codeUsed),
+                                         .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
-                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
-                                         .noticeActionFailed] {
+                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey] {
             sentences.append(words.notice(kind))
         }
         for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other] {

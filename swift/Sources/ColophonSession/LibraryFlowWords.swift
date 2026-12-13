@@ -316,7 +316,6 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
         case .keyChangeNotForThisDevice: return "That isn’t a change that only adds \(thisDevice) to your library, so nothing was signed."
-        case .noHostedLibraryFound: return "No library was found for that purchase. Try your library’s passkey. On a device that has your library, open Library and tap Copy Library Address, then paste it here."
         case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
         case .keyPending: return "This change waits your library’s waiting period, so a stolen key can’t make it unseen. Try again after that to finish."
         case .keyWaiting(let name, let until):
@@ -335,7 +334,6 @@ public struct LibraryFlowWords: Sendable, Equatable {
             guard let until else { return "More access for “\(name)” is proposed and takes effect after your library’s waiting period." }
             return "More access for “\(name)” is proposed. It takes effect \(Self.when(until, now: now)), when the computer that made your library enacts it."
         case .becameKey: return "\(capitalThisDevice) is a key of your library now. Add a passkey so your library opens anywhere."
-        case .noticeActionFailed: return "That didn’t finish. Nothing changed. Check that \(thisDevice) is online and try again."
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
         case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
         case .homeRefused: return "That home didn’t accept the request. Check the address and setup code."
@@ -358,6 +356,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "Only a device that can change your library’s keys, or one with its passkey, can let another device in."
         case .hostedLookup(let failure):
             switch failure {
+            case .notFound: return "No library was found for that purchase. Try your library’s passkey. On a device that has your library, open Library and tap Copy Library Address, then paste it here."
             case .unreachable: return "Couldn’t reach LUFF to look for your library. Check that \(thisDevice) is online and try again."
             case .noPurchase: return "\(appName) found no purchase here that pays for a library. Try a passkey, or ask a device that has your library."
             case .codeUsed: return "That setup code has already been used. Ask for a new one where you got it."

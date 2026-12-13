@@ -24,9 +24,9 @@ public struct LibraryFlowSettings: Sendable {
     /// try the default home. Passkey sign-in asks it first, so a library on another home opens with the passkey alone.
     public let locate: (@Sendable (_ account: String) async -> URL?)?
     /// The library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and its place.
-    /// Throws `HomeLookupFailure` to say why none was found; nil is "the service holds no library for it". Set only by an
-    /// app that sells access: an app that sells nothing offers no Find My Library at all (nothing sells a rented home yet).
-    public let findHosted: (@Sendable (_ setupCode: String?) async throws -> (account: String, home: URL)?)?
+    /// `HomeProvisioning.find(setupCode:)`'s answer: the library, or why none was found. Set only by an app that sells
+    /// access: an app that sells nothing offers no Find My Library at all (nothing sells a rented home yet).
+    public let findHosted: (@Sendable (_ setupCode: String?) async -> HomeProvisioning.HostedLookup)?
 
     #if DEBUG
     /// Lifetime for libraries created by UI tests on a staging or loopback home.
@@ -40,7 +40,7 @@ public struct LibraryFlowSettings: Sendable {
                 securityKeyRelyingParty: String? = nil,
                 homeRequest: (@Sendable (_ account: String, _ home: URL) async throws -> Data)? = nil,
                 locate: (@Sendable (_ account: String) async -> URL?)? = nil,
-                findHosted: (@Sendable (_ setupCode: String?) async throws -> (account: String, home: URL)?)? = nil) {
+                findHosted: (@Sendable (_ setupCode: String?) async -> HomeProvisioning.HostedLookup)? = nil) {
         self.appName = appName
         self.defaultHomeBase = defaultHomeBase
         self.defaultHomeLabel = defaultHomeLabel
@@ -2970,22 +2970,13 @@ public struct ExistingLibrary: Sendable {
         let code = setupCode.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
         isWorking = true
         notice = nil
-        let found: (account: String, home: URL)?
-        do {
-            found = try await find(code)
-            try Task.checkCancellation()
-        } catch {
-            isWorking = false
-            if error is CancellationError { return }
-            notice = LibraryNotice(kind: .hostedLookup(error as? HomeLookupFailure ?? .unreachable))
-            return
-        }
+        let lookup = await find(code)
         isWorking = false
-        guard let found else {
-            notice = LibraryNotice(kind: .noHostedLibraryFound)
-            return
+        guard !Task.isCancelled else { return }
+        switch lookup {
+        case .failed(let failure): notice = LibraryNotice(kind: .hostedLookup(failure))
+        case .found(let account, let home): await useLibrary(address: Self.address(account: account, home: home))
         }
-        await useLibrary(address: Self.address(account: found.account, home: found.home))
     }
 
     @discardableResult public func openKeptLibrary() async -> LibraryState {

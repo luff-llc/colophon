@@ -263,9 +263,11 @@ public struct AnotherDeviceCode: Sendable, Equatable {
     public init(code: String, ends: Date) { self.code = code; self.ends = ends }
 }
 
-/// Why a lookup for a hosted library (`findHostedLibrary(setupCode:)`) found none. `HomeProvisioning.find(setupCode:)`
-/// is the one source: its `HostedLookup` answers map here (`HomeProvisioning.HostedLookup.failure`).
+/// Why a lookup for a hosted library (`findHostedLibrary(setupCode:)`) found none, as
+/// `HomeProvisioning.find(setupCode:)` answers it (`HostedLookup.failed`).
 public enum HomeLookupFailure: Error, Sendable, Equatable {
+    /// The service answered: it holds no library for this purchase or setup code.
+    case notFound
     /// LUFF could not be asked: offline, or the service did not answer.
     case unreachable
     /// This Apple Account has no purchase in this app that pays for a library: nothing was asked.
@@ -314,8 +316,6 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case needsHomeFirst, notAvailableYet, keyPending
         /// This device was let in to use the library, not to change its keys: a key of the library adds passkeys.
         case ownerChangesKeys
-        /// No library is hosted for that purchase or setup code.
-        case noHostedLibraryFound
         /// The change pasted from the computer isn't one that only adds this device's key to this library.
         case keyChangeNotForThisDevice
         /// A second home needs a second key first (a passkey): with one key a lost home could never be removed.
@@ -334,8 +334,7 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case joinStopped(restored: Bool)
         /// The device was let in, but the change has not reached the home yet: it gets in once this device syncs.
         case letInNotSent(name: String)
-        /// Find My Library could not look, or was told no: why (`HomeProvisioning.find(setupCode:)`). A lookup that
-        /// found nothing is `noHostedLibraryFound`.
+        /// Find My Library found no library, or could not look: why (`HomeProvisioning.find(setupCode:)`).
         case hostedLookup(HomeLookupFailure)
         /// Only a device that can change the library's keys, or its passkey, lets another device in.
         case cannotLetIn
@@ -349,8 +348,6 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case accessWaiting(name: String, until: Date?)
         /// This device became a key of the library (after Make This Device a Key).
         case becameKey
-        /// A security notice's button didn't finish: its words, never the error's.
-        case noticeActionFailed
     }
     public var id: UUID
     public var kind: Kind
