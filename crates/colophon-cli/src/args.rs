@@ -6,69 +6,76 @@ use serde_json::{json, Value};
 
 /// The help text.
 pub const USAGE: &str = "\
-usage: colophon [--json] [--dir <directory>] [--as <member>] <command> [options]
+usage: colophon [--json] [--dir <directory>] [--as <key>] <command> [options]
 
-a library's owner (in its own --dir):
+A library has parts (reading.books, reading.saved, listening.podcasts, notes, ...), keys that
+may change its keys and homes, and the devices, apps and agents it lets in. A <key> below is a
+key this computer keeps, by its name here (`colophon status` lists them).
+
+keeping a library (in its own --dir):
   create --home <https://host> [--namespaces a,b] [--label <label>] [--expires 1d]
        [--history public|members]
-                      make a library with its owner key and this machine's device, and give it
-                      that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
+                      make a library with its own key and this computer's device, and give it
+                      that home (COLOPHON_PROVISION_TOKEN is the home's setup code, if any);
+                      --namespaces names its parts (all built-in parts by default);
                       --history public lets anyone read its history, which a person's library
-                      needs for its member links to be checked elsewhere.
+                      needs for its links to be checked elsewhere; --expires makes a test library
+  address             the library's address, for another device to open it
+  approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
+       [--service <audience> --purposes a,b] [--yes] [--dry-run]
+                      let in the app, agent or device that printed <request>: never more than
+                      it asked; --read/--propose/--write give it less, --expires gives it an
+                      end; with no terminal to ask on it needs --yes
   --as <kept/owner> approve <request> --import-for <kept/device> [--yes --review <review>]
                       review temporary write and import access for a separate device
-                      in the named device's unrestricted write namespaces
-  approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
-       [--yes] [--dry-run]
-                      let in the app, agent or device that printed <request>: no wider than it
-                      asked; with no terminal it needs --yes; the namespace options narrow it, --expires gives it an end
-  members [list]      everyone with access, with what they can do and when it ends, and the
-                      person a member is linked to (checked against that person's history)
-  members link <member> --project <library>
-                      in a person's own library: a proof that <member> of that project library
-                      is this person, for the project's owner
-  members link <member> --proof <proof>
+  members [list]      every device, app and agent let in, with what each can do and until
+                      when, and the person each is linked to
+  members link <key> --project <library>
+                      in a person's own library: a proof that <key> of that project library
+                      is this person, for the project's keeper
+  members link <key> --proof <proof>
                       in the project library: check the person's proof at their home and keep it
-  revoke <member>     end a member's access (its ID, a prefix of it, or its label)
+  revoke <key>        end a device's, app's or agent's access (its ID, the start of it, or its label)
   keys add <request> [--yes] [--dry-run]
                       make another device's key a key of the library (it can then change
                       keys, let devices in and add its own passkey): the device checks the
                       change and signs it, pasted back here; run again once it is in effect
-  access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes] [--dry-run]
-                      give a member already in more, in place: namespaces it may read,
-                      suggest to or change (never less), and a later end or none
-  proposals [--namespace <namespace>]
-                      what agents suggested, and how each was answered
-  accept|decline --namespace <namespace> <proposal>...
+  access <key> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes] [--dry-run]
+                      give a device, app or agent already in more, in place: parts it may
+                      read, suggest changes to or change (never less), and a later end or none
   changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
                       when each takes effect, and what changed that no key here signed
   changes refuse <id> say no to a waiting change of keys or homes, before its deadline
-  namespace add <name> --kinds <file>
-                      declare a namespace with your own record kinds (a JSON array of kind
-                      documents); this machine's device gets write access to it
-  namespaces          the library's namespaces and their kinds
-  kinds update <namespace> <file>
-                      replace one kind document of a namespace (a JSON object with its name)
-  address             the library's address, for another device to open it
-  homes               the library's homes
+  proposals [--namespace <part>]
+                      what agents suggested, and how each was answered
+  accept|decline --namespace <part> <proposal>...
+  namespace add <part> [--kinds <file>]
+                      add a part to the library: a built-in one by its name, or your own with
+                      its record kinds (a JSON array of kind documents); this computer's
+                      device can then change it
+  namespaces          the library's parts and their kinds
+  kinds update <part> <file>
+                      replace one kind document of a part (a JSON object with its name)
+  homes               the library's homes, and a change to them that waits
   home add <https://host>
-                      ask another home for a place and appoint it (COLOPHON_PROVISION_TOKEN is
-                      its setup code); with this key alone it waits the recovery delay
-  write <namespace> <kind> <json> [--propose]
-                      write one record as the acting member (a suggestion with --propose)
-  rename <id> <name>  a write-level display name change; undo it by renaming again
-  say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
+                      ask another home for a place and add it (COLOPHON_PROVISION_TOKEN is
+                      its setup code); with the library's key alone it waits the recovery delay
+  write <part> <kind> <json> [--propose]
+                      write one record as the acting key (a suggestion with --propose)
+  rename <id> <name>  a display name change; undo it by renaming again
+  say <text> [--to <key>]   a short message in notes (anyone who reads notes reads it)
   inbox [--since <cursor>] [--watch]
-                      messages to this member or to everyone; --watch prints each as it comes
-  read <namespace> [<query> [<json>]]
-                      the namespace as this member reads it, or one of its queries
+                      messages to this key or to everyone; --watch prints each as it comes,
+                      looking less often while nothing arrives
+  read <part> [<query> [<json>]]
+                      the part as this key reads it, or one of its queries
   sign --audience <https URL or urn:> --purpose <p> [--args <json>]
-                      a signed call for a service the grant names (request and approve take
+                      a signed call for a service this key was given (request and approve take
                       --service <https URL or urn:> --purposes a,b for it)
   copy --from <key> [--expires 7d] [--dry-run] | --resume <copy> | --delete <library> | --gc
-                      copy readable records to COLOPHON_STAGING_PREFIX or a local home;
-                      --resume continues a copy using its saved source and keys;
-                      --gc removes expired test libraries and --delete removes one by its full ID
+                      copy what <key> reads into a test library on COLOPHON_STAGING_PREFIX or a
+                      local home; --resume continues a copy; --gc removes ended test libraries
+                      and --delete removes one by its full ID
   combine --from <source> --into <kept-key> --bring-in
                       bring in records with existing import access and leave the source open
   combine --into <kept-key> --take-back <source-library-id>
@@ -92,39 +99,40 @@ a library's owner (in its own --dir):
                       matches, never replacing a value; --check lists filled covers that look
                       wrong; the report lists every write
 
-an app or agent asking to be let in:
-  request --account <id> --home <url> --label <label> [--role agent|device|server]
-       [--read a,b] [--propose a,b] [--write a,b]
-                      print one line for the owner to approve (in the app's Settings, or with
-                      `colophon approve`); later commands pick up the approval themselves
-  join <invite> ...   the same, from an invite; see below
+asking to be let in (an app, agent, device or server):
+  request --account <library id> --home <url> --label <label> [--role agent|device|server]
+       [--read a,b] [--propose a,b] [--write a,b] [--service <audience> --purposes a,b]
+                      print one line for the library's keeper to approve (in an app: Settings >
+                      Library > Access > Give an App or Agent Access; or `colophon approve`);
+                      later commands pick up the approval themselves
+  join <address> --label <label> --ask <part>:<read|propose|write> [--kinds a,b]...
+       [--allow-extra-kinds] [--wait] [--timeout <seconds>] [--accept-unpinned]
+                      ask to be let in as an agent; run again to resume. <address> is the
+                      library's address (`<library id> <home>`: Copy Library Address on a
+                      device, or `colophon address`), or {\"home\",\"account\",\"seq\",\"head\"}
+                      or a file holding either. A home's address alone can't show which library
+                      you join: it needs --accept-unpinned, or a yes on a terminal.
+                      write and propose ask only for the kinds the part offers agents;
+                      --kinds narrows them
 
 commands:
-  join <invite> --label <label> --ask <namespace>:<read|propose|write> [--kinds a,b]...
-       [--allow-extra-kinds] [--wait] [--timeout <seconds>] [--accept-unpinned]
-                      ask to join an account as an agent member; run again to resume.
-                      <invite> is {\"home\",\"account\",\"seq\",\"head\"} from a device of the
-                      account (or a file holding it): recommended, it pins the account.
-                      A bare home URL trusts the home on first use for both: join shows
-                      their fingerprint and asks, or takes --accept-unpinned.
-                      write and propose ask only for the kinds the domain offers agents;
-                      --kinds narrows them
-  status              the members on this machine
-  tools               the tools this member may call, with their effects
+  status              the keys on this computer: what each can do and until when, or what it
+                      waits for and where to approve it
+  tools               the tools this key may call, with their effects
   call <tool> [--input <json> | --input - | --input @<file>] [--request-id <id>] [--no-sync]
   query <tool> [--input ...] [--no-sync]
                       call a read tool
-  sync                catch up with the home once
-  log [--mine] [--namespace <namespace>] [--limit <n>]
-                      what this member wrote
-  leave [--yes]       delete this member's key and replica (a device must still revoke it)
+  sync                catch up with the library's home once
+  log [--mine] [--namespace <part>] [--limit <n>]
+                      what this key wrote
+  leave [--yes]       delete this computer's key and copy of the library (the library's
+                      keeper still ends its access with `revoke`)
   migrate <directory> [--as <name>]
                       keep using a key the JavaScript colophon kept in <directory> (its
                       --dir): copied here and checked against the library's history; the old
-                      directory is left unchanged. A member's key writes nothing to the
+                      directory is left unchanged. A device's key writes nothing to the
                       library. A library's own key also lets in a fresh device for this
-                      machine (one entry in the library: read and write on its namespaces),
-                      as `create` does; revoke the old device afterwards
+                      computer, as `create` does; revoke the old device afterwards
   law show | law graph
                       this library's rules in force, in words, or as a graph (Mermaid)
   law check <file> | law preview <file>
@@ -132,7 +140,7 @@ commands:
                       it would newly allow and refuse for every key this library knows.
                       Nothing is signed or changed
   law acts | law try <act> <json> | law do <act> <json> [--yes]
-                      the named acts (device.add, app.add, agent.add, home.main …): list
+                      the named acts (device.add, app.add, agent.add, home.main ...): list
                       them, see what one would change, or do it. <json> is the act's
                       arguments as one object. Removing a reader starts a new key
   law adopt <file> [--yes] | law propose <file> [--yes]
@@ -140,38 +148,39 @@ commands:
                       permission to write or propose, law do, adopt and propose ask
                       before a final sync (--yes for scripts). Sync other devices first
   law cancel | law enact <proposal> [--yes]
-                      cancel waiting changes or enact a signed proposal after its
-                      delay. If it ends writing, confirm a check for later edits
-  mcp                 serve this member's tools over MCP on standard input and output
-                      (tools/list, tools/call); standard output carries only the protocol
+                      call off waiting changes, or finish a waiting change after its delay
+                      (`colophon changes` lists them with their dates). If it ends writing,
+                      confirm a check for later edits
+  mcp                 serve this key's tools over MCP on standard input and output; a key
+                      still waiting to be let in gets library_status, which says why
   mcp --relay <origin> [--namespaces a,b]
                       serve them to chat apps through a Ligature relay: reads, and
-                      suggestions for pairings that may propose; never a write
+                      suggestions for chat apps that may propose; never a write
   mcp --http <port> --token-file <0600 file> [--allow-origin a,b] [--namespaces a,b]
                       serve them over MCP's HTTP transport on 127.0.0.1, to holders of the token
-  mcp-pairings        the chat apps paired with this member, and those waiting
+  mcp-pairings        the chat apps connected to this key, and those waiting
   mcp-approve <code> [--propose] [--days <n>]   (or --wait <seconds> [--code <code>])
-                      pair the chat app showing <code>: it reads until its end (30 days by
-                      default, never past this member's own end); --propose lets it suggest
+                      connect the chat app showing <code>: it reads until its end (30 days by
+                      default, never past this key's own end); --propose lets it suggest
   mcp-deny <code>     refuse a waiting chat app
-  mcp-revoke <id>     end a pairing now
-  mcp-code            a new selection code from the running relay server
-  mcp-status          whether the relay server runs and is connected, and how many chat apps are paired
+  mcp-revoke <id>     disconnect a chat app now
+  mcp-code            a new code from the running relay server
+  mcp-status          whether the relay server runs and is connected, and how many chat apps are connected
 
 options:
   --json              JSON on stdout (the default when stdout is not a terminal)
-  --dir <directory>   keep members there instead of COLOPHON_HOME
-  --as <member>       the member to act as (or COLOPHON_MEMBER); <account>/<member> when ambiguous
+  --dir <directory>   keep keys there instead of COLOPHON_HOME
+  --as <key>          the key to act as (or COLOPHON_MEMBER); <library id>/<key> when ambiguous
 
 exit codes:
   0  success
   1  usage or local error
   2  refused, with a reason code (by the core or the home)
-  3  not joined, awaiting approval, expired or revoked: ask the person
+  3  not let in yet, ended or removed: ask the person who keeps the library
   4  the home could not be reached or asked us to wait: retry later
 
 environment:
-  COLOPHON_HOME       the directory members are kept in (default ~/.colophon)
+  COLOPHON_HOME       the directory keys are kept in (default ~/.colophon)
 ";
 
 /// One access level asked for in a namespace.
