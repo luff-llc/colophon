@@ -97,7 +97,7 @@
   platforms:
     swift:
       status: implemented
-      source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#checkAgain]
+      source: [swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#checkAgain]
       tests: []
     kotlin: {status: missing, source: [], tests: []}
     js: {status: missing, source: [], tests: []}
@@ -127,7 +127,7 @@
   platforms:
     swift:
       status: implemented
-      source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#syncStatus, swift/Sources/ColophonSession/LibraryFlowWords.swift#syncLine]
+      source: [swift/Sources/ColophonSession/DeviceLibraryFlow+SyncStatus.swift#syncStatus, swift/Sources/ColophonSession/LibraryFlowWords.swift#syncLine]
       tests: []
     kotlin: {status: missing, source: [], tests: []}
     js: {status: missing, source: [], tests: []}

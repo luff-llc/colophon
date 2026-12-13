@@ -45,9 +45,9 @@
       "swift": {
         "status": "implemented",
         "source": [
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#pendingKey",
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#finishPendingKey",
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#addHostedKey"
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#pendingKey",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#finishPendingKey",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#addHostedKey"
         ],
         "tests": []
       },
@@ -204,7 +204,7 @@
       "swift": {
         "status": "implemented",
         "source": [
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#changeAccess"
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#changeAccess"
         ],
         "tests": []
       },
@@ -283,7 +283,7 @@
         "status": "implemented",
         "source": [
           "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#keyRequest",
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#adoptDeviceKey"
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#adoptDeviceKey"
         ],
         "tests": []
       },
@@ -358,8 +358,8 @@
       "swift": {
         "status": "implemented",
         "source": [
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#removeDevice",
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#deviceKey(of:among:devices:)"
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#removeDevice",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#deviceKey(of:among:devices:)"
         ],
         "tests": []
       },
@@ -510,9 +510,9 @@
       "swift": {
         "status": "implemented",
         "source": [
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#changeAccess",
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#access",
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#devices"
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#changeAccess",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#access",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#devices"
         ],
         "tests": []
       },
@@ -593,7 +593,7 @@
       "swift": {
         "status": "implemented",
         "source": [
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#read(code:)"
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+LetIn.swift#read(code:)"
         ],
         "tests": []
       },
