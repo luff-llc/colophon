@@ -334,12 +334,15 @@ describe('the gate', () => {
   test('content is shown only while usable; every other phase is a screen', () => {
     expect(gateContent({ phase: { kind: 'ready' } }, true)).toEqual({ kind: 'content', actions: [] });
     expect(gateContent({ phase: { kind: 'ready' } }, false).kind).toBe('screen');
-    expect(gateContent({ phase: { kind: 'retry' } }, true)).toMatchObject({ kind: 'content', status: 'Refresh failed' });
+    expect(gateContent({ phase: { kind: 'retry' } }, true)).toMatchObject({ kind: 'content', status: expect.stringContaining('Not syncing') });
     expect(gateContent({ phase: { kind: 'locked' } }, true)).toMatchObject({ kind: 'screen', id: 'library.locked', actions: ['unlock'] });
     expect(gateContent({ phase: { kind: 'denied' } }, true)).toMatchObject({ kind: 'screen', id: 'library.denied' });
     expect(gateContent({ phase: { kind: 'waitingForApproval' } }, false)).toMatchObject({ kind: 'screen', id: 'library.waiting' });
-    // The joining device shows no code of its own (spec §9.1): the six digits appear only while it pairs.
-    expect((gateContent({ phase: { kind: 'waitingForApproval' } }, false) as { message: string }).message).toContain('same code');
+    // The waiting screen says where to approve; it promises no code of its own (spec §9.1).
+    expect((gateContent({ phase: { kind: 'waitingForApproval' } }, false) as { message: string }).message).toContain('Let a Device In');
+    // An engine's reason is detail, never the message a person reads.
+    expect(gateContent({ phase: { kind: 'unavailable', reason: 'refused:revoked' } }, false)).toMatchObject({ detail: 'refused:revoked', actions: ['retry', 'rejoin'] });
+    expect((gateContent({ phase: { kind: 'unavailable', reason: 'refused:revoked' } }, false) as { message: string }).message).not.toContain('refused');
     expect(gateContent({ phase: { kind: 'updateRequired' } }, false)).toMatchObject({ id: 'library.updateRequired', actions: [] });
   });
 });
