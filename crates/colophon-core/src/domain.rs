@@ -256,6 +256,42 @@ impl std::fmt::Debug for ModuleRegistry {
     }
 }
 
+impl dyn DomainModule + '_ {
+    /// This module's operation contracts, built once per process.
+    ///
+    /// A module's contracts never change, but building them (JSON schemas for every
+    /// operation) can cost far more than the check that reads them: bringing in a few
+    /// thousand saved links spent most of its time rebuilding the list once per link.
+    /// Every per-operation lookup goes through here.
+    pub fn cached_operations(&self) -> &'static [Spec] {
+        use std::sync::{Mutex, OnceLock};
+        type Cache = BTreeMap<(usize, &'static str), &'static [Spec]>;
+        static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+        // Modules are registered as statics, so the address and namespace name one module.
+        let key = (std::ptr::from_ref(self).cast::<()>() as usize, self.namespace());
+        let cache = CACHE.get_or_init(Default::default);
+        if let Some(specs) = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
+            return specs;
+        }
+        // Built outside the lock: a module's builder may itself read the registry.
+        let built: &'static [Spec] = Box::leak(self.operations().into_boxed_slice());
+        *cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key)
+            .or_insert(built)
+    }
+
+    /// The contract of one operation kind, if this module has it.
+    pub fn operation_spec(&self, kind: &str) -> Option<&'static Spec> {
+        self.cached_operations().iter().find(|s| s.name == kind)
+    }
+}
+
 impl ModuleRegistry {
     /// Add a module. Duplicate namespaces are a host configuration error.
     pub fn with(mut self, module: &'static dyn DomainModule) -> Self {

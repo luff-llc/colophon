@@ -479,17 +479,24 @@ fn cost_of_a_live_write_with_1000_and_2000_slots() {
 
 /// One library of `n` notes written by a member engine, keys distinct per `v`.
 fn filled_library(v: u8, n: usize) -> (Fixture, Host, MemSource, Engine<MemSource>) {
-    let mut f = create_v(&[NS], v);
+    let saved = std::env::var("COST_KIND").is_ok_and(|k| k == "saved");
+    let ns = if saved { "reading.saved" } else { NS };
+    let mut f = create_v(&[ns], v);
     let _home = appoint_home(&mut f);
     let writer = f.host.identity(31 + v);
-    admit(&mut f, &writer, "Writer", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    admit(&mut f, &writer, "Writer", "device", terms_for(&[(ns, "write")]), terms_for(&[(ns, "write")]));
     let src = MemSource::new();
     src.store_account(&f.account);
     let mut host = std::mem::replace(&mut f.host, Host::new());
     let mut e = member_engine(&f, &host, &src, &writer, NOW);
     for i in 0..n {
-        engine_write(&mut e, &mut host, &src, NS, "createNotebook",
-            json!({"id": format!("n{v}-{i}"), "title": format!("Notebook {i}")}));
+        if saved {
+            engine_write(&mut e, &mut host, &src, ns, "capture",
+                json!({"id": format!("l{v}-{i}"), "url": format!("https://example.org/{v}/{i}"), "title": format!("Link {i}")}));
+        } else {
+            engine_write(&mut e, &mut host, &src, ns, "createNotebook",
+                json!({"id": format!("n{v}-{i}"), "title": format!("Notebook {i}")}));
+        }
     }
     (f, host, src, e)
 }
@@ -507,7 +514,8 @@ fn cost_of_a_bring_in_plan_for_the_sizes_asked() {
     for n in sizes {
         let (_fa, _ha, _sa, earlier) = filled_library(1, n);
         let (_fb, _hb, _sb, kept) = filled_library(2, n);
-        let spaces = vec![NS.to_owned()];
+        let saved = std::env::var("COST_KIND").is_ok_and(|k| k == "saved");
+        let spaces = vec![if saved { "reading.saved" } else { NS }.to_owned()];
         for round in 1..=2 {
             let t = Instant::now();
             let plan = colophon_core::v05::account::Account::bring_in_plan(earlier.account(), kept.account(), &spaces).unwrap();

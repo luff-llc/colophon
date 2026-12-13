@@ -1514,7 +1514,7 @@ impl<S: RecordSource> Engine<S> {
             self.account
                 .modules()
                 .module(ns)
-                .is_some_and(|m| m.operations().iter().any(|s| s.name == *k))
+                .is_some_and(|m| m.operation_spec(k).is_some())
         });
         if operation {
             self.account.refuse_if_stopped()?;
