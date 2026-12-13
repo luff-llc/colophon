@@ -1461,6 +1461,7 @@ public struct ExistingLibrary: Sendable {
                 return
             }
             guard hasCurrentKey, let note, records.account == note.account else {
+                if note == nil, try await finishUnfinishedLibrary(records) { return }
                 logFoundRecords(records, hasKey: hasKey, note: note, memberID: memberID)
                 await foundRecords(records)
                 return
@@ -1570,6 +1571,36 @@ public struct ExistingLibrary: Sendable {
             keepSession = true
             if note.ownerPasskey == nil, hasOwner { declareCatalog(in: candidate) }
         }
+    }
+
+    /// A first open that stopped between writing the new library's records and storing the device's note (the app was
+    /// closed or killed): the records are this device's own library, made by its keys, which are still here. Finish the
+    /// note and open it as the first open would have, instead of calling it "your library from another device".
+    private func finishUnfinishedLibrary(_ records: LibraryRecords) async throws -> Bool {
+        guard let account = records.account, records.localOnly, try app.keychain.account() == nil,
+              try app.keychain.hasMemberKey(), try app.keychain.hasOwnerKey() else { return false }
+        let member = try await KeyCustody.keyID(of: app.keychain.keys)
+        let ownerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+        let candidate = ColophonSession(configuration: app.configuration(home: nil, owner: app.keychain.ownerKeys),
+                                        expectedAccount: account, deviceKeychain: app.keychain)
+        await candidate.restore()
+        guard candidate.libraryID == account, candidate.memberID == member, candidate.hasUsableContent,
+              candidate.homes.isEmpty, ColophonDevice.hasControl(ownerID, in: candidate) else {
+            candidate.stopSync()
+            return false
+        }
+        do {
+            var note = DeviceAccount(account: account, home: nil, homeLabel: "")
+            note.memberID = member
+            note.history = try await candidate.worker.saveDeviceAuthority(to: app.keychain)
+            try app.keychain.setAccountForOpening(note)
+        } catch {
+            candidate.stopSync()
+            throw error
+        }
+        Self.log.notice("finished a library this device began making")
+        try await openCreated(candidate)
+        return true
     }
 
     /// An app that opens a library for the first time takes its history as it stands: the key changes made before
