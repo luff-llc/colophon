@@ -149,6 +149,10 @@ enum FolderFiles {
         private let activity: LockActivity.Token
         init(_ journal: DirectoryHandle, exclusive: Bool) throws {
             let activity = LockActivity.hold("Colophon library lock")
+            // While the app is being suspended no lock is taken: the caller stops between reads.
+            try LockActivity.admitLock()
+            var admitted = true
+            defer { if admitted { LockActivity.releaseLock() } }
             let fd = openat(journal.fd, "lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw FolderFiles.failure(errno, "lock") }
             // A suspended app or extension can keep its lock until foregrounded.
@@ -169,8 +173,9 @@ enum FolderFiles {
             }
             self.fd = fd
             self.activity = activity
+            admitted = false
         }
-        deinit { flock(fd, LOCK_UN); close(fd); activity.release() }
+        deinit { flock(fd, LOCK_UN); close(fd); LockActivity.releaseLock(); activity.release() }
     }
 }
 

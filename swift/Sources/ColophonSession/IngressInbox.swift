@@ -84,6 +84,8 @@ public actor IngressInbox {
         defer { close(fd) }
         let activity = LockActivity.hold("Colophon inbox lock")
         defer { activity.release() }
+        try LockActivity.admitLock()
+        defer { LockActivity.releaseLock() }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw StorageError.unavailable("Inbox is busy; retry") }
         defer { flock(fd, LOCK_UN) }
         return try action()

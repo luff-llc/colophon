@@ -1138,6 +1138,9 @@ public struct ExistingLibrary: Sendable {
         home = address.map { LibraryHome(name: note?.homeLabel ?? pendingAdoption?.homeLabel ?? ($0.host() ?? ""), address: $0, isDefault: false) }
         loadNudge(for: pair.source)
         session = candidate
+        // The earlier library is now the one the app works on: it syncs like any open library. A session handed over by
+        // the app, or one an earlier step paused, would otherwise stay paused and show Not Syncing.
+        candidate.startSync()
         state = .open(.returning)
     }
 

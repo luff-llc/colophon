@@ -90,6 +90,8 @@ import ColophonKeys
             oldMemberID: try #require(source.memberID), sourceSession: source) { _, _ in
                 Issue.record("Not Now must not adopt the earlier library into the device.")
             }
+        // The app hands over a session whose exchange it paused: the flow must start it once it works on that library.
+        source.stopSync()
         var reader = earlierApp
         reader.keychain = keptApp.keychain
         reader.homeTransport = home
@@ -112,6 +114,7 @@ import ColophonKeys
         #expect(flow.state == .open(.returning))
         let opened = try #require(flow.session)
         #expect(opened.libraryID == id)
+        #expect(!opened.isSyncPaused, "The earlier library works fully after Not Now: it must sync, not show Not Syncing")
         #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Reading".utf8)) != nil)
         _ = try await opened.perform(.saveLink(url: try #require(URL(string: "https://example.org/after")), title: "After"),
                                      observed: opened.observedRevision)
