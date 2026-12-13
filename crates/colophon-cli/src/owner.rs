@@ -2830,24 +2830,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
                 format!("\"{label}\" is already a key of this library."),
             ));
         }
-        let action = s.engine.account().begin_add_slot_with_signers(
-            std::slice::from_ref(&me),
-            SlotPlan {
-                controllers: vec![id.clone()],
-                label: label.clone(),
-            },
-            None,
-            fresh()?,
-        )?;
-        s.act(action)?;
-        s.sync(env)?;
-        return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "done": true}),
-            format!(
-                "\"{label}\" is a key of this library now, and opens it on its own. It can add a \
-                 passkey from its Library page."
-            ),
-        ));
+        return give_key_slot(env, &mut s, &me, &id, &label);
     }
     if let Some(p) = s
         .engine
@@ -2892,13 +2875,9 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             reply.text = Some(format!("{label} is waiting to become a key. After the delay, run `colophon law enact {proposal}`."));
             return Ok(reply);
         }
-        return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "waiting": false}),
-            format!(
-                "\"{label}\" is a key of this library. Run this command again to let it open the \
-                 library on its own."
-            ),
-        ));
+        // In force now: give it its own way in, in the same command, so the device has nothing left to wait for.
+        s.sync(env)?;
+        return give_key_slot(env, &mut s, &me, &id, &label);
     }
     let change = Change::add_controllers(vec![controller]);
     let action = s.engine.account().begin_transition(
@@ -2937,13 +2916,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .into_iter()
         .any(|c| c.id == id && !c.provisional && !c.suspended);
     if current {
-        return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "waiting": false}),
-            format!(
-                "\"{label}\" is a key of this library. Run this command again to let it open the \
-                 library on its own."
-            ),
-        ));
+        return give_key_slot(env, &mut s, &me, &id, &label);
     }
     let due = s
         .engine
@@ -2953,6 +2926,29 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .find(|p| p.adds.iter().any(|a| a == &id))
         .and_then(|p| p.due_ms);
     Ok(key_waiting(&label, &id, due))
+}
+
+/// Gives a key that is in force its own sealed way into the library (its slot), so the device opens the library and
+/// signs for it on its own. Done in the command that made it a key whenever the change took effect at once.
+fn give_key_slot(env: &mut Env, s: &mut Session, me: &str, id: &str, label: &str) -> CliResult<Reply> {
+    let action = s.engine.account().begin_add_slot_with_signers(
+        &[me.to_owned()],
+        SlotPlan {
+            controllers: vec![id.to_owned()],
+            label: label.to_owned(),
+        },
+        None,
+        fresh()?,
+    )?;
+    s.act(action)?;
+    s.sync(env)?;
+    Ok(ok(
+        json!({"ok": true, "key": id, "label": label, "waiting": false, "done": true}),
+        format!(
+            "\"{label}\" is a key of this library now, and opens it on its own. It can add a \
+             passkey from its Library page."
+        ),
+    ))
 }
 
 fn describe_roles(roles: &[String]) -> String {

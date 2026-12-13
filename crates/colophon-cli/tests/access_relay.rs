@@ -274,7 +274,8 @@ fn another_device_asks_to_become_a_key() {
     .unwrap();
     assert_eq!(added.exit, 0, "{}", added.value);
     assert_eq!(added.value["waiting"], false, "{}", added.value);
-    // Run again: the key gets its own way into the library.
+    // The same command gave the key its own way into the library: nothing is left to run.
+    assert_eq!(added.value["done"], true, "{}", added.value);
     let again = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
     assert_eq!(again["done"], true, "{again}");
     let third = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
