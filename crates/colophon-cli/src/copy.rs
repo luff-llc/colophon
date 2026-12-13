@@ -153,7 +153,7 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
                     .into(),
             ))?;
         let selector = std::str::from_utf8(&selector)
-            .map_err(|_| CliError::local("invalid copy source member"))?;
+            .map_err(|_| CliError::local("the copy's record of where it came from is damaged"))?;
         let dir = select_member(&env.root, Some(selector))?;
         if dir.account == id {
             return Err(CliError::Usage("a test copy is a library of its own: name the copy, not the library it came from".into()));

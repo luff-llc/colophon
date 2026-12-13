@@ -116,27 +116,27 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
     }
     if t.starts_with('{') {
         let v: Value = serde_json::from_str(t)
-            .map_err(|_| CliError::Usage("the invite is not valid JSON".into()))?;
+            .map_err(|_| CliError::Usage("that address is not valid JSON".into()))?;
         let home = v["home"]
             .as_str()
             .filter(|h| h.starts_with("https://") || h.starts_with("http://"))
-            .ok_or_else(|| CliError::Usage("the invite names no home address".into()))?;
+            .ok_or_else(|| CliError::Usage("that address names no home".into()))?;
         let account = match &v["account"] {
             Value::Null => None,
             Value::String(a) if is_lower_hex(a, 64) => Some(a.clone()),
-            _ => return Err(CliError::Usage("the invite's account is 64 hex".into())),
+            _ => return Err(CliError::Usage("the library ID in that address is 64 hex".into())),
         };
         let head = match (&v["seq"], &v["head"]) {
             (Value::Null, Value::Null) => None,
             (Value::Number(n), Value::String(d)) if is_digest(d) => Some((
                 n.as_u64()
                     .filter(|s| *s >= 1)
-                    .ok_or_else(|| CliError::Usage("the invite's seq is at least 1".into()))?,
+                    .ok_or_else(|| CliError::Usage("the seq in that address is at least 1".into()))?,
                 d.clone(),
             )),
             _ => {
                 return Err(CliError::Usage(
-                    "the invite's seq and head come together".into(),
+                    "the seq and head in that address come together".into(),
                 ))
             }
         };
@@ -148,14 +148,14 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
     }
     if may_read_file {
         let meta = std::fs::metadata(t)
-            .map_err(|_| CliError::Usage(format!("`{t}` is not a home address, invite or file")))?;
+            .map_err(|_| CliError::Usage(format!("`{t}` is not a library's address, a home's address or a file holding one")))?;
         if meta.len() > 65_536 {
-            return Err(CliError::Usage("the invite file is too large".into()));
+            return Err(CliError::Usage("that file is too large to be an address".into()));
         }
         let body = std::fs::read_to_string(t)?;
         return parse_invite_at(&body, false);
     }
-    Err(CliError::Usage("not a home address or an invite".into()))
+    Err(CliError::Usage("that is not a library's address (`<library id> <home>`)".into()))
 }
 
 /// The account and head a home's public head names (`GET {base}/head`): `(account, seq,
@@ -255,7 +255,7 @@ pub fn join(
         [] => start(env, &name, &invite, label, "agent", terms, accept_unpinned)?,
         _ => {
             return Err(CliError::Usage(format!(
-                "`{name}` names members of several accounts: pass --as <account>/{name}"
+                "`{name}` names keys of several libraries: pass --as <library id>/{name}"
             )))
         }
     };
@@ -311,7 +311,7 @@ fn start(
     if invite.account.as_deref().is_some_and(|a| a != account) {
         return Err(CliError::refused(
             "fork",
-            "the home serves another account than the invite names",
+            "that home keeps another library than the address names",
         ));
     }
     // The account's ID pins it: it is the digest of the account's first entry, so a home cannot
@@ -346,7 +346,7 @@ fn start(
     let _held = crate::dir::lock(&dir)?;
     if dir.exists() {
         return Err(CliError::local(format!(
-            "member `{name}` appeared meanwhile"
+            "a key named `{name}` appeared meanwhile: run this again"
         )));
     }
     let key = KeyFile::generate()?;
@@ -471,7 +471,7 @@ fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
         if head_account != member.account {
             return Err(CliError::refused(
                 "fork",
-                "the home now serves another account",
+                "that home now keeps another library",
             ));
         }
         let Some(entries) = read_history(env, &member, &identity)? else {
@@ -607,7 +607,7 @@ fn read_history(
     }
     Err(CliError::refused(
         "unavailable",
-        "the history is longer than a member holds",
+        "the library's history is longer than this computer keeps for one key",
     ))
 }
 

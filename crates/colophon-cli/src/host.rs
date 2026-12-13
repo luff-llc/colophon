@@ -137,7 +137,7 @@ pub fn sign_steps(id: &SoftwareIdentity, steps: &[SigningStep]) -> CliResult<Vec
         .map(|s| {
             if s.signer() != me || s.challenge().is_some() {
                 return Err(CliError::local(
-                    "the core asked for a signature this member's key cannot give",
+                    "the library asked for a signature this key cannot give",
                 ));
             }
             Ok(SignatureResult {
@@ -209,7 +209,7 @@ impl Session {
         let key = KeyFile::load(&dir)?;
         let identity = identity_of(&key)?;
         if identity.id() != member.member {
-            return Err(CliError::local("the key file is not this member's"));
+            return Err(CliError::local("the key file here belongs to another key"));
         }
         let state = state::load(&dir)?;
         let replica = if persist {
@@ -947,7 +947,7 @@ fn unlock_own_slot(engine: &mut Engine<Replica>, identity: &SoftwareIdentity) ->
         .slots()?
         .into_iter()
         .find(|o| o.controllers.len() == 1 && o.controllers[0].0 == me)
-        .ok_or_else(|| CliError::local("no slot of the account opens with this key"))?;
+        .ok_or_else(|| CliError::local("this key doesn't open the library: none of its locked copies is sealed to it"))?;
     let secrets = engine
         .begin_unlock_slot(slot.index)?
         .iter()

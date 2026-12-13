@@ -1460,7 +1460,7 @@ fn an_agent_uses_its_tools_over_mcp() {
 
     // While the server runs, it holds the member: another process is refused.
     let busy = rig.cli(&["--as", "helper", "tools"]).unwrap_err();
-    assert!(busy.detail().contains("in use"), "{busy}");
+    assert!(busy.detail().contains("is using `helper` right now"), "{busy}");
     drop(server);
     for (name, input, reply) in [
         ("reading.books__deleteBook", r#"{"id":"b1"}"#, withheld),

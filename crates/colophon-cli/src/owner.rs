@@ -119,7 +119,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             }
             Some("link") => member_link(env, wanted, &rest[1..]),
             Some(_) => Err(usage(
-                "members, or members link <member> --project <account> | --proof <proof>",
+                "members, or members link <key> --project <library id> | --proof <proof>",
             )),
         },
         "kinds" => kinds_update(env, wanted, rest),
@@ -303,7 +303,7 @@ fn dirs(env: &Env, wanted: Option<&str>) -> CliResult<(MemberDir, MemberDir)> {
         }
         _ => {
             return Err(usage(
-                "this directory holds several libraries' keys: pass --as <account>/owner",
+                "this directory holds several libraries' keys: pass --as <library id>/owner",
             ))
         }
     };
@@ -904,7 +904,7 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     }
     Ok(ok(
         json!({"ok": true, "home": home, "homes": s.engine.account().homes().len()}),
-        format!("Added {home} as a home of library {account}."),
+        format!("{home} is a home of library {account} now."),
     ))
 }
 
@@ -1245,7 +1245,7 @@ fn request_terms(
     }
     if levels.is_empty() {
         return Err(usage(
-            "name what to ask for with --read, --propose or --write <namespace,...>",
+            "name what to ask for with --read, --propose or --write <part,...> (reading.books, notes, ...)",
         ));
     }
     if levels.len() > 64 {
@@ -2004,7 +2004,7 @@ fn namespaces_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let mut s = Session::open(env, owner)?;
     if let Err(e) = s.sync(env) {
         env.say(&format!(
-            "listing this machine's copy; the sync failed: {}",
+            "This is what this computer last saw; it couldn't catch up just now: {}",
             e.detail()
         ));
     }
@@ -2091,7 +2091,7 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
         (Some(d), Some(k)) if d["kinds"] != Value::Array(k.clone()) => {
             return Err(CliError::refused(
                 "conflict",
-                "the namespace is already declared with other kinds: change one with `kinds update`",
+                "the library already keeps that part with other kinds: change one with `kinds update`",
             ))
         }
         (Some(d), _) => d["kinds"].as_array().cloned().unwrap_or_default(),
@@ -2369,7 +2369,7 @@ fn say(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply>
                 .collect();
             match found.as_slice() {
                 [one] => json!(one),
-                [] => return Err(usage(format!("no member matches `{t}`"))),
+                [] => return Err(usage(format!("no device, app or agent matches `{t}` (`colophon members` lists them)"))),
                 _ => return Err(usage(format!("`{t}` matches several members"))),
             }
         }
@@ -2514,7 +2514,7 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let mut s = Session::open(env, owner)?;
     if let Err(e) = s.sync(env) {
         env.say(&format!(
-            "listing this machine's copy; the sync failed: {}",
+            "This is what this computer last saw; it couldn't catch up just now: {}",
             e.detail()
         ));
     }
@@ -2523,14 +2523,29 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let lines: Vec<String> = list
         .iter()
         .map(|m| {
+            let reads: Vec<&String> =
+                m.readable.iter().filter(|n| !m.writable.contains(n)).collect();
+            let mut can = Vec::new();
+            if !m.writable.is_empty() {
+                can.push(format!("changes {}", crate::words::parts(&m.writable)));
+            }
+            if !m.proposal_only.is_empty() {
+                can.push(format!("suggests changes to {}", crate::words::parts(&m.proposal_only)));
+            }
+            if !reads.is_empty() {
+                can.push(format!("reads {}", crate::words::parts(&reads)));
+            }
             let state = if m.member.revoked_at.is_some() {
                 "removed".to_string()
-            } else if m.expires_ms.is_some_and(|e| e < now) {
-                "ended".to_string()
-            } else if let Some(e) = m.expires_ms {
-                format!("until {}", format_date(e))
+            } else if m.provisional {
+                "waiting to be let in (`colophon changes` says when)".to_string()
+            } else if let Some(e) = m.expires_ms.filter(|e| *e < now) {
+                format!("access ended {}", crate::words::when(e))
             } else {
-                "no end".to_string()
+                let end = m
+                    .expires_ms
+                    .map_or_else(|| "with no end".to_string(), |e| format!("until {}", crate::words::when(e)));
+                format!("{} {end}", crate::words::and_list(&can))
             };
             format!(
                 "{}  {:<7} \"{}\"  {}",
@@ -2612,7 +2627,7 @@ fn kinds_update(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
 /// --proof <proof>`: in the project library, check that proof against the person's history at
 /// their home and record it.
 fn member_link(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
-    const USE: &str = "members link <member> --project <account> | --proof <proof>";
+    const USE: &str = "members link <key> --project <library id> | --proof <proof>";
     let o = Opts::parse(rest, &["--project", "--proof"], &[])?;
     let [member] = o.positionals.as_slice() else {
         return Err(usage(USE));
@@ -2656,7 +2671,7 @@ fn member_link(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResul
             if link.member != named.member.id {
                 return Err(CliError::refused(
                     "malformed",
-                    "the proof names another member of this library",
+                    "the proof names another key of this library",
                 ));
             }
             if link.person != link.project {
@@ -2731,7 +2746,7 @@ fn linked_person(env: &mut Env, s: &Session, member: &str) -> CliResult<Option<V
     if link.project.as_str() != s.member.account || link.member != member {
         return Err(CliError::refused(
             "malformed",
-            "the proof names another library member",
+            "the proof names another key of the library",
         ));
     }
     Ok(Some(link_json(&link)))
@@ -2760,7 +2775,7 @@ fn member_with_access(
         [one] => Ok((*one).clone()),
         [] => Err(CliError::refused(
             "unknownMember",
-            &format!("no member with access matches `{target}` (`colophon members` lists them)"),
+            &format!("no device, app or agent with access matches `{target}` (`colophon members` lists them)"),
         )),
         _ => Err(usage(format!(
             "`{target}` matches several members: give more of the ID"
@@ -2772,7 +2787,7 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let o = Opts::parse(rest, &[], &[])?;
     let [target] = o.positionals.as_slice() else {
         return Err(usage(
-            "revoke takes one member: its ID, a prefix of it, or its label",
+            "revoke takes one device, app or agent: its ID, the start of it, or its label",
         ));
     };
     let (owner, _) = dirs(env, wanted)?;
