@@ -85,7 +85,7 @@
     - trigger: The waiting screen checks, every 4 seconds while in front
       result: The code stays; "Checked just now" under it
     - trigger: The check can't reach the home
-      result: "\"Not connected. Taupe checks again when this iPhone is online; your request stays here.\""
+      result: "The code stays; its line says \"Not online. This iPhone keeps asking when it's back.\" (WaitingForDevice.cannotReachHome), and the last check's time stays under it"
   states: [waiting, waiting offline]
   settings: []
   data: {reads: [request], writes: []}
@@ -104,7 +104,7 @@
   acceptance:
     - given: A device waiting to be let in, offline
       when: The screen checks
-      then: The code stays on screen and the notice says it checks again when online
+      then: The code stays on screen and its line says it keeps asking when online, with no notice over it
 
 - id: library.sync-status
   title: Sync status says what is wrong and since when

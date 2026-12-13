@@ -386,13 +386,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         // The ways back in, in this order: a passkey, what you bought or rent, another device, and the address last.
         public static let byPasskey = "With a Passkey"
         public static let byPasskeyLine = "Use your library’s passkey. If you run your own home, you can enter its address below."
-        // No rented home is sold yet, so the words name only the purchase. The setup-code field stays out of the
-        // screens until there is a page that gives one.
+        // No rented home is sold yet, so the words name only the purchase, and the screens show no setup-code field.
         public static let byPurchase = "From Your Purchase"
         public static let findLibrary = "Find My Library"
         /// While Find My Library asks; Cancel stays available.
         public static let findingLibrary = "Looking for the library your purchase pays for…"
-        public static let setupCodeField = "Setup code (rented home only)"
         public static let byPurchaseLine = "Your purchase in this app finds the library it pays for. A device that has your library then lets this one in."
         /// Shown while Use a Library You Already Have looks for it (a passkey's library, or an address).
         public static let finding = "Looking for your library…"
