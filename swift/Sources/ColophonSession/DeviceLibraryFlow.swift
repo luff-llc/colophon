@@ -129,6 +129,7 @@ import os
     private func dropAsideReaders() {
         let readers = asideReaders.values
         asideReaders = [:]
+        lastJourneyRead = nil
         for reader in readers {
             reader.stopSync()
             Task { await reader.lock() }
@@ -235,7 +236,7 @@ import os
         quietPasskeyTried = true
         retryTask?.cancel()
         retryTask = nil
-        await performLaunch(quietPasskey: quiet, expires: testLibraryExpiry)
+        await OpenTiming.measure("launch") { await performLaunch(quietPasskey: quiet, expires: testLibraryExpiry) }
         scheduleRestoredJourneyRefresh()
         if state != .unreachable { retryDelay = 30 }
     }
@@ -253,7 +254,7 @@ import os
             let activity = LockActivity.hold("Colophon library journey")
             defer { activity.release() }
             guard !Task.isCancelled else { return }
-            await self?.refreshJourney()
+            await OpenTiming.measure("journey.launchRead") { await self?.refreshJourney() }
         }
     }
     @ObservationIgnored private var quietPasskeyTried = false
@@ -437,7 +438,8 @@ import os
 
     private static func syncForCombine(_ library: ColophonSession) async throws {
         if library.hasConfiguredHomes {
-            guard await library.syncNow(), library.homeFaults.isEmpty, library.homeIssues.isEmpty
+            let synced = await OpenTiming.measure("preview.sync") { await library.syncNow() }
+            guard synced, library.homeFaults.isEmpty, library.homeIssues.isEmpty
             else { throw CombineFailure.homeRequired }
         }
         guard library.hasUsableContent || library.combinedInto != nil else { throw SessionError.notReady }
@@ -488,8 +490,12 @@ import os
 
     private func openedPair(_ pair: LibraryPair) async throws -> (ColophonSession, ColophonSession) {
         try await checkAside(pair)
-        let source = try await openAsideSource(pair.source)
-        let kept = try await openAsideKept(pair.kept)
+        let source = try await OpenTiming.measure("preview.openEarlier", detail: asideReaders[pair.source] == nil ? "new" : "held") {
+            try await openAsideSource(pair.source)
+        }
+        let kept = try await OpenTiming.measure("preview.openKept", detail: asideReaders[pair.kept] == nil ? "new" : "held") {
+            try await openAsideKept(pair.kept)
+        }
         try await checkAside(pair)
         return (source, kept)
     }
@@ -585,19 +591,44 @@ import os
         }
     }
 
+    /// What the last full read of a pair saw of the kept library: the session it read and that session's revision.
+    @ObservationIgnored private var lastJourneyRead: (pair: LibraryPair, kept: ObjectIdentifier, revision: UInt64)?
+
+    /// The journey's poll while it waits on the kept library (its safety period, or approval on another device): true
+    /// when one sync of the kept library brings nothing new since the last full read, so the step that read gave still
+    /// stands and the full read of both libraries is skipped. While waiting only the kept library's history can move
+    /// the step (an approval, a stop, a key added); the earlier library's own writes change counts, not the step. Any
+    /// other step, a wait that has ended, a kept library not held, or a sync that fails reads in full.
+    private func journeyUnchanged(_ pair: LibraryPair) async -> Bool {
+        guard let last = lastJourneyRead, last.pair == pair, let step = journey?.step else { return false }
+        switch step {
+        case .waiting(let wait): guard wait.due > settings.now() else { return false }
+        case .approval(let approval):
+            guard case .anotherDevice = approval.route, approval.request != nil else { return false }
+        default: return false
+        }
+        let kept = asideReaders[pair.kept] ?? (session?.libraryID == pair.kept ? session : nil)
+        guard let kept, ObjectIdentifier(kept) == last.kept, kept.phase != .locked, kept.libraryID == pair.kept,
+              (try? await Self.syncForCombine(kept)) != nil else { return false }
+        return kept.revision == last.revision && lastJourneyRead?.pair == pair && journey?.step == step
+    }
+
     private func preview(_ pair: LibraryPair) async throws -> CombinePlan {
         guard !isWorking else { throw SessionError.notReady }
         isWorking = true
         defer { isWorking = false }
         reviewedAside = nil
         let (source, kept) = try await openedPair(pair)
-        let facts = await keptFacts(kept)
-        let keptCounts = (try? await kept.worker.operationCounts()) ?? [:]
-        let plan = try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
+        let facts = await OpenTiming.measure("preview.keptFacts") { await keptFacts(kept) }
+        let keptCounts = await OpenTiming.measure("preview.keptCounts") { (try? await kept.worker.operationCounts()) ?? [:] }
+        let plan = try await OpenTiming.measure("preview.plan") {
+            try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
+        }
         try await checkAside(pair)
-        let keyPath = await bringInKeys(kept, facts: facts, plan: plan)
+        let keyPath = await OpenTiming.measure("preview.keys") { await bringInKeys(kept, facts: facts, plan: plan) }
         reviewedAside = plan
         lastKeptFacts = facts
+        lastJourneyRead = (pair, ObjectIdentifier(kept), kept.revision)
         updateJourney(pair, plan: plan)
         journey?.keptCounts = keptCounts
         journey?.bringInKeys = keyPath
@@ -947,8 +978,9 @@ import os
     /// screen waits for approval elsewhere, and when the safety period ends. Resumes a confirmed bring-in by itself.
     public func refreshJourney() async {
         guard !isWorking, let pair = journey?.pair, asideLibraries == pair, journey?.step != .broughtIn else { return }
+        if await OpenTiming.measure("journey.check", { await journeyUnchanged(pair) }) { return }
         do {
-            var plan = try await previewCombineAside(pair)
+            var plan = try await OpenTiming.measure("journey.preview") { try await previewCombineAside(pair) }
             // This device is a key of the kept library: once the safety period ends it finishes the permission itself.
             // Also when it became a key mid-approval: its earlier request, made for a key elsewhere, then reads as one
             // this device has yet to allow (no `importRequest`), and it allows it now. A passkey asks for Face ID, so
@@ -1661,7 +1693,7 @@ import os
         guard allowsDeviceLibraryActions, !isWorking, session == nil else { return }
         pendingAdoption = nil
         adoptedEarlier = nil
-        await performAdoption(existing)
+        await OpenTiming.measure("adopt") { await performAdoption(existing) }
         scheduleRestoredJourneyRefresh()
     }
 

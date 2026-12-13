@@ -387,6 +387,7 @@ actor SessionWorker {
                 await owner.lock()
             }
             await engine?.lock(); engine = nil; memberOpened = false
+            await dropCombineReader()
             return snapshot(phase: .locked, members: [], requests: [], notices: .empty)
         }
     }
@@ -543,9 +544,11 @@ actor SessionWorker {
         let saved = try await loadSaved(account)
         let key = try configuration.deviceSecrets.key(for: account)
         let source = MediumSource(try storage())
-        let opened = try await ColophonEngine.open(source: source, listing: listed(entries),
-            identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.openedNamespaces,
-            saved: saved, deviceKey: key, nowMs: nowMs)
+        let opened = try await OpenTiming.measure("engine.open", detail: "\(saved == nil ? "cold" : "resumed") files \(entries.count) scope \(configuration.openedNamespaces.isEmpty ? "all" : String(configuration.openedNamespaces.count))") {
+            try await ColophonEngine.open(source: source, listing: listed(entries),
+                identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.openedNamespaces,
+                saved: saved, deviceKey: key, nowMs: nowMs)
+        }
         engine = opened; accountID = account
         // Without a baseline the next reconcile refreshes in full: never a reason to fail this one. A read the open
         // could not confirm leaves none, so the next reconcile's full refresh reads that path again. The load and
@@ -557,7 +560,7 @@ actor SessionWorker {
         // still bring the approval in. A member opens its epoch shares in `unlockIfPossible`.
         if try await opened.run({ try $0.me() }).kind != .member { try await load(opened) }
         if journal.account == nil { journal.account = account; try saveJournal() }
-        try await unlockIfPossible()
+        try await OpenTiming.measure("engine.unlock") { try await unlockIfPossible() }
     }
 
     private func refreshEngine(_ entries: [MediumEntry]) async throws {
@@ -1164,17 +1167,60 @@ actor SessionWorker {
             let engine = try await requireOpenEngine()
             // Look at what a reader opened now would: every file on disk (another session of this library may have
             // written since this engine's last pass) at the current time (an import grant may have ended since).
-            try await refresh(engine, listing: listed(try storage().listing()))
+            try await OpenTiming.measure("plan.refreshEarlier") { try await refresh(engine, listing: listed(try storage().listing())) }
             try await advance(engine, to: nowMs)
             let account = try await engine.run { $0 }
             return try await body(account)
         }
     }
 
+    /// The full-scope reader `withCombineReader` opened last, kept while this worker is unlocked so the next call
+    /// (the journey's poll, a preview, the copy) refreshes it instead of loading and decrypting the whole library again.
+    /// Taken out while a caller uses it; a second caller meanwhile opens its own. Dropped by `lock()`.
+    private var heldCombineReader: CombineSigningSession?
+
+    private func dropCombineReader() async {
+        guard let held = heldCombineReader else { return }
+        heldCombineReader = nil
+        await held.engine.lock()
+    }
+
+    /// The held reader brought to what a reader opened now would see: every file on disk, the current time, and the
+    /// shares of any epoch sealed since. Nil (and dropped) when it can't be, so the caller opens a fresh one.
+    private func takeHeldCombineReader(for member: ColophonEngine, custody: KeyCustody) async -> CombineSigningSession? {
+        guard let held = heldCombineReader else { return nil }
+        heldCombineReader = nil
+        guard held.engine.account == member.account, held.keyID == member.identity.id else {
+            await held.engine.lock()
+            return nil
+        }
+        do {
+            let listing = listed(try storage().listing())
+            let at = nowMs
+            _ = try await held.engine.run { try $0.refresh(listing: listing) }
+            _ = try await held.engine.run { try $0.advance(nowMs: at) }
+            let agreements = try await held.engine.run { try $0.beginUnlockEpochs() }
+            if !agreements.isEmpty {
+                let answers = try await custody.answer(epochs: agreements)
+                _ = try await held.engine.finishUnlockEpochs(answers: answers)
+            }
+            return CombineSigningSession(engine: held.engine, custody: custody, keyID: held.keyID)
+        } catch {
+            await held.engine.lock()
+            return nil
+        }
+    }
+
     func withCombineReader<T: Sendable>(_ body: @Sendable (CombineSigningSession) async throws -> T) async throws -> T {
+        let opening = ContinuousClock.now
+        var reused = false
         let reader = try await gated {
             let member = try await requireOpenEngine()
             let custody = try requireCustody()
+            if let held = await takeHeldCombineReader(for: member, custody: custody) {
+                reused = true
+                return held
+            }
             let snapshot = try await ColophonEngine.open(label: "org.luff.colophon.combine.reader", source: MediumSource(storage()),
                 listing: listed(try storage().listing()), identity: member.identity, account: member.account,
                 deviceKey: try configuration.deviceSecrets.key(for: member.account), nowMs: nowMs)
@@ -1191,9 +1237,12 @@ actor SessionWorker {
                 throw error
             }
         }
+        OpenTiming.note("engine.combineReader", since: opening, detail: reused ? "held" : "cold")
         do {
             let result = try await body(reader)
-            await reader.engine.lock()
+            // Kept for the next call unless the worker locked meanwhile or another reader is already held.
+            if !locked, heldCombineReader == nil, accountID == reader.engine.account { heldCombineReader = reader }
+            else { await reader.engine.lock() }
             return result
         } catch {
             await reader.engine.lock()
