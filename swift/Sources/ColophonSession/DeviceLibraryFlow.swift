@@ -3248,7 +3248,10 @@ public struct ExistingLibrary: Sendable {
                     do {
                         let existing = try await session.libraryApp(id: app.id)
                         row.destination = existing ?? app
-                        if let existing, existing != app {
+                        if let existing, existing != app, existing.name == app.name, existing.publisher == app.publisher {
+                            // The same app with a new way in: say it changed, never show the link itself.
+                            row.line = "\(app.name) by \(app.publisher) changed how it opens items"
+                        } else if let existing, existing != app {
                             row.line = "Open items with \(app.name) by \(app.publisher) instead of \(existing.name) by \(existing.publisher)"
                         } else {
                             row.line = "Use \(app.name) by \(app.publisher) to open items"
