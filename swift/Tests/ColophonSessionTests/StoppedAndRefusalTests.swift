@@ -226,10 +226,13 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
         home.answer = { request in request.url.hasSuffix("/head") ? nil : HttpAnswer(status: 403, headers: [], body: refusalBody("refused:notProvisioned")) }
         _ = await device.session.syncNow()
+        // A local refresh can still be in flight when the exchange returns. Check the settled session.
+        await device.session.drainSync()
         #expect(device.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: "refused:notProvisioned") }, "\(device.session.homeIssues) log \(home.requestLog) sync \(device.session.syncState)")
         // A refusal by name to a request that carried no call is not retried with a call.
         #expect(!device.session.homeIssues.contains { if case .callRefused = $0.problem { true } else { false } }, "\(device.session.homeIssues)")
-        #expect(device.session.phase == .ready && device.session.hasUsableContent)
+        #expect(device.session.phase == .ready)
+        #expect(device.session.hasUsableContent)
     }
 
     /// `Retry-After` is honoured: the home is not contacted again before then, and nothing loops.

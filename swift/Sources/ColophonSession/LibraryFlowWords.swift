@@ -437,7 +437,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let byAddress = "By Its Address"
         // This device becomes a key of the library, from the computer that made it.
         public static let becomeKey = "Make This Device a Key"
-        public static let becomeKeyLine = "On the computer that made your library, run colophon keys add with this request. If it shows a change, paste it below: this device checks it only adds itself before signing. If it says there is nothing to paste, this device becomes a key when it syncs."
+        public static let becomeKeyLine = "On the computer that made your library, run colophon keys add with this request. If it shows a change, paste it below: this device checks it only adds itself before signing. If it says this device is a key now, you’re done."
         public static let copyKeyRequest = "Copy Request"
         public static let keyChangeField = "Change from the computer"
         public static let signKeyChange = "Check and Sign"

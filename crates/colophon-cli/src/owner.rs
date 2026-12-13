@@ -374,6 +374,7 @@ fn create_account(
     label: &str,
     namespaces: Vec<String>,
     history: Option<&str>,
+    recovery_delay: Option<u64>,
     now: i64,
     expires: Option<LibraryExpiry>,
 ) -> CliResult<Account> {
@@ -397,9 +398,14 @@ fn create_account(
         count_by_holders: false,
         // Who the home serves the history to: the §18 default (members), or anyone, which a
         // person's library needs for its member links to be checked from another library.
-        policy: history.map(|h| {
+        policy: (history.is_some() || recovery_delay.is_some()).then(|| {
             let mut p = colophon_core::v05::account::default_policy();
-            p["history"] = json!(h);
+            if let Some(h) = history {
+                p["history"] = json!(h);
+            }
+            if let Some(delay) = recovery_delay {
+                p["recoveryDelay"] = json!(delay);
+            }
             p
         }),
         signers: vec![me.clone()],
@@ -567,10 +573,27 @@ fn create(
 ) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
-        &["--home", "--namespaces", "--label", "--history", "--expires"],
+        &["--home", "--namespaces", "--label", "--history", "--expires", "--recovery-delay"],
         &["--no-catalog"],
     )?;
     no_more(&o.positionals)?;
+    // A test library's safety period, so a walk can reach what comes after it (a bring-in's wait) in an hour.
+    // Only for a library that ends (`--expires`, staging or loopback homes); never below the hour the spec
+    // asks of a library with a home.
+    let recovery_delay = o
+        .get("--recovery-delay")
+        .map(|d| -> CliResult<u64> {
+            if o.get("--expires").is_none() {
+                return Err(usage("--recovery-delay is for test libraries: give --expires too"));
+            }
+            let ms = expiry(d, 0).map_err(|_| usage("--recovery-delay is a duration such as 1h or 2h"))?;
+            let secs = (ms / 1000) as u64;
+            if secs < 3_600 {
+                return Err(usage("the shortest safety period for a library with a home is 1h"));
+            }
+            Ok(secs)
+        })
+        .transpose()?;
     let history = o.get("--history");
     if history.is_some_and(|h| h != "public" && h != "members") {
         return Err(usage("--history is public or members"));
@@ -651,7 +674,7 @@ fn create(
     spaces.extend(catalog.iter().map(|d| d.namespace.clone()));
     spaces.sort();
     let deadline = expires.as_ref().map(LibraryExpiry::expires_ms);
-    let account = create_account(&owner_id, &label, initial, history, now, expires)?;
+    let account = create_account(&owner_id, &label, initial, history, recovery_delay, now, expires)?;
     let account_id = account.id().as_str().to_string();
     let home = library_url(&origin, slot.as_deref(), &account_id);
     let slot = slot.unwrap_or_else(|| account_id.clone());
@@ -3316,6 +3339,52 @@ pub fn parse_key_request(line: &str) -> CliResult<(String, Value)> {
     Ok((account, v["controller"].clone()))
 }
 
+/// The bytes a device signs with the key it asks to add, so the request proves the device holds that key:
+/// the purpose, the library, the key's two points as the request spells them, its roles (sorted) and its label,
+/// one per line. Swift's `keyRequestLine` builds the same bytes.
+pub fn key_request_proof_body(account: &str, controller: &Value) -> Vec<u8> {
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let mut roles: Vec<String> = controller["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_str().map(str::to_string))
+        .collect();
+    roles.sort();
+    format!(
+        "colophon/key-request/1\n{account}\n{}\n{}\n{}\n{}",
+        text(&controller["key"]["signing"]),
+        text(&controller["key"]["agreement"]),
+        roles.join(","),
+        text(&controller["label"]),
+    )
+    .into_bytes()
+}
+
+/// Whether the key request carries the device's proof that it holds the key (`proof`: 64-byte raw ES256 over
+/// `key_request_proof_body`, by the key asked for). `Ok(false)`: no proof, from an app made before proofs. A proof
+/// that is there and does not verify is refused.
+pub fn key_request_proven(line: &str, signing: &[u8]) -> CliResult<bool> {
+    let bad = || usage("that is not a key request: copy it from the device's Library page");
+    let bytes = URL_SAFE_NO_PAD
+        .decode(line.trim().trim_end_matches('='))
+        .map_err(|_| bad())?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    let Some(proof) = v.get("proof") else { return Ok(false) };
+    let refused = || {
+        CliError::refused(
+            "notGranted",
+            "that key request isn't signed by the key it asks to add: nothing changed. Make a new request \
+             on the device (Library > Make This Device a Key)",
+        )
+    };
+    let signature = proof.as_str().and_then(|p| STANDARD.decode(p).ok()).ok_or_else(refused)?;
+    let account = v["account"].as_str().unwrap_or("");
+    let body = key_request_proof_body(account, &v["controller"]);
+    colophon_core::v05::signature::verify_raw(signing, &body, &signature).map_err(|_| refused())?;
+    Ok(true)
+}
+
 /// The change for the new key to check and sign, as one line: base64url of
 /// `{"keyChange": 1, "account", "signer", "body"}`, the transition body it signs (raw).
 pub fn key_change_line(account: &str, signer: &str, body: &[u8]) -> String {
@@ -3381,6 +3450,8 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             "a key request names a device's own key, not a passkey",
         ));
     }
+    // Checked before anything else: a proof that is there must be the key's own.
+    let proven = key_request_proven(line, parsed.key().signing())?;
     let id = parsed.id();
     let label = controller["label"].as_str().unwrap_or("Device").to_string();
     let roles: Vec<String> = controller["roles"]
@@ -3422,24 +3493,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
                 format!("\"{label}\" is already a key of this library."),
             ));
         }
-        let action = s.engine.account().begin_add_slot_with_signers(
-            std::slice::from_ref(&me),
-            SlotPlan {
-                controllers: vec![id.clone()],
-                label: label.clone(),
-            },
-            None,
-            fresh()?,
-        )?;
-        s.act(action)?;
-        s.sync(env)?;
-        return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "done": true}),
-            format!(
-                "\"{label}\" is a key of this library now, and opens it on its own. It can add a \
-                 passkey from its Library page."
-            ),
-        ));
+        return give_key_slot(env, &mut s, &me, &id, &label);
     }
     if let Some(p) = s
         .engine
@@ -3451,16 +3505,13 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         return Ok(key_waiting(&label, &id, p.due_ms));
     }
 
-    if !s.engine.account().law_installed() {
-        // Every library this program keeps runs under a law of its own (its first device comes
-        // in by one), where adding a key needs nothing from the device. A library under no law
-        // adds a device's key only from a device that has it.
+    // Under an installed law nothing else in the change shows the device holds the key (the
+    // transition below has it sign the change itself), so the request's own proof is required.
+    if s.engine.account().law_installed() && !proven {
         return Err(CliError::refused(
-            "unavailable",
-            &format!(
-                "this library adds a key only from a device that has it: on that device, Settings > \
-                 Library > Keys > Make This Device a Key, then approve \"{label}\" there"
-            ),
+            "notGranted",
+            "that key request has no proof that the device holds the key: nothing changed. Update \
+             the app on the device, then make a new request (Library > Make This Device a Key)",
         ));
     }
     env.say(&format!(
@@ -3478,24 +3529,66 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     )?;
     // Under a law the library installed, a key is added by a change of law that carries its
     // descriptor. The law's own delay, if it has one, holds the change.
-    let standing = match () {
-        _ if roles.iter().any(|r| r == "control") => "owner",
-        _ if roles.iter().any(|r| r == "approve") => "approve",
-        _ => "use",
-    };
-    let done = crate::law::do_act(
-        env,
-        &mut s,
-        "device.add",
-        &json!({"key": controller, "standing": standing}),
+    if s.engine.account().law_installed() {
+        let standing = match () {
+            _ if roles.iter().any(|r| r == "control") => "owner",
+            _ if roles.iter().any(|r| r == "approve") => "approve",
+            _ => "use",
+        };
+        let done = crate::law::do_act(
+            env,
+            &mut s,
+            "device.add",
+            &json!({"key": controller, "standing": standing}),
+        )?;
+        if let Some(proposal) = done.proposal {
+            let mut reply = key_waiting(&label, &id, None);
+            reply.value["proposal"] = json!(proposal);
+            reply.text = Some(format!("{label} is waiting to become a key. After the delay, run `colophon law enact {proposal}`."));
+            return Ok(reply);
+        }
+        // In force now: give it its own way in, in the same command, so the device has nothing left to wait for.
+        s.sync(env)?;
+        return give_key_slot(env, &mut s, &me, &id, &label);
+    }
+    let change = Change::add_controllers(vec![controller]);
+    let action = s.engine.account().begin_transition(
+        &change,
+        std::slice::from_ref(&me),
+        TransitionRule::Control,
     )?;
-    if let Some(proposal) = done.proposal {
-        return Ok(held_reply(
-            json!({"ok": true, "key": id, "label": label, "waiting": true}),
-            &format!("\"{label}\" becomes a key of this library"),
-            &proposal,
-            held_due(&s),
-        ));
+    let body = action
+        .steps()
+        .iter()
+        .find(|st| st.signer() == id)
+        .map(|st| st.body().to_vec())
+        .ok_or_else(|| CliError::local("the change asks the new key for no signature"))?;
+    let change_line = key_change_line(&account, &id, &body);
+    env.say(&format!(
+        "On \"{label}\", paste this in Library > Make This Device a Key, check it and sign:\n\n{change_line}\n"
+    ));
+    let answer = env
+        .answer
+        .as_mut()
+        .and_then(|a| a("Then paste the device's answer here: "))
+        .ok_or_else(|| {
+            usage("no answer from the device: nothing changed; run the command again")
+        })?;
+    let signature = parse_key_signature(&answer, &id)?;
+    s.act_with(action, &[(id.clone(), signature)])?;
+    // The homes receipt the change; with every control key signing it would be recorded now.
+    for _ in 0..3 {
+        s.sync(env)?;
+        let _ = s.act_due()?;
+    }
+    let current = s
+        .engine
+        .account()
+        .controllers()
+        .into_iter()
+        .any(|c| c.id == id && !c.provisional && !c.suspended);
+    if current {
+        return give_key_slot(env, &mut s, &me, &id, &label);
     }
     // The change of law needs no signature from the device, so there is nothing to paste
     // there: it sees itself as a key on its next sync.
@@ -3505,6 +3598,29 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             "\"{label}\" is a key of this library now. Nothing to paste on \"{label}\": it \
              sees the change when it syncs, and can then add its own passkey from Library > \
              Keys. Run this command again to let it open the library on its own."
+        ),
+    ))
+}
+
+/// Gives a key that is in force its own sealed way into the library (its slot), so the device opens the library and
+/// signs for it on its own. Done in the command that made it a key whenever the change took effect at once.
+fn give_key_slot(env: &mut Env, s: &mut Session, me: &str, id: &str, label: &str) -> CliResult<Reply> {
+    let action = s.engine.account().begin_add_slot_with_signers(
+        &[me.to_owned()],
+        SlotPlan {
+            controllers: vec![id.to_owned()],
+            label: label.to_owned(),
+        },
+        None,
+        fresh()?,
+    )?;
+    s.act(action)?;
+    s.sync(env)?;
+    Ok(ok(
+        json!({"ok": true, "key": id, "label": label, "waiting": false, "done": true}),
+        format!(
+            "\"{label}\" is a key of this library now, and opens it on its own. It can add a \
+             passkey from its Library page."
         ),
     ))
 }

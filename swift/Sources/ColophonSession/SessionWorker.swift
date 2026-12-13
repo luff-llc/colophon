@@ -1247,7 +1247,11 @@ actor SessionWorker {
         guard !(ownerController is NoOwnerHere) else { return false }
         let id = try await KeyCustody.keyID(of: ownerController)
         return try await engine.run {
-            try $0.controllers().contains { $0.id == id && !$0.suspended && !$0.provisional && $0.roles.contains(.control) }
+            // A key without its own slot cannot open the owner engine to sign (unlockOwner): the request is kept for a
+            // key elsewhere to approve instead (`colophon approve <code>`), never a dead end.
+            try $0.controllers().contains {
+                $0.id == id && !$0.suspended && !$0.provisional && $0.roles.contains(.control) && $0.hasSlot
+            }
         }
     }
 
@@ -1423,14 +1427,15 @@ actor SessionWorker {
         }
     }
 
-    func takeBack(_ library: String, reviewed: String) async throws {
+    func takeBack(_ library: String, reviewed: String, beforeWriting: @escaping @Sendable () throws -> Void) async throws {
         try await withCombineReader { reader in
-            try await self.retractImports(from: library, as: reader, reviewed: reviewed)
+            try await self.retractImports(from: library, as: reader, reviewed: reviewed, beforeWriting: beforeWriting)
             try await self.publishCombine(as: reader)
         }
     }
 
-    private func retractImports(from library: String, as reader: CombineSigningSession, reviewed: String) async throws {
+    private func retractImports(from library: String, as reader: CombineSigningSession, reviewed: String,
+                                beforeWriting: @escaping @Sendable () throws -> Void) async throws {
         try await gated {
             let engine = reader.engine
             guard !locked, accountID == engine.account else { throw SessionError.destinationChanged }
@@ -1444,6 +1449,8 @@ actor SessionWorker {
                 return plan
             }
             var plan = try await remaining(expected: reviewed)
+            guard !plan.isEmpty else { throw SessionError.destinationChanged }
+            try beforeWriting()
             while let space = plan.keys.sorted().first {
                 try Task.checkCancellation()
                 let written = try await engine.execute(custody: reader.custody) { engine in
@@ -1880,10 +1887,10 @@ actor SessionWorker {
     }
     /// An answer that does not parse is a failed read, never an empty library.
     nonisolated static func declaredNames(_ json: String) throws -> Set<String> {
-        guard let list = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else {
-            throw CocoaError(.coderReadCorrupt)
-        }
-        return Set(list.compactMap { $0["namespace"] as? String })
+        struct Declaration: Decodable { let namespace: String }
+        let names = try JSONDecoder().decode([Declaration].self, from: Data(json.utf8)).map(\.namespace)
+        guard !names.contains(where: { $0.isEmpty }) else { throw CocoaError(.coderReadCorrupt) }
+        return Set(names)
     }
     nonisolated static func declarationsJSON(_ catalog: [CatalogNamespace]) throws -> String {
         let items: [[String: Any]] = try catalog.map {

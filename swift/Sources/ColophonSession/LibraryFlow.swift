@@ -559,6 +559,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// The verified publication counts to show before a separate undo confirmation.
     func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int]
     func removeImported(_ pair: LibraryPair) async throws
+    /// Finish an interrupted return after a fresh empty preview. Never removes records.
+    func finishReturn(_ pair: LibraryPair) async throws
     /// Not Now: the app keeps working on its earlier library on this device, and is not asked again on launch.
     func continueWithoutCombining() async
     /// Where the person is in bringing another library's records in, and which library the app opens. Nil when this
@@ -723,6 +725,7 @@ public extension LibraryFlow {
     func retryClosePublication(_ pair: LibraryPair) async throws { throw SessionError.notReady }
     func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int] { throw SessionError.notReady }
     func removeImported(_ pair: LibraryPair) async throws { throw SessionError.notReady }
+    func finishReturn(_ pair: LibraryPair) async throws { throw SessionError.notReady }
     func continueWithoutCombining() async {}
     var journey: LibraryJourney? { nil }
     func keepSeparate(using side: LibrarySide) async {}

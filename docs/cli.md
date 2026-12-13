@@ -329,6 +329,12 @@ with its own review. This creates an empty library on the source home and
 returns the `importer` key selector. Use it for `KEPT_KEY` above. Setup
 alone leaves both libraries open and moves no records.
 
+To walk a bring-in's wait on a test library, give it a short safety period
+when you make it: `colophon create --home "$HOME_ORIGIN" --expires 1d
+--recovery-delay 1h`. With the library's one key, the import permission then
+waits an hour instead of three days. `--recovery-delay` needs `--expires`, and
+the shortest is 1h, the least a library with a home may have.
+
 The local MCP tools are `combine_bring_in`, `combine_take_back` and
 `combine_close`. Pass `from` and use the member serving the tool as the
 kept key. Repeat with both `yes: true` and the returned `review` to apply.
@@ -351,6 +357,12 @@ the import.
 ```sh
 colophon approve "$CODE"
 ```
+
+A key request from Make This Device a Key carries the device's signature with
+the key it asks to add. `colophon keys add` refuses a request signed by any
+other key, and, in a library whose law is in force, a request with no
+signature (from an app made before it): update the app and make a new
+request.
 
 If the phone is also a key of the library (Settings > Library > Make This
 Device a Key, then `colophon keys add`), the command shows a line for the phone

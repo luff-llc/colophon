@@ -261,8 +261,29 @@ fn another_device_asks_to_become_a_key() {
                 "agreement": STANDARD.encode(&pk.agreement)},
         "label": "Phone", "roles": ["approve", "control", "recover"],
     });
-    let request = URL_SAFE_NO_PAD
+    let unsigned = URL_SAFE_NO_PAD
         .encode(json!({"keyRequest": 1, "account": account, "controller": controller}).to_string());
+    let proof_body = colophon_cli::owner::key_request_proof_body(&account, &controller);
+    let signed_by = |who: &colophon_core::v05::vault::SoftwareIdentity| {
+        URL_SAFE_NO_PAD.encode(
+            json!({"keyRequest": 1, "account": account, "controller": controller,
+                   "proof": STANDARD.encode(who.sign(&proof_body))})
+            .to_string(),
+        )
+    };
+    let request = signed_by(&phone);
+
+    // The library's law is in force: a request without the device's proof is refused, and so is a proof made
+    // with another key. Nothing changes either way.
+    let refused = run(&owner, p, &["keys", "add", &unsigned, "--yes"]).unwrap_err();
+    assert_eq!(refused.reason(), "notGranted", "{refused}");
+    assert!(refused.detail().contains("Update the app"), "{refused}");
+    let other = colophon_cli::host::identity_of(&colophon_cli::state::KeyFile::generate().unwrap()).unwrap();
+    let refused = run(&owner, p, &["keys", "add", &signed_by(&other), "--yes"]).unwrap_err();
+    assert_eq!(refused.reason(), "notGranted", "{refused}");
+    assert!(refused.detail().contains("isn't signed by the key"), "{refused}");
+    let keys = run(&owner, p, &["members"]).unwrap().to_string();
+    assert!(!keys.contains(phone.id().as_str()), "{keys}");
 
     // The phone reads the change, checks it adds itself to this library, and signs it.
     let said = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -304,7 +325,8 @@ fn another_device_asks_to_become_a_key() {
     .unwrap();
     assert_eq!(added.exit, 0, "{}", added.value);
     assert_eq!(added.value["waiting"], false, "{}", added.value);
-    // Run again: the key gets its own way into the library.
+    // The same command gave the key its own way into the library: nothing is left to run.
+    assert_eq!(added.value["done"], true, "{}", added.value);
     let again = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
     assert_eq!(again["done"], true, "{again}");
     let third = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();

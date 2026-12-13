@@ -425,7 +425,11 @@ public struct ExistingLibrary: Sendable {
     }
     private var pendingClose: (pair: LibraryPair, head: String)?
     private var importedReview: SessionWorker.TakeBackPlan?
-    @ObservationIgnored private var confirmedRemoval: String?
+    private enum RemovalReview {
+        case remove(String)
+        case finish(ReturnChoice)
+    }
+    @ObservationIgnored private var confirmedRemoval: RemovalReview?
     @ObservationIgnored private var reviewedAside: CombinePlan?
     private let settings: LibraryFlowSettings
     private let ceremonies: any WebAuthnCeremonies
@@ -539,7 +543,13 @@ public struct ExistingLibrary: Sendable {
     }
 
     // The destination folder records a choice, never permission to import or remove.
+    private struct ReturnChoice: Codable, Equatable {
+        let member: String
+        let review: String
+    }
+
     private struct Selection: Codable {
+        var returning: ReturnChoice? = nil
         let source: String
         let closedHead: String?
     }
@@ -553,10 +563,15 @@ public struct ExistingLibrary: Sendable {
         try keptApp(pair.kept).privateContainer.appendingPathComponent("selected-for-source")
     }
 
+    private func selection(_ pair: LibraryPair) throws -> Selection {
+        let bytes = try AtomicFile.read(selectionFile(pair), maximumBytes: 512)
+        let selected = try JSONDecoder().decode(Selection.self, from: bytes)
+        guard selected.source == pair.source else { throw SessionError.destinationChanged }
+        return selected
+    }
+
     private func reopenKept(_ pair: LibraryPair) async throws -> Bool {
-        guard let bytes = try? AtomicFile.read(selectionFile(pair), maximumBytes: 512),
-              let selected = try? JSONDecoder().decode(Selection.self, from: bytes),
-              selected.source == pair.source else { return false }
+        guard let selected = try? selection(pair) else { return false }
         try await showKept(pair.kept)
         let head = try await checkAside(pair).verifiedHead
         combineState = .idle
@@ -567,7 +582,15 @@ public struct ExistingLibrary: Sendable {
             return true
         }
         // Read the local copy only. A freeze can reach disk before publication.
-        guard let source = try? await openAsideSource(pair.source, localOnly: true) else { return true }
+        let returning = selected.returning != nil && selected.returning?.member == session?.memberID
+        guard let source = try? await openAsideSource(pair.source, localOnly: true) else {
+            if returning {
+                setJourney(pair, working: .kept, step: .broughtIn)
+                journey?.returnPending = true
+                journey?.failure = .earlierUnreadable
+            }
+            return true
+        }
         if let successor = source.combinedInto {
             guard successor.into == pair.kept, let head,
                   let frozen = try? await LibraryCombine.frozen(source, at: head) else {
@@ -584,7 +607,8 @@ public struct ExistingLibrary: Sendable {
         try await checkAside(pair)
         importedReview = try? await session?.worker.importedReview(from: pair.source)
         combineState = importedReview == nil ? .idle : .done(successor: nil)
-        setJourney(pair, working: .kept, step: importedReview == nil ? .separate : .broughtIn)
+        setJourney(pair, working: .kept, step: importedReview == nil && !returning ? .separate : .broughtIn)
+        journey?.returnPending = returning
         return true
     }
 
@@ -893,9 +917,12 @@ public struct ExistingLibrary: Sendable {
         do {
             var plan = try await previewCombineAside(pair)
             // This device is a key of the kept library: once the safety period ends it finishes the permission itself.
+            // Also when it became a key mid-approval: its earlier request, made for a key elsewhere, then reads as one
+            // this device has yet to allow (no `importRequest`), and it allows it now. A passkey asks for Face ID, so
+            // only a request it already started continues by itself; otherwise the screen's button asks.
             if case .approval(let approval) = journey?.step, approval.route == .thisDevice || approval.route == .passkey,
-               approval.request == nil,
-               journeyRecord(pair)?.choice == .bringIn, let request = plan.importRequest, request.state != .ended {
+               approval.request == nil, journeyRecord(pair)?.choice == .bringIn, !plan.importAccessNamespaces.isEmpty,
+               plan.importRequest.map({ $0.state != .ended }) ?? (approval.route == .thisDevice) {
                 try await requestImportAccess(pair)
                 plan = try await previewCombineAside(pair)
             }
@@ -1049,6 +1076,7 @@ public struct ExistingLibrary: Sendable {
     }
 
     public func closeAside(_ pair: LibraryPair) async throws {
+        guard journey?.returnPending != true else { throw SessionError.destinationChanged }
         guard !isWorking else { throw SessionError.notReady }
         isWorking = true
         defer { isWorking = false }
@@ -1120,7 +1148,7 @@ public struct ExistingLibrary: Sendable {
 
     private func undoDestination(_ pair: LibraryPair) async throws -> ColophonSession {
         let (source, kept) = try await openedPair(pair)
-        guard source.combinedInto == nil, kept === session else {
+        guard source.combinedInto == nil, !source.phase.isStopped, !kept.phase.isStopped, kept === session else {
             importedReview = nil
             throw SessionError.destinationChanged
         }
@@ -1136,33 +1164,70 @@ public struct ExistingLibrary: Sendable {
         let plan = try await kept.worker.importedReview(from: pair.source)
         try await checkAside(pair)
         importedReview = plan
-        confirmedRemoval = plan?.review
+        if let plan {
+            confirmedRemoval = .remove(plan.review)
+        } else if journey?.returnPending == true {
+            guard let choice = try selection(pair).returning, choice.member == kept.memberID
+            else { throw SessionError.destinationChanged }
+            confirmedRemoval = .finish(choice)
+        }
         return plan?.counts ?? [:]
     }
 
     public func removeImported(_ pair: LibraryPair) async throws {
-        guard !isWorking, importedLibraries == pair, let review = confirmedRemoval
+        guard case .remove = confirmedRemoval else { throw SessionError.destinationChanged }
+        try await completeReturn(pair)
+    }
+
+    public func finishReturn(_ pair: LibraryPair) async throws {
+        guard case .finish = confirmedRemoval else { throw SessionError.destinationChanged }
+        try await completeReturn(pair)
+    }
+
+    private func completeReturn(_ pair: LibraryPair) async throws {
+        guard !isWorking, asideLibraries == pair, let action = confirmedRemoval
         else { throw SessionError.destinationChanged }
         isWorking = true
         defer { isWorking = false }
         confirmedRemoval = nil
+        // Re-open both sides and require a clean exchange even when only the switch remains.
         let kept = try await undoDestination(pair)
         reviewedAside = nil
-        try await kept.worker.takeBack(pair.source, reviewed: review)
-        await kept.refresh()
+        let file = try selectionFile(pair)
+        let choice: ReturnChoice
+        switch action {
+        case .remove(let review):
+            guard importedLibraries == pair, let member = kept.memberID else { throw SessionError.destinationChanged }
+            choice = ReturnChoice(member: member, review: review)
+            let original = try AtomicFile.read(file, maximumBytes: 512)
+            var selected = try JSONDecoder().decode(Selection.self, from: original)
+            guard selected.source == pair.source, selected.closedHead == nil else { throw SessionError.destinationChanged }
+            selected.returning = choice
+            let bytes = try JSONEncoder().encode(selected)
+            defer { journey?.returnPending = (try? selection(pair).returning) == choice }
+            try await kept.worker.takeBack(pair.source, reviewed: review) {
+                guard try AtomicFile.read(file, maximumBytes: 512) == original else { throw SessionError.destinationChanged }
+                try AtomicFile.write(bytes, to: file)
+            }
+            await kept.refresh()
+        case .finish(let saved):
+            // A saved choice can only finish a return. Never retract anything on this path.
+            choice = saved
+        }
+        guard kept === session, kept.hasUsableContent, !kept.phase.isStopped,
+              kept.memberID == choice.member, try selection(pair).returning == choice,
+              try await kept.worker.importedReview(from: pair.source) == nil else { throw SessionError.destinationChanged }
+        try await checkAside(pair)
         importedReview = nil
         combineState = .idle
-        // Take Them Out Again: the app goes back to its earlier library on this device.
-        try? FileManager.default.removeItem(at: selectionFile(pair))
-        try saveJourney(JourneyRecord(source: pair.source, kept: pair.kept, working: .earlier, choice: .notNow))
         do {
-            try await openEarlier(pair)
+            try await openEarlier(pair, returning: choice)
             setJourney(pair, working: .earlier, step: .notNow)
+            journey?.returnPending = false
+            journey?.failure = nil
         } catch {
-            // The earlier library can't open here: the app stays on the kept one, and the journey says so.
-            Self.trace(error)
-            setJourney(pair, working: .kept, step: .notNow)
             journey?.failure = .earlierUnreadable
+            throw error
         }
     }
 
@@ -1234,7 +1299,7 @@ public struct ExistingLibrary: Sendable {
 
     /// Opens the app's earlier library, read-write, as the library the app works on. The device keeps the kept library
     /// selected for its other apps; this app opens the kept library only to preview, ask for access and copy.
-    private func openEarlier(_ pair: LibraryPair) async throws {
+    private func openEarlier(_ pair: LibraryPair, returning: ReturnChoice? = nil) async throws {
         if session?.libraryID == pair.source { return }
         let keychain = originalApp.keychain
         guard try keychain.account()?.account == pair.kept else { throw SessionError.destinationChanged }
@@ -1265,12 +1330,34 @@ public struct ExistingLibrary: Sendable {
             candidate = try await open(endpoint)
             address = endpoint
         }
+        let ownerID: String?
+        do {
+            ownerID = hasOwner ? try await KeyCustody.keyID(of: keychain.ownerKeys) : nil
+        } catch {
+            candidate.stopSync()
+            throw error
+        }
+        if let returning {
+            // Selection takes precedence on launch. Clear it last, after the earlier library is usable.
+            do {
+                try await checkAside(pair)
+                guard candidate.hasUsableContent, !candidate.phase.isStopped, candidate.combinedInto == nil,
+                      session?.libraryID == pair.kept, session?.memberID == returning.member,
+                      try selection(pair).returning == returning
+                else { throw SessionError.destinationChanged }
+                try saveJourney(JourneyRecord(source: pair.source, kept: pair.kept, working: .earlier, choice: .notNow))
+                try FileManager.default.removeItem(at: selectionFile(pair))
+            } catch {
+                candidate.stopSync()
+                throw error
+            }
+        }
         if let previous = session, previous !== candidate {
             previous.stopSync()
             await previous.lock()
         }
         app = originalApp
-        deviceOwnerID = hasOwner ? try await KeyCustody.keyID(of: keychain.ownerKeys) : nil
+        deviceOwnerID = ownerID
         home = address.map { LibraryHome(name: note?.homeLabel ?? ($0.host() ?? ""), address: $0, isDefault: false) }
         loadNudge(for: pair.source)
         session = candidate
@@ -2749,13 +2836,27 @@ public struct ExistingLibrary: Sendable {
                                       holder: session.memberID, audiences: [])
             let controller = try accountControllerJson(controller: spec)
             guard let object = try JSONSerialization.jsonObject(with: Data(controller.utf8)) as? [String: Any] else { return nil }
-            let request = try JSONSerialization.data(withJSONObject: ["keyRequest": 1, "account": account, "controller": object],
+            // The proof that this device holds the key it asks to add: `colophon keys add` refuses a request without
+            // it when the library's law is in force, and any proof by another key.
+            let proof = try await app.keychain.ownerKeys.sign(body: Self.keyRequestProofBody(account: account, controller: object))
+            let request = try JSONSerialization.data(withJSONObject: ["keyRequest": 1, "account": account, "controller": object,
+                                                                      "proof": proof.base64EncodedString()],
                                                      options: [.sortedKeys])
             return SessionWorker.base64url(request)
         } catch {
             notice = LibraryNotice(kind: .couldNotFinish)
             return nil
         }
+    }
+
+    /// The bytes a key request's proof signs, exactly as the CLI's `key_request_proof_body` builds them: the purpose,
+    /// the library, the key's two points as the request spells them, its roles (sorted) and its label, one per line.
+    nonisolated static func keyRequestProofBody(account: String, controller: [String: Any]) -> Data {
+        let key = controller["key"] as? [String: Any] ?? [:]
+        let roles = (controller["roles"] as? [String] ?? []).sorted()
+        let lines = ["colophon/key-request/1", account, key["signing"] as? String ?? "", key["agreement"] as? String ?? "",
+                     roles.joined(separator: ","), controller["label"] as? String ?? ""]
+        return Data(lines.joined(separator: "\n").utf8)
     }
 
     /// Signs the change the computer shows after `keyRequest`, once it is checked to do exactly one thing: add this
