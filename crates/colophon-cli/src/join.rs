@@ -689,23 +689,9 @@ pub fn where_to_approve(kind: &str, line: &str) -> String {
 
 /// What a request asks for, in a person's words: "change books, read saved articles".
 pub fn asks_text(terms: &Value) -> String {
-    let mut by_level: Vec<(String, Vec<String>)> = Vec::new();
-    for e in terms["records"].as_array().into_iter().flatten() {
-        let level = match e["access"].as_str() {
-            Some("write") => "change",
-            Some("propose") => "suggest changes to",
-            _ => "read",
-        };
-        let ns = e["namespace"].as_str().unwrap_or_default().to_string();
-        match by_level.iter_mut().find(|(l, _)| l == level) {
-            Some((_, list)) => list.push(ns),
-            None => by_level.push((level.to_string(), vec![ns])),
-        }
-    }
-    let mut parts: Vec<String> = by_level
-        .into_iter()
-        .map(|(level, list)| format!("{level} {}", crate::words::parts(&list)))
-        .collect();
+    let mut parts = crate::words::abilities(terms["records"].as_array().into_iter().flatten().map(|e| {
+        (e["access"].as_str().unwrap_or_default(), e["namespace"].as_str().unwrap_or_default())
+    }));
     for s in terms["services"].as_array().into_iter().flatten() {
         parts.push(format!(
             "sign for {}",

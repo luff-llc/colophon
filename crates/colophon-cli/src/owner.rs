@@ -3102,15 +3102,6 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     ))
 }
 
-/// What a level is called: 0 read, 1 suggest changes to, 2 change.
-fn level_words(rank: u8) -> &'static str {
-    match rank {
-        0 => "read",
-        1 => "suggest changes to",
-        _ => "change",
-    }
-}
-
 fn level_name(rank: u8) -> &'static str {
     match rank {
         0 => "read",
@@ -3121,13 +3112,9 @@ fn level_name(rank: u8) -> &'static str {
 
 /// What a scope lets a key do, in words: "change books and read notes".
 fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> String {
-    let mut by: Vec<String> = Vec::new();
-    for rank in [2u8, 1, 0] {
-        let parts: Vec<&String> = scope.iter().filter(|(_, r)| **r == rank).map(|(ns, _)| ns).collect();
-        if !parts.is_empty() {
-            by.push(format!("{} {}", level_words(rank), crate::words::parts(&parts)));
-        }
-    }
+    let mut ranked: Vec<(&String, &u8)> = scope.iter().collect();
+    ranked.sort_by_key(|(_, rank)| std::cmp::Reverse(**rank));
+    let by = crate::words::abilities(ranked.into_iter().map(|(ns, r)| (level_name(*r), ns.as_str())));
     if by.is_empty() {
         "nothing".into()
     } else {
