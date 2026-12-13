@@ -57,9 +57,14 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/address.ts#parseAddress",
+          "js/src/session/address.ts#libraryAddress"
+        ],
+        "tests": [
+          "js/test05/unit.test.ts#a library address"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -92,6 +97,127 @@
         "given": "An origin with a query or other extra parts",
         "when": "It is parsed",
         "then": "It is refused"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.web-join",
+    "title": "A browser joins an existing library",
+    "summary": "One set of web screens for every LUFF web app (mountWebLibrary): the person pastes the library address, the browser shows its signed request as text and a code with where to approve it (Let a Device In on a device that has the library, or colophon approve on a computer) and when it was asked, checks every few seconds, and opens the library once let in. Every gate state has its buttons; errors are words chosen by kind, never the error's text.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Paste the library address and choose Ask for Access",
+        "result": "The request is shown with where to approve it and when it was asked"
+      },
+      {
+        "trigger": "Let a Device In or colophon approve lets the request in",
+        "result": "The browser opens the library within a few seconds, and says until when it has access"
+      },
+      {
+        "trigger": "Start Over",
+        "result": "This attempt and what it kept are discarded and the address is asked again"
+      },
+      {
+        "trigger": "Leave Library",
+        "result": "The browser gives up its access, deletes what it kept and shows the first screen"
+      }
+    ],
+    "states": [
+      "address",
+      "waiting",
+      "not let in yet",
+      "can't reach the home",
+      "not at this address",
+      "open",
+      "access ended",
+      "locked",
+      "failed",
+      "different library in this browser"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library ID",
+        "home"
+      ],
+      "writes": [
+        "this browser's request"
+      ]
+    },
+    "copy": [
+      "Library address",
+      "Ask for Access",
+      "Let this browser in",
+      "Copy Request",
+      "Check Now",
+      "Start Over",
+      "Try Again",
+      "Ask Again",
+      "Open Library"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "join.address",
+      "notes": [
+        "join.request, join.copy, join.check, join.startOver, join.retry, library.<action>"
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.address"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "partial",
+        "source": [
+          "js/src/session/web-library.ts#mountWebLibrary",
+          "js/src/session/gate.ts#gateContent"
+        ],
+        "tests": [
+          "js/test05/unit.test.ts#the gate"
+        ],
+        "gap": "Not run in a browser against a home in this change. A refused request looks like a waiting one: Swift's refuse publishes nothing for the browser to read."
+      },
+      "cli": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "The address line an iPhone's Library page shows",
+        "when": "It is pasted on the web",
+        "then": "The browser asks the library at <origin>/v1/libraries/<ID>"
+      },
+      {
+        "given": "A request waiting for approval",
+        "when": "The page is shown",
+        "then": "It names Let a Device In and colophon approve and says when it was asked"
+      },
+      {
+        "given": "Any library state other than open",
+        "when": "It is shown",
+        "then": "It has a way forward or a way out, and no engine text"
       }
     ]
   },

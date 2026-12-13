@@ -9,6 +9,7 @@ import {
   type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
+import { libraryAddress, parseAddress } from '../src/session/address.js';
 import { decodeSaved, encodeSaved, SessionJournal } from '../src/session/private.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
@@ -327,6 +328,20 @@ describe('the engine boundary', () => {
     await device.session.create();
     expect(Object.isFrozen(device.session.state)).toBe(true);
     device.close();
+  });
+});
+
+describe('a library address', () => {
+  const id = 'ab'.repeat(32);
+  test('an origin names the library by its ID, as Swift and the CLI read it', () => {
+    expect(parseAddress(`${id.toUpperCase()}  https://home.example/`)).toEqual({ libraryId: id, home: `https://home.example/v1/libraries/${id}` });
+    expect(parseAddress(`${id} https://home.example/named/place`)).toEqual({ libraryId: id, home: 'https://home.example/named/place' });
+    expect(libraryAddress(id, `https://home.example/v1/libraries/${id}`)).toBe(`${id} https://home.example`);
+  });
+  test('anything else is refused', () => {
+    for (const text of [id, `${id} http://home.example`, `${id} https://home.example/?a`, `${id} https://home.example#x`, `${id.slice(1)} https://home.example`]) {
+      expect(parseAddress(text)).toBeUndefined();
+    }
   });
 });
 
