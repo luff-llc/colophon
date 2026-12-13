@@ -1452,6 +1452,10 @@ public struct ExistingLibrary: Sendable {
     public func setAsideAndContinue() async {
         guard allowsDeviceLibraryActions, !isWorking else { return }
         switch state {
+        case .otherLibrary where asideLibraries != nil && pendingAdoption != nil:
+            // The device belongs to another library, which its other apps use: Keep Separate only chooses the library
+            // this app uses. It never deselects that library from the device or adopts this one in its place.
+            await keepSeparate(using: .earlier)
         case .otherLibrary:
             if let pendingAdoption {
                 await performAdoption(pendingAdoption.library, settingAside: pendingAdoption.currentAccount)

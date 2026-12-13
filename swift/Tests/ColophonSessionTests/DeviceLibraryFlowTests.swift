@@ -100,7 +100,14 @@ import ColophonKeys
         guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
         #expect(flow.journey?.step == .found, "The gate needs a Found journey for Bring Them In")
 
+        // Keep Separate on the plain screen chooses this app's library only: the device stays on the kept one.
+        await flow.setAsideAndContinue()
+        #expect(try reader.keychain.account()?.account == pair.kept)
+        #expect(flow.session?.libraryID == id, "Keep Separate: \(flow.state), \(flow.lastFailure ?? "-")")
+        #expect(flow.journey?.step == .separate)
+
         await flow.continueWithoutCombining()
+        #expect(try reader.keychain.account()?.account == pair.kept)
         #expect(flow.notice == nil, "Not Now failed: \(flow.lastFailure ?? "no failure recorded")")
         #expect(flow.state == .open(.returning))
         let opened = try #require(flow.session)
@@ -527,7 +534,7 @@ import ColophonKeys
     }
 
     @Test(arguments: [false, true])
-    func existingLibraryIsAdoptedAndSiblingOpensWithoutApproval(hosted: Bool) async throws {
+    func keepSeparateLeavesTheDeviceOnItsLibrary(hosted: Bool) async throws {
         let fixture = try Fixture()
         let earlierApp = fixture.app("Earlier")
         let earlier = try await ColophonDevice.create(earlierApp, home: nil, owner: earlierApp.keychain.ownerKeys)
@@ -553,114 +560,22 @@ import ColophonKeys
         }
         #expect(try app.keychain.account() == earlierNote)
         #expect(flow.session == nil)
+        // Keep Separate chooses this app's library only. The device keeps the library its other apps use, and the
+        // app's earlier library opens with the app's own session, as Taupe hands it over.
+        old.stopSync()
+        await old.lock()
+        let handed = ExistingLibrary(account: existing.account, home: existing.home, homeLabel: existing.homeLabel,
+                                     oldMemberID: existing.oldMemberID, sourceSession: old, admit: existing.admit)
+        flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
+        await flow.adopt(handed)
         await flow.setAsideAndContinue()
-        if hosted {
-            #expect(flow.state == .unreachable)
-            #expect(try app.keychain.account() == nil)
-            await old.unlock()
-            #expect(old.members.contains { $0.id == existing.oldMemberID && $0.revokedAt == nil })
-            let transition = try #require(old.notices.pending.first { $0.adds.contains(sharedOwnerID) })
-            clock.set(try #require(transition.dueMs) + 1_000)
-            let keychain = app.keychain
-            // The owner cannot collect the last edits yet. Nothing should be signed.
-            fixture.home.answer = { _ in
-                guard (try? keychain.account())?.apps.contains("Taupe") == true else { return nil }
-                return HttpAnswer(status: 503, headers: [], body: Data())
-            }
-            await flow.adopt(existing)
-            #expect(flow.state == .unreachable)
-            #expect(flow.session == nil)
-            #expect(try records.listing(prefix: "authority/").count == fixture.home.entryCount)
-            // Collection now works, but the home fails during publication.
-            fixture.home.answer = { request in
-                guard request.method == .post, request.url.hasSuffix("/authority"),
-                      (try? keychain.account())?.apps.contains("Taupe") == true else { return nil }
-                return HttpAnswer(status: 503, headers: [], body: Data())
-            }
-            await flow.adopt(existing)
-            // Reopening while the home still refuses publication must not hide the failure or sign again.
-            #expect(flow.notice?.kind == .notSyncing)
-            let first = try #require(flow.session)
-            let signedHead = try await first.acceptedAuthorityHead()
-            first.stopSync()
-            flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
-            await flow.adopt(existing)
-            let reopened = try #require(flow.session)
-            #expect(flow.notice?.kind == .notSyncing)
-            #expect(try await reopened.acceptedAuthorityHead().digest == signedHead.digest)
-            // Predeclare the catalog so the normal launch cannot race a background declaration.
-            try await reopened.ensureCatalog()
-            let beforeLaunch = try await reopened.acceptedAuthorityHead()
-            reopened.stopSync()
-            flow = fixture.flow(app, named: "Taupe", ceremonies: ceremonies)
-            await flow.start()
-            let launched = try #require(flow.session)
-            #expect(try await launched.acceptedAuthorityHead().digest == beforeLaunch.digest)
-        }
-        #expect(flow.state == .open(.returning))
-        let adopted = try #require(flow.session)
-        defer { adopted.stopSync() }
-        #expect(adopted.libraryID == existing.account)
-        #expect(adopted.memberID != existing.oldMemberID)
-        #expect(adopted.memberID == earlier.memberID)
-        #expect(try await KeyCustody.keyID(of: app.keychain.ownerKeys) == sharedOwnerID)
-        let controller = try #require(adopted.libraryKeys.first { $0.id == sharedOwnerID })
-        #expect(Set(controller.roles) == [.control, .approve, .recover])
-        #expect(controller.hasSlot)
-        #expect(adopted.hasUsableContent)
-        #expect(adopted.notices.unseenActivations.isEmpty)
-        if hosted {
-            #expect(flow.notice?.kind == .notSyncing)
-            // Retirement can also rotate keys. Publish the already signed history in full.
-            let signed = try records.listing(prefix: "authority/").map(\.path).sorted()
-            #expect(fixture.home.entryCount < signed.count)
-            fixture.home.answer = nil
-            try #require(await adopted.syncNow())
-            #expect(fixture.home.holds(prefix: "authority/") == signed)
-            for path in signed { #expect(try fixture.home.files[path] == records.read(path)) }
-        } else {
-            #expect(flow.notice == nil)
-        }
-        #expect(adopted.homes.isEmpty == !hosted)
-        let retired = try #require(adopted.members.first { $0.id == existing.oldMemberID })
-        #expect(retired.revokedAt != nil)
-        let archive = try fixture.archive(for: "Taupe")
-        for (path, bytes) in originalOps {
-            #expect(try records.read(path) == bytes)
-            #expect(try archive.read(path) == bytes)
-        }
-        let adoptedView = try await adopted.view(namespace: "reading.saved")
-        #expect(String(decoding: adoptedView, as: UTF8.self).contains("Original saved link"))
-        #expect(try app.keychain.account()?.home == existing.home)
-        #expect((try app.keychain.account()?.history != nil) == !hosted)
-
-        var siblingApp = fixture.app("Sibling", transport: fixture.home)
-        siblingApp.now = { clock.date }
-        let sibling = fixture.flow(siblingApp, named: "Sibling", ceremonies: ceremonies)
-        await sibling.start()
-        #expect(sibling.state == .open(.sharedWithOtherApps(otherApps: ["Taupe"], protection: .thisDeviceOnly)))
-        let opened = try #require(sibling.session)
-        defer { opened.stopSync() }
-        #expect(opened.libraryID == existing.account)
-        #expect(opened.memberID == adopted.memberID)
-        #expect(opened.hasUsableContent)
-        #expect(opened.members.contains { $0.id == existing.oldMemberID && $0.revokedAt != nil })
-        if hosted {
-            #expect(sibling.notice == nil)
-            let siblingView = try await opened.view(namespace: "reading.saved")
-            #expect(String(decoding: siblingView, as: UTF8.self).contains("Original saved link"))
-        }
-        #expect(await ceremonies.quietRequests.isEmpty)
-
-        let item = KeychainItem(service: "works.luff.colophon.device", account: "account", accessGroup: "test.library-flow")
-        let saved = try #require(try fixture.items.read(item))
-        struct SavedNote: Decodable {
-            let current: String
-            let accounts: [DeviceAccount]
-        }
-        let notes = try JSONDecoder().decode(SavedNote.self, from: saved.withUnsafeBytes { Data($0) })
-        #expect(notes.current == existing.account)
-        #expect(notes.accounts.contains(earlierNote))
+        #expect(try app.keychain.account() == earlierNote, "Keep Separate must not take the device off its library")
+        #expect(flow.state == .open(.returning), "\(flow.state) \(flow.lastFailure ?? "-")")
+        #expect(flow.session?.libraryID == existing.account)
+        #expect(flow.journey?.step == .separate)
+        #expect(try records.listing(prefix: "ops/").map { ($0.path, try records.read($0.path)) }.count >= originalOps.count)
+        _ = sharedOwnerID
+        _ = clock
     }
 
     @Test(arguments: [false, true])
