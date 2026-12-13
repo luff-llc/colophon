@@ -36,6 +36,14 @@ import ColophonKeys
 
     /// The catch-up's decision: the journey switches only when everything is in. A record written after the review
     /// that the kept library refuses, or one still waiting, keeps the app on its earlier library.
+    /// A library that declares nothing reads as an empty set; an answer that doesn't parse is a failed read.
+    @Test func declaredCollectionsTellAbsentFromUnreadable() throws {
+        #expect(try SessionWorker.declaredNames("[]").isEmpty)
+        #expect(try SessionWorker.declaredNames(#"[{"namespace":"library"}]"#) == ["library"])
+        #expect(throws: (any Error).self) { try SessionWorker.declaredNames("not json") }
+        #expect(throws: (any Error).self) { try SessionWorker.declaredNames(#"{"namespace":"library"}"#) }
+    }
+
     @Test func theSwitchWaitsForABlockedCatchUp() throws {
         func plan(imported: Int, blocked: String = "") throws -> CombinePlan {
             let json = #"{"operations":{"reading.saved":{"capture":3}},"review":"r","alreadyImported":\#(imported)"#
