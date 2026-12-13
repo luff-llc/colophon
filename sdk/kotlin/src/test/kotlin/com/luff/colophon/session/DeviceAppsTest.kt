@@ -202,7 +202,7 @@ class DeviceAppsTest {
             val second = flow(tawny)
             second.start()
             assertIs<LibraryFlowState.NeedsPasskey>(second.state.value)
-            assertEquals(LibraryFlowNotice.NO_PASSKEY_YET, second.notice.value)
+            assertEquals(LibraryFlowNotice.NoPasskeyYet(listOf("Taupe")), second.notice.value)
 
             // The person adds the passkey in the first app: the library gets its home in the same change.
             first.addPasskey()
@@ -285,7 +285,7 @@ class DeviceAppsTest {
             first.start()
             assertEquals(LibraryFlowState.FirstOpen, first.state.value)
             first.askAnotherDevice("not an address")
-            assertEquals(LibraryFlowNotice.NOT_AN_ADDRESS, first.notice.value)
+            assertEquals(LibraryFlowNotice.NotAnAddress, first.notice.value)
             assertEquals(null, alone.notes.read())
 
             val id = "ab".repeat(32)

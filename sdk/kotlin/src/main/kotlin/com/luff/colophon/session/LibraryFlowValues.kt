@@ -1,0 +1,176 @@
+package com.luff.colophon.session
+
+// The values the Android library screens show, the twins of Swift's `LibraryFlow.swift`: plain values the flow builds
+// from the open session, so a screen never reads the session's protocol types. Dates are epoch milliseconds; a screen
+// formats them in the person's locale (`LibraryFlowWords.moment`/`day`).
+
+/** A sentence for the person when something could not finish or is waiting. Never an SDK error's text. */
+sealed class LibraryFlowNotice {
+    /** The person closed the passkey or security key prompt. */
+    object PasskeyCancelled : LibraryFlowNotice() { override fun toString() = "PasskeyCancelled" }
+    /** No passkey of the relying party is on this device. */
+    object PasskeyNotHere : LibraryFlowNotice() { override fun toString() = "PasskeyNotHere" }
+    /** The library known on this device has no passkey yet: add one in the app that made it ([apps]), or ask another device. */
+    data class NoPasskeyYet(val apps: List<String> = listOf()) : LibraryFlowNotice()
+    /** The text is not a library address (`<library ID> <https home>`). */
+    object NotAnAddress : LibraryFlowNotice() { override fun toString() = "NotAnAddress" }
+    /** Checked: the request is not let in yet. */
+    object NotLetInYet : LibraryFlowNotice() { override fun toString() = "NotLetInYet" }
+    /** The home did not answer (offline, or a network failure). */
+    object HomeNotAnswering : LibraryFlowNotice() { override fun toString() = "HomeNotAnswering" }
+    /** The home answered that it is busy; try again in a moment. */
+    object HomeBusy : LibraryFlowNotice() { override fun toString() = "HomeBusy" }
+    /** The change was made on this device but did not reach the home yet. */
+    object NotSyncing : LibraryFlowNotice() { override fun toString() = "NotSyncing" }
+    /** A new key ([name]) waits out the library's delay before it takes effect: until [untilMs], when known. */
+    data class KeyWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** Removing a key ([name]) waits out the library's delay: until [untilMs], when known. */
+    data class KeyRemovalWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** The library's own rules make this change wait: a computer with its key proposes it, for [untilMs]. */
+    data class ChangeNeedsProposal(val untilMs: Long?) : LibraryFlowNotice()
+    /** A change to the library's homes waits out its delay: it takes effect at [untilMs], when known. */
+    data class ChangeWaiting(val untilMs: Long?) : LibraryFlowNotice()
+    /** A wider access for [name] that the library's rules hold until [untilMs]. */
+    data class AccessWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** [name] was let in, but the change has not reached the home yet: it gets in once this device syncs. */
+    data class LetInNotSent(val name: String) : LibraryFlowNotice()
+    /** Only a device that can change the library's keys lets another device in. */
+    object CannotLetIn : LibraryFlowNotice() { override fun toString() = "CannotLetIn" }
+    /** A security key needs the library to have a home first (add a passkey, which gives it one). */
+    object NeedsHomeFirst : LibraryFlowNotice() { override fun toString() = "NeedsHomeFirst" }
+    /** This device can't make that kind of key (no security key support here). */
+    object NotAvailableYet : LibraryFlowNotice() { override fun toString() = "NotAvailableYet" }
+    /** A second home needs a second key that changes keys: with one key a lost home could never be removed. */
+    object HomeNeedsSecondKey : LibraryFlowNotice() { override fun toString() = "HomeNeedsSecondKey" }
+    /** The home's address isn't one this app can reach (it must be `https://`). */
+    object HomeAddressInvalid : LibraryFlowNotice() { override fun toString() = "HomeAddressInvalid" }
+    /** The home did not accept the setup code, or answered nothing usable. */
+    object HomeRefused : LibraryFlowNotice() { override fun toString() = "HomeRefused" }
+    /** The main home, or the only home, can't be removed; make another home the main one first. */
+    object HomeCannotRemove : LibraryFlowNotice() { override fun toString() = "HomeCannotRemove" }
+    /** The last key that changes keys can't be removed. */
+    object LastKey : LibraryFlowNotice() { override fun toString() = "LastKey" }
+    object CouldNotFinish : LibraryFlowNotice() { override fun toString() = "CouldNotFinish" }
+}
+
+/** One key that opens the library, as a person would name it. */
+data class LibraryKey(
+    val id: String,
+    val kind: Kind,
+    /** "This phone", "LUFF library, made in Taupe, December 2026", "Blue security key". */
+    val name: String,
+    val madeMs: Long?,
+    /** It may change the library's keys (an owner key), not only open the library. */
+    val changesKeys: Boolean,
+    /** Removing it would leave no key that changes keys, so it can't be removed. */
+    val isLastOwner: Boolean,
+    /** Added by a change still waiting out the library's delay: not a key yet, until [waitingUntilMs]. */
+    val isWaiting: Boolean = false,
+    val waitingUntilMs: Long? = null,
+    /** A removal of this key waits; it stops being a key at [removingAtMs], when known. */
+    val isBeingRemoved: Boolean = false,
+    val removingAtMs: Long? = null,
+) {
+    enum class Kind { THIS_DEVICE, OTHER_DEVICE, PASSKEY, SECURITY_KEY }
+}
+
+/** A device in the library, with what it may do. */
+data class LibraryDevice(
+    val id: String,
+    val name: String,
+    val isThisDevice: Boolean,
+    val addedMs: Long?,
+    /** The library key this device holds (it was made a key), removed with it. */
+    val keyId: String? = null,
+    val reads: List<String> = listOf(),
+    val changes: List<String> = listOf(),
+    val suggests: List<String> = listOf(),
+    /** When its access ends, if it was let in for a while. */
+    val endsMs: Long? = null,
+)
+
+/** An app or agent that was given access. [hasEnded]: its end passed; it stays listed so it can be given access again. */
+data class LibraryAccess(
+    val id: String,
+    val name: String,
+    val reads: List<String>,
+    val changes: List<String>,
+    val suggests: List<String> = listOf(),
+    val endsMs: Long? = null,
+    val hasEnded: Boolean = false,
+)
+
+/** A home the library names. [isMain]: it puts changes to keys and homes in order. */
+data class LibraryHome(
+    val id: String,
+    /** "LUFF", or the host of a home the person runs. */
+    val name: String,
+    val address: String,
+    val isDefault: Boolean,
+    val isMain: Boolean = false,
+    /** The last sync could not reach it. */
+    val unreachable: Boolean = false,
+)
+
+/** A request another device showed, read and checked, for the person to allow or refuse. */
+data class DeviceAsking(
+    val id: String,
+    /** What the asking device, app or agent calls itself: its own claim. */
+    val name: String,
+    val kind: Kind,
+    val reads: List<String>,
+    val changes: List<String>,
+    val suggests: List<String>,
+    /** The end the person chose (no later than [askedEndMs] when the request asked for one). Null: no end. */
+    val endsMs: Long?,
+    /** The end the request itself asked for. */
+    val askedEndMs: Long? = endsMs,
+) {
+    enum class Kind { DEVICE, APP, AGENT }
+}
+
+/** Why a code read in Let a Device In is not a request this device can allow. */
+sealed class LetInProblem {
+    object NotARequest : LetInProblem() { override fun toString() = "NotARequest" }
+    object OtherLibrary : LetInProblem() { override fun toString() = "OtherLibrary" }
+    object ThisDevice : LetInProblem() { override fun toString() = "ThisDevice" }
+    /** A request to become a key, which the computer that made the library takes. */
+    object KeyRequest : LetInProblem() { override fun toString() = "KeyRequest" }
+    /** The request ended unanswered at [atMs]; the other device asks again. */
+    data class Ended(val atMs: Long) : LetInProblem()
+}
+
+/** A device asking to open this library right now; its [code] goes to `read(code)`. */
+data class LibraryDeviceRequest(val id: String, val name: String, val code: String)
+
+/** How well the library survives the loss of this device. */
+enum class LibraryProtection {
+    /** Only this device can open it and change its keys. */
+    THIS_DEVICE_ONLY,
+    /** A passkey can open it elsewhere. */
+    PASSKEY,
+    /** Only security keys can change the library's keys. */
+    SECURITY_KEYS_ONLY,
+    /** Another device or a computer holds the key that changes keys. */
+    KEY_HELD_ELSEWHERE,
+}
+
+/** Everything the Library page shows for the open library, built once per change of the session's state. */
+data class LibraryPageFacts(
+    val keys: List<LibraryKey>,
+    val devices: List<LibraryDevice>,
+    val access: List<LibraryAccess>,
+    val homes: List<LibraryHome>,
+    val protection: LibraryProtection,
+    /** Whether a key on this device changes the library's keys: it lets devices in and adds keys and homes. */
+    val canChangeKeys: Boolean,
+    /** The line another device types to use this library (`<library ID> <home>`); null without a home. */
+    val libraryAddress: String?,
+    val devicesAsking: List<LibraryDeviceRequest>,
+    /** The end of a test library, while it lasts. */
+    val testLibraryEndsMs: Long?,
+    /** Items on this device that have not reached a home (none has one): what leaving would lose. Null: none at risk. */
+    val unsentItemsIfLeft: Int?,
+    /** The parts this app can give access to. */
+    val accessParts: List<String>,
+)

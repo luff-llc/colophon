@@ -263,7 +263,8 @@
       "needs passkey",
       "removed",
       "unreachable",
-      "open"
+      "open",
+      "test library ended"
     ],
     "settings": [],
     "data": {
@@ -319,13 +320,14 @@
         "source": [
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#start",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonDevice.kt#open",
-          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#screen"
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#screen",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#leave"
         ],
         "tests": [
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#noSecondLibraryBehindThePersonsBack",
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#theSharedFlow"
         ],
-        "gap": "No Compose screens; passkey sign-in needs the address (no discoverable sign-in by user handle); a choice of library names its apps, not the day it was made; leaving does not count unsent changes; removal is noticed when the app calls noticeRemoved or at the next start."
+        "gap": "Compose screens are in Typecase (LibraryScreens, uncompiled here); passkey sign-in needs the address (no discoverable sign-in by user handle); a choice of library names its apps, not the day it was made; removal is noticed when the app calls noticeRemoved or at the next start."
       },
       "js": {
         "status": "not-applicable",
@@ -353,6 +355,149 @@
         "given": "Two LUFF apps here in different libraries",
         "when": "A third opens",
         "then": "The person chooses one, and that app opens it"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.device-library-page",
+    "title": "Android lets a device in and keeps the library's devices, keys, access and homes",
+    "summary": "The shared Kotlin flow does what Swift's Library page does: reads a request another device shows and lets it in (with an end date the person may move earlier) or turns it down; lists devices, keys, apps and agents with access, and homes, each dated from the verified history; removes a device with its key, changes or ends access, adds a passkey or a security key, removes a key, adds a home, makes one the main home and removes one. Every change that waits out the library's delay says until when. A removed device is told when, and leaving says how many changes never reached a home. A test library shows its end, then a screen that says it ended.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Let a Device In, scan or paste a code",
+        "result": "Who is asking and what it could do, with its end; Let In or Don't Let In; a code that can't be let in says why"
+      },
+      {
+        "trigger": "Remove Device",
+        "result": "Confirm, then the device and its key are removed; a library whose rules hold the change says until when"
+      },
+      {
+        "trigger": "Edit Access",
+        "result": "Reads, suggests and changes widen; a new end date, or none; access that ended starts again"
+      },
+      {
+        "trigger": "Add Passkey or Add Security Key",
+        "result": "Done, or waiting with the date it becomes a key and Finish"
+      },
+      {
+        "trigger": "Remove Key",
+        "result": "Done, or waiting with the date; the last key that changes keys can't be removed"
+      },
+      {
+        "trigger": "Add Home, Make Main Home, Remove Home",
+        "result": "Done, or waiting with the date; the main home can't be removed"
+      },
+      {
+        "trigger": "Leave Library",
+        "result": "Confirm with the number of changes that never reached a home"
+      },
+      {
+        "trigger": "A test library's end passes",
+        "result": "This test library ended on <day>; Leave Library"
+      }
+    ],
+    "states": [
+      "open",
+      "waiting key",
+      "removed",
+      "test library ended"
+    ],
+    "settings": [],
+    "data": [],
+    "copy": [
+      "Let a Device In",
+      "Let In",
+      "Don’t Let In",
+      "Remove Device",
+      "Edit Access",
+      "End Access",
+      "Add Passkey",
+      "Add Security Key",
+      "Finish",
+      "Remove Key",
+      "Add Home",
+      "Make Main Home",
+      "Remove Home",
+      "Leave Library"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": [
+        "Compose screens in Typecase LibraryScreens carry the labels and test tags; LibraryFlowWords holds the words."
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.device-first-open"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#allow",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#removeDevice",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#changeAccess",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#removeKey",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#addHome"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "partial",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#facts",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#read",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#allow",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#refuse",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeDevice",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#changeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#addSecurityKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#addHome",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#makeMainHome",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeHome",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#notice"
+        ],
+        "tests": [],
+        "gap": "No journey test yet; changes to keys and homes are signed with this device's key only (no passkey co-signing), so with another key in the library they wait out the delay; replacing a key is not offered."
+      },
+      "js": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "An Android phone whose key changes the library's keys",
+        "when": "It reads another device's request",
+        "then": "The person sees who asks and what it could do, and lets it in or not"
+      },
+      {
+        "given": "A change the library's delay holds",
+        "when": "The person makes it",
+        "then": "The screen says the date it takes effect"
+      },
+      {
+        "given": "A test library past its end",
+        "when": "The app opens",
+        "then": "The screen says it ended and offers to leave"
       }
     ]
   },

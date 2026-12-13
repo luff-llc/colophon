@@ -209,6 +209,14 @@ data class AccessRequest(
     val access: Set<AccessKind> get() = if (records.any { it.second == "write" }) setOf(AccessKind.READ, AccessKind.WRITE) else setOf(AccessKind.READ)
     /** The services the request asks for (spec §10.1), read from its terms. */
     val services: List<ServiceTerms> get() = SessionWorker.requestedServices(termsJson)
+    /** The namespaces it asks to change. */
+    val writeNamespaces: List<String> get() = records.filter { it.second == "write" }.map { it.first }
+    /** The namespaces it asks only to suggest changes to (`propose`): its changes wait for a person. */
+    val proposeNamespaces: List<String> get() = records.filter { it.second == "propose" }.map { it.first }
+    /** The end the request itself asks for (`terms.expires`), in ms, if any. */
+    val requestedEndMs: Long? get() = Json.obj(termsJson)?.string("expires")?.let {
+        try { java.time.Instant.parse(it).toEpochMilli() } catch (_: java.time.format.DateTimeParseException) { null }
+    }
     private val records: List<Pair<String, String>>
         get() = Json.obj(termsJson)?.list("records")?.mapNotNull { e ->
             @Suppress("UNCHECKED_CAST") val m = e as? Map<String, Any?> ?: return@mapNotNull null
