@@ -60,13 +60,6 @@ import ColophonKeys
         #expect(throws: (any Error).self) { try SessionWorker.declaredNames(#"{"namespace":"library"}"#) }
     }
 
-    /// The catch-up's decision: the journey switches only when everything is in. A record written after the review
-    /// that the kept library refuses, or one still waiting, keeps the app on its earlier library.
-    /// A launch restores Bringing only for a copy that really started: the app's screen resumes it. After Bring Them In,
-    /// until both libraries are read, the journey stands at Found, which puts nothing over the app.
-    /// Taupe 70 on a phone upgraded through 69: the app's earlier library is held with the app's own earlier key, the
-    /// device belongs to another library, and no journey was saved. Adoption shows Found, Not Now opens the earlier
-    /// library with its items, writes survive the next adoption, and Bring Them In reaches its review.
     /// The app that makes a library has everyday use of its own collections from the start, with no question: the
     /// session never locks on leaving the front, and a second call writes nothing more.
     @Test func theAppThatMakesALibraryKeepsItsOwnCollectionsOpen() async throws {
@@ -77,7 +70,7 @@ import ColophonKeys
         defer { session.stopSync() }
         await flow.keepEverydayUse(session)
         let everyday = Set(session.everydayNamespaces)
-        let own = Set(session.worker.configuration.namespaces)
+        let own = Set(flow.app.namespaces)
         #expect(!own.isEmpty)
         #expect(own.isSubset(of: everyday))
         #expect(session.staysOpen)
@@ -94,6 +87,13 @@ import ColophonKeys
         #expect(text == #"{"keys":["m1"],"nonce":"taupe","scope":{"listening.podcasts":"write"}}"#)
     }
 
+    /// The catch-up's decision: the journey switches only when everything is in. A record written after the review
+    /// that the kept library refuses, or one still waiting, keeps the app on its earlier library.
+    /// A launch restores Bringing only for a copy that really started: the app's screen resumes it. After Bring Them In,
+    /// until both libraries are read, the journey stands at Found, which puts nothing over the app.
+    /// Taupe 70 on a phone upgraded through 69: the app's earlier library is held with the app's own earlier key, the
+    /// device belongs to another library, and no journey was saved. Adoption shows Found, Not Now opens the earlier
+    /// library with its items, writes survive the next adoption, and Bring Them In reaches its review.
     @Test func notNowOpensAnUpgradedEarlierLibraryWithItsOwnKey() async throws {
         let fixture = try Fixture()
         let home = fixture.home
@@ -2790,7 +2790,6 @@ import ColophonKeys
     func letInWhileThisDevicesKeyWaits() async throws {
         let env = ProcessInfo.processInfo.environment
         let current = try #require(env["KEYS_E2E_CLI"])
-        let older = env["KEYS_E2E_OLD_CLI"] ?? current
         let fixture = try Fixture()
         let relay = RelayHome(base: "https://home.test/v1/libraries/home", wallClock: true)
         try relay.start(account: String(repeating: "1", count: 64),
