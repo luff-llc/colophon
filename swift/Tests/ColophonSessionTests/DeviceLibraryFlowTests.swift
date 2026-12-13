@@ -34,6 +34,21 @@ import ColophonKeys
         #expect(successor.label == nil)
     }
 
+    /// The catch-up's decision: the journey switches only when everything is in. A record written after the review
+    /// that the kept library refuses, or one still waiting, keeps the app on its earlier library.
+    @Test func theSwitchWaitsForABlockedCatchUp() throws {
+        func plan(imported: Int, blocked: String = "") throws -> CombinePlan {
+            let json = #"{"operations":{"reading.saved":{"capture":3}},"review":"r","alreadyImported":\#(imported)"#
+                + (blocked.isEmpty ? "" : #","operationBlockers":[\#(blocked)]"#) + "}"
+            return try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))
+        }
+        #expect(try plan(imported: 3).everythingIn)
+        #expect(!(try plan(imported: 2).everythingIn))
+        let refused = try plan(imported: 3, blocked: #"{"namespace":"reading.saved","kind":"capture","count":1}"#)
+        #expect(!refused.canBringIn)
+        #expect(!refused.everythingIn)
+    }
+
     #if DEBUG
     @Test(arguments: [false, true])
     #else
@@ -1712,10 +1727,7 @@ import ColophonKeys
         #expect(flow.state == .open(.returning))
         #expect(flow.journey?.step == .notNow)
         #expect(flow.journey?.working == .earlier)
-        let working = try #require(flow.session)
-        let during = try #require(URL(string: "https://example.org/during"))
-        _ = try await working.perform(.saveLink(url: during, title: "Saved while waiting"), observed: working.observedRevision)
-        await working.lock()
+        await flow.session?.lock()
 
         // A relaunch stays on the earlier library and does not ask again.
         flow = await launch()
@@ -1725,8 +1737,8 @@ import ColophonKeys
         // 5 and 6. Review, then Bring Them In: the kept library's key is elsewhere, so the device asks it.
         let review = try await flow.previewCombineAside(pair)
         #expect(!review.canBringIn)
-        #expect(review.countsByCollection["reading.saved"] == 2)
-        #expect(flow.journey?.earlierCounts["reading.saved"] == 2)
+        #expect(review.countsByCollection["reading.saved"] == 1)
+        #expect(flow.journey?.earlierCounts["reading.saved"] == 1)
         #expect(flow.journey?.keptCounts["reading.saved"] == nil)
         await flow.bringIn(pair)
         #expect(flow.journey?.failure == nil)
@@ -1783,10 +1795,18 @@ import ColophonKeys
         }
         #expect(wait.due > clock.date)
         #expect(flow.session?.libraryID == earlier)
+        // The app keeps working on its earlier library through the wait, before and after a restart.
+        func save(_ title: String, at path: String) async throws {
+            let working = try #require(flow.session)
+            #expect(working.libraryID == earlier)
+            let url = try #require(URL(string: "https://example.org/\(path)"))
+            _ = try await working.perform(.saveLink(url: url, title: title), observed: working.observedRevision)
+        }
+        try await save("Saved while waiting", at: "during")
         await flow.session?.lock()
         flow = await launch()
-        await flow.refreshJourney()
         #expect(flow.journey?.step == .waiting(wait))
+        try await save("Saved after the restart", at: "after")
 
         // 8. After the safety period the Mac finishes with the same command, and the records come in by themselves.
         clock.set(Int64(wait.due.timeIntervalSince1970 * 1_000) + 1_000)
@@ -1801,6 +1821,7 @@ import ColophonKeys
         #expect(arrived.libraryID == keptID)
         #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved while waiting".utf8)) != nil)
         #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved before".utf8)) != nil)
+        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved after the restart".utf8)) != nil)
         await arrived.lock()
 
         // From now on the app opens the kept library.
