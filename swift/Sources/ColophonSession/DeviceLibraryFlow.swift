@@ -1737,9 +1737,12 @@ public struct ExistingLibrary: Sendable {
         let recovery = controllers.filter { $0.form == .webauthn && $0.hasSlot && $0.roles.contains(.recover)
             && !$0.provisional && !$0.suspended }
         if recovery.contains(where: { $0.key.rp == settings.relyingParty }) { return .passkey }
-        return recovery.isEmpty || controllers.contains {
-            $0.form != .webauthn && $0.roles.contains(.control) && !$0.suspended && !$0.provisional
-        } ? .thisDeviceOnly : .securityKeysOnly
+        let raw = controllers.filter { $0.form != .webauthn && $0.roles.contains(.control) && !$0.suspended && !$0.provisional }
+        guard !raw.isEmpty || recovery.isEmpty else { return .securityKeysOnly }
+        // A key that changes the library's keys and is neither a passkey nor this device's own: a computer's (the
+        // `colophon` command) or another device's. "On this device only" would be wrong there.
+        if !raw.isEmpty, !raw.contains(where: { $0.id == deviceOwnerID }) { return .keyHeldElsewhere }
+        return .thisDeviceOnly
     }
 
     private func nudgeFile(for account: String) -> URL {
