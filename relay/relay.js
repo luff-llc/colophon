@@ -1336,11 +1336,12 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
   const meetingRate = new RateLimit(30);
   async function meeting(req, res, url) {
     if (!homeModule) throw new HttpError(404, 'Not found');
-    const m = /^\/v1\/meetings\/([0-9a-f]{64})(?:\/(answer|request))?$/.exec(url.pathname);
+    const m = /^\/v1\/meetings\/([0-9a-f]{64})(?:\/(answer|request|close))?$/.exec(url.pathname);
     if (!m || url.search) throw new HttpError(404, 'Not found');
     const [, id, part] = m;
     const action = part === 'answer' ? (req.method === 'POST' ? 'answer' : null)
       : part === 'request' ? (req.method === 'POST' ? 'deliver' : null)
+        : part === 'close' ? (req.method === 'POST' ? 'close' : null)
         : { GET: 'read', PUT: 'open', DELETE: 'close' }[req.method] ?? null;
     if (!action) throw new HttpError(405, 'Method not allowed', { allow: part ? 'POST' : 'GET, PUT, DELETE' });
     if (!meetingRate.take(clientAddress(req), clock())) throw new HttpError(429, 'Too many requests', { 'retry-after': '60' });

@@ -109,4 +109,7 @@ fn the_inbox_over_the_relay() {
     assert!(read["request"].is_string());
     assert_eq!(send(&a, "DELETE", &m, None, &[]).0, 204);
     assert_eq!(send(&a, "GET", &m, None, &[]).0, 404);
+    assert_eq!(send(&a, "PUT", &m, None, br#"{"label":"iPhone"}"#).0, 201);
+    assert_eq!(send(&a, "POST", &format!("{m}/close"), None, &[]).0, 204);
+    assert_eq!(send(&a, "GET", &m, None, &[]).0, 404);
 }

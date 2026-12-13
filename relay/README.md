@@ -40,7 +40,7 @@ A new device that has no library address yet uses the meeting place, `/v1/meetin
 `id` the SHA-256 hex of `colophon/meeting/1\n` and its short code: `PUT` `{"label"}` opens it
 for 10 minutes, `POST …/answer` `{"account","home","from"}` answers it once (a device of the
 library), `POST …/request` takes the new device's request for the answered library, `GET` reads
-it and `DELETE` closes it. Meetings are held in memory.
+it and `DELETE` (or `POST …/close`, for a client with no `DELETE`) closes it. Meetings are held in memory.
 
 ## Batch record reads
 
