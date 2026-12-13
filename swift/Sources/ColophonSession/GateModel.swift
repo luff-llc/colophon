@@ -76,11 +76,13 @@ public enum GateModel {
         var cards: [NoticeCard] = []
         let dead = Set(duties.deadTransitions.map(\.digest))
         for pending in notices.pending where !dead.contains(pending.digest) {
-            var lines = ["Signed by " + pending.signers.map { "\($0.label) (\(String($0.id.prefix(8))))" }.joined(separator: ", ")]
-            if let seen = pending.firstSeenSeq { lines.append("First seen at history entry \(seen)") }
+            // Names only, never IDs: who changed it and when, what it does, and until when it can be stopped.
+            let names = pending.signers.map(\.label).filter { !$0.isEmpty }
+            var lines = ["Changed by " + (names.isEmpty ? "a key of your library" : names.formatted(.list(type: .and)))
+                         + " on " + NoticeWords.date(pending.issuedMs)]
+            if !pending.adds.isEmpty { lines.append(NoticeWords.keys(pending.adds.count, verb: "Adds")) }
+            if !pending.removes.isEmpty { lines.append(NoticeWords.keys(pending.removes.count, verb: "Removes")) }
             lines.append(NoticeWords.vetoDeadline(pending.vetoDeadlineMs))
-            if !pending.adds.isEmpty { lines.append("Adds " + pending.adds.map { String($0.prefix(8)) }.joined(separator: ", ")) }
-            if !pending.removes.isEmpty { lines.append("Removes " + pending.removes.map { String($0.prefix(8)) }.joined(separator: ", ")) }
             for submission in duties.submissions {
                 if (submission.kind == .transition && submission.object == pending.digest)
                     || (submission.kind == .veto && pending.vetoes.contains(submission.object)) {
@@ -98,20 +100,20 @@ public enum GateModel {
                 controls: transition.canResign ? [GateControl(.resign(transition.digest), "Sign It Again", "library.notice.resign.\(transition.digest.prefix(8))", .prominent)] : []))
         }
         for removal in duties.removals {
-            var lines = ["A key that was removed (\(removal.removed.map { String($0.prefix(8)) }.joined(separator: ", "))) had admitted others while its removal was pending."]
-            if !removal.members.isEmpty { lines.append("Members: " + removal.members.map { "\($0.label) (\(String($0.id.prefix(8))))" }.joined(separator: ", ")) }
-            if !removal.controllers.isEmpty { lines.append("Keys: " + removal.controllers.map { "\($0.label) (\(String($0.id.prefix(8))))" }.joined(separator: ", ")) }
+            var lines = ["A key that was removed let others in while its removal was waiting."]
+            if !removal.members.isEmpty { lines.append("Devices, apps and agents it let in: " + removal.members.map(\.label).formatted(.list(type: .and))) }
+            if !removal.controllers.isEmpty { lines.append("Keys it added: " + removal.controllers.map(\.label).formatted(.list(type: .and))) }
             lines.append("Remove them unless you added them yourself.")
             cards.append(NoticeCard(id: "library.notice.removal.\(removal.seq)", title: "Remove what the removed key added?", lines: lines,
                 controls: [GateControl(.removeFollowUp(removal.seq), "Remove Them", "library.notice.removeFollowUp.\(removal.seq)", .destructive),
                            GateControl(.keepFollowUp(removal.seq), "Keep Them", "library.notice.keepFollowUp.\(removal.seq)")]))
         }
         for activation in notices.unseenActivations {
-            var lines = ["Entry \(activation.seq)", "Signed by " + activation.signers.map { String($0.prefix(8)) }.joined(separator: ", ")]
-            if activation.receipted.isEmpty { lines.append("No home has receipted it.") }
+            var lines: [String] = []
+            if activation.receipted.isEmpty { lines.append("No home has recorded it yet.") }
             for receipt in activation.receipted.sorted(by: { $0.receivedMs < $1.receivedMs }) {
-                let name = duties.homeLabels[receipt.home] ?? String(receipt.home.prefix(8))
-                lines.append("\(name) receipted it " + Date(timeIntervalSince1970: Double(receipt.receivedMs) / 1000).formatted(date: .abbreviated, time: .standard) + ".")
+                let name = duties.homeLabels[receipt.home] ?? "Your home"
+                lines.append("\(name) recorded it on " + NoticeWords.date(receipt.receivedMs) + ".")
             }
             lines.append(NoticeWords.waiting)
             cards.append(NoticeCard(id: "library.notice.activation.\(activation.seq)", title: "This change took effect, and no key on this device signed it",

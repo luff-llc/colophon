@@ -86,13 +86,14 @@ private func activation() -> SeenActivation {
                                      "library.notice.pending.efefefef", "library.notice.activation.7"])
         #expect(!cards.contains { $0.id.contains("noHome") || $0.id.contains("oneDevice") || $0.id.contains("routes") })
         let waiting = cards[0]
-        #expect(waiting.lines.contains("Signed by Laptop (22222222)") && waiting.lines.contains("First seen at history entry 4"))
+        #expect(waiting.lines.first?.hasPrefix("Changed by Laptop on ") == true, "names, never IDs: \(waiting.lines)")
+        #expect(!waiting.lines.contains { $0.contains("2222") || $0.contains("entry") })
         #expect(waiting.lines.contains { $0.hasPrefix("You can say no until") } && waiting.lines.last == NoticeWords.waiting)
         #expect(waiting.lines.contains("Veto received by 1 of 2 homes."))
         #expect(cards[1].lines.contains("Veto received by 1 of 2 homes.") == false)
         #expect(cards[1].controls.isEmpty, "a change this device cannot veto offers no veto")
         let took = cards[2]
-        #expect(took.lines.contains { $0.hasPrefix("My Home receipted it ") }, "each home's receipt time is shown: \(took.lines)")
+        #expect(took.lines.contains { $0.hasPrefix("My Home recorded it on ") }, "each home's receipt time is shown: \(took.lines)")
         // A dead transition replaces its pending card, and is offered to be signed again when this device kept it.
         duties.deadTransitions = [DeadTransition(digest: pending().digest, receipted: 0, quorum: 2, canResign: true)]
         let after = GateModel.notices(notices, duties: duties)
@@ -110,7 +111,7 @@ private func activation() -> SeenActivation {
             controllers: [.init(id: "88888888888888888888888888888888", label: "Laptop")])]
         let cards = GateModel.notices(.empty, duties: duties)
         let card = try #require(cards.first { $0.id == "library.notice.removal.12" })
-        #expect(card.lines.contains("Members: Unknown phone (77777777)") && card.lines.contains("Keys: Laptop (88888888)"))
+        #expect(card.lines.contains("Devices, apps and agents it let in: Unknown phone") && card.lines.contains("Keys it added: Laptop"))
         #expect(card.lines.first?.contains("66666666") == true)
         #expect(card.controls.map(\.action) == [.removeFollowUp(12), .keepFollowUp(12)])
         #expect(card.controls[0].weight == .destructive && card.controls[0].identifier == "library.notice.removeFollowUp.12")
