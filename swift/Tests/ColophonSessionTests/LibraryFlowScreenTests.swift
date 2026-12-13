@@ -205,9 +205,25 @@ import Testing
                       words.leaveConfirmation.title, words.leaveConfirmation.message, words.leaveConfirmation(unsent: 2).message,
                       words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation("Agent").message]
         for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish,
-                                         .needsHomeFirst, .notAvailableYet, .keyPending] {
+                                         .needsHomeFirst, .notAvailableYet, .keyPending, .passkeyCancelledMadeLibrary,
+                                         .passkeyLibraryNotReached, .waitingOffline, .homeRefusedChanges(.homeFull),
+                                         .homeRefusedChanges(.notPaidFor), .homeRefusedChanges(.accessEnded),
+                                         .homeRefusedChanges(.other), .homeNeedsAccess, .homeAccessEnded, .purchaseUsedElsewhere,
+                                         .homeFull, .hostedLookupUnreachable, .noPurchaseHere, .setupCodeUsed] {
             sentences.append(words.notice(kind))
         }
+        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other] {
+            sentences += [words.cannotOpen(problem).title] + words.cannotOpen(problem).lines
+        }
+        for phase: SessionPhase in [.updateRequired, .failed(error: .keysUnavailable(detail: "x")), .unavailable(reason: "namespace x"),
+                                    .retry, .denied, .stopped(seq: 1, layout: nil)] {
+            sentences += [words.phaseLine(phase)].compactMap { $0 }
+        }
+        let status: [LibrarySyncStatus] = [.synced(at: Date()), .offline(lastSynced: Date()), .refused(.homeFull, lastSynced: nil),
+                                           .notAccepted(lastSynced: Date())]
+        sentences += status.compactMap { words.syncLine($0) } + [words.testLibraryEnds(Date()), words.waitingChecked(Date()) ?? ""]
+        sentences += [LibraryFlowWords.homeNeedsUpdate(LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true)),
+                      LibraryFlowWords.homeUnreachable(lastSynced: Date())]
         for sentence in sentences { #expect(offending(sentence).isEmpty, "\(sentence)") }
     }
 }

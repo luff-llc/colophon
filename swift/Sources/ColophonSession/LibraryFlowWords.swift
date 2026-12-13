@@ -250,7 +250,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .keyChangeNotForThisDevice: return "That isn’t a change that only adds \(thisDevice) to your library, so nothing was signed."
         case .noHostedLibraryFound: return "No library was found for that purchase. Try a passkey, or ask a device that has your library."
         case .hostedLookupUnreachable: return "Couldn’t reach LUFF to look for your library. Check your connection and try again."
-        case .noPurchaseHere: return "This Apple Account has no purchase in \(appName) that pays for a library. Try a passkey, or ask a device that has your library."
+        case .noPurchaseHere: return "\(appName) found no purchase here that pays for a library. Try a passkey, or ask a device that has your library."
         case .setupCodeUsed: return "That setup code has already been used. Ask for a new one where you got it."
         case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
         case .keyPending: return "Your home is still checking the key change. Try again to finish."
@@ -270,6 +270,19 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let noticeDismiss = "Dismiss"
     public static let notSyncing = "Not syncing"
     public var stopped: String { "Update \(appName) to keep syncing. You can still read what is here." }
+    /// The line over an open library whose session can't be used as it should, by its phase. Nil when nothing is wrong.
+    /// Never the SDK's own text (`unavailable(reason:)`, `failed(.other(detail:))`).
+    public func phaseLine(_ phase: SessionPhase) -> String? {
+        switch phase {
+        case .stopped: stopped
+        case .updateRequired: "Update \(appName) to keep using your library. Nothing is lost."
+        case .failed(.keysUnavailable): "Unlock \(thisDevice) to open your library."
+        case .failed(.other): "\(appName) couldn’t read your library just now. Nothing here was changed."
+        case .unavailable, .retry: "Part of your library isn’t available from your home right now."
+        case .denied: "\(capitalThisDevice) can’t open this library any more. What is here stays on \(thisDevice)."
+        default: nil
+        }
+    }
 
     // MARK: Settings: Library
 
