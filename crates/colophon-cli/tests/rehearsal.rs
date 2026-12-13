@@ -1112,6 +1112,10 @@ fn a_phones_bring_in_code_is_approved_in_one_command() {
     let code = URL_SAFE_NO_PAD.encode(
         json!({"bringIn": 1, "request": request, "for": device}).to_string(),
     );
+    // Without --dir, the CLI finds the folder holding this library's key from the code alone.
+    assert_eq!(colophon_cli::owner::approve_library(&strs(&[&code, "--yes"])).as_deref(), Some(kept.as_str()));
+    assert_eq!(colophon_cli::owner::approve_library(&strs(&[request])).as_deref(), Some(kept.as_str()));
+    assert_eq!(colophon_cli::owner::approve_library(&strs(&["not-a-code"])), None);
     rig.clock.set(rig.clock.get() + 5 * SEC);
     let approved = colophon_cli::commands::run(
         &mut signs(&rig, phone.clone(), "grant"),

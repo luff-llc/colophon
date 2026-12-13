@@ -321,6 +321,13 @@ the import.
 colophon approve "$CODE"
 ```
 
+Without `--dir` (and without `--as`), `approve` looks for the folder on this
+computer that holds the owner key of the library the code or request names: the
+default folder, and folders under `~/.config/colophon/projects/` and one level
+below them. With one such folder it uses it and says which; with several it
+lists them and asks for `--dir`; with none it says no key of that library is on
+this computer.
+
 A key request from Make This Device a Key carries the device's signature with
 the key it asks to add. `colophon keys add` refuses a request signed by any
 other key, and, in a library whose law is in force, a request with no
