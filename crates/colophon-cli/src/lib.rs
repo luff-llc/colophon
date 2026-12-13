@@ -25,6 +25,7 @@ pub mod relay;
 pub mod saved;
 pub mod state;
 pub mod transport;
+pub mod words;
 
 /// Data modules shipped with the Colophon CLI.
 pub fn modules() -> colophon_core::domain::ModuleRegistry {

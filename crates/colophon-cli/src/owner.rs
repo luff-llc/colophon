@@ -1815,9 +1815,23 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         })
         .collect();
     if !missing.is_empty() {
+        let modules = crate::modules();
+        let steps: Vec<String> = missing
+            .iter()
+            .map(|ns| {
+                if modules.module(ns).is_some() {
+                    format!("`colophon namespace add {ns}`")
+                } else {
+                    format!("`colophon namespace add {ns} --kinds <file>`")
+                }
+            })
+            .collect();
         return Err(usage(format!(
-            "this library doesn't have {}: leave it out with --read/--propose/--write, or add it first with `colophon namespace add`",
-            missing.join(", ")
+            "this library doesn't keep {} yet. Add {} first with {}, then run this again. Or let it in without {} by naming only what to give with --read, --propose or --write.",
+            crate::words::parts(&missing),
+            if missing.len() == 1 { "it" } else { "them" },
+            steps.join(" and "),
+            if missing.len() == 1 { "it" } else { "them" },
         )));
     }
     env.say(&format!(
@@ -1940,12 +1954,15 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
             ))
         }
         (Some(d), _) => d["kinds"].as_array().cloned().unwrap_or_default(),
-        (None, None) => {
+        (None, None) if crate::modules().module(name).is_none() => {
             return Err(usage(format!(
-                "the library does not declare `{name}` yet: pass --kinds <file>"
+                "this library doesn't keep {} yet, and this program has no built-in kinds for it: pass --kinds <file> with its kind documents",
+                crate::words::part(name)
             )))
         }
-        (None, Some(kinds)) => {
+        // A built-in namespace is declared with no kind documents: its module is the kinds.
+        (None, kinds) => {
+            let kinds = kinds.unwrap_or_default();
             let me = owner.id().to_string();
             let decl = colophon_core::v05::write::records::NamespaceDeclaration {
                 namespace: name.clone(),
@@ -2018,8 +2035,13 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
     Ok(ok(
         json!({"ok": true, "namespace": name, "kinds": kind_names, "device": new_member}),
         format!(
-            "Added {name} ({}); this machine's device writes it.",
-            kind_names.join(", ")
+            "This library keeps {} now{}, and this computer's device can change them.",
+            crate::words::part(name),
+            if kind_names.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", kind_names.join(", "))
+            }
         ),
     ))
 }
