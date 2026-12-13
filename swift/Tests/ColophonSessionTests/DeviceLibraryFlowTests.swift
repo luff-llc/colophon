@@ -904,6 +904,26 @@ import ColophonKeys
         await flow.session?.lock()
     }
 
+    /// A home that takes the request and never answers: launch waits for it only briefly, then opens the records on
+    /// this device and says Not syncing.
+    @Test func aHomeThatNeverAnswersStillOpensWithinSeconds() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        try await fixture.createHostedLibrary(in: app)
+        var silentApp = app
+        let transport = SilentHome()
+        silentApp.homeTransport = transport
+        let flow = fixture.flow(silentApp, named: "First")
+        let started = ContinuousClock.now
+        await flow.start()
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(flow.state == .open(.returning))
+        #expect(flow.notice?.kind == .notSyncing)
+        #expect(await transport.requests > 0)
+        // Not locked here: locking waits for the pass in flight, which this home never ends.
+        flow.session?.stopSync()
+    }
+
     @Test func anOfflineHomeWithoutLocalRecordsIsUnreachable() async throws {
         let fixture = try Fixture()
         try await fixture.createHostedLibrary(in: fixture.app("First"))
@@ -2226,6 +2246,17 @@ import ColophonKeys
             let parent = root.appendingPathComponent(name)
             let folders = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
             return FolderMedium(folder: try #require(folders.first { $0.lastPathComponent.hasPrefix("records set aside ") }))
+        }
+    }
+
+    /// Accepts every request and never answers (until the task is cancelled).
+    private actor SilentHome: HomeTransport {
+        private(set) var requests = 0
+
+        func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            requests += 1
+            try await Task.sleep(for: .seconds(3_600))
+            throw CancellationError()
         }
     }
 
