@@ -641,6 +641,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let nothingToPaste = "There is no code to paste yet."
         public static let cameraUnavailable = "Camera unavailable"
         public static let cameraLine = "Letting a device in needs this device’s camera. You can paste the code instead."
+        public static let agentCameraLine = "This device has no camera to read the code. Paste the line the app or agent printed instead."
         public static let allow = "Allow"
         public static let refuse = "Don’t Allow"
         public static let cancel = "Cancel"
