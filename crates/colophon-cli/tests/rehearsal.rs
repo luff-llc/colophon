@@ -982,8 +982,10 @@ fn a_second_key_cosigns_an_import_grant_so_nothing_waits() {
                 "agreement": STANDARD.encode(&pk.agreement)},
         "label": "Phone", "roles": ["approve", "control", "recover"],
     });
-    let line = URL_SAFE_NO_PAD
-        .encode(json!({"keyRequest": 1, "account": kept, "controller": controller}).to_string());
+    let proof = STANDARD.encode(phone.sign(&colophon_cli::owner::key_request_proof_body(&kept, &controller)));
+    let line = URL_SAFE_NO_PAD.encode(
+        json!({"keyRequest": 1, "account": kept, "controller": controller, "proof": proof}).to_string(),
+    );
     let signs = |rig: &Rig, phone: Rc<colophon_core::v05::vault::SoftwareIdentity>, expect: &'static str| {
         let mut e = rig.env(&rig.owner_root);
         let heard = rig.diag.clone();
@@ -1043,6 +1045,11 @@ fn a_second_key_cosigns_an_import_grant_so_nothing_waits() {
 /// write on it, in the same one command that approves the phone's Bring In code.
 #[test]
 fn a_phones_bring_in_code_is_approved_in_one_command() {
+    approve_phone_import(false);
+    approve_phone_import(true);
+}
+
+fn approve_phone_import(interrupt: bool) {
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use base64::Engine as _;
     let rig = Rig::at(LOOPBACK_ORIGIN);
@@ -1063,8 +1070,10 @@ fn a_phones_bring_in_code_is_approved_in_one_command() {
                 "agreement": STANDARD.encode(&pk.agreement)},
         "label": "Phone", "roles": ["approve", "control", "recover"],
     });
-    let line = URL_SAFE_NO_PAD
-        .encode(json!({"keyRequest": 1, "account": kept, "controller": controller}).to_string());
+    let proof = STANDARD.encode(phone.sign(&colophon_cli::owner::key_request_proof_body(&kept, &controller)));
+    let line = URL_SAFE_NO_PAD.encode(
+        json!({"keyRequest": 1, "account": kept, "controller": controller, "proof": proof}).to_string(),
+    );
     let signs = |rig: &Rig, phone: Rc<colophon_core::v05::vault::SoftwareIdentity>, expect: &'static str| {
         let mut e = rig.env(&rig.owner_root);
         let heard = rig.diag.clone();
@@ -1109,6 +1118,28 @@ fn a_phones_bring_in_code_is_approved_in_one_command() {
         json!({"bringIn": 1, "request": request, "for": device}).to_string(),
     );
     rig.clock.set(rig.clock.get() + 5 * SEC);
+    let declared_before = cli(&["--as", &owner, "namespaces"]);
+    assert_eq!(cli(&["approve", &code, "--dry-run"])["dryRun"], true);
+    let review = cli(&["--as", &owner, "approve", request, "--import-for", &device]);
+    let token = review["review"].as_str().unwrap();
+    for flags in [vec!["--review", token], vec!["--dry-run", "--review", token], vec!["--dry-run", "--yes", "--review", token]] {
+        let mut args = vec!["approve", &code];
+        args.extend(flags);
+        let err = rig.owner(&args).err().expect("a review cannot replace confirmation");
+        assert!(err.detail().contains("--yes"), "{err}");
+    }
+    assert_eq!(cli(&["--as", &owner, "namespaces"]), declared_before);
+    if interrupt {
+        // No reply from the second key. Catalog setup survives, but import must wait.
+        let stopped = rig.owner(&["approve", &code, "--yes"]).err().expect("missing signature");
+        assert!(stopped.detail().contains("were saved separately"), "{stopped}");
+        assert!(stopped.detail().contains("not approved"), "{stopped}");
+        assert!(!stopped.detail().contains("nothing changed"));
+        assert_ne!(cli(&["--as", &owner, "namespaces"]), declared_before);
+        let status = cli(&["--as", &owner, "approve", request, "--import-for", &device]);
+        assert!(status["pending"].is_null() && status["expiresMs"].is_null(), "{status}");
+        rig.clock.set(rig.clock.get() + 5 * SEC);
+    }
     let approved = colophon_cli::commands::run(
         &mut signs(&rig, phone.clone(), "grant"),
         &args::parse(&strs(&["approve", &code, "--yes"])).unwrap(),
@@ -1120,6 +1151,74 @@ fn a_phones_bring_in_code_is_approved_in_one_command() {
     for ns in ["connections", "library", "library.purchases", "reading.projects"] {
         assert!(declared.contains(&format!("\"{ns}\"")), "{ns}: {declared}");
     }
-    let members = cli(&["--as", &owner, "members"]).to_string();
-    assert!(members.contains("library.purchases"), "{members}");
+    let members = cli(&["--as", &owner, "members"]);
+    let writer = members["members"].as_array().unwrap().iter()
+        .find(|m| m["member"]["id"] == device).expect("the phone's device");
+    for ns in ["connections", "library", "library.purchases", "reading.projects"] {
+        assert!(writer["writable"].as_array().unwrap().iter().any(|value| value == ns), "{writer}");
+    }
+}
+
+/// A test library can have a short safety period, so a walk on a loopback home reaches what comes after a
+/// single-key wait (a bring-in's copy) in an hour instead of three days. Only for a library that ends, and never
+/// below the hour a library with a home needs.
+#[test]
+fn a_test_library_can_have_a_short_safety_period() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let refused = rig.owner(&["create", "--home", LOOPBACK_ORIGIN, "--recovery-delay", "1h"]).err().unwrap();
+    assert!(refused.detail().contains("--expires"), "{refused}");
+    let refused = rig
+        .owner(&["create", "--home", LOOPBACK_ORIGIN, "--expires", "1d", "--recovery-delay", "30m"])
+        .err()
+        .unwrap();
+    assert!(refused.detail().contains("1h"), "{refused}");
+    let made = rig.owner_ok(&[
+        "create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes", "--expires", "1d", "--recovery-delay", "1h",
+    ]);
+    let account = made["account"].as_str().unwrap().to_string();
+    let member = colophon_cli::dir::select_member(&rig.owner_root, Some(&format!("{account}/owner"))).unwrap();
+    let session = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), member).unwrap();
+    assert_eq!(session.engine.account().policy().recovery_delay, 3_600);
+}
+
+/// A key request proves the device holds the key it asks to add: a proof by that key verifies, one by another key
+/// or over other bytes is refused, and a request from an app made before proofs carries none.
+#[test]
+fn a_key_request_proves_the_device_holds_its_key() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    use colophon_cli::owner::{key_request_proof_body, key_request_proven};
+    let key = colophon_cli::state::KeyFile::generate().unwrap();
+    let phone = colophon_cli::host::identity_of(&key).unwrap();
+    let other = colophon_cli::host::identity_of(&colophon_cli::state::KeyFile::generate().unwrap()).unwrap();
+    let pk = phone.public();
+    let account = "a".repeat(64);
+    let controller = json!({
+        "key": {"form": "raw", "signing": STANDARD.encode(&pk.signing), "agreement": STANDARD.encode(&pk.agreement)},
+        "label": "Phone", "roles": ["recover", "approve", "control"],
+    });
+    let body = key_request_proof_body(&account, &controller);
+    assert!(String::from_utf8_lossy(&body).contains("\napprove,control,recover\nPhone"));
+    // The same bytes Swift's `DeviceLibraryFlow.keyRequestProofBody` builds (aKeyRequestProofSignsWhatTheCLIChecks).
+    let fixed = json!({"key": {"form": "raw", "signing": "BAs=", "agreement": "BAg="}, "label": "Phone",
+                       "roles": ["recover", "approve", "control"]});
+    assert_eq!(key_request_proof_body("ab", &fixed), b"colophon/key-request/1\nab\nBAs=\nBAg=\napprove,control,recover\nPhone");
+    let line = |proof: Option<[u8; 64]>| {
+        let mut v = json!({"keyRequest": 1, "account": account, "controller": controller});
+        if let Some(p) = proof { v["proof"] = json!(STANDARD.encode(p)); }
+        URL_SAFE_NO_PAD.encode(v.to_string())
+    };
+    assert!(key_request_proven(&line(Some(phone.sign(&body))), &pk.signing).unwrap());
+    assert!(!key_request_proven(&line(None), &pk.signing).unwrap());
+    let wrong = key_request_proven(&line(Some(other.sign(&body))), &pk.signing).unwrap_err();
+    assert_eq!(wrong.reason(), "notGranted");
+    // A proof over another library's request does not carry over.
+    let elsewhere = key_request_proof_body(&"b".repeat(64), &controller);
+    assert!(key_request_proven(&line(Some(phone.sign(&elsewhere))), &pk.signing).is_err());
+    // Roles changed after signing are refused.
+    let mut wider = controller.clone();
+    wider["roles"] = json!(["approve"]);
+    let mut v = json!({"keyRequest": 1, "account": account, "controller": wider});
+    v["proof"] = json!(STANDARD.encode(phone.sign(&body)));
+    assert!(key_request_proven(&URL_SAFE_NO_PAD.encode(v.to_string()), &pk.signing).is_err());
 }

@@ -1247,7 +1247,11 @@ actor SessionWorker {
         guard !(ownerController is NoOwnerHere) else { return false }
         let id = try await KeyCustody.keyID(of: ownerController)
         return try await engine.run {
-            try $0.controllers().contains { $0.id == id && !$0.suspended && !$0.provisional && $0.roles.contains(.control) }
+            // A key without its own slot cannot open the owner engine to sign (unlockOwner): the request is kept for a
+            // key elsewhere to approve instead (`colophon approve <code>`), never a dead end.
+            try $0.controllers().contains {
+                $0.id == id && !$0.suspended && !$0.provisional && $0.roles.contains(.control) && $0.hasSlot
+            }
         }
     }
 

@@ -332,6 +332,7 @@ fn create_account(
     label: &str,
     namespaces: Vec<String>,
     history: Option<&str>,
+    recovery_delay: Option<u64>,
     now: i64,
     expires: Option<LibraryExpiry>,
 ) -> CliResult<Account> {
@@ -355,9 +356,14 @@ fn create_account(
         count_by_holders: false,
         // Who the home serves the history to: the §18 default (members), or anyone, which a
         // person's library needs for its member links to be checked from another library.
-        policy: history.map(|h| {
+        policy: (history.is_some() || recovery_delay.is_some()).then(|| {
             let mut p = colophon_core::v05::account::default_policy();
-            p["history"] = json!(h);
+            if let Some(h) = history {
+                p["history"] = json!(h);
+            }
+            if let Some(delay) = recovery_delay {
+                p["recoveryDelay"] = json!(delay);
+            }
             p
         }),
         signers: vec![me.clone()],
@@ -510,10 +516,27 @@ fn create(
 ) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
-        &["--home", "--namespaces", "--label", "--history", "--expires"],
+        &["--home", "--namespaces", "--label", "--history", "--expires", "--recovery-delay"],
         &["--no-catalog"],
     )?;
     no_more(&o.positionals)?;
+    // A test library's safety period, so a walk can reach what comes after it (a bring-in's wait) in an hour.
+    // Only for a library that ends (`--expires`, staging or loopback homes); never below the hour the spec
+    // asks of a library with a home.
+    let recovery_delay = o
+        .get("--recovery-delay")
+        .map(|d| -> CliResult<u64> {
+            if o.get("--expires").is_none() {
+                return Err(usage("--recovery-delay is for test libraries: give --expires too"));
+            }
+            let ms = expiry(d, 0).map_err(|_| usage("--recovery-delay is a duration such as 1h or 2h"))?;
+            let secs = (ms / 1000) as u64;
+            if secs < 3_600 {
+                return Err(usage("the shortest safety period for a library with a home is 1h"));
+            }
+            Ok(secs)
+        })
+        .transpose()?;
     let history = o.get("--history");
     if history.is_some_and(|h| h != "public" && h != "members") {
         return Err(usage("--history is public or members"));
@@ -594,7 +617,7 @@ fn create(
     spaces.extend(catalog.iter().map(|d| d.namespace.clone()));
     spaces.sort();
     let deadline = expires.as_ref().map(LibraryExpiry::expires_ms);
-    let account = create_account(&owner_id, &label, initial, history, now, expires)?;
+    let account = create_account(&owner_id, &label, initial, history, recovery_delay, now, expires)?;
     let account_id = account.id().as_str().to_string();
     let home = library_url(&origin, slot.as_deref(), &account_id);
     let slot = slot.unwrap_or_else(|| account_id.clone());
@@ -1625,7 +1648,7 @@ fn cosigned_import(
         .answer
         .as_mut()
         .and_then(|a| a("Then paste the device's answer here: "))
-        .ok_or_else(|| usage("no answer from the device: nothing changed; run the command again"))?;
+        .ok_or_else(|| usage("no answer from the device. The import was not approved. Check the library before trying again"))?;
     let signature = parse_key_signature(&answer, &other.id)?;
     owner.act_with(action, &[(other.id.clone(), signature)])?;
     Ok(())
@@ -1668,9 +1691,22 @@ fn approve_bring_in(
         argv.extend(extra.iter().map(|s| s.to_string()));
         Opts::parse(&argv, &["--import-for", "--review"], &["--yes", "-y", "--dry-run"])
     };
-    if let Some(review) = o.get("--review") {
-        return approve_import(env, Some(&actor), &pass(&["--yes", "--review", review])?, device, info);
+    if o.pairs.iter().any(|(k, _)| k != "--review") || (o.yes() && o.has("--dry-run")) {
+        return Err(usage("use the phone code on its own, with --dry-run, or with --yes"));
     }
+    if o.get("--review").is_some() {
+        if !o.yes() {
+            return Err(usage("a phone review requires explicit --yes. Use the phone code with --dry-run to preview"));
+        }
+        // Use the caller's actual flags. A review token does not confirm a write.
+        return approve_import(env, Some(&actor), o, device, info);
+    }
+    let key = crate::dir::select_member(&env.root, Some(&actor))?;
+    let (head, missing) = {
+        let s = Session::open_snapshot(env, key.clone())?;
+        let account = s.engine.account();
+        (account.head(), colophon_core::catalog::missing(&account.declared_namespaces()))
+    };
     let first = approve_import(env, Some(&actor), &pass(&[])?, device, info.clone())?;
     if first.value["review"].is_null() {
         return Ok(first);
@@ -1682,11 +1718,6 @@ fn approve_bring_in(
         .filter_map(|r| r["namespace"].as_str())
         .collect();
     let others = first.value["otherKeys"].as_array().map_or(0, Vec::len);
-    let key = crate::dir::select_member(&env.root, Some(&actor))?;
-    let missing = {
-        let s = Session::open_snapshot(env, key.clone())?;
-        colophon_core::catalog::missing(&s.engine.account().declared_namespaces())
-    };
     env.say(&format!(
         "\"{}\" asks to bring records into library {account}: {}.{}\n{}",
         info.label,
@@ -1709,18 +1740,43 @@ fn approve_bring_in(
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Let it bring them in? [y/N] ", "nothing changed")?;
-    if !missing.is_empty() {
-        let mut owner = Session::open(env, key)?;
-        owner.sync_required(env)?;
-        ensure_catalog(env, &mut owner, device, &missing)?;
+    let confirm = |env: &mut Env, preview: &Reply| {
+        let review = preview.value["review"]
+            .as_str()
+            .ok_or_else(|| CliError::local("the import preview gave no review"))?;
+        approve_import(env, Some(&actor), &pass(&["--yes", "--review", review])?, device, info.clone())
+    };
+    if missing.is_empty() {
+        return confirm(env, &first).map_err(|e| {
+            if e.reason() == "conflict" {
+                e.with_detail(|d| format!("{d}. Review the phone request again before approving"))
+            } else {
+                e
+            }
+        });
     }
-    let preview = approve_import(env, Some(&actor), &pass(&["--dry-run"])?, device, info.clone())
-        .or_else(|_| approve_import(env, Some(&actor), &pass(&[])?, device, info.clone()))?;
-    let review = preview.value["review"]
-        .as_str()
-        .ok_or_else(|| CliError::local("the import preview gave no review"))?
-        .to_string();
-    approve_import(env, Some(&actor), &pass(&["--yes", "--review", &review])?, device, info)
+    let mut owner = Session::open(env, key)?;
+    owner.sync_required(env)?;
+    if owner.engine.account().head() != head {
+        return Err(CliError::refused("conflict", "the library changed. Review the phone request again"));
+    }
+    ensure_catalog(env, &mut owner, device, &missing)?;
+    drop(owner);
+    env.say("The shared collections and this device’s access are saved. Import approval is separate.");
+    let preview = approve_import(env, Some(&actor), &pass(&[])?, device, info.clone()).map_err(|e| {
+        e.with_detail(|d| format!("{d}. The shared collections and device access were saved separately."))
+    })?;
+    // Only our catalog setup was reviewed. Other changes to the approval need another decision.
+    let mut before = first.value;
+    before["review"] = Value::Null;
+    let mut after = preview.value.clone();
+    after["review"] = Value::Null;
+    if before != after {
+        return Err(CliError::refused("conflict", "the catalog is saved. Review the changed phone request again"));
+    }
+    confirm(env, &preview).map_err(|e| e.with_detail(|d| {
+        format!("{d}. The shared collections and device access were saved separately.")
+    }))
 }
 
 /// Declare the shared catalog namespaces a library lacks, signed by its key, and let `device`
@@ -1738,18 +1794,33 @@ fn ensure_catalog(
         .account()
         .begin_add_namespaces(&declarations, std::slice::from_ref(&me), fresh()?)?;
     owner.act(action)?;
-    owner.sync_required(env)?;
+    owner.sync_required(env).map_err(|e| e.with_detail(|d| {
+        format!("{d}. The catalog was saved locally. Publication is unconfirmed. Check device access before retrying.")
+    }))?;
     let records: Vec<Value> = missing
         .iter()
         .map(|n| json!({"namespace": n.namespace, "access": "write"}))
         .collect();
-    crate::law::do_act(
+    let done = crate::law::do_act(
         env,
         owner,
         "member.access",
         &json!({"member": device, "records": records}),
-    )?;
-    owner.sync_required(env)?;
+    ).map_err(|e| e.with_detail(|d| {
+        format!("{d}. The catalog is saved. Check this device’s access before retrying. Import approval did not start.")
+    }))?;
+    if let Some(id) = done.proposal {
+        return Err(CliError::refused("notGranted", &format!(
+            "the catalog is saved. Device access proposal {id} needs a decision before import approval"
+        )));
+    }
+    let members = owner.engine.members();
+    let writer = members.iter().find(|m| m.member.id == device);
+    if !writer.is_some_and(|m| !m.provisional && m.member.revoked_at.is_none()
+        && missing.iter().all(|n| m.writable.iter().any(|name| name == n.namespace))) {
+        return Err(CliError::refused("notGranted",
+            "the catalog is saved. This device still needs access. Import approval did not start"));
+    }
     Ok(())
 }
 
@@ -2741,6 +2812,52 @@ pub fn parse_key_request(line: &str) -> CliResult<(String, Value)> {
     Ok((account, v["controller"].clone()))
 }
 
+/// The bytes a device signs with the key it asks to add, so the request proves the device holds that key:
+/// the purpose, the library, the key's two points as the request spells them, its roles (sorted) and its label,
+/// one per line. Swift's `keyRequestLine` builds the same bytes.
+pub fn key_request_proof_body(account: &str, controller: &Value) -> Vec<u8> {
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let mut roles: Vec<String> = controller["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_str().map(str::to_string))
+        .collect();
+    roles.sort();
+    format!(
+        "colophon/key-request/1\n{account}\n{}\n{}\n{}\n{}",
+        text(&controller["key"]["signing"]),
+        text(&controller["key"]["agreement"]),
+        roles.join(","),
+        text(&controller["label"]),
+    )
+    .into_bytes()
+}
+
+/// Whether the key request carries the device's proof that it holds the key (`proof`: 64-byte raw ES256 over
+/// `key_request_proof_body`, by the key asked for). `Ok(false)`: no proof, from an app made before proofs. A proof
+/// that is there and does not verify is refused.
+pub fn key_request_proven(line: &str, signing: &[u8]) -> CliResult<bool> {
+    let bad = || usage("that is not a key request: copy it from the device's Library page");
+    let bytes = URL_SAFE_NO_PAD
+        .decode(line.trim().trim_end_matches('='))
+        .map_err(|_| bad())?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    let Some(proof) = v.get("proof") else { return Ok(false) };
+    let refused = || {
+        CliError::refused(
+            "notGranted",
+            "that key request isn't signed by the key it asks to add: nothing changed. Make a new request \
+             on the device (Library > Make This Device a Key)",
+        )
+    };
+    let signature = proof.as_str().and_then(|p| STANDARD.decode(p).ok()).ok_or_else(refused)?;
+    let account = v["account"].as_str().unwrap_or("");
+    let body = key_request_proof_body(account, &v["controller"]);
+    colophon_core::v05::signature::verify_raw(signing, &body, &signature).map_err(|_| refused())?;
+    Ok(true)
+}
+
 /// The change for the new key to check and sign, as one line: base64url of
 /// `{"keyChange": 1, "account", "signer", "body"}`, the transition body it signs (raw).
 pub fn key_change_line(account: &str, signer: &str, body: &[u8]) -> String {
@@ -2796,6 +2913,8 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             "a key request names a device's own key, not a passkey",
         ));
     }
+    // Checked before anything else: a proof that is there must be the key's own.
+    let proven = key_request_proven(line, parsed.key().signing())?;
     let id = parsed.id();
     let label = controller["label"].as_str().unwrap_or("Device").to_string();
     let roles: Vec<String> = controller["roles"]
@@ -2805,14 +2924,31 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .filter_map(|r| r.as_str().map(str::to_string))
         .collect();
     let (owner, _) = dirs(env, wanted)?;
-    let mut s = Session::open(env, owner)?;
-    s.sync(env)?;
+    if o.has("--dry-run") && o.yes() {
+        return Err(usage("choose --dry-run to preview or --yes to confirm"));
+    }
+    let mut s = if o.has("--dry-run") {
+        Session::open_snapshot(env, owner)?
+    } else {
+        let mut current = Session::open(env, owner)?;
+        current.sync_required(env)?;
+        current
+    };
     let account = s.engine.account().id().as_str().to_string();
     if asked_account != account {
         return Err(usage("that key request is for another library"));
     }
     let me = s.id().to_string();
 
+    // Under an installed law nothing else in the change shows the device holds the key (the
+    // transition below has it sign the change itself), so the request's own proof is required.
+    if s.engine.account().law_installed() && !proven {
+        return Err(CliError::refused(
+            "notGranted",
+            "that key request has no proof that the device holds the key: nothing changed. Update \
+             the app on the device, then make a new request (Library > Make This Device a Key)",
+        ));
+    }
     // Already a key: give it its slot if it has none, else nothing to do.
     if let Some(c) = s
         .engine
@@ -2830,24 +2966,15 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
                 format!("\"{label}\" is already a key of this library."),
             ));
         }
-        let action = s.engine.account().begin_add_slot_with_signers(
-            std::slice::from_ref(&me),
-            SlotPlan {
-                controllers: vec![id.clone()],
-                label: label.clone(),
-            },
-            None,
-            fresh()?,
-        )?;
-        s.act(action)?;
-        s.sync(env)?;
-        return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "done": true}),
-            format!(
-                "\"{label}\" is a key of this library now, and opens it on its own. It can add a \
-                 passkey from its Library page."
-            ),
+        env.say(&format!(
+            "Give \"{}\" ({id}) its own way to open library {account}. It can already {}.",
+            c.label, describe_roles(&c.roles)
         ));
+        if o.has("--dry-run") {
+            return Ok(dry_run());
+        }
+        agree(env, o.yes(), "Give this key access now? [y/N] ", "nothing changed")?;
+        return give_key_slot(env, &mut s, &me, &id, &c.label);
     }
     if let Some(p) = s
         .engine
@@ -2892,13 +3019,8 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             reply.text = Some(format!("{label} is waiting to become a key. After the delay, run `colophon law enact {proposal}`."));
             return Ok(reply);
         }
-        return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "waiting": false}),
-            format!(
-                "\"{label}\" is a key of this library. Run this command again to let it open the \
-                 library on its own."
-            ),
-        ));
+        // In force now: give it its own way in, in the same command, so the device has nothing left to wait for.
+        return give_key_slot(env, &mut s, &me, &id, &label);
     }
     let change = Change::add_controllers(vec![controller]);
     let action = s.engine.account().begin_transition(
@@ -2927,7 +3049,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     s.act_with(action, &[(id.clone(), signature)])?;
     // The homes receipt the change; with every control key signing it would be recorded now.
     for _ in 0..3 {
-        s.sync(env)?;
+        s.sync_required(env)?;
         let _ = s.act_due()?;
     }
     let current = s
@@ -2937,13 +3059,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .into_iter()
         .any(|c| c.id == id && !c.provisional && !c.suspended);
     if current {
-        return Ok(ok(
-            json!({"ok": true, "key": id, "label": label, "waiting": false}),
-            format!(
-                "\"{label}\" is a key of this library. Run this command again to let it open the \
-                 library on its own."
-            ),
-        ));
+        return give_key_slot(env, &mut s, &me, &id, &label);
     }
     let due = s
         .engine
@@ -2953,6 +3069,36 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .find(|p| p.adds.iter().any(|a| a == &id))
         .and_then(|p| p.due_ms);
     Ok(key_waiting(&label, &id, due))
+}
+
+/// Gives a key that is in force its own sealed way into the library (its slot), so the device opens the library and
+/// signs for it on its own. Done in the command that made it a key whenever the change took effect at once.
+fn give_key_slot(env: &mut Env, s: &mut Session, me: &str, id: &str, label: &str) -> CliResult<Reply> {
+    let action = s.engine.account().begin_add_slot_with_signers(
+        &[me.to_owned()],
+        SlotPlan {
+            controllers: vec![id.to_owned()],
+            label: label.to_owned(),
+        },
+        None,
+        fresh()?,
+    )?;
+    s.act(action)?;
+    s.sync_required(env).map_err(|e| e.with_detail(|detail| {
+        format!("{detail}. The key's slot was saved locally. Sync this library and check the key before retrying.")
+    }))?;
+    if !s.engine.account().controllers().into_iter()
+        .any(|key| key.id == id && key.has_slot && !key.provisional && !key.suspended)
+    {
+        return Err(CliError::refused("notGranted", "the key has no active slot after sync. Check its status"));
+    }
+    Ok(ok(
+        json!({"ok": true, "key": id, "label": label, "waiting": false, "done": true}),
+        format!(
+            "\"{label}\" is a key of this library now, and opens it on its own. It can add a \
+             passkey from its Library page."
+        ),
+    ))
 }
 
 fn describe_roles(roles: &[String]) -> String {

@@ -70,6 +70,11 @@
       status: implemented
       source: [crates/colophon-cli/src/owner.rs, crates/colophon-cli/src/combine.rs, crates/colophon-cli/src/copy.rs]
       tests: [crates/colophon-cli/tests/rehearsal.rs#create_and_combine_refuse_expiry_on_an_ordinary_home, crates/colophon-cli/tests/rehearsal.rs#combine_reviews_an_existing_library_before_import_undo_and_close]
+    kotlin:
+      status: partial
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#start]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#aTestLibrarySyncsAtItsProvisionedAddress]
+    js: {status: missing, source: [], tests: []}
     swift:
       status: implemented
       source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#start]
@@ -95,12 +100,14 @@
       result: The app opens that library on this device; the other stays here to bring in later.
     - trigger: Choose Bring Them In when the kept library's key is on another device.
       result: The app shows that device's name, the one command to run there (colophon approve CODE) and checks by itself every 30 seconds.
-    - trigger: The key's device approves.
-      result: The app shows the date the records arrive and keeps using its earlier library until then.
-    - trigger: The safety period ends.
-      result: The records, including those written during the wait, come in by themselves; a catch-up pass runs right before the app switches to the kept library.
-    - trigger: Choose Take Them Out Again.
-      result: The imported records leave the kept library and the app goes back to its earlier library.
+    - trigger: The owner approves on the only device with a key and the command reports importPending.
+      result: The app shows when the safety period ends and keeps the earlier library writable.
+    - trigger: The safety period ends while the only key is on another device.
+      result: The app keeps using the earlier library and shows how to finish approval on the other device.
+    - trigger: The owner runs colophon approve CODE again for the same request and confirms it.
+      result: Once the permission syncs, the app brings in the records, catches up with edits made during the wait and switches to the kept library.
+    - trigger: Choose Take Them Out Again and confirm the reviewed removal.
+      result: The app stays on the kept library until the removal syncs. If interrupted, it checks what remains before returning to the earlier library.
     - trigger: Relaunch at any step.
       result: The step is restored from the kept library's history and this app's recorded choice.
   states: [found, notNow, separate, approval, waiting, bringing, broughtIn]
@@ -114,11 +121,30 @@
   depends_on: [library.combine]
   impact: high
   platforms:
+    core:
+      status: partial
+      source: [crates/colophon-core/src/imports.rs#bring_in_plan]
+      tests: []
+    cli:
+      status: partial
+      source: [crates/colophon-cli/src/owner.rs#approve_bring_in]
+      tests: [crates/colophon-cli/tests/rehearsal.rs#combine_reviews_an_existing_library_before_import_undo_and_close, crates/colophon-cli/tests/rehearsal.rs#a_phones_bring_in_code_is_approved_in_one_command]
+    kotlin:
+      status: partial
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#start, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeImported]
+      tests: []
+    js: {status: missing, source: [], tests: []}
     swift:
       status: partial
       source: [swift/Sources/ColophonSession/LibraryJourney.swift, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#refreshJourney]
       tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive]
   acceptance:
     - given: Two libraries on one device and the kept library's only key on another device.
-      when: The person taps Not Now, then Bring Them In, the other device approves, and the safety period ends, relaunching at each step.
-      then: The app stays on its own library and stays writable until the records arrive, then opens the kept library with every record, and Take Them Out Again returns it to its own library.
+      when: The person chooses Not Now, then Bring Them In. The owner starts approval on the key device. The person saves records before and after relaunch during the wait.
+      then: The earlier library stays writable through the deadline. The app shows how to finish the same request on the key device.
+    - given: The safety period has ended and the owner has reviewed and confirmed the same request again on the key device.
+      when: The app receives permission and finishes bringing in the records.
+      then: The kept library opens with the original records and both edits. It stays selected after relaunch.
+    - given: The person confirmed Take Them Out Again and the upload stopped after local removal.
+      when: The person reopens the app, restores sync and checks the removal.
+      then: The kept library stays selected until sync succeeds. If no records remain to remove, the person can return to the earlier library without signing a second removal.
