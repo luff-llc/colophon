@@ -10,6 +10,7 @@
 pub mod args;
 mod changes;
 mod combine;
+mod conflicts;
 mod copy;
 pub mod commands;
 pub mod dir;

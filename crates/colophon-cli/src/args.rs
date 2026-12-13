@@ -57,6 +57,11 @@ keeping a library (in its own --dir):
   changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
                       when each takes effect, and what changed that no key here signed
   changes refuse <id> say no to a waiting change of keys or homes, before its deadline
+  conflicts           what was changed on two devices at once and kept aside (a book's
+                      reading plan, a note's text), with each version and who wrote it
+  conflicts keep <book or note> <alternative|current> [--yes]
+                      keep one version: it names exactly the versions shown, so a change
+                      made since is never overwritten unseen
   proposals [--namespace <part>]
                       what agents suggested, and how each was answered
   accept|decline --namespace <part> <proposal>...
@@ -513,7 +518,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
-        | "proposals" | "changes" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
+        | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox" | "requests"
         | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {

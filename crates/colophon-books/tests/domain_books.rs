@@ -366,7 +366,7 @@ fn validation_boundaries_and_generated_specs() {
     assert!(!place(json!(" ")));
     assert!(!place(json!("x".repeat(257))));
     assert_eq!(ReadingBooks.operations().len(), 12);
-    assert_eq!(ReadingBooks.queries().len(), 12);
+    assert_eq!(ReadingBooks.queries().len(), 13);
     let mut s = BooksState::default();
     apply(&mut s, 1, "unknown", json!({}));
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 0);
@@ -1233,6 +1233,13 @@ fn keep_this_plan_names_exactly_the_alternatives_shown() {
     assert!(open.to_string().contains("op-00003"), "{open}");
     assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 1);
 
+    // The library-wide list names the plan head and the alternatives to keep or settle.
+    let open = &q(&s, "openConflicts", json!({}))["value"]["rows"][0];
+    assert_eq!(open["component"], "plan", "{open}");
+    assert_eq!(open["head"], "op-00002", "{open}");
+    assert_eq!(open["resolves"], json!(["op-00003"]), "{open}");
+    assert_eq!(open["resolve"], "resolvePlan", "{open}");
+    assert_eq!(open["title"], "Book", "{open}");
     // Wrong set (an alternative that isn't there): kept aside, nothing settled.
     apply(&mut s, 4, "resolvePlan",
         json!({"id":"b","status":"paused","expect":"op-00002","resolves":["op-00003","op-09999"]}));
@@ -1246,6 +1253,7 @@ fn keep_this_plan_names_exactly_the_alternatives_shown() {
     apply(&mut s, 6, "resolvePlan",
         json!({"id":"b","status":"paused","expect":"op-00002","resolves":alternatives}));
     assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 0);
+    assert_eq!(q(&s, "openConflicts", json!({}))["value"]["rows"], json!([]));
     let book = q(&s, "book", json!({"id":"b"}));
     assert!(book.to_string().contains("\"paused\""), "{book}");
     // Nothing left to settle: a second keep is kept aside.

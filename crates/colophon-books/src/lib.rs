@@ -287,6 +287,52 @@ impl BooksState {
         ops.dedup();
         ops
     }
+    /// Every object part with alternatives kept aside and not settled, as one row each: the
+    /// book (and its title), the object (a book, or a note of it), the part, its current head,
+    /// the sorted alternative operations a resolve names, each alternative as it was written,
+    /// and the kind that settles it (`resolvePlan`, `resolveNote`) when there is one.
+    pub(crate) fn open_conflicts(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (object, rows) in &self.conflicts {
+            let mut parts: BTreeMap<&str, Vec<&Conflict>> = BTreeMap::new();
+            for c in rows.iter().filter(|c| c.active) {
+                parts.entry(s(&c.row, "component")).or_default().push(c);
+            }
+            for (component, list) in parts {
+                let book = list.first().and_then(|c| c.book.clone());
+                let title = book
+                    .as_deref()
+                    .and_then(|b| self.books.get(b))
+                    .map(|b| b.value["title"].clone());
+                let note = self.notes.get(object);
+                let (head, resolve) = match (component, note) {
+                    ("text", Some(n)) => (n.value["revision"].clone(), json!("resolveNote")),
+                    ("plan", None) => (
+                        self.books.get(object).map_or(Value::Null, |b| b.heads["plan"].clone()),
+                        json!("resolvePlan"),
+                    ),
+                    (part, None) => (
+                        self.books.get(object).map_or(Value::Null, |b| b.heads[part].clone()),
+                        Value::Null,
+                    ),
+                    _ => (Value::Null, Value::Null),
+                };
+                let mut alternatives: Vec<Value> = list
+                    .iter()
+                    .map(|c| json!({"operation": c.row["operation"], "candidate": c.row["candidate"],
+                                    "authorLabel": c.row["authorLabel"], "origin": c.row["origin"],
+                                    "clock": c.row["clock"]}))
+                    .collect();
+                alternatives.sort_by(|a, b| s(a, "operation").cmp(s(b, "operation")));
+                alternatives.dedup_by(|a, b| a["operation"] == b["operation"]);
+                let resolves: Vec<Value> = alternatives.iter().map(|a| a["operation"].clone()).collect();
+                out.push(json!({"object": object, "book": book, "title": title, "component": component,
+                                "head": head, "resolves": resolves, "alternatives": alternatives,
+                                "resolve": resolve}));
+            }
+        }
+        out
+    }
     /// Mark the active conflicts of `id` that `which` picks as resolved, and keep the counts.
     fn settle(&mut self, id: &str, which: impl Fn(&Conflict) -> bool) {
         let Some(conflicts) = self.conflicts.get_mut(id) else {

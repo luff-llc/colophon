@@ -1193,3 +1193,36 @@ fn homes_change_keeps_the_last_home() {
     let unknown = rig.owner(&["--as", &owner, "homes", "main", "https://elsewhere.example", "--yes"]);
     assert!(matches!(&unknown, Err(e) if e.reason() == "unknownHome"));
 }
+
+/// `colophon conflicts` lists a book's plan changed on two devices at once, and `conflicts keep`
+/// keeps one with resolvePlan: the head and exactly the alternatives shown.
+#[test]
+fn conflicts_lists_a_plan_changed_twice_and_keeps_one() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "reading.books"]);
+    let device = format!("{}/device", made["account"].as_str().unwrap());
+    let w = |kind: &str, payload: Value| {
+        rig.clock.set(rig.clock.get() + SEC);
+        rig.owner_ok(&["--as", &device, "write", "reading.books", kind, &payload.to_string()]);
+    };
+    w("addBook", json!({"id": "b", "title": "Middlemarch", "creator": "George Eliot"}));
+    let book = rig.owner_ok(&["--as", &device, "read", "reading.books", "book", r#"{"id":"b"}"#]);
+    let head = book["value"]["value"]["heads"]["plan"].as_str().unwrap().to_string();
+    w("setPlan", json!({"id": "b", "status": "reading", "expect": head}));
+    w("setPlan", json!({"id": "b", "status": "paused", "expect": head}));
+
+    let none_left = |v: &Value| v["conflicts"].as_array().unwrap().is_empty();
+    let listed = rig.owner_ok(&["--as", &device, "conflicts"]);
+    let rows = listed["conflicts"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["component"], "plan");
+    let alt = rows[0]["alternatives"][0]["operation"].as_str().unwrap().to_string();
+    assert_eq!(rows[0]["alternatives"][0]["candidate"]["status"], "paused");
+
+    rig.clock.set(rig.clock.get() + SEC);
+    let kept = rig.owner_ok(&["--as", &device, "conflicts", "keep", "b", &alt[..12], "--yes"]);
+    assert_eq!(kept["settled"], true, "{kept}");
+    assert!(none_left(&rig.owner_ok(&["--as", &device, "conflicts"])));
+    let book = rig.owner_ok(&["--as", &device, "read", "reading.books", "book", r#"{"id":"b"}"#]);
+    assert_eq!(book["value"]["value"]["currentReading"]["status"], "paused", "{book}");
+}
