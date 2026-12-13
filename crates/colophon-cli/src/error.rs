@@ -103,6 +103,13 @@ impl CliError {
             retry_after: None,
         }
     }
+    /// The home asked this computer to wait `secs`: `why`, then when to try again.
+    pub fn wait(why: &str, now_ms: i64, secs: u64) -> Self {
+        Self::Transport {
+            detail: format!("{why} {}", crate::words::try_after(now_ms, secs)),
+            retry_after: Some(secs),
+        }
+    }
     /// The process exit code.
     pub fn exit_code(&self) -> i32 {
         match self {

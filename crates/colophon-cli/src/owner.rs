@@ -508,13 +508,11 @@ fn provision(
         let code = home_result(&answer).unwrap_or_else(|| format!("status {}", answer.status));
         let reason = code.trim_start_matches("refused:");
         if let Some(secs) = crate::transport::retry_after(&answer).filter(|_| answer.status == 429) {
-            return Err(CliError::Transport {
-                detail: format!(
-                    "This home is busy and didn't make a place for the library. {}",
-                    crate::words::try_after(env.now(), secs)
-                ),
-                retry_after: Some(secs),
-            });
+            return Err(CliError::wait(
+                "This home is busy and didn't make a place for the library.",
+                env.now(),
+                secs,
+            ));
         }
         let why = match (answer.status, crate::words::reason(reason)) {
             (507, _) => "This home has no room for another library.".to_string(),

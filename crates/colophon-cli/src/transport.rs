@@ -192,6 +192,11 @@ pub fn retry_after(r: &Response) -> Option<u64> {
         .filter(|s| (1..=86_400).contains(s))
 }
 
+/// A home that answered 429 or 503: busy, and when to try again (its `Retry-After`, or 5 s).
+pub fn busy(now_ms: i64, r: &Response) -> crate::error::CliError {
+    crate::error::CliError::wait("The library's home is busy.", now_ms, retry_after(r).unwrap_or(5))
+}
+
 /// The `result` of a home's error answer (`{"result":"refused:…"}`), validated as §1 names it.
 pub fn home_result(r: &Response) -> Option<String> {
     if r.body.len() > 65_536 {

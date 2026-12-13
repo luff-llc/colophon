@@ -7,7 +7,7 @@
 use crate::commands::{ok, Reply};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{Env, Session};
-use crate::transport::{home_result, retry_after, HttpRequest};
+use crate::transport::{busy, home_result, HttpRequest};
 use colophon_core::v05::engine::exchange::Response;
 use colophon_core::v05::account::request_info;
 use colophon_core::v05::encoding::{decode_base64, encode_base64url};
@@ -72,13 +72,7 @@ fn send(env: &mut Env, s: &mut Session, method: Method, path: &str) -> CliResult
             "only a key of the library, or one of its devices, sees who asks to join. Run this where the library's \
              key is (the directory `colophon create` made), or pass it with --dir",
         )),
-        429 | 503 => Err(CliError::Transport {
-            detail: format!(
-                "The library's home is busy. {}",
-                crate::words::try_after(env.now(), retry_after(&r).unwrap_or(5))
-            ),
-            retry_after: Some(retry_after(&r).unwrap_or(5)),
-        }),
+        429 | 503 => Err(busy(env.now(), &r)),
         s => Err(CliError::refused(
             home_result(&r).as_deref().map_or("unavailable", |c| c.trim_start_matches("refused:")),
             &crate::words::home_status(s),

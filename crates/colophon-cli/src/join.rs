@@ -12,7 +12,7 @@ use crate::dir::{list_members, name_from_label, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{fresh, identity_of, sign_steps, Env, Session};
 use crate::state::{KeyFile, MemberFile};
-use crate::transport::{home_result, retry_after, HttpRequest};
+use crate::transport::{busy, home_result, HttpRequest};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::{finish_request, prepare_request};
 use colophon_core::v05::encoding::{encode_base64url, is_digest, is_lower_hex, strict_parse};
@@ -169,13 +169,7 @@ pub(crate) fn fetch_head(env: &mut Env, home: &str) -> CliResult<(String, u64, S
         body: vec![],
     })?;
     if matches!(r.status, 429 | 503) {
-        return Err(CliError::Transport {
-            detail: format!(
-                "The library's home is busy. {}",
-                crate::words::try_after(env.now(), retry_after(&r).unwrap_or(5))
-            ),
-            retry_after: Some(retry_after(&r).unwrap_or(5)),
-        });
+        return Err(busy(env.now(), &r));
     }
     if r.status != 200 {
         return Err(CliError::refused(
@@ -588,13 +582,7 @@ fn read_history(
         match r.status {
             200 => {}
             429 | 503 => {
-                return Err(CliError::Transport {
-                    detail: format!(
-                        "The library's home is busy. {}",
-                        crate::words::try_after(env.now(), retry_after(&r).unwrap_or(5))
-                    ),
-                    retry_after: Some(retry_after(&r).unwrap_or(5)),
-                })
+                return Err(busy(env.now(), &r))
             }
             403 => {
                 return match home_result(&r).as_deref() {
