@@ -187,6 +187,14 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case waitingOffline
         /// The home answered and refused this device's changes; they stay on the device.
         case homeRefusedChanges(LibraryRefusal)
+        /// A home asked to keep the library needs paid access first (`notSubscribed`).
+        case homeNeedsAccess
+        /// The access that paid for that home has ended (`lapsed`).
+        case homeAccessEnded
+        /// The purchase offered already pays for another library (`boundElsewhere`).
+        case purchaseUsedElsewhere
+        /// The home has no room for another library.
+        case homeFull
         /// The chosen passkey opens no library (another app's, or made before libraries had IDs).
         case passkeyNotForLibrary
         /// The chosen passkey opens a different library than the one on this device.

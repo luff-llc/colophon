@@ -31,6 +31,34 @@ public struct HomeProvisioning: Sendable {
     /// The home refused (any answer but 200), or was asked for an address that is not one of its libraries.
     public struct Refused: Error, Sendable, Equatable {
         public let status: Int?
+        /// The `result` the home named (`notSubscribed`, `lapsed`, `boundElsewhere`, `overQuota`, with or without
+        /// `refused:`), when it is a short plain word. Nothing else of the body is kept.
+        public var result: String? = nil
+        /// The home's `Retry-After`, in seconds.
+        public var retryAfterSeconds: Int? = nil
+
+        /// What the refusal means for the person.
+        public var reason: Reason {
+            switch result.map({ $0.hasPrefix("refused:") ? String($0.dropFirst(8)) : $0 }) {
+            case "notSubscribed", "noEntitlement": .needsAccess
+            case "lapsed", "subscriptionLapsed": .accessEnded
+            case "boundElsewhere": .purchaseUsedElsewhere
+            case "overQuota", "historyQuota": retryAfterSeconds == nil ? .full : .busy
+            default: status == 429 || status == 503 ? .busy : .other
+            }
+        }
+        public enum Reason: Sendable, Equatable { case needsAccess, accessEnded, purchaseUsedElsewhere, full, busy, other }
+
+        init(status: Int?, body: Data = Data(), headers: [AnyHashable: Any] = [:]) {
+            self.status = status
+            if body.count <= 4096, let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let text = object["result"] as? String, (1...56).contains(text.utf8.count),
+               text.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == ":") }) {
+                result = text
+            }
+            let retry = headers.first { ($0.key as? String)?.lowercased() == "retry-after" }?.value as? String
+            retryAfterSeconds = retry.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.flatMap { (1...86_400).contains($0) ? $0 : nil }
+        }
     }
 
     /// Asks the home to make the slot for `account` at `home` and returns the home's signed answer.
@@ -51,8 +79,8 @@ public struct HomeProvisioning: Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
         let (data, response) = try await URLSession(configuration: configuration).data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode
-        guard status == 200 else { throw Refused(status: status) }
+        let http = response as? HTTPURLResponse
+        guard http?.statusCode == 200 else { throw Refused(status: http?.statusCode, body: data, headers: http?.allHeaderFields ?? [:]) }
         return data
     }
 

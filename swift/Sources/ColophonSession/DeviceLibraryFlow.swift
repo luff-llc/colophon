@@ -1708,6 +1708,16 @@ public struct ExistingLibrary: Sendable {
             return .notSyncing
         case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
             return .homeBusy(retryAt: nil)
+        case let refused as HomeProvisioning.Refused:
+            // The home's own reason, never "That didn't finish".
+            switch refused.reason {
+            case .needsAccess: return .homeNeedsAccess
+            case .accessEnded: return .homeAccessEnded
+            case .purchaseUsedElsewhere: return .purchaseUsedElsewhere
+            case .full: return .homeFull
+            case .busy: return .homeBusy(retryAt: refused.retryAfterSeconds.map { Date(timeIntervalSinceNow: TimeInterval($0)) })
+            case .other: return .homeRefused
+            }
         default:
             return .couldNotFinish
         }
@@ -2162,8 +2172,8 @@ public struct ExistingLibrary: Sendable {
             let outcome: HomesAppointment
             do {
                 outcome = try await session.appointHomes([configuration], cosigners: try otherOwnerKeys(in: session))
-            } catch is HomeProvisioning.Refused {
-                notice = LibraryNotice(kind: .homeRefused)
+            } catch let refused as HomeProvisioning.Refused {
+                notice = LibraryNotice(kind: Self.notice(for: refused))
                 return
             } catch is URLError {
                 notice = LibraryNotice(kind: .homeRefused)

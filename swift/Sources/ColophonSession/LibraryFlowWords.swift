@@ -233,6 +233,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .passkeyCancelledMadeLibrary:
             return "No passkey was used, so \(appName) made a new library on \(thisDevice). To open your other library instead, go to Settings > Library > \(Page.useExisting)."
         case .homeRefusedChanges(let refusal): return refusalLine(refusal)
+        case .homeNeedsAccess: return "That home needs paid access before it keeps your library. Nothing changed."
+        case .homeAccessEnded: return "Your access to that home has ended. Renew it in your App Store subscriptions, then try again. Nothing changed."
+        case .purchaseUsedElsewhere: return "That purchase already pays for another library, so it can’t pay for this one. Nothing changed."
+        case .homeFull: return "That home has no room for another library right now. Try again later; nothing changed."
         case .waitingOffline: return "Not connected. \(appName) checks again when \(thisDevice) is online; your request stays here."
         case .passkeyLibraryNotReached:
             return "Your passkey’s library couldn’t be reached, so \(appName) made a new library on \(thisDevice). You can open your other library later from Settings > Library > \(Page.useExisting)."
