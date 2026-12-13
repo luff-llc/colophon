@@ -248,6 +248,8 @@ public struct ExistingLibrary: Sendable {
     public func start() async {
         guard allowsDeviceLibraryActions, !isWorking, session == nil, pendingAdoption == nil else { return }
         await performLaunch(expires: testLibraryExpiry)
+        // A confirmed bring-in that a relaunch interrupted resumes here, whether or not a journey screen is open.
+        if case .bringing = journey?.step { await refreshJourney() }
     }
 
     private var testLibraryExpiry: Duration? {
@@ -680,12 +682,12 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
-    /// Checks again every `interval` while the journey waits for approval elsewhere or for the safety period, until it
-    /// moves on or the caller's task ends (a screen calls it from `.task`).
+    /// Checks again every `interval` while the journey waits for approval elsewhere, for the safety period, or for a
+    /// bring-in to finish, until it moves on or the caller's task ends (a screen calls it from `.task`).
     public func watchJourney(every interval: Duration = .seconds(30)) async {
         while !Task.isCancelled {
             switch journey?.step {
-            case .approval, .waiting: break
+            case .approval, .waiting, .bringing: break
             default: return
             }
             await refreshJourney()
