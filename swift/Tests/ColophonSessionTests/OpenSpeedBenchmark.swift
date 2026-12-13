@@ -110,6 +110,11 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
         await flow.start()
         await flow.journeyRefreshFinished()
         await flow.continueWithoutCombining()
+        #expect(flow.session?.libraryID == earlier, "Not Now did not open the earlier library: \(flow.state)")
+        await flow.session?.lock()
+        flow = fixture.flow(phone, named: "Reader")
+        await flow.start()
+        await flow.journeyRefreshFinished()
         let review = try await flow.previewCombineAside(pair)
         await flow.bringIn(pair)
         guard case .approval(let approval) = flow.journey?.step, let code = approval.request,

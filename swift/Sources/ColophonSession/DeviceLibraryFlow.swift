@@ -217,6 +217,7 @@ public struct ExistingLibrary: Sendable {
     private func dropAsideReaders() {
         let readers = asideReaders.values
         asideReaders = [:]
+        lastJourneyRead = nil
         for reader in readers {
             reader.stopSync()
             Task { await reader.lock() }
@@ -646,6 +647,28 @@ public struct ExistingLibrary: Sendable {
         }
     }
 
+    /// What the last full read of a pair saw of the kept library: the session it read and that session's revision.
+    @ObservationIgnored private var lastJourneyRead: (pair: LibraryPair, kept: ObjectIdentifier, revision: UInt64)?
+
+    /// The journey's poll while it waits on the kept library (its safety period, or approval on another device): true
+    /// when one sync of the kept library brings nothing new since the last full read, so the step that read gave still
+    /// stands and the full read of both libraries is skipped. While waiting only the kept library's history can move
+    /// the step (an approval, a stop, a key added); the earlier library's own writes change counts, not the step. Any
+    /// other step, a wait that has ended, a kept library not held, or a sync that fails reads in full.
+    private func journeyUnchanged(_ pair: LibraryPair) async -> Bool {
+        guard let last = lastJourneyRead, last.pair == pair, let step = journey?.step else { return false }
+        switch step {
+        case .waiting(let wait): guard wait.due > settings.now() else { return false }
+        case .approval(let approval):
+            guard case .anotherDevice = approval.route, approval.request != nil else { return false }
+        default: return false
+        }
+        let kept = asideReaders[pair.kept] ?? (session?.libraryID == pair.kept ? session : nil)
+        guard let kept, ObjectIdentifier(kept) == last.kept, kept.phase != .locked, kept.libraryID == pair.kept,
+              (try? await Self.syncForCombine(kept)) != nil else { return false }
+        return kept.revision == last.revision && lastJourneyRead?.pair == pair && journey?.step == step
+    }
+
     private func preview(_ pair: LibraryPair) async throws -> CombinePlan {
         guard !isWorking else { throw SessionError.notReady }
         isWorking = true
@@ -660,6 +683,7 @@ public struct ExistingLibrary: Sendable {
         try await checkAside(pair)
         reviewedAside = plan
         lastKeptFacts = facts
+        lastJourneyRead = (pair, ObjectIdentifier(kept), kept.revision)
         updateJourney(pair, plan: plan)
         journey?.keptCounts = keptCounts
         return plan
@@ -785,6 +809,7 @@ public struct ExistingLibrary: Sendable {
     /// screen waits for approval elsewhere, and when the safety period ends. Resumes a confirmed bring-in by itself.
     public func refreshJourney() async {
         guard !isWorking, let pair = journey?.pair, asideLibraries == pair, journey?.step != .broughtIn else { return }
+        if await OpenTiming.measure("journey.check", { await journeyUnchanged(pair) }) { return }
         do {
             var plan = try await OpenTiming.measure("journey.preview") { try await previewCombineAside(pair) }
             // This device is a key of the kept library: once the safety period ends it finishes the permission itself.

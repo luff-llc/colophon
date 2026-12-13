@@ -387,6 +387,7 @@ actor SessionWorker {
                 await owner.lock()
             }
             await engine?.lock(); engine = nil; memberOpened = false
+            await dropCombineReader()
             return snapshot(phase: .locked, members: [], requests: [], notices: .empty)
         }
     }
@@ -1173,11 +1174,53 @@ actor SessionWorker {
         }
     }
 
+    /// The full-scope reader `withCombineReader` opened last, kept while this worker is unlocked so the next call
+    /// (the journey's poll, a preview, the copy) refreshes it instead of loading and decrypting the whole library again.
+    /// Taken out while a caller uses it; a second caller meanwhile opens its own. Dropped by `lock()`.
+    private var heldCombineReader: CombineSigningSession?
+
+    private func dropCombineReader() async {
+        guard let held = heldCombineReader else { return }
+        heldCombineReader = nil
+        await held.engine.lock()
+    }
+
+    /// The held reader brought to what a reader opened now would see: every file on disk, the current time, and the
+    /// shares of any epoch sealed since. Nil (and dropped) when it can't be, so the caller opens a fresh one.
+    private func takeHeldCombineReader(for member: ColophonEngine, custody: KeyCustody) async -> CombineSigningSession? {
+        guard let held = heldCombineReader else { return nil }
+        heldCombineReader = nil
+        guard held.engine.account == member.account, held.keyID == member.identity.id else {
+            await held.engine.lock()
+            return nil
+        }
+        do {
+            let listing = listed(try storage().listing())
+            let at = nowMs
+            _ = try await held.engine.run { try $0.refresh(listing: listing) }
+            _ = try await held.engine.run { try $0.advance(nowMs: at) }
+            let agreements = try await held.engine.run { try $0.beginUnlockEpochs() }
+            if !agreements.isEmpty {
+                let answers = try await custody.answer(epochs: agreements)
+                _ = try await held.engine.finishUnlockEpochs(answers: answers)
+            }
+            return CombineSigningSession(engine: held.engine, custody: custody, keyID: held.keyID)
+        } catch {
+            await held.engine.lock()
+            return nil
+        }
+    }
+
     func withCombineReader<T: Sendable>(_ body: @Sendable (CombineSigningSession) async throws -> T) async throws -> T {
         let opening = ContinuousClock.now
+        var reused = false
         let reader = try await gated {
             let member = try await requireOpenEngine()
             let custody = try requireCustody()
+            if let held = await takeHeldCombineReader(for: member, custody: custody) {
+                reused = true
+                return held
+            }
             let snapshot = try await ColophonEngine.open(label: "org.luff.colophon.combine.reader", source: MediumSource(storage()),
                 listing: listed(try storage().listing()), identity: member.identity, account: member.account,
                 deviceKey: try configuration.deviceSecrets.key(for: member.account), nowMs: nowMs)
@@ -1194,10 +1237,12 @@ actor SessionWorker {
                 throw error
             }
         }
-        OpenTiming.note("engine.combineReader", since: opening, detail: "cold")
+        OpenTiming.note("engine.combineReader", since: opening, detail: reused ? "held" : "cold")
         do {
             let result = try await body(reader)
-            await reader.engine.lock()
+            // Kept for the next call unless the worker locked meanwhile or another reader is already held.
+            if !locked, heldCombineReader == nil, accountID == reader.engine.account { heldCombineReader = reader }
+            else { await reader.engine.lock() }
             return result
         } catch {
             await reader.engine.lock()

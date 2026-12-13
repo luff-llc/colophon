@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: aarch64-apple-darwin, aarch64-apple-ios, aarch64-apple-ios-sim, wasm32-unknown-unknown
@@ -26,19 +28,31 @@ jobs:
         run: brew install ripgrep
       - name: Build ColophonFFI.xcframework
         run: SKIP_VISIONOS=1 bash scripts/build-apple.sh > "$RUNNER_TEMP/build.log" 2>&1 || { tail -80 "$RUNNER_TEMP/build.log"; exit 1; }
-      - name: Benchmark
+      # The branch's last commit is the fix under test; its parent is the same code without it. Both run here, on the
+      # same machine and framework (the fix is Swift only), so the numbers compare.
+      - name: Benchmark before (HEAD^) and after (HEAD)
         env:
           OPEN_SPEED_SIZES: ${{ vars.OPEN_SPEED_SIZES || '1000,4000' }}
           COLOPHON_SOFTWARE_KEYS: '1'
         run: |
           set -o pipefail
-          mkdir -p .build/module-cache
-          export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache" SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
-          swift test --disable-sandbox -c debug --filter OpenSpeedBenchmark 2>&1 | tee "$RUNNER_TEMP/bench.log" | grep -E "OPENSPEED|error:|failed|passed" || true
+          git fetch --depth=2 origin "$GITHUB_SHA" >/dev/null 2>&1 || true
+          git worktree add "$RUNNER_TEMP/before" HEAD^ 2>&1 | tee -a "$RUNNER_TEMP/bench.log"
+          mkdir -p "$RUNNER_TEMP/before/sdk/apple" && rm -rf "$RUNNER_TEMP/before/sdk/apple/ColophonFFI.xcframework" && cp -R sdk/apple/ColophonFFI.xcframework "$RUNNER_TEMP/before/sdk/apple/ColophonFFI.xcframework"
+          # The same benchmark on both sides: only the code under test differs.
+          cp swift/Tests/ColophonSessionTests/OpenSpeedBenchmark.swift "$RUNNER_TEMP/before/swift/Tests/ColophonSessionTests/"
+          for side in before after; do
+            dir="$PWD"; [ "$side" = before ] && dir="$RUNNER_TEMP/before"
+            ( cd "$dir"
+              mkdir -p .build/module-cache
+              export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache" SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
+              swift test --disable-sandbox --filter OpenSpeedBenchmark 2>&1 | sed "s/^OPENSPEED/OPENSPEED $side/" \
+                | tee -a "$RUNNER_TEMP/bench.log" | grep -E "OPENSPEED|error:|failed|passed" || true )
+          done
           grep -q "OPENSPEED" "$RUNNER_TEMP/bench.log"
       - name: Attach the timings
         if: always()
         run: |
           for f in bench build; do [ -f "$RUNNER_TEMP/$f.log" ] || continue
-            python3 -c "import sys; t=[l for l in open(sys.argv[1], errors='replace').read().splitlines() if 'OPENSPEED' in l or 'error' in l.lower()][-150:] or open(sys.argv[1], errors='replace').read().splitlines()[-60:]; m='\n'.join(t).replace('%','%25').replace('\r','%0D').replace('\n','%0A'); print('::notice title=$f::'+m)" "$RUNNER_TEMP/$f.log"
+            python3 -c "import sys; t=[l for l in open(sys.argv[1], errors='replace').read().splitlines() if any(k in l for k in ('OPENSPEED','error','issue','Expectation','✘','failed'))][-150:] or open(sys.argv[1], errors='replace').read().splitlines()[-60:]; m='\n'.join(t).replace('%','%25').replace('\r','%0D').replace('\n','%0A'); print('::notice title=$f::'+m)" "$RUNNER_TEMP/$f.log"
           done
