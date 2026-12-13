@@ -83,6 +83,8 @@ import os
 
     @ObservationIgnored var requestedDeviceKey: String?
     @ObservationIgnored var deviceKeyAdopted = false
+    /// Libraries and keys this process already tried to write the app's everyday use for (`keepEverydayUse`).
+    @ObservationIgnored var everydayUseTried: [String: Task<Void, Never>] = [:]
 
     struct HeldKey: Equatable {
         let note: PendingLibraryKey

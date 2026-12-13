@@ -6,7 +6,8 @@ public enum BackgroundLock: Equatable, Sendable {
     case after(Duration)
     /// Never lock on scene changes (the host locks itself, or the content is not sensitive).
     case never
-    /// The default: lock as soon as the scene goes inactive or to the background.
+    /// Lock as soon as the scene goes inactive or to the background (for content an app hides behind its own lock; the
+    /// library gate's default is `.never`).
     public static let immediately = BackgroundLock.after(.zero)
 }
 
