@@ -187,6 +187,9 @@ public enum HistoryAccess: String, Sendable {
 }
 
 public struct SessionConfiguration: Sendable {
+    /// Use the member alone when the device has no owner credential for this library.
+    public static var noOwner: any AsyncKeyProvider { NoOwnerHere() }
+
     /// Inspect an existing local library without creating a request if its key has lost access.
     var combineSourceOnly = false
     #if DEBUG
