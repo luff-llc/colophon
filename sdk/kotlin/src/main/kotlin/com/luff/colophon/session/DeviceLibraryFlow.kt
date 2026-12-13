@@ -132,9 +132,12 @@ enum class LibraryFlowNotice {
 
 /**
  * The one library flow for LUFF apps on Android (Colophon 0.6), shared so each app shows the same states and keeps no
- * join code of its own. With no library on the device the first app makes one at once, with its own key, as on Apple;
- * the person adds a passkey when the app suggests it, and that gives the library its home. Every later app finds the
- * library through the apps already installed and asks the passkey once.
+ * join code of its own. With no library on the device the first app asks first ([LibraryFlowState.FirstOpen]): a new
+ * library, made at once with this app's own key, or the one the person already has, by its address. Apple makes the
+ * library at once after a quiet passkey check; Android has no quiet check, so it asks rather than risk a second
+ * library. The person adds a passkey when the app suggests it, and that gives the library its home. Every later app
+ * finds the library through the apps already installed and asks the passkey once; an app that does not answer is
+ * never taken as "no library".
  */
 class DeviceLibraryFlow(
     private val app: DeviceApp,
