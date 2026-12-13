@@ -29,6 +29,33 @@ public enum LibraryState: Sendable, Equatable {
     case removed(RemovedDevice)
     /// The home did not answer and there is nothing on the device to open.
     case unreachable
+    /// The library can't be opened for a reason that waiting for the network won't fix. Each problem has its own words
+    /// and ways on (`LibraryFlowScreen`).
+    case cannotOpen(LibraryProblem)
+}
+
+/// Why a library that is not offline still can't open.
+public enum LibraryProblem: Sendable, Equatable {
+    /// The library was changed by a newer version of a LUFF app. Nothing is lost; this app needs an update.
+    case updateRequired
+    /// This device's keys can't be used right now (a locked device, or keys not restored yet).
+    case keysUnavailable
+    /// This device is out of space.
+    case deviceFull
+    /// The library's home answered that it no longer keeps this library.
+    case homeGone
+    /// A test library whose end date has passed (nil: the date isn't known). It no longer syncs.
+    case testLibraryEnded(Date?)
+    /// Anything else. Nothing on the device was changed.
+    case other
+
+    /// Whether leaving (records kept aside, a fresh library made) is offered: never for a problem that fixes itself.
+    public var canLeave: Bool {
+        switch self {
+        case .homeGone, .testLibraryEnded, .other: true
+        case .updateRequired, .keysUnavailable, .deviceFull: false
+        }
+    }
 }
 
 /// The kept library named by the open library's verified authority history.

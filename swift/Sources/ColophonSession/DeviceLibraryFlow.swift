@@ -1327,9 +1327,57 @@ public struct ExistingLibrary: Sendable {
         } catch {
             Self.log.error("launch failed: \(Self.kind(of: error), privacy: .public)")
             Self.trace(error)
-            if Self.notice(for: error) == .passkeyCancelled { state = previous }
-            else { state = settingAside && state != .starting ? previous : .unreachable }
-            notice = LibraryNotice(kind: Self.notice(for: error))
+            let kind = Self.notice(for: error)
+            // `.starting` and `.signingIn` are never states the flow rests in: a cancel there is a failure like another.
+            let resting = previous != .starting && previous != .signingIn
+            if kind == .passkeyCancelled, resting { state = previous }
+            else if settingAside, state != .starting, resting { state = previous }
+            else { state = Self.problem(for: error).map(LibraryState.cannotOpen) ?? .unreachable }
+            // A screen with no open library has no changes to keep: it says itself why, with no sync notice over it.
+            notice = kind == .notSyncing && session == nil ? nil : LibraryNotice(kind: kind)
+        }
+    }
+
+    /// A launch that found the library but can't open it, for a reason it names.
+    private struct LaunchProblem: Error { let problem: LibraryProblem }
+
+    /// What keeps a library from opening, or nil when the home didn't answer (`.unreachable`: waiting and the network
+    /// fix it). The error's own text is never shown.
+    static func problem(for error: any Error) -> LibraryProblem? {
+        switch error {
+        case let launch as LaunchProblem: return launch.problem
+        case HomeTransportError.offline, is URLError, SessionError.syncRequired,
+             JoinError.rejected(code: "unavailable", detail: _),
+             JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
+            return nil
+        case JoinError.rejected(code: "newerFormat", detail: _), JoinError.refused(status: _, code: "newerFormat"):
+            return .updateRequired
+        case let colophon as ColophonError where colophon.isNewerFormat:
+            return .updateRequired
+        case JoinError.refused(status: 404, code: _), JoinError.refused(status: 410, code: _):
+            return .homeGone
+        case is SessionKeyFailure, is KeyCustodyError, KeyProviderError.hardwareUnavailable, KeyProviderError.presenceFailed:
+            return .keysUnavailable
+        case StorageError.unavailable(let reason):
+            if isDiskFull(reason) { return .deviceFull }
+            if reason.hasPrefix("Keychain") { return .keysUnavailable }
+            return .other
+        default:
+            return .other
+        }
+    }
+
+    /// The storage layer reports a full disk with the system's own text for `ENOSPC`.
+    static func isDiskFull(_ reason: String) -> Bool {
+        reason.hasSuffix(String(cString: strerror(ENOSPC)))
+    }
+
+    /// The problem a session that restored but can't be used names, by its phase.
+    private static func problem(phase: SessionPhase) -> LibraryProblem {
+        switch phase {
+        case .updateRequired, .stopped: .updateRequired
+        case .failed(.keysUnavailable): .keysUnavailable
+        default: .other
         }
     }
 
@@ -1441,7 +1489,7 @@ public struct ExistingLibrary: Sendable {
                     await foundRecords(records)
                     return
                 }
-                throw SessionError.notReady
+                throw LaunchProblem(problem: Self.problem(phase: candidate.phase))
             }
             if let address = note.home {
                 let expected = settings.defaultHomeBase.appendingPathComponent(note.account)
@@ -1688,7 +1736,9 @@ public struct ExistingLibrary: Sendable {
     }
     public var canSignInWithPasskey: Bool {
         guard allowsDeviceLibraryActions else { return false }
-        guard let session else { return true }
+        // With no library open, a passkey opens a library only on a device that holds no library of its own yet:
+        // one that knows its library (offline, or can't open it) opens that one, or leaves it first.
+        guard let session else { return (try? app.keychain.account()) == nil }
         // Only a local library can be set aside for the one the passkey opens.
         return home == nil && session.homes.isEmpty && session.hasUsableContent
     }
@@ -2645,7 +2695,8 @@ public struct ExistingLibrary: Sendable {
         guard allowsDeviceLibraryActions, !isWorking else { return }
         let leaving = session
         let removed = leaving == nil ? removedSelection : nil
-        if leaving == nil {
+        let stuck = leaving == nil && removed == nil ? stuckLibrary : nil
+        if leaving == nil, stuck == nil {
             guard case .removed = state, removed != nil else { return }
         }
         isWorking = true
@@ -2653,7 +2704,7 @@ public struct ExistingLibrary: Sendable {
         defer { isWorking = false }
         do {
             let keychain = app.keychain
-            guard let account = leaving?.libraryID ?? removed?.account else { throw SessionError.destinationChanged }
+            guard let account = leaving?.libraryID ?? removed?.account ?? stuck else { throw SessionError.destinationChanged }
             if let removed {
                 await removalLock?.value
                 let records = try await LibraryRecords.inspect(app.records, now: settings.now())
@@ -2664,9 +2715,14 @@ public struct ExistingLibrary: Sendable {
                 guard try keychain.account()?.account == account else { throw SessionError.destinationChanged }
             }
             await leaving?.lock()
+            // A library this device selected but never received holds nothing to keep aside.
+            let nothingHere = stuck != nil && (try? await LibraryRecords.inspect(app.records, now: settings.now()).hasRecords) != true
             do {
-                try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
-                    try keychain.deselect(account, revision: removed?.revision)
+                if nothingHere { try keychain.deselect(account) }
+                else {
+                    try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
+                        try keychain.deselect(account, revision: removed?.revision)
+                    }
                 }
             } catch {
                 await leaving?.unlock()
@@ -2680,6 +2736,12 @@ public struct ExistingLibrary: Sendable {
             // Leaving opens a fresh local library without asking for a passkey.
             await performLaunch(quietPasskey: false)
         } catch { Self.trace(error); notice = LibraryNotice(kind: Self.notice(for: error)) }
+    }
+
+    /// The library this device selected but can't open, when the problem lets the person leave it.
+    private var stuckLibrary: String? {
+        guard case .cannotOpen(let problem) = state, problem.canLeave else { return nil }
+        return try? app.keychain.account()?.account
     }
 
     private func manage(_ action: (ColophonSession) async throws -> Void) async {

@@ -132,7 +132,33 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return (title, lines)
     }
     var unreachable: (title: String, lines: [String]) {
-        ("Can’t reach your library yet", ["Check that \(thisDevice) is online. Nothing here is lost."])
+        ("Can’t reach your library yet", ["Check that \(thisDevice) is online. \(appName) tries again by itself, and nothing here is lost."])
+    }
+    func cannotOpen(_ problem: LibraryProblem, now: Date = Date()) -> (title: String, lines: [String]) {
+        switch problem {
+        case .updateRequired:
+            return ("Update \(appName) to open your library",
+                    ["Your library was changed by a newer version of a LUFF app. Nothing is lost and nothing was changed.",
+                     "Update \(appName) from the App Store, then open it again."])
+        case .keysUnavailable:
+            return ("\(appName) can’t use \(thisDevice)’s keys right now",
+                    ["Unlock \(thisDevice), then try again. Nothing here was changed."])
+        case .deviceFull:
+            return ("\(capitalThisDevice) is full",
+                    ["\(appName) needs a little space to open your library. Free up space in Settings > General > \(device) Storage, then try again. Nothing in your library is lost."])
+        case .homeGone:
+            return ("Your library’s home no longer has it",
+                    ["Your devices can’t sync through it any more. Leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted.",
+                     "To open a library you already have, leave first, then choose \(Page.useExisting) in Settings > Library."])
+        case .testLibraryEnded(let ended):
+            let title = ended.map { "This test library ended on \(Self.day($0, now: now))" } ?? "This test library has ended"
+            return (title,
+                    ["What is on \(thisDevice) stays here, but it no longer syncs. Leave it to start fresh; nothing is deleted.",
+                     "To open a library you already have, leave first, then choose \(Page.useExisting) in Settings > Library."])
+        case .other:
+            return ("\(appName) couldn’t open your library",
+                    ["Nothing here was changed. Try again, or leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted."])
+        }
     }
     public func waiting(_ waiting: WaitingForDevice) -> (title: String, lines: [String]) {
         let library = waiting.keptLibraryLabel ?? "your library"
@@ -155,6 +181,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         static let keepAside = "Keep Them Aside and Continue"
         static let askToRejoin = "Ask to Rejoin"
         static let leave = "Leave"
+        static let leaveLibrary = "Leave This Library"
+        static func update(_ appName: String) -> String { "Update \(appName)" }
         static let tryAgain = "Try Again"
         public static let shareLink = "Share Link"
         public static let cancel = "Cancel"

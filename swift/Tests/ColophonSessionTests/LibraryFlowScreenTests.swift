@@ -57,6 +57,12 @@ import Testing
 
         let unreachable = try message(.unreachable)
         #expect(unreachable.title == "Can’t reach your library yet" && unreachable.primary?.action == .tryAgain)
+
+        // A library that can't open for another reason says why, and offers a way out where waiting won't help.
+        let gone = try message(.cannotOpen(.homeGone))
+        #expect(gone.primary?.action == .leave && gone.secondary?.action == .tryAgain)
+        let update = try message(.cannotOpen(.updateRequired))
+        #expect(update.primary?.action == .update && !update.controls.contains { $0.action == .leave })
     }
 
     /// Each full screen is a title, one or two sentences and a primary button: never an error with Retry.
@@ -64,7 +70,9 @@ import Testing
         let states: [LibraryState] = [.foundRecords(FoundLibrary(canUsePasskey: false, unsentItems: 0)),
                                       .foundRecords(FoundLibrary(canUsePasskey: true, unsentItems: 5)),
                                       .otherLibrary(OtherLibrary(unsentItems: 0)), .otherLibrary(OtherLibrary(unsentItems: 2)),
-                                      .removed(RemovedDevice(since: nil, canStillRead: false)), .unreachable]
+                                      .removed(RemovedDevice(since: nil, canStillRead: false)), .unreachable,
+                                      .cannotOpen(.updateRequired), .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull),
+                                      .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other)]
         for state in states {
             let screen = try message(state)
             #expect(!screen.title.isEmpty && (1...2).contains(screen.lines.count), "\(state)")

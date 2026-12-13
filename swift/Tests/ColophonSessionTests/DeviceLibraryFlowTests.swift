@@ -888,7 +888,8 @@ import ColophonKeys
         await flow.start()
         #expect(flow.state == .unreachable)
         #expect(flow.session == nil)
-        #expect(flow.notice?.kind == .notSyncing)
+        // The screen says the home didn't answer; no sync notice over a screen with no library.
+        #expect(flow.notice == nil)
     }
 
     @Test func anUnavailableRecordStoreIsNeverTreatedAsEmpty() async throws {
