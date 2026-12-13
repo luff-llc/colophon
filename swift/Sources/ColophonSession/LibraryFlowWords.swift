@@ -432,6 +432,17 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let homesLine = "Each home keeps a full copy of your library, locked so only your devices can read it. If one stops working, your devices sync through another."
     public static let homeMain = "Main home"
     public static let homeUnreachable = "Not reached on the last sync"
+    /// A home that wasn't reached, with when the library last synced (nil: not this session).
+    public static func homeUnreachable(lastSynced: Date?, now: Date = Date()) -> String {
+        guard let lastSynced else { return homeUnreachable }
+        return "Not reached since " + time(lastSynced, now: now)
+    }
+    public static let homeTryNow = "Try Now"
+    /// A home on an older Colophon that can't take the latest key change. A LUFF home is updated by LUFF.
+    public static func homeNeedsUpdate(_ home: LibraryHome) -> String {
+        let who = home.isDefault ? "\(home.name) is updating it." : "Update the home at \(home.address.host() ?? home.name)."
+        return "Needs an update to take your latest key change. Nothing was lost, and your devices still sync through it. " + who
+    }
     public static let homeAdd = "Add a Home"
     public static let homeAddTitle = "Add a Home"
     public static let homeAddAddress = "Address"
@@ -465,6 +476,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "yesterday" }
         if calendar.isDate(date, equalTo: now, toGranularity: .year) { return date.formatted(.dateTime.day().month()) }
         return date.formatted(.dateTime.day().month().year())
+    }
+    /// "09:14" today, "12 Dec, 09:14" on another day.
+    static func time(_ date: Date, now: Date) -> String {
+        if Calendar.current.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
+        return date.formatted(.dateTime.day().month().hour().minute())
     }
     static func when(_ date: Date, now: Date) -> String {
         if Calendar.current.isDate(date, inSameDayAs: now) { return "at " + date.formatted(date: .omitted, time: .shortened) }

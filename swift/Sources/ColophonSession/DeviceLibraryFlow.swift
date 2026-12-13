@@ -173,14 +173,19 @@ public struct ExistingLibrary: Sendable {
     /// Every home the verified history names, the main one first.
     public var homes: [LibraryHome] {
         guard let session else { return [] }
-        let unreachable = Set(session.homeIssues.map(\.home))
+        let outdated = Set(session.homeIssues.filter {
+            if case .authorityDeferred = $0.problem { true } else { false }
+        }.map(\.home))
+        let unreachable = Set(session.homeIssues.map(\.home)).subtracting(outdated)
         let defaultBase = SessionWorker.base(settings.defaultHomeBase.absoluteString)
         return session.homes.filter { $0.status != .unknown }.compactMap { listed -> LibraryHome? in
             guard let first = listed.endpoints.first, let address = URL(string: first) else { return nil }
             let isDefault = SessionWorker.base(first).hasPrefix(defaultBase)
             let name = isDefault ? settings.defaultHomeLabel : (listed.label.isEmpty ? (address.host() ?? first) : listed.label)
-            return LibraryHome(id: listed.id, name: name, address: address, isDefault: isDefault,
-                               isMain: listed.primary, unreachable: unreachable.contains(listed.id))
+            var home = LibraryHome(id: listed.id, name: name, address: address, isDefault: isDefault,
+                                   isMain: listed.primary, unreachable: unreachable.contains(listed.id))
+            home.needsUpdate = outdated.contains(listed.id)
+            return home
         }
         .sorted { $0.isMain && !$1.isMain }
     }

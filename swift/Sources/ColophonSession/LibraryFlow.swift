@@ -231,6 +231,9 @@ public struct LibraryHome: Sendable, Equatable, Identifiable {
     public var isMain = false
     /// The last sync could not reach it.
     public var unreachable = false
+    /// It answered, but runs an older Colophon that can't take the latest change to the library's keys or homes. The
+    /// change waits; the devices still sync through it.
+    public var needsUpdate = false
     public init(name: String, address: URL, isDefault: Bool) { self.name = name; self.address = address; self.isDefault = isDefault }
     public init(id: String, name: String, address: URL, isDefault: Bool, isMain: Bool, unreachable: Bool) {
         self.init(name: name, address: address, isDefault: isDefault)
