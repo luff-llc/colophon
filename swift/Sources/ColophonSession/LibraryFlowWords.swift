@@ -654,6 +654,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let codePrompt = "K7Q4-MP2X"
         public static let codeLine = "If the other device shows a short code, type it here."
         public static let codeButton = "Continue"
+        public static let scanOrPaste = "Scan or Paste a Code"
         public static let cannotAnswer = "Only a device that can change your library’s keys can let a device in. You can see who is asking here."
     }
     /// A row in Let a Device In and the Library page's notice: who asks, what for, when it asked and when it ends.
