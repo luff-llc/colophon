@@ -132,7 +132,9 @@ impl CliError {
     pub fn detail(&self) -> &str {
         match self {
             Self::Usage(d) | Self::Local(d) => d,
-            Self::HeadAhead => "the home's head is ahead of it",
+            Self::HeadAhead => {
+                "The library's home has changes this computer can't check yet. Sync again in a moment."
+            }
             Self::Refused { detail, .. }
             | Self::Standing { detail, .. }
             | Self::Transport { detail, .. } => detail,
@@ -163,7 +165,15 @@ impl From<colophon_core::v05::Failure> for CliError {
     fn from(f: colophon_core::v05::Failure) -> Self {
         use colophon_core::v05::Failure;
         match &f {
-            Failure::Refused(_) => Self::refused(&f.code().replace("refused:", ""), f.detail()),
+            Failure::Refused(_) => {
+                let code = f.code().replace("refused:", "");
+                // A core refusal's detail is often its code alone: say it in words.
+                let detail = match crate::words::reason(&code) {
+                    Some(words) if !f.detail().contains(' ') => words,
+                    _ => f.detail(),
+                };
+                Self::refused(&code, detail)
+            }
             _ => Self::Refused {
                 reason: f.code(),
                 detail: f.detail().to_string(),

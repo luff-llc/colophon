@@ -162,15 +162,14 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             for f in &synced.faults {
                 env.say(f);
             }
-            let text = format!(
-                "Synced: {} object(s) stored{}.",
-                synced.stored,
-                if synced.changed.is_empty() {
-                    String::new()
-                } else {
-                    format!(", changed {}", synced.changed.join(", "))
-                }
-            );
+            let text = if synced.changed.is_empty() {
+                "Up to date with the library's home.".to_string()
+            } else {
+                format!(
+                    "Caught up with the library's home: new changes in {}.",
+                    crate::words::parts(&synced.changed)
+                )
+            };
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
                 "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
@@ -237,7 +236,7 @@ pub fn call_tool(
 ) -> CliResult<Reply> {
     let result = s.call(tool, input, request_id, pairing).map_err(|e| {
         if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
-            CliError::refused("outOfScope", "This tool is not offered to this member")
+            CliError::refused("outOfScope", "That tool isn't part of the access this key was given.")
         } else {
             e
         }
@@ -258,7 +257,7 @@ pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) ->
     let mut reply = Reply::ok(value);
     if let Err(e) = result {
         env.say(&format!(
-            "written on this machine, not yet published: {}",
+            "Saved on this computer, but not yet at the library's home: {} The next sync sends it.",
             e.detail()
         ));
         reply.value["sync"] = e.to_json();
@@ -340,11 +339,11 @@ fn leave(env: &mut Env, wanted: Option<&str>, yes: bool) -> CliResult<Reply> {
     if !yes {
         if !std::io::stdin().is_terminal() {
             return Err(CliError::Usage(
-                "leave deletes this member's key: pass --yes".into(),
+                "leave deletes this computer's key for the library: pass --yes".into(),
             ));
         }
         eprint!(
-            "Delete the key and replica of `{}`? Type its name: ",
+            "Delete this computer's key and copy of the library for `{}`? Type its name: ",
             d.name
         );
         let mut line = String::new();
@@ -360,13 +359,16 @@ fn leave(env: &mut Env, wanted: Option<&str>, yes: bool) -> CliResult<Reply> {
         let _ = std::fs::remove_dir(parent);
     }
     let next = format!(
-        "A device of the account must still revoke member {} (\"{}\") to end its access.",
-        m.member, m.label
+        "The library still lets \"{}\" in until its owner ends that: on a device that has the \
+         library, Settings > Library > Access, or `colophon revoke {}` on the computer that keeps \
+         the library's key.",
+        m.label,
+        &m.member[..m.member.len().min(16)]
     );
     env.say(&next);
     Ok(Reply::ok(json!({
         "ok": true, "left": d.name, "memberId": m.member, "account": m.account,
         "revoke": next,
     }))
-    .with_text(format!("Deleted the key and replica of `{}`.", d.name)))
+    .with_text(format!("Deleted this computer's key and copy of the library for `{}`.", d.name)))
 }

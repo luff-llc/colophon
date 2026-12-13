@@ -170,14 +170,20 @@ pub(crate) fn fetch_head(env: &mut Env, home: &str) -> CliResult<(String, u64, S
     })?;
     if matches!(r.status, 429 | 503) {
         return Err(CliError::Transport {
-            detail: "the home asked us to wait".into(),
+            detail: format!(
+                "The library's home is busy. {}",
+                crate::words::try_after(env.now(), retry_after(&r).unwrap_or(5))
+            ),
             retry_after: Some(retry_after(&r).unwrap_or(5)),
         });
     }
     if r.status != 200 {
         return Err(CliError::refused(
             "unavailable",
-            &format!("the home has no head to give (HTTP {})", r.status),
+            &format!(
+                "No library answers at that address ({}). Check the library's address.",
+                crate::words::home_status(r.status)
+            ),
         ));
     }
     let bad = || CliError::refused("malformed", "the home's head is not a head");
@@ -568,7 +574,10 @@ fn read_history(
             200 => {}
             429 | 503 => {
                 return Err(CliError::Transport {
-                    detail: "the home asked us to wait".into(),
+                    detail: format!(
+                        "The library's home is busy. {}",
+                        crate::words::try_after(env.now(), retry_after(&r).unwrap_or(5))
+                    ),
                     retry_after: Some(retry_after(&r).unwrap_or(5)),
                 })
             }
@@ -577,15 +586,18 @@ fn read_history(
                     Some("refused:revoked") | Some("refused:notGranted") => Ok(None),
                     Some(code) => Err(CliError::refused(
                         code.trim_start_matches("refused:"),
-                        "the home refused this member's history read",
+                        &crate::words::home_refused("a read of the library's history", code),
                     )),
-                    None => Err(CliError::refused("outOfScope", "the home refused the read")),
+                    None => Err(CliError::refused(
+                        "outOfScope",
+                        "The library's home didn't let this key read the library's history.",
+                    )),
                 }
             }
             s => {
                 return Err(CliError::refused(
                     "unavailable",
-                    &format!("the home answered {s} to a history read"),
+                    &crate::words::home_status(s),
                 ))
             }
         }

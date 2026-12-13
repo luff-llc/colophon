@@ -479,9 +479,24 @@ fn provision(
     let answer = answer?;
     if answer.status != 200 {
         let code = home_result(&answer).unwrap_or_else(|| format!("status {}", answer.status));
+        let reason = code.trim_start_matches("refused:");
+        if let Some(secs) = crate::transport::retry_after(&answer).filter(|_| answer.status == 429) {
+            return Err(CliError::Transport {
+                detail: format!(
+                    "This home is busy and didn't make a place for the library. {}",
+                    crate::words::try_after(env.now(), secs)
+                ),
+                retry_after: Some(secs),
+            });
+        }
+        let why = match (answer.status, crate::words::reason(reason)) {
+            (507, _) => "This home has no room for another library.".to_string(),
+            (_, Some(words)) => words.to_string(),
+            (status, None) => crate::words::home_status(status),
+        };
         return Err(CliError::refused(
-            code.trim_start_matches("refused:"),
-            &format!("the home would not give the library a place: {code}"),
+            reason,
+            &format!("The home didn't make a place for the library. {why}"),
         ));
     }
     let info = request_info(&answer.body)

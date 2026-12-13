@@ -696,7 +696,10 @@ impl Session {
         }
         if let Some(until) = self.state.backoff_until_ms.filter(|u| *u > now) {
             return Err(CliError::Transport {
-                detail: "the home asked us to wait before calling again".into(),
+                detail: format!(
+                    "The library's home asked this computer to wait. {}",
+                    crate::words::try_after(now, ((until - now) as u64).div_ceil(1000))
+                ),
                 retry_after: Some(((until - now) as u64).div_ceil(1000)),
             });
         }
@@ -710,7 +713,8 @@ impl Session {
         if homes.is_empty() {
             return Err(CliError::refused(
                 "unavailable",
-                "the account names no home",
+                "This library has no home yet, so there is nothing to sync with. Add one with \
+                 `colophon home add <https://host>`.",
             ));
         }
         let mut outcome = Ok(());
@@ -867,10 +871,14 @@ impl Session {
                         self.state.backoff_until_ms = Some(env.now() + secs as i64 * 1000);
                         let _ = self.persist();
                         return Err(CliError::Transport {
-                            detail: match refusal {
-                                Some(r) => format!("the home asked us to wait ({r})"),
-                                None => "the home asked us to wait".into(),
-                            },
+                            detail: format!(
+                                "{} {}",
+                                refusal
+                                    .as_deref()
+                                    .and_then(crate::words::reason)
+                                    .unwrap_or("The library's home asked this computer to wait."),
+                                crate::words::try_after(env.now(), secs)
+                            ),
                             retry_after: Some(secs),
                         });
                     }
@@ -998,11 +1006,16 @@ pub fn standing_json(s: &Standing) -> Option<Value> {
 
 fn describe(f: &Fault) -> String {
     match f {
-        Fault::Refused { what, code, .. } => format!("refused {what}: {code}"),
-        Fault::Unauthorized { purpose, .. } => format!("the home wants a call for {purpose}"),
-        Fault::Status { status, .. } => format!("the home answered {status}"),
-        Fault::More { feed, .. } => format!("more of the {feed} feed waits for the next sync"),
-        other => format!("{other:?}"),
+        Fault::Refused { what, code, .. } => crate::words::home_refused(what, code),
+        Fault::Unauthorized { .. } => {
+            "The library's home wants this key to sign in again before it answers.".into()
+        }
+        Fault::Status { status, .. } => crate::words::home_status(*status),
+        Fault::More { .. } => "More waits on the home; the next sync fetches it.".into(),
+        other => failure_of(other).map_or_else(
+            || "The library's home answered something this computer looks at again next time.".into(),
+            |e| e.detail().to_string(),
+        ),
     }
 }
 
@@ -1015,20 +1028,41 @@ fn failure_of(f: &Fault) -> Option<CliError> {
     match f {
         Fault::Refused { what, code, .. } => {
             let reason = code.strip_prefix("refused:").unwrap_or(code);
-            refused(reason, &format!("the home refused {what}: {code}"))
+            refused(reason, &crate::words::home_refused(what, code))
         }
-        Fault::Rollback { .. } => refused("rollback", "the home serves less than it did"),
-        Fault::Fork { .. } => refused("fork", "the home's head forks the history"),
-        Fault::ForeignAccount { .. } => refused("fork", "the home serves another account"),
-        Fault::BadObject { code, .. } => refused(code, "the home served an object that fails"),
-        Fault::Mismatch { path, .. } => refused("mismatch", &format!("the home's {path} differs")),
-        Fault::Conflict { path, .. } => {
-            refused("conflict", &format!("the home holds other bytes at {path}"))
-        }
+        Fault::Rollback { .. } => refused(
+            "rollback",
+            "The library's home now shows less of the library than it did before, so this \
+             computer stopped trusting it. Nothing here was changed.",
+        ),
+        Fault::Fork { .. } => refused(
+            "fork",
+            "The library's home shows a history that doesn't match this computer's, so this \
+             computer stopped trusting it. Nothing here was changed.",
+        ),
+        Fault::ForeignAccount { .. } => refused(
+            "fork",
+            "That home keeps another library, not this one. Check the library's address.",
+        ),
+        Fault::BadObject { code, .. } => refused(
+            code,
+            "The library's home sent something that doesn't check out, so this computer didn't keep it.",
+        ),
+        Fault::Mismatch { .. } => refused(
+            "mismatch",
+            "The library's home holds something other than what this computer sent it.",
+        ),
+        Fault::Conflict { .. } => refused(
+            "conflict",
+            "The library's home already holds something else in the same place.",
+        ),
         Fault::HeadAhead { .. } => Some(CliError::HeadAhead),
-        Fault::Redirect { .. } => refused("unavailable", "the home sent us to another home"),
+        Fault::Redirect { .. } => refused(
+            "unavailable",
+            "The library's home sent this computer somewhere else, which it doesn't follow.",
+        ),
         Fault::Status { status, .. } if *status >= 500 => {
-            Some(CliError::transport(format!("the home answered {status}")))
+            Some(CliError::transport(crate::words::home_status(*status)))
         }
         // Every status the engine passes on is one it did not expect for that request; the
         // 404s that mean "nothing there yet" (the head of a new home, its history before the
@@ -1036,22 +1070,22 @@ fn failure_of(f: &Fault) -> Option<CliError> {
         // home lacks) it handles itself and reports no fault for. So a 404 here is a record
         // the home listed and does not serve, or a write it did not take, and fails the sync.
         Fault::Status { status, .. } => {
-            refused("unavailable", &format!("the home answered {status}"))
+            refused("unavailable", &crate::words::home_status(*status))
         }
-        Fault::Malformed { why, .. } => Some(CliError::transport(format!(
-            "the home's answer was not understood: {why}"
-        ))),
-        Fault::NoProgress { feed, .. } => Some(CliError::transport(format!(
-            "the home's {feed} feed made no progress"
-        ))),
+        Fault::Malformed { .. } => Some(CliError::transport(
+            "The library's home sent an answer this computer couldn't read. Try again later.",
+        )),
+        Fault::NoProgress { .. } => Some(CliError::transport(
+            "The library's home stopped sending more. Try again later.",
+        )),
         // The engine reports this only when the home refused a call this member signed (a call
         // it merely asked for is made and sent without a fault): the member's access was
         // removed or has ended, as far as this home knows.
         Fault::Unauthorized { purpose, .. } => Some(CliError::standing(
             "notGranted",
             &format!(
-                "the home refused this member's signed {purpose}: its access was removed or has \
-                 ended. Ask the library's owner"
+                "The library's home refused this key's signed {purpose}: its access was removed \
+                 or has ended. Ask the person who keeps the library."
             ),
         )),
         Fault::More { .. }

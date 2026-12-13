@@ -485,7 +485,7 @@ fn an_agent_joins_writes_repeats_and_proposes() {
     assert!(left["revoke"]
         .as_str()
         .unwrap()
-        .contains("must still revoke"));
+        .contains("still lets"));
     assert_eq!(rig.ok(&["status"])["members"].as_array().unwrap().len(), 1);
     // With one member left, --as may be omitted.
     rig.ok(&["tools"]);

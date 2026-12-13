@@ -71,6 +71,69 @@ pub fn span(secs: u64) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
+/// A sentence for a reason code (the core's or a home's), or `None` for a code with no
+/// sentence of its own. Codes stay in `--json`; this is what a terminal shows.
+pub fn reason(code: &str) -> Option<&'static str> {
+    Some(match code.trim_start_matches("refused:") {
+        "revoked" => "This key's access to the library was removed. Ask the person who keeps \
+                      the library to let it in again.",
+        "expired" | "ended" => "This key's access to the library has ended. Ask the person who \
+                      keeps the library to give it a later end (`colophon access <key> --expires 30d` \
+                      on their computer).",
+        "notGranted" => "This key isn't allowed to do that in this library.",
+        "outOfScope" => "That isn't part of the access this key was given.",
+        "budgetSpent" => "This key has used all the changes it was allowed. Ask the person who \
+                      keeps the library for more.",
+        "overQuota" => "The library's home is full, so it didn't take this.",
+        "window" => "The library's home allows a few calls at a time, and this key has used its \
+                      share for now.",
+        "noEntitlement" => "This home needs a setup code before it keeps a library. Set \
+                      COLOPHON_PROVISION_TOKEN to the code from the page where you rent the home, \
+                      and run this again.",
+        "conflict" => "Something else changed the same thing at the same time. Look again, then retry.",
+        "invalidPayload" => "That isn't in the shape this part of the library takes.",
+        "malformed" => "That isn't something this program can read.",
+        "awaitingApproval" => "This key is still waiting to be let in.",
+        "notJoined" => "This computer has no key for that library yet.",
+        _ => return None,
+    })
+}
+
+/// What a home refused, for a person: "The home didn't take a change: <why>".
+pub fn home_refused(what: &str, code: &str) -> String {
+    let thing = match what {
+        "record" | "records" => "a change",
+        "authority" => "a change to the library's keys or homes",
+        "call" => "a call",
+        "blob" | "blobs" => "a file",
+        other => other,
+    };
+    match reason(code) {
+        Some(why) => format!("The library's home didn't take {thing}. {why}"),
+        None => format!("The library's home didn't take {thing} ({code})."),
+    }
+}
+
+/// A home that answered an HTTP error, for a person.
+pub fn home_status(status: u16) -> String {
+    match status {
+        507 => "The library's home has no room left for this library.".into(),
+        429 => "The library's home is busy. Try again in a little while.".into(),
+        s if s >= 500 => format!(
+            "The library's home isn't answering properly right now (error {s}). Try again later."
+        ),
+        s => format!("The library's home answered with an error ({s})."),
+    }
+}
+
+/// "Try again after 14:32 UTC" for a wait of `secs` from `now_ms`.
+pub fn try_after(now_ms: i64, secs: u64) -> String {
+    format!(
+        "Try again after {}.",
+        when(now_ms.saturating_add(i64::try_from(secs).unwrap_or(0).saturating_mul(1000)))
+    )
+}
+
 /// Days since 1970-01-01 to (year, month, day), proleptic Gregorian (Hinnant's algorithm).
 fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
