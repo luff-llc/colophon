@@ -93,7 +93,39 @@ private final class CountingMedium: RecordMedium, @unchecked Sendable {
     func changes() -> AsyncStream<Void> { base.changes() }
 }
 
+private final class SuspendingReadMedium: RecordMedium, @unchecked Sendable {
+    private let base = MemoryMedium()
+    private let lock = NSLock()
+    private var suspended = false
+    func setSuspended(_ value: Bool) { lock.withLock { suspended = value } }
+    func listing() throws -> [MediumEntry] { try base.listing() }
+    func read(_ path: String) throws -> Data {
+        if lock.withLock({ suspended }) { throw StorageError.suspended }
+        return try base.read(path)
+    }
+    func readBlob(_ path: String) throws -> Data { try base.readBlob(path) }
+    func write(_ writes: [MediumWrite]) throws { try base.write(writes) }
+    func changes() -> AsyncStream<Void> { base.changes() }
+}
+
 @MainActor struct BatchWriteSafetyTests {
+    @Test func checkpointCanRetryAReadRefusedDuringSuspension() async throws {
+        let medium = SuspendingReadMedium()
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let session = ColophonSession(configuration: .init(memberLabel: "Test device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: home, keys: SoftwareKeys(), ownerController: SoftwareKeys(), createWithoutHome: true, deviceSecrets: MemoryDeviceSecrets()))
+        await session.create()
+        try #require(session.phase == .ready)
+        medium.setSuspended(true)
+        let error = await #expect(throws: ColophonError.self) { try await session.flushCheckpoint() }
+        #expect(error?.isStorageSuspended == true)
+        #expect(session.phase == .ready)
+        #expect(session.lastError == nil)
+        medium.setSuspended(false)
+        try await session.flushCheckpoint()
+    }
+
     private func link(_ id: String) throws -> DomainCommand {
         try .saveLink(id: id, url: URL(string: "https://example.org/\(id)")!, title: id.uppercased())
     }

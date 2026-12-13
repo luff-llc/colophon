@@ -257,6 +257,48 @@ fn a_locked_engine_refuses_typed_and_does_not_consume_what_was_prepared() {
 }
 
 #[test]
+fn the_audit_retries_suspension_but_poisons_on_an_unreadable_record() {
+    struct Switchable {
+        inner: MemSource,
+        error: Arc<Mutex<Option<AccountError>>>,
+    }
+    impl HostSource for Switchable {
+        fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
+            if let Some(error) = self.error.lock().unwrap().take() {
+                return Err(error);
+            }
+            self.inner.read(path)
+        }
+        fn read_blob(&self, path: String) -> Result<Vec<u8>, AccountError> {
+            self.inner.read_blob(path)
+        }
+    }
+
+    let mut host = Host::new();
+    let (src, account, d, _) = world(&mut host);
+    let error = Arc::new(Mutex::new(None));
+    let e = open_over(
+        Box::new(Switchable { inner: src.clone(), error: error.clone() }),
+        &src,
+        &account,
+        &format!("controller:{d}"),
+    );
+    let ins = e.begin_unlock_slot(0).unwrap();
+    e.finish_unlock_slot(0, host.answer_slot(&ins)).unwrap();
+    *error.lock().unwrap() = Some(AccountError::storage_suspended());
+    assert_eq!(e.verify_batch(100).err(), Some(AccountError::storage_suspended()));
+    assert_eq!(e.status().unwrap().kind, StatusKind::Ok);
+    let retry = e.verify_batch(100).unwrap();
+    assert_eq!(retry.checked, e.stats().unwrap().held_paths);
+    assert_eq!(retry.remaining, 0);
+
+    // The same diagnostic in an ordinary host error is not a suspension.
+    *error.lock().unwrap() = Some(AccountError::host(AccountError::storage_suspended().detail()));
+    assert!(matches!(e.verify_batch(100), Err(AccountError::Integrity { .. })));
+    assert!(matches!(e.status(), Err(AccountError::Integrity { .. })));
+}
+
+#[test]
 fn an_engine_whose_source_changed_answers_nothing_more_not_even_a_read() {
     let mut host = Host::new();
     let (src, account, d, _m) = world(&mut host);

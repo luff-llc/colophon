@@ -7,7 +7,13 @@ final class MediumSource: HostSource {
     let medium: any RecordMedium
     init(_ medium: any RecordMedium) { self.medium = medium }
     // Drain Foundation's autoreleased file reads between callbacks in a long engine job.
-    func read(path: String) throws -> Data { try autoreleasepool { try medium.read(path) } }
+    func read(path: String) throws -> Data {
+        do { return try autoreleasepool { try medium.read(path) } }
+        catch StorageError.suspended {
+            throw AccountError.Unavailable(
+                code: ColophonError.storageSuspendedCode, detail: "storage suspended the read")
+        }
+    }
     func readBlob(path: String) throws -> Data { try autoreleasepool { try medium.readBlob(path) } }
 }
 
@@ -652,7 +658,7 @@ actor SessionWorker {
                 return try withEntropy(32) { try engine.save(nonceSeed: $0) }
             }
         } catch let error as ColophonError {
-            // A failed audit makes this engine unusable. Reopen on the next hint, even for an unchanged folder.
+            // An integrity failure needs a fresh engine, even for an unchanged folder.
             if case .integrity = error { await discard(engine) }
             throw error
         }
@@ -2532,9 +2538,10 @@ actor SessionWorker {
         guard !stores.isEmpty else { return }
         do { try storage().write(stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) }); noteOwnWrites(stores) }
         catch {
-            // Busy is reported before staging. Reading back would wait on the same lock
+            // Busy and suspension are reported before staging. Reading back would wait on the same lock
             // and turn a known refusal into an uncertain write.
-            let outcome: ReadBack = (error as? StorageError) == .busy ? .absent : readBack(stores)
+            let storageError = error as? StorageError
+            let outcome: ReadBack = storageError == .busy || storageError == .suspended ? .absent : readBack(stores)
             // Durable: the folder holds exactly these bytes, which the engine wrote.
             if outcome == .durable { noteOwnWrites(stores); return }
             await engine?.discard(); engine = nil

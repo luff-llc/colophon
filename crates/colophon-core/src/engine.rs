@@ -7,11 +7,24 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+/// Why a previously verified record could not be read for an integrity audit.
+#[derive(Debug)]
+pub enum AuditReadError {
+    /// The source declined to attempt the read. Retry the audit later.
+    Suspended,
+    /// The source cannot return the stored bytes.
+    Unreadable(Error),
+}
+
 /// Host-owned immutable storage. Reads must return one coherent record or an error.
 /// A listing is supplied separately at open/refresh; the core never enumerates storage itself.
 pub trait RecordSource {
     /// Fetch the exact stored envelope, including its original body bytes.
     fn read(&self, path: &str) -> Result<Vec<u8>>;
+    /// Read for an integrity audit. Only an explicit suspension is safe to retry.
+    fn read_for_audit(&self, path: &str) -> std::result::Result<Vec<u8>, AuditReadError> {
+        self.read(path).map_err(AuditReadError::Unreadable)
+    }
     /// Provider content-version token (etag, inode/mtime version, etc.). A changed token
     /// invalidates cached verification even when bytes happen to be identical. None means
     /// the provider has no version contract; hosts must audit immutable records explicitly.
@@ -37,6 +50,9 @@ impl RecordSource for Records {
     }
 }
 impl<T: RecordSource + ?Sized> RecordSource for Arc<T> {
+    fn read_for_audit(&self, path: &str) -> std::result::Result<Vec<u8>, AuditReadError> {
+        (**self).read_for_audit(path)
+    }
     fn content_version(&self, path: &str) -> Result<Option<String>> {
         (**self).content_version(path)
     }
