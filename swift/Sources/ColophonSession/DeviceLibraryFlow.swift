@@ -621,7 +621,9 @@ import os
         let now = Int64(settings.now().timeIntervalSince1970 * 1_000)
         for member in kept.members {
             guard member.revokedAt == nil, !member.provisional, member.grant?.import == true,
-                  let end = member.expiresMs, end > now, let granted = member.grant?.writable,
+                  let end = member.expiresMs, end > now,
+                  // The key's scope names what it was asked for; the decisions namespace a key adds later isn't in it.
+                  let granted = member.grant?.writable.filter({ $0 != ColophonSession.deviceNamespace }),
                   Set(requested).isSubset(of: granted) else { continue }
             let scope = importerScope(pair, namespaces: granted.sorted())
             guard try originalApp.keychain.hasCombineKey(for: scope) else { continue }
