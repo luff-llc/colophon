@@ -1525,6 +1525,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func combinePlanJson(readers: [AccountEngine], into: AccountEngine, keepKeys: [String]) throws  -> String
     
     /**
+     * [`save`](Self::save), with the record memo rewritten as one chunk per kind and every fold sealed where it
+     * stands: a background job, run when [`wants_compaction`](Self::wants_compaction) says so.
+     */
+    func compact(nonceSeed: Data) throws  -> SavedState
+    
+    /**
      * The controllers of the verified keyring.
      */
     func controllers() throws  -> [Controller]
@@ -1879,6 +1885,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * A namespace's folded view: JSON `{"ok":true,"value":{..}}` or `{"ok":false,"reason",..}`.
      */
     func viewJson(namespace: String) throws  -> String
+    
+    /**
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+     */
+    func wantsCompaction() throws  -> Bool
     
     /**
      * Why this session may not write `namespace` now, or none.
@@ -2871,6 +2882,20 @@ open func combinePlanJson(readers: [AccountEngine], into: AccountEngine, keepKey
 }
     
     /**
+     * [`save`](Self::save), with the record memo rewritten as one chunk per kind and every fold sealed where it
+     * stands: a background job, run when [`wants_compaction`](Self::wants_compaction) says so.
+     */
+open func compact(nonceSeed: Data)throws  -> SavedState  {
+    return try  FfiConverterTypeSavedState_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_compact(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(nonceSeed),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The controllers of the verified keyring.
      */
 open func controllers()throws  -> [Controller]  {
@@ -3757,6 +3782,18 @@ open func viewJson(namespace: String)throws  -> String  {
     uniffi_colophon_ffi_fn_method_accountengine_view_json(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(namespace),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+     */
+open func wantsCompaction()throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_wants_compaction(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -23459,6 +23496,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() != 55587) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_compact() != 52343) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_controllers() != 46747) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23661,6 +23701,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_view_json() != 37856) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_wants_compaction() != 38552) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_write_denial() != 3368) {

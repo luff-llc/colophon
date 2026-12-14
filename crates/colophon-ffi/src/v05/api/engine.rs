@@ -341,6 +341,28 @@ pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account:
         AccountIdentityKind::Member => Identity::Member(i.id.clone()),
     })
 }
+#[cfg(feature = "native05")]
+impl AccountEngine {
+    fn save_with(&self, nonce_seed: Vec<u8>, compact: bool) -> Result<SavedState, AccountError> {
+        let mut nonce_seed = nonce_seed;
+        let r = self.run(|e| {
+            let n = fixed::<32>(&nonce_seed, "the nonce seed")?;
+            let s = if compact { e.compact(n)? } else { e.save(n)? };
+            Ok(SavedState {
+                verifier: s.verifier,
+                checkpoint: s.checkpoint,
+                parts: s
+                    .parts
+                    .into_iter()
+                    .map(|(namespace, bytes)| SavedPart { namespace, bytes })
+                    .collect(),
+            })
+        });
+        wipe(&mut nonce_seed);
+        r
+    }
+}
+
 fn saved_in(s: SavedState) -> R<Option<Saved>> {
     if s.verifier.is_empty() && s.checkpoint.is_empty() {
         return Ok(None);
@@ -1631,22 +1653,16 @@ impl AccountEngine {
     /// The sealed state to store atomically (caches sealed under the key given at open).
     /// `nonce_seed` is 32 fresh bytes, wiped.
     pub fn save(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {
-        let mut nonce_seed = nonce_seed;
-        let r = self.run(|e| {
-            let n = fixed::<32>(&nonce_seed, "the nonce seed")?;
-            let s = e.save(n)?;
-            Ok(SavedState {
-                verifier: s.verifier,
-                checkpoint: s.checkpoint,
-                parts: s
-                    .parts
-                    .into_iter()
-                    .map(|(namespace, bytes)| SavedPart { namespace, bytes })
-                    .collect(),
-            })
-        });
-        wipe(&mut nonce_seed);
-        r
+        self.save_with(nonce_seed, false)
+    }
+    /// [`save`](Self::save), with the record memo rewritten as one chunk per kind and every fold sealed where it
+    /// stands: a background job, run when [`wants_compaction`](Self::wants_compaction) says so.
+    pub fn compact(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {
+        self.save_with(nonce_seed, true)
+    }
+    /// Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+    pub fn wants_compaction(&self) -> Result<bool, AccountError> {
+        self.run(|e| Ok(e.wants_compaction()))
     }
     /// Recheck up to `limit` held paths against the source; a change is a sticky integrity
     /// failure (`Integrity` from then on).
