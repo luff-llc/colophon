@@ -24,6 +24,7 @@ fn facts(records: Option<&str>, note: Option<DeviceNote>) -> DeviceFacts {
         note,
         has_owner_key: true,
         test_library: false,
+        unfinished_library: false,
     }
 }
 
@@ -204,7 +205,7 @@ fn removal_locks_and_says_so() {
     let mut m = Device::default();
     launch(&mut m, facts(Some("L"), Some(note("L", true))));
     let mut gone = opened("L");
-    gone.removed = Some(Some(NOW - 1));
+    gone.removed = Some(Removal { since_ms: Some(NOW - 1) });
     let s = m.step(DeviceEvent::Opened { opened: gone }, NOW);
     assert_eq!(
         s.state,
@@ -441,6 +442,11 @@ fn the_reason_vectors_match_the_core() {
         Reason::EarlierHomeUnreachable,
         Reason::KeptHomeUnreachable,
         Reason::BringInStopped,
+        Reason::WriteRefused,
+        Reason::ChangedSinceSeen,
+        Reason::ForAnotherLibrary,
+        Reason::InvalidChange,
+        Reason::TooManyWaiting,
         Reason::Unexpected {
             type_name: "SomeError".into(),
         },
@@ -493,4 +499,51 @@ fn the_device_decisions_kinds_are_in_the_catalog() {
     let names: Vec<String> = ns.kinds().iter().map(|k| k["name"].as_str().unwrap_or_default().to_owned()).collect();
     assert_eq!(names, vec!["nudge".to_owned(), "pair".to_owned()]);
     assert!(colophon_core::catalog::default_namespaces().any(|n| n.namespace == "library.devices"));
+}
+
+#[test]
+fn a_waiting_device_keeps_its_code_up_when_the_home_is_away() {
+    let mut m = Device::default();
+    launch(&mut m, facts(None, Some(note("L", true))));
+    let s = m.step(DeviceEvent::WaitingForApproval, NOW);
+    assert_eq!(s.state, DeviceState::WaitingForDevice { cannot_reach_home: false });
+    let s = m.step(DeviceEvent::Wake, NOW);
+    assert_eq!(s.effects, vec![Effect::GatherFacts]);
+    launch(&mut m, facts(None, Some(note("L", true))));
+    let s = m.step(DeviceEvent::Failed { fault: Fault::Offline }, NOW);
+    assert_eq!(s.state, DeviceState::WaitingForDevice { cannot_reach_home: true });
+    assert!(matches!(s.effects[0], Effect::Wake { .. }));
+}
+
+#[test]
+fn a_new_library_declares_the_catalog_and_a_passkey_open_welcomes_back() {
+    let mut m = Device::default();
+    launch(&mut m, facts(None, None));
+    m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NoPasskey }, NOW);
+    let s = m.step(DeviceEvent::Created { library: "L".into() }, NOW);
+    assert!(s.effects.contains(&Effect::DeclareCatalog));
+
+    let mut m = Device::default();
+    launch(&mut m, facts(None, None));
+    m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::Opened }, NOW);
+    let mut found = opened("L");
+    found.member = None;
+    let s = m.step(DeviceEvent::Opened { opened: found }, NOW);
+    assert_eq!(s.state, DeviceState::Open { library: "L".into(), arrival: Arrival::WelcomedBack });
+}
+
+#[test]
+fn removal_with_no_known_time_survives_json() {
+    let r = Some(Removal { since_ms: None });
+    let back: Option<Removal> = serde_json::from_value(serde_json::to_value(r).expect("json")).expect("json");
+    assert_eq!(back, r, "removed with no date is still removed");
+}
+
+#[test]
+fn an_unfinished_first_open_finishes_its_note() {
+    let mut m = Device::default();
+    let mut f = facts(Some("L"), None);
+    f.unfinished_library = true;
+    let s = launch(&mut m, f);
+    assert_eq!(s.effects, vec![Effect::FinishNote { library: "L".into() }]);
 }

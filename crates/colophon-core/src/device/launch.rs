@@ -42,6 +42,9 @@ pub struct DeviceFacts {
     pub has_owner_key: bool,
     /// A test library is being made (debug builds); it has a home and an end.
     pub test_library: bool,
+    /// The records are a library this device's own keys made, with no note yet: a first open that
+    /// stopped between writing the records and the note.
+    pub unfinished_library: bool,
 }
 
 impl DeviceFacts {
@@ -110,6 +113,14 @@ pub struct SyncResult {
     pub unauthorized: bool,
 }
 
+/// The verified history removes this device, or ends its access.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Removal {
+    /// When, from the verified history, when known.
+    pub since_ms: Option<u64>,
+}
+
 /// What the engine opened, as the host reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,7 +134,7 @@ pub struct OpenedLibrary {
     /// The engine's phase.
     pub phase: OpenPhase,
     /// The verified history removed this member, at this time when known.
-    pub removed: Option<Option<u64>>,
+    pub removed: Option<Removal>,
     /// The library was combined into another.
     pub combined_into: bool,
     /// A test library's signed end.
@@ -144,6 +155,8 @@ pub enum Arrival {
     Returning,
     /// The app made this library just now.
     Created,
+    /// The person's passkey opened a library this device didn't hold.
+    WelcomedBack,
     /// The first open in this app of a library other apps on the device already use.
     #[serde(rename_all = "camelCase")]
     SharedWithOtherApps {
@@ -195,6 +208,13 @@ pub enum Effect {
         sync_briefly_ms: Option<u64>,
         /// The app's storage is the kept library's, switching from this earlier one.
         switching_from: Option<String>,
+    },
+    /// Write the device note for the unfinished library the device's own keys made; report
+    /// [`DeviceEvent::Created`] once it is open.
+    #[serde(rename_all = "camelCase")]
+    FinishNote {
+        /// The library.
+        library: String,
     },
     /// The note names a key the device no longer holds: remove the note, keep the records.
     DiscardStaleNote,
@@ -291,7 +311,11 @@ pub enum DeviceState {
         kept: String,
     },
     /// The device asked to be let in and waits.
-    WaitingForDevice,
+    #[serde(rename_all = "camelCase")]
+    WaitingForDevice {
+        /// The last check couldn't reach the home: the code stays up and the check runs again.
+        cannot_reach_home: bool,
+    },
     /// The device was removed from the library.
     #[serde(rename_all = "camelCase")]
     Removed {
@@ -357,7 +381,7 @@ pub enum DeviceEvent {
         /// How it went.
         sync: SyncResult,
         /// The history it brought removes this device.
-        removed: Option<Option<u64>>,
+        removed: Option<Removal>,
     },
     /// A trigger from [`Effect::Wake`] fired.
     Wake,
@@ -390,6 +414,9 @@ pub struct Device {
     /// The state the launch started from, for a cancel that returns there.
     before: Option<DeviceState>,
     quiet_passkey_tried: bool,
+    /// The open in progress came from a passkey.
+    #[serde(default)]
+    by_passkey: bool,
     retry_delay_s: u64,
 }
 
@@ -401,6 +428,7 @@ impl Default for Device {
             facts: None,
             before: None,
             quiet_passkey_tried: false,
+            by_passkey: false,
             retry_delay_s: FIRST_RETRY_S,
         }
     }
@@ -424,9 +452,11 @@ impl Device {
             DeviceEvent::Launch { facts } => self.launch(facts, &mut effects),
             DeviceEvent::PasskeyDone { outcome } => self.passkey_done(outcome, &mut effects),
             DeviceEvent::Created { library } => {
+                // A new library is made with this device's owner key: it declares the shared catalog.
                 effects.push(Effect::RegisterApp {
                     library: library.clone(),
                 });
+                effects.push(Effect::DeclareCatalog);
                 self.open(library, Arrival::Created);
             }
             DeviceEvent::Opened { opened } => self.opened(opened, now_ms, &mut effects),
@@ -435,7 +465,9 @@ impl Device {
                 if present {
                     self.state = DeviceState::FoundRecords;
                 } else {
-                    self.state = DeviceState::WaitingForDevice;
+                    self.state = DeviceState::WaitingForDevice {
+                        cannot_reach_home: false,
+                    };
                     effects.push(Effect::AskAtHome);
                     effects.push(Effect::Wake {
                         trigger: Trigger::HomeEventOrForeground,
@@ -452,7 +484,7 @@ impl Device {
                     DeviceState::CannotOpen {
                         reason: Reason::Offline { .. } | Reason::HomeBusy { .. }
                     }
-                ) || matches!(self.state, DeviceState::WaitingForDevice)
+                ) || matches!(self.state, DeviceState::WaitingForDevice { .. })
                 {
                     self.relaunch(&mut effects);
                 }
@@ -469,7 +501,7 @@ impl Device {
                             | Reason::DeviceFull
                             | Reason::StorageUnavailable
                     ),
-                    DeviceState::WaitingForDevice => true,
+                    DeviceState::WaitingForDevice { .. } => true,
                     _ => false,
                 };
                 if again {
@@ -519,6 +551,13 @@ impl Device {
                     return;
                 }
             }
+            if current.is_none() && facts.unfinished_library {
+                if let Some(library) = facts.records.library.clone() {
+                    effects.push(Effect::FinishNote { library });
+                    self.facts = Some(facts);
+                    return;
+                }
+            }
             let matches = current
                 .as_ref()
                 .is_some_and(|note| facts.records.library.as_ref() == Some(&note.library));
@@ -554,6 +593,7 @@ impl Device {
         let with_home = self.facts.as_ref().is_some_and(|f| f.test_library);
         let notice = match outcome {
             PasskeyOutcome::Opened => {
+                self.by_passkey = true;
                 self.state = DeviceState::Starting;
                 return;
             }
@@ -582,7 +622,7 @@ impl Device {
             self.open(opened.library, Arrival::Returning);
             return;
         }
-        if let Some(since_ms) = opened.removed {
+        if let Some(Removal { since_ms }) = opened.removed {
             effects.push(Effect::Lock);
             self.state = DeviceState::Removed {
                 since_ms,
@@ -617,7 +657,9 @@ impl Device {
         effects.push(Effect::RegisterApp {
             library: opened.library.clone(),
         });
-        let arrival = if opened.first_open_here && !opened.other_apps.is_empty() {
+        let arrival = if std::mem::take(&mut self.by_passkey) {
+            Arrival::WelcomedBack
+        } else if opened.first_open_here && !opened.other_apps.is_empty() {
             Arrival::SharedWithOtherApps {
                 apps: opened.other_apps.clone(),
             }
@@ -683,6 +725,14 @@ impl Device {
             self.notice = Some(fault.reason(None));
             return;
         }
+        if fault.waits_for_network() && matches!(before, Some(DeviceState::WaitingForDevice { .. })) {
+            // Still waiting: the code stays on screen, its line says the home can't be reached.
+            let at = now_ms + self.retry_delay_s * 1_000;
+            self.retry_delay_s = (self.retry_delay_s * 2).min(LONGEST_RETRY_S);
+            effects.push(Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: at } });
+            self.state = DeviceState::WaitingForDevice { cannot_reach_home: true };
+            return;
+        }
         if fault.waits_for_network() {
             let at = now_ms + self.retry_delay_s * 1_000;
             self.retry_delay_s = (self.retry_delay_s * 2).min(LONGEST_RETRY_S);
@@ -698,13 +748,13 @@ impl Device {
     fn sync_finished(
         &mut self,
         sync: SyncResult,
-        removed: Option<Option<u64>>,
+        removed: Option<Removal>,
         effects: &mut Vec<Effect>,
     ) {
         let DeviceState::Open { .. } = self.state else {
             return;
         };
-        if let Some(since_ms) = removed {
+        if let Some(Removal { since_ms }) = removed {
             effects.push(Effect::Lock);
             self.state = DeviceState::Removed {
                 since_ms,

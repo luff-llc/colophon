@@ -269,6 +269,62 @@
     }
   },
   {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "writeRefused"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "askKeyHolder"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "changedSinceSeen"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "tryAgain"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "forAnotherLibrary"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "nothing"
+    }
+  },
+  {
+    "bug": true,
+    "quiet": false,
+    "reason": {
+      "code": "invalidChange"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "tryAgain"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "tooManyWaiting"
+    },
+    "stillWorks": "readingOnDevice",
+    "wayOn": {
+      "kind": "waitsByItself",
+      "retryAtMs": null
+    }
+  },
+  {
     "bug": true,
     "quiet": false,
     "reason": {
