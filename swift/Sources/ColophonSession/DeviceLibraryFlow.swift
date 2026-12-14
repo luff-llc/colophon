@@ -1453,13 +1453,19 @@ import os
         }
     }
 
-    /// Keeps the decisions: held here at once, then signed into the kept library (when this device has it open) and
-    /// into the earlier one (its local copy), so that whichever opens first at the next launch knows them. A library
+    /// Keeps the decisions: held here at once, then signed into the kept library (when this device has it open) and,
+    /// before the switch, into the earlier one (its local copy), so that whichever opens first at the next launch knows
+    /// them. Once the kept library is this device's library, only it is written. A library
     /// that keeps no device records yet leaves the choice held here only.
     private func keepDecisions(_ decided: PairDecisions, for pair: LibraryPair) async {
         heldDecisions[Self.pairKey(pair)] = decided
         var libraries: [ColophonSession] = []
-        if let session, session.libraryID == pair.kept || session.libraryID == pair.source { libraries.append(session) }
+        if let session, session.libraryID == pair.kept {
+            // After the switch the kept library is the one record: never the earlier one through its aside reader.
+            await session.keepPairDecisions(decided, earlier: pair.source, declaring: canChangeKeys)
+            return
+        }
+        if let session, session.libraryID == pair.source { libraries.append(session) }
         for id in [pair.kept, pair.source] {
             if let held = asideReaders[id], !libraries.contains(where: { $0 === held }) { libraries.append(held) }
         }

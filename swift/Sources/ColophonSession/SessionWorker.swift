@@ -1836,6 +1836,15 @@ actor SessionWorker {
             // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it.
             // Only that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
             // namespace is still refused by the core, by name.
+            // A key here declares the catalog first (the CLI's approve does the same), so the device gets the namespace it
+            // asked for instead of having it dropped.
+            if ownerController.form == .raw, let engine {
+                let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
+                if !declared.contains(Self.deviceNamespace) {
+                    do { _ = try await declareCatalog(LibraryCatalog.defaultNamespaces) }
+                    catch { NSLog("[colophon] approve: declaring the catalog failed (%@); dropping device records", "\(error)") }
+                }
+            }
             let granted: String
             if let engine {
                 let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
@@ -2152,7 +2161,17 @@ actor SessionWorker {
         guard let current, let grant = current.grant else { return nil }
         let missing = catalog.filter { !declared.contains($0.namespace) }
         let unreachable = catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
-        guard !missing.isEmpty || !unreachable.isEmpty else { return nil }
+        // Every other device keeps its own decisions here too: one approved before the library declared that namespace
+        // had it dropped from its grant, so this key gives it back once the namespace is (or is about to be) declared.
+        let devices = Self.deviceNamespace
+        var withoutDecisions: [String] = []
+        if catalog.contains(where: { $0.namespace == devices }) {
+            withoutDecisions = try await engine.run { try $0.members() }.filter {
+                $0.id != member && $0.kind == .device && $0.revokedAt == nil && !$0.provisional
+                    && $0.grant.map { !$0.namespaces.contains(devices) } == true
+            }.map(\.id)
+        }
+        guard !missing.isEmpty || !unreachable.isEmpty || !withoutDecisions.isEmpty else { return nil }
         let declarations = try Self.declarationsJSON(missing)
         let records = try Self.writeRecordsJSON(unreachable)
         try await withOwner { owner, custody, ownerID in
@@ -2167,6 +2186,18 @@ actor SessionWorker {
                 // More access for a member already in is a change of law that carries its new terms.
                 let arguments = Data(#"{"member":"\#(member)","records":\#(records)}"#.utf8)
                 try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
+            }
+            let decisions = try Self.writeRecordsJSON([devices])
+            for other in withoutDecisions {
+                // Only a change that takes effect now: a law that holds it for a delay would get a new proposal on every
+                // open. Such a device keeps its decisions for the run until a person widens it.
+                do {
+                    let arguments = Data(#"{"member":"\#(other)","records":\#(decisions)}"#.utf8)
+                    try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
+                                     requireImmediate: true)
+                } catch SessionError.invalidCommand {
+                    NSLog("[colophon] device records: widening %@ waits for a proposal; not proposed here", other)
+                }
             }
         }
         return try await reconcile()
