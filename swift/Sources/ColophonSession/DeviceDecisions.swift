@@ -68,8 +68,8 @@ extension ColophonSession {
     /// Writes this device's decisions for the pair. False when this library keeps no device records (the namespace
     /// isn't declared, or the device wasn't let in with it): the caller holds the choice in memory.
     @discardableResult
-    func keepPairDecisions(_ decisions: PairDecisions, earlier: String) async -> Bool {
-        await declareDeviceRecordsIfMissing()
+    func keepPairDecisions(_ decisions: PairDecisions, earlier: String, declaring: Bool) async -> Bool {
+        if declaring { await declareDeviceRecordsIfMissing() }
         guard keepsDeviceRecords else {
             DeviceLibraryFlow.trace("pair decisions not kept in \(libraryID ?? "-"): no device records here (revisions \(namespaceRevisions.keys.sorted()))")
             return false
@@ -94,8 +94,8 @@ extension ColophonSession {
     }
 
     @discardableResult
-    func keepDeviceNudge(_ nudge: DeviceNudge) async -> Bool {
-        await declareDeviceRecordsIfMissing()
+    func keepDeviceNudge(_ nudge: DeviceNudge, declaring: Bool) async -> Bool {
+        if declaring { await declareDeviceRecordsIfMissing() }
         guard keepsDeviceRecords, let member = memberID else {
             DeviceLibraryFlow.trace("nudge not kept in \(libraryID ?? "-"): no device records here (revisions \(namespaceRevisions.keys.sorted()))")
             return false
@@ -108,8 +108,8 @@ extension ColophonSession {
     }
 
     /// A key of this library declares the catalog in the background at open; a decision made before that finished
-    /// waits for it here instead of being held for the run only. Nothing for a device that isn't a key (it signs
-    /// nothing, and is never asked).
+    /// waits for it here instead of being held for the run only. Only for a key of this library (`declaring`, the
+    /// flow's `canChangeKeys`): any other device would be refused with `ownerRequired`.
     private func declareDeviceRecordsIfMissing() async {
         guard !keepsDeviceRecords else { return }
         do { try await ensureCatalog() }

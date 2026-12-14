@@ -567,6 +567,9 @@ import os
 
     private func openAsideKeptAnew(_ id: String, localOnly: Bool) async throws -> ColophonSession {
         let kept = try keptApp(id)
+        // Local only means this device's copy: never made, fetched or caught up here. A kept library this device has no
+        // copy of yet is read once it opens for real.
+        if localOnly, !FileManager.default.fileExists(atPath: kept.privateContainer.path) { throw SessionError.notReady }
         var owner: any AsyncKeyProvider
         if let descriptor = try kept.keychain.account()?.ownerPasskey {
             owner = PasskeyProvider(descriptor: try KeyDescriptor(stored: descriptor), ceremonies: ceremonies)
@@ -1460,14 +1463,8 @@ import os
         for id in [pair.kept, pair.source] {
             if let held = asideReaders[id], !libraries.contains(where: { $0 === held }) { libraries.append(held) }
         }
-        // The kept library always gets the record (the earlier one may keep no device records): its local copy, opened
-        // here when nothing has it open, sends it when the kept library next syncs.
-        if !libraries.contains(where: { $0.libraryID == pair.kept }),
-           let kept = try? await openAsideKept(pair.kept, localOnly: true) {
-            libraries.append(kept)
-        }
         for library in libraries.sorted(by: { first, _ in first.libraryID == pair.kept }) {
-            await library.keepPairDecisions(decided, earlier: pair.source)
+            await library.keepPairDecisions(decided, earlier: pair.source, declaring: library === session && canChangeKeys)
         }
     }
 
@@ -1669,11 +1666,6 @@ import os
         // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
         if decisions(pair) == nil {
             await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
-        }
-        // An earlier library that keeps no device records (made before they existed, or this device was let in without
-        // them): the kept library's local copy, where every decision is also signed, says what was decided.
-        if decisions(pair) == nil {
-            await loadDecisions(pair, from: try? await openAsideKept(pair.kept, localOnly: true))
         }
         if try await reopenKept(pair) { return }
         if try await resumeJourney(pair) { return }
@@ -2611,7 +2603,7 @@ import os
         guard passkeyNudgeDue, let session else { return }
         let shown = DeviceNudge(count: nudge.count + 1, last: settings.now())
         nudge = shown
-        await session.keepDeviceNudge(shown)
+        await session.keepDeviceNudge(shown, declaring: true)
     }
     public func addPasskey() async {
         if keysShowKept { return await makePasskeyForBringIn() }
