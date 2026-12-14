@@ -19,8 +19,15 @@ pub const DISPLAY_NAMES: CatalogNamespace = CatalogNamespace {
     kinds_json: include_str!("../../../kinds/library.names.kinds.json"),
 };
 
+/// What each device decided, as records it signs (`crate::device::records`): the person's choice
+/// for a pair of libraries, a finished bring-in, the passkey nudge. Never kept in app files.
+pub const DEVICE_DECISIONS: CatalogNamespace = CatalogNamespace {
+    namespace: "library.devices",
+    kinds_json: include_str!("../../../kinds/library.devices.kinds.json"),
+};
+
 /// Every catalog namespace.
-pub const ALL: [CatalogNamespace; 5] = [
+pub const ALL: [CatalogNamespace; 6] = [
     CatalogNamespace {
         namespace: "connections",
         kinds_json: include_str!("../../../kinds/connections.kinds.json"),
@@ -29,6 +36,7 @@ pub const ALL: [CatalogNamespace; 5] = [
         namespace: "library",
         kinds_json: include_str!("../../../kinds/library.kinds.json"),
     },
+    DEVICE_DECISIONS,
     DISPLAY_NAMES,
     CatalogNamespace {
         namespace: "library.purchases",
@@ -102,7 +110,7 @@ mod tests {
         let names: Vec<_> = default_namespaces().map(|n| n.namespace).collect();
         assert_eq!(
             names,
-            ["connections", "library", "library.purchases", "reading.projects"]
+            ["connections", "library", "library.devices", "library.purchases", "reading.projects"]
         );
     }
 
@@ -110,6 +118,6 @@ mod tests {
     fn missing_lists_only_undeclared_defaults() {
         let declared = serde_json::json!([{"namespace": "library"}, {"namespace": "notes"}]);
         let names: Vec<_> = missing(&declared).into_iter().map(|n| n.namespace).collect();
-        assert_eq!(names, ["connections", "library.purchases", "reading.projects"]);
+        assert_eq!(names, ["connections", "library.devices", "library.purchases", "reading.projects"]);
     }
 }

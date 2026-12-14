@@ -108,11 +108,11 @@
     then: The positions and the add reach the library and the home within one sync
 - id: foundation.device-state
   title: The library is the only record of decisions
-  summary: The device keeps secrets (keychain) and caches only. Every cache is stamped with its format and build and is deleted
+  summary: 'The device keeps secrets (keychain) and caches only. Every cache is stamped with its format and build and is deleted
     and rebuilt on any mismatch, never read in an old shape. Decisions (a choice for a pair of libraries, a finished bring-in,
     a nudge shown) are signed records in the library the device has open; facts the history proves are read from it, never
-    copied. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built. Core reads Decisions; the device-scoped record
-    kind that stores them is not built yet.
+    copied. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built. Records: catalog namespace library.devices
+    (kinds pair, nudge), read only from records this device authored (crates/colophon-core/src/device/records.rs).'
   surfaces:
   - library
   interactions:
@@ -142,8 +142,11 @@
       source:
       - crates/colophon-core/src/device/journey.rs#journey_step
       - crates/colophon-core/src/device/launch.rs#Decisions
+      - crates/colophon-core/src/device/records.rs
+      - kinds/library.devices.kinds.json
       tests:
       - crates/colophon-core/tests/device.rs#journey_follows_the_librarys_decisions_not_app_files
+      - crates/colophon-core/tests/device.rs#decisions_are_read_only_from_records_this_device_signed
     swift:
       status: missing
       source: []

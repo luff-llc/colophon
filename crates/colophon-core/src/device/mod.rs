@@ -17,6 +17,7 @@
 mod journey;
 mod launch;
 mod reasons;
+pub mod records;
 
 pub use journey::{
     journey_step, ApprovalRoute, ImportRequest, ImportRequestState, JourneyFacts, JourneyStep,
@@ -27,7 +28,7 @@ pub use launch::{
     OpenPhase, OpenedLibrary, Owner, PairChoice, PasskeyOutcome, RecordsOnDevice, Step, SyncResult,
     Trigger,
 };
-pub use reasons::{Fault, HomeRefusal, Reason, StillWorks, WayOn};
+pub use reasons::{Fault, HomeRefusal, Reason, ReasonInfo, StillWorks, WayOn};
 
 /// One call from a host: the machine it holds (or none on first use), an event and the time.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -49,4 +50,10 @@ pub fn step_json(input: &[u8]) -> Result<Vec<u8>, String> {
     let mut machine = input.machine.unwrap_or_default();
     let step = machine.step(input.event, input.now_ms);
     serde_json::to_vec(&step).map_err(|e| format!("device step output: {e}"))
+}
+
+/// [`Reason::info`] over JSON: a reason in, `{stillWorks, wayOn, quiet, bug}` out.
+pub fn reason_info_json(reason: &[u8]) -> Result<Vec<u8>, String> {
+    let reason: Reason = serde_json::from_slice(reason).map_err(|e| format!("reason: {e}"))?;
+    serde_json::to_vec(&reason.info()).map_err(|e| format!("reason info: {e}"))
 }

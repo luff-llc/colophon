@@ -23,3 +23,13 @@ free_fn! {
         })
     }
 }
+
+free_fn! {
+    /// What every platform shows for a reason: a `Reason` JSON in, `{stillWorks, wayOn, quiet, bug}` out.
+    pub fn device_reason_info(reason_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let out = colophon_core::device::reason_info_json(reason_json.as_bytes()).map_err(AccountError::bad)?;
+            String::from_utf8(out).map_err(|_| AccountError::internal("reason info output"))
+        })
+    }
+}
