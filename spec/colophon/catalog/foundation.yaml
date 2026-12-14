@@ -35,13 +35,13 @@
       source: []
       tests: []
     swift:
-      status: missing
-      source: []
+      status: partial
+      source: [swift/Sources/ColophonHosts/Library.swift, swift/Sources/ColophonSession/LibraryProjection.swift]
       tests: []
     kotlin:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryOutboxTest.kt#everyCallerSharesOneOpenAndWritesWaitForIt]
     js:
       status: missing
       source: []
@@ -91,13 +91,13 @@
       source: []
       tests: []
     swift:
-      status: missing
-      source: []
+      status: partial
+      source: [swift/Sources/ColophonSession/LibraryOutbox.swift, swift/Sources/ColophonHosts/Library.swift#write]
       tests: []
     kotlin:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryOutbox.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#write]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryOutboxTest.kt#aWriteIsKeptSealedAndGoesInOnceTheLibraryOpens]
     js:
       status: missing
       source: []
@@ -148,9 +148,9 @@
       - crates/colophon-core/tests/device.rs#journey_follows_the_librarys_decisions_not_app_files
       - crates/colophon-core/tests/device.rs#decisions_are_read_only_from_records_this_device_signed
     swift:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source: [swift/Sources/ColophonSession/DeviceMachine.swift, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#launch, swift/Sources/ColophonSession/DeviceDecisions.swift]
+      tests: [swift/Tests/ColophonSessionTests/DeviceReasonsTests.swift#theMachineStepsDecodeHere]
     kotlin:
       status: missing
       source: []
@@ -201,13 +201,13 @@
       source: []
       tests: []
     swift:
-      status: missing
-      source: []
+      status: partial
+      source: [swift/Sources/ColophonSession/LibraryScheduler.swift]
       tests: []
     kotlin:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryScheduler.kt]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibrarySchedulerTest.kt#aTriggerDuringARunAsksForOneMoreAndTheBudgetDefersWhatNobodyWaitsFor]
     js:
       status: missing
       source: []
@@ -309,13 +309,13 @@
       - crates/colophon-core/tests/device.rs#every_reason_has_what_still_works_and_a_way_on
       - crates/colophon-core/tests/device.rs#the_reason_vectors_match_the_core
     swift:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source: [swift/Sources/ColophonSession/LibraryReason.swift, swift/Sources/ColophonSession/LibraryReasonWords.swift]
+      tests: [swift/Tests/ColophonSessionTests/DeviceReasonsTests.swift#everyVectorHasWordsAndTheCoreAgrees]
     kotlin:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryReason.kt]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceReasonsTest.kt#everyVectorHasWords]
     js:
       status: missing
       source: []
