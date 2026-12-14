@@ -28,6 +28,20 @@ import Testing
         }
     }
 
+    @Test func anApprovalDropsOnlyAnUndeclaredDeviceRecordsNamespace() throws {
+        let asked = #"{"records":[{"access":"write","namespace":"library.devices"},{"access":"write","namespace":"reading.saved"}]}"#
+        let narrowed = try SessionWorker.droppingUndeclaredDeviceRecords(asked, declared: ["reading.saved"])
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(narrowed.utf8)) as? [String: Any])
+        let records = try #require(object["records"] as? [[String: Any]])
+        let names = records.compactMap { $0["namespace"] as? String }
+        #expect(names == ["reading.saved"])
+        let declared = try SessionWorker.droppingUndeclaredDeviceRecords(asked, declared: ["reading.saved", "library.devices"])
+        #expect(declared == asked)
+        let only = #"{"records":[{"access":"write","namespace":"library.devices"}]}"#
+        let emptied = try SessionWorker.droppingUndeclaredDeviceRecords(only, declared: [])
+        #expect(emptied == "{}")
+    }
+
     @Test func theOwnersDeviceDeclaresTheCatalogAndCanWriteItOnce() async throws {
         let device = Device(namespaces: ["reading.saved"])
         await device.session.create()

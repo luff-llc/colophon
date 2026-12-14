@@ -1826,6 +1826,14 @@ actor SessionWorker {
     func approve(_ request: AccessRequest, pairing: AccountPairing, terms: String) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
+            // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it.
+            // Only that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
+            // namespace is still refused by the core, by name.
+            var terms = terms
+            if let engine {
+                let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
+                terms = try Self.droppingUndeclaredDeviceRecords(terms, declared: declared)
+            }
             try await withOwner { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .member)
                 let written = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: request.record, termsJson: terms, signers: signers, pairing: pairing, entropy: $0) } }
@@ -2164,6 +2172,18 @@ actor SessionWorker {
         return try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
     }
     /// An answer that does not parse is a failed read, never an empty library.
+    /// The terms without their `library.devices` record when the library doesn't declare it (as the CLI's approve does,
+    /// `drop_undeclared_device_notes`). Never wider than asked: only removes.
+    nonisolated static func droppingUndeclaredDeviceRecords(_ terms: String, declared: Set<String>) throws -> String {
+        let namespace = ColophonSession.deviceNamespace
+        guard !declared.contains(namespace),
+              var object = try JSONSerialization.jsonObject(with: Data(terms.utf8)) as? [String: Any],
+              let records = object["records"] as? [[String: Any]],
+              records.contains(where: { $0["namespace"] as? String == namespace }) else { return terms }
+        let kept = records.filter { $0["namespace"] as? String != namespace }
+        if kept.isEmpty { object.removeValue(forKey: "records") } else { object["records"] = kept }
+        return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
     nonisolated static func declaredNames(_ json: String) throws -> Set<String> {
         struct Declaration: Decodable { let namespace: String }
         let names = try JSONDecoder().decode([Declaration].self, from: Data(json.utf8)).map(\.namespace)

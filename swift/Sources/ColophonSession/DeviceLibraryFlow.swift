@@ -233,13 +233,12 @@ import os
         // A device asks for what this app writes in the shared catalog too (app settings, purchases), not only the
         // content parts: a device let in without them could never keep a purchase or read the library's defaults.
         let catalog = Set(LibraryCatalog.defaultNamespaces.map(\.namespace))
-        // Every device reads and keeps its own decisions in the library it opens (`library.devices`), whichever app it is.
-        // It is opened, never asked for: a library made before the namespace existed doesn't declare it, and a request
-        // naming it there could not be approved (an earlier library's adoption failed so). A key gets it with the
-        // catalog it declares; a device without it holds its choices for the run only.
+        // Every device reads and keeps its own decisions in the library it opens (`library.devices`), whichever app it is,
+        // and asks for them. An approver drops that one namespace from the grant while the library doesn't declare it
+        // (`SessionWorker.droppingUndeclaredDeviceRecords`); it comes later with the catalog and a widen.
         let decisions = ColophonSession.deviceNamespace
         if !app.namespaces.contains(decisions) { app.namespaces.append(decisions) }
-        app.deviceNamespaces += app.namespaces.filter { catalog.contains($0) && $0 != decisions && !app.deviceNamespaces.contains($0) }
+        app.deviceNamespaces += app.namespaces.filter { catalog.contains($0) && !app.deviceNamespaces.contains($0) }
         self.originalApp = app
         self.app = app
         self.settings = settings
