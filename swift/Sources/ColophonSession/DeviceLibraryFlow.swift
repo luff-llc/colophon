@@ -1443,6 +1443,27 @@ import os
 
     private nonisolated static func pairKey(_ pair: LibraryPair) -> String { pair.source + "\u{1F}" + pair.kept }
 
+    /// This device's record for the pair in its own copy of the kept library (`keptApp`), read without opening that
+    /// library for use: a read-only reader of the decisions namespace, with its own journal, no home and no owner.
+    /// Nil when the device has no copy yet (no bring-in or switch happened) or the record isn't there.
+    private func keptCopyDecisions(_ pair: LibraryPair) async -> PairDecisions? {
+        guard let kept = try? keptApp(pair.kept), FileManager.default.fileExists(atPath: kept.privateContainer.path) else { return nil }
+        var config = SessionConfiguration(memberLabel: kept.deviceLabel, namespaces: [ColophonSession.deviceNamespace],
+            access: [.read], location: kept.records,
+            privateContainer: kept.privateContainer.appendingPathComponent("Decisions reader", isDirectory: true),
+            keys: kept.keychain.keys, ownerController: NoOwnerHere(), homes: [], deviceSecrets: kept.keychain.secrets,
+            now: settings.now)
+        config.combineSourceOnly = true
+        config.scheduler = kept.scheduler
+        let reader = ColophonSession(configuration: config, expectedAccount: pair.kept)
+        reader.stopSync()
+        await reader.restore()
+        let read = reader.libraryID == pair.kept ? await reader.pairDecisions(earlier: pair.source) : nil
+        await reader.lock()
+        Self.trace("kept copy of \(pair.kept.prefix(8)): pair decisions \(read == nil ? "absent" : "found")")
+        return read
+    }
+
     /// Reads this device's record for the pair from `library` (the earlier library's local copy at arrival, the kept one
     /// once it is open). The kept library's record wins: it is the newer side, and a return is written there first.
     private func loadDecisions(_ pair: LibraryPair, from library: ColophonSession?) async {
@@ -1670,6 +1691,8 @@ import os
         asideLibraries = pair
         // What this device decided is in the libraries: first the earlier one's local copy, the device's own records,
         // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
+        // After a switch the decisions are only in the kept library: read this device's copy of it, when it has one.
+        if let kept = await keptCopyDecisions(pair) { heldDecisions[Self.pairKey(pair)] = kept }
         if decisions(pair) == nil {
             await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
         }
