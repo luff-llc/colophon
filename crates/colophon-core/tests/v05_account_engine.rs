@@ -386,8 +386,11 @@ fn a_checkpoint_of_another_account_or_identity_is_ignored() {
     let _ = e;
 }
 
+/// An immutable record's signature is checked once. A provider token that changes later (a pack moved it, a backup
+/// restored it) over the same bytes is not a reason to check it again; different bytes are judged again
+/// (`check_resume_judges_again_a_covered_path_whose_bytes_changed`).
 #[test]
-fn a_changed_provider_version_makes_that_record_be_verified_again() {
+fn a_changed_provider_version_over_the_same_bytes_is_not_checked_again() {
     let mut w = world(0);
     w.src.store_account(&w.f.account);
     let src = MemSource::versioned();
@@ -411,10 +414,10 @@ fn a_changed_provider_version_makes_that_record_be_verified_again() {
     assert_eq!(*e2.open_mode(), OpenMode::Resumed);
     assert_eq!(
         e2.stats().signatures_verified,
-        1,
-        "the token changed: checked again, even though the bytes are the same"
+        0,
+        "the token changed, the record is not checked again"
     );
-    assert_eq!(e2.stats().payloads_decrypted, 1);
+    assert_eq!(e2.stats().payloads_decrypted, 0);
 }
 
 #[test]
@@ -908,7 +911,11 @@ fn a_resumed_open_with_nothing_new_does_no_signature_check_decryption_or_fold() 
     assert_eq!(e.stats().folds_applied_last, 40);
     let want = view(&e);
     let saved = e.save([2; 32]).unwrap();
-    assert_eq!(saved.parts.len(), 1, "one sealed part per namespace");
+    assert_eq!(
+        saved.parts.len(),
+        2,
+        "one fold part and one record chunk per namespace"
+    );
     let r = open(&w, &w.src, w.src.listing(), Some(&saved));
     assert_eq!(*r.open_mode(), OpenMode::Resumed);
     let st = r.stats();
@@ -922,7 +929,13 @@ fn a_resumed_open_with_nothing_new_does_no_signature_check_decryption_or_fold() 
     assert_eq!(r.revision("notes"), e.revision("notes"));
     // One new record is the only fold; a part that fails its seal opens that namespace cold and says so.
     let mut bad = saved.clone();
-    let part = bad.parts.get_mut("notes").unwrap();
+    let fold = bad
+        .parts
+        .keys()
+        .find(|n| n.starts_with("notes/fold/"))
+        .cloned()
+        .unwrap();
+    let part = bad.parts.get_mut(&fold).unwrap();
     let n = part.len() - 3;
     part[n] ^= 1;
     let c = open(&w, &w.src, w.src.listing(), Some(&bad));

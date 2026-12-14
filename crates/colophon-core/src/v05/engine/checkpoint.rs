@@ -1,25 +1,22 @@
-//! The engine's own checkpoint (0.3 §7.1, 0.5 §17.2): a sealed, device-local cache of what the
+//! The header of the engine's saved state (0.3 §7.1, 0.5 §17.2): a sealed, device-local cache of what the
 //! verifier would otherwise recompute. It holds no state the verifier takes on trust:
 //!
-//! * the **record memo**: for each record read, the digest of its exact bytes and, if its
-//!   signature verified and its payload opened, the facts that cost cryptography to find. A
-//!   restart uses a memo entry only for the exact bytes and the exact author key it was made
-//!   for, so it can skip the work but never change a verdict;
-//! * the **index**: each path read, its provider version token and the digest of its bytes,
-//!   so a changed token drops that path's memo and a path that vanished is reported;
+//! * the **index** of the authority side: each authority entry, pending object, receipt and head read, with the
+//!   digest of its bytes, so a path that vanished is reported. Records are named by the memo chunks
+//!   ([`super::snapshot`]), which carry the digest of each record's exact bytes;
 //! * the **live witnesses** (0.3 §7.1): per live slot the highest generation seen and its
 //!   body digest, so a rolled-back slot is recognised after a restart;
 //! * the namespace revisions at the time, which a resumed open compares with the revisions it
-//!   derives, as evidence that a resume and a cold open agree.
+//!   derives, as evidence that a resume and a cold open agree;
+//! * per home, the exchange cursors.
 //!
-//! The whole blob is sealed ([`super::seal`]) under the host's device-held key and bound to
-//! the account, the identity and the namespace scope. Anything else means a cold open.
-use crate::v05::records::RecordMemo;
+//! The header is sealed ([`super::seal`]) under the host's device-held key and bound to the account, the identity
+//! and the namespace scope; each part beside it is sealed under its own name too. Anything else means a cold open.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The checkpoint format.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// One path the engine had read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,16 +49,4 @@ pub struct Body {
     /// The value counts the pending envelopes held at this checkpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_pending_count: Option<usize>,
-}
-
-/// One namespace's part of the checkpoint, sealed on its own (so the checkpoint is bounded per
-/// namespace, never silently dropped whole): the crypto memo of its records and its fold.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct NsPart {
-    /// The namespace.
-    pub namespace: String,
-    /// The crypto memo of its records.
-    pub memo: Vec<RecordMemo>,
-    /// Its fold.
-    pub fold: Option<crate::v05::account::FoldSnapshot>,
 }

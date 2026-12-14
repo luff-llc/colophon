@@ -447,8 +447,18 @@ fn parts_cannot_be_swapped_between_namespaces_or_identities() {
     let w = notes(3);
     let mut e = open_notes(&w, &w.src, None).unwrap();
     let mut s = e.save([1; 32]).unwrap();
-    let part = s.parts.remove(NOTES).unwrap();
-    s.parts.insert("reading.saved".into(), part);
+    let names: Vec<String> = s
+        .parts
+        .keys()
+        .filter(|n| n.starts_with(&format!("{NOTES}/")))
+        .cloned()
+        .collect();
+    assert!(!names.is_empty());
+    for name in names {
+        let part = s.parts.remove(&name).unwrap();
+        s.parts
+            .insert(name.replacen(NOTES, "reading.saved", 1), part);
+    }
     let r = open_notes(&w, &w.src, Some(&s)).unwrap();
     assert!(matches!(r.open_mode(), OpenMode::Invalidated(_)));
     assert_eq!(admitted_ids(&r, NOTES).len(), 3);

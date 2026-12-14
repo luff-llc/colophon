@@ -51,7 +51,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// `level` of a header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     /// A write.
@@ -60,7 +60,7 @@ pub enum Level {
     Propose,
 }
 /// A live stamp (§11.2, §11.8).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveStamp {
     /// The account (64 hex).
     pub account: String,
@@ -1269,8 +1269,9 @@ pub struct Judged {
     pub clock: u64,
     /// Level.
     pub level: Option<Level>,
-    /// The opened plaintext, when it authenticated and was admitted.
-    pub plaintext: Option<Value>,
+    /// The opened plaintext, when it authenticated and was admitted. Shared with the judgement memo: one copy of a
+    /// record's content however many judgements name it.
+    pub plaintext: Option<std::sync::Arc<Value>>,
     /// False for an unknown payload version (0.3 §5: admitted, not folded).
     pub folded: bool,
     /// The header passed §11.5 steps 1–8 and so reserved a budget slot and counted its clock,
@@ -1319,14 +1320,25 @@ struct Cand {
     header: OperationHeader,
     aad: Vec<u8>,
 }
+impl Cand {
+    /// A candidate a sealed memo made: its header without the body (only its digest is ever read) and without the
+    /// ciphertext, which is never opened again while the memo holds its plaintext. A lean candidate is used only then
+    /// (see [`JudgeCache::stage_hit`]).
+    fn lean(&self) -> bool {
+        self.header.ciphertext.is_empty()
+    }
+}
 
 /// Parse a held 0.5 operation header.
 fn parse_candidate(held: &HeldRecord) -> Result<Cand> {
-    let (header, _) = OperationHeader::parse(&held.bytes)?;
+    let (mut header, _) = OperationHeader::parse(&held.bytes)?;
     let aad = header.aad()?;
+    let digest = header.digest();
+    // Only the digest of the body is read after parsing; the bytes stay in the held record.
+    header.body = Vec::new();
     Ok(Cand {
         path: held.path.clone(),
-        digest: header.digest(),
+        digest,
         header,
         aad,
     })
@@ -1671,7 +1683,7 @@ fn fold_key(c: &Cand) -> FoldKey {
 fn judge_candidate(
     env: &JudgeEnv<'_>,
     st: &mut WalkState,
-    memo: Option<&mut BTreeMap<String, Option<Value>>>,
+    memo: Option<&mut BTreeMap<String, Option<std::sync::Arc<Value>>>>,
     stats: &mut JudgeStats,
     c: &Cand,
     early: bool,
@@ -1825,8 +1837,9 @@ fn judge_candidate(
                             },
                         )
                         .ok()
+                        .map(std::sync::Arc::new)
                     };
-                    let opened: Option<Value> = match memo {
+                    let opened: Option<std::sync::Arc<Value>> = match memo {
                         None => open(),
                         Some(m) => match m.get(&c.digest) {
                             Some(r) => r.clone(),
@@ -1965,7 +1978,7 @@ struct Last {
 pub struct JudgeCache {
     account: Option<String>,
     stage: BTreeMap<(String, [u8; 32]), StageEntry>,
-    opened: BTreeMap<String, Option<Value>>,
+    opened: BTreeMap<String, Option<std::sync::Arc<Value>>>,
     imported_floor: usize,
     /// `sha256(envelope bytes || signing key)` of every signature that verified.
     verified: BTreeSet<[u8; 32]>,
@@ -1989,6 +2002,45 @@ pub struct RecordMemo {
     pub body: Option<String>,
     /// The opened plaintext.
     pub plaintext: Option<Value>,
+    /// Stage one of the record (parsed, bound, path- and signature-checked), so that a restart does not parse it
+    /// again: present only with the plaintext, the one case where the ciphertext is never read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<HeaderMemo>,
+}
+/// Stage one of a held record, as a sealed memo keeps it: the parsed header without its body and ciphertext, the
+/// author's signing key the stage was made under, and whether the author was a member then.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HeaderMemo {
+    /// Namespace.
+    pub namespace: String,
+    /// Author.
+    pub author: String,
+    /// Epoch.
+    pub epoch: u64,
+    /// Operation ID.
+    pub id: String,
+    /// Clock.
+    pub clock: u64,
+    /// Cited authority seq.
+    pub authority: u64,
+    /// `created`, spelling and ms.
+    pub created: (String, i64),
+    /// Level.
+    pub level: Level,
+    /// Previous header digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    /// Nonce, hex.
+    pub nonce: String,
+    /// Live stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<LiveStamp>,
+    /// Unknown content.
+    #[serde(default, skip_serializing_if = "Unknown::is_empty")]
+    pub unknown: Unknown,
+    /// The author's signing key when the stage was made, hex; `None` when the author was not a member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing: Option<String>,
 }
 pub(crate) fn verified_key(bytes: &[u8], signing: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
@@ -1999,6 +2051,13 @@ pub(crate) fn verified_key(bytes: &[u8], signing: &[u8]) -> [u8; 32] {
 }
 fn hex32(b: &[u8; 32]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
+    Some(s.as_bytes().chunks_exact(2).map(|p| digit(p[0]) * 16 + digit(p[1])).collect())
 }
 fn unhex32(s: &str) -> Option<[u8; 32]> {
     if s.len() != 64 || !is_lower_hex(s, 64) {
@@ -2014,13 +2073,15 @@ impl JudgeCache {
     /// Overwrite the opened plaintexts the cache remembers, and forget them.
     pub(crate) fn wipe_plaintext(&mut self) {
         for v in self.opened.values_mut().flatten() {
-            crate::v05::account::wipe_value(v);
+            if let Some(v) = std::sync::Arc::get_mut(v) {
+                crate::v05::account::wipe_value(v);
+            }
         }
         self.opened.clear();
         self.imported_floor = 0;
         if let Some(last) = self.last.as_mut() {
             for j in last.by_digest.values_mut() {
-                if let Some(p) = j.plaintext.as_mut() {
+                if let Some(p) = j.plaintext.as_mut().and_then(std::sync::Arc::get_mut) {
                     crate::v05::account::wipe_value(p);
                 }
             }
@@ -2039,29 +2100,47 @@ impl JudgeCache {
     }
     /// The opened payload of a body, when it was opened before.
     pub(crate) fn opened_get(&self, body: &str) -> Option<Option<Value>> {
-        self.opened.get(body).cloned()
+        self.opened.get(body).map(|v| v.as_deref().cloned())
     }
     /// Remember an opened payload.
     pub(crate) fn opened_put(&mut self, body: &str, v: Option<Value>) {
-        self.opened.insert(body.to_string(), v);
+        self.opened.insert(body.to_string(), v.map(std::sync::Arc::new));
     }
     /// The memo of the given held records.
-    pub(crate) fn export_memo(&self, held: &[HeldRecord]) -> Vec<RecordMemo> {
+    pub(crate) fn export_memo<'a>(&self, held: impl Iterator<Item = &'a HeldRecord>) -> Vec<RecordMemo> {
         use sha2::{Digest, Sha256};
-        held.iter()
+        held
             .map(|h| {
                 let d: [u8; 32] = Sha256::digest(&h.bytes).into();
                 let entry = self.stage.get(&(h.path.clone(), d));
-                let (verified, body, plaintext) = match entry.map(|e| (&e.stage, &e.signing)) {
+                let (verified, body, plaintext, header) = match entry.map(|e| (&e.stage, &e.signing)) {
                     Some((Stage::Ready(c), Some(sk))) => {
                         let vk = verified_key(&h.bytes, sk);
-                        (
-                            self.verified.contains(&vk).then(|| hex32(&vk)),
-                            Some(c.digest.clone()),
-                            self.opened.get(&c.digest).cloned().flatten(),
-                        )
+                        let verified = self.verified.contains(&vk);
+                        let plaintext = self.opened.get(&c.digest).cloned().flatten().map(|v| (*v).clone());
+                        // Stage one is kept only for a record whose signature verified and whose payload opened:
+                        // then nothing of the envelope but these facts is read again.
+                        let header = (verified && plaintext.is_some()).then(|| {
+                            let hd = &c.header;
+                            HeaderMemo {
+                                namespace: hd.namespace.clone(),
+                                author: hd.author.clone(),
+                                epoch: hd.epoch,
+                                id: hd.id.clone(),
+                                clock: hd.clock,
+                                authority: hd.authority,
+                                created: hd.created.clone(),
+                                level: hd.level,
+                                previous: hd.previous.clone(),
+                                nonce: crate::v05::engine::hex(&hd.nonce),
+                                live: hd.live.clone(),
+                                unknown: hd.unknown.clone(),
+                                signing: Some(crate::v05::engine::hex(sk)),
+                            }
+                        });
+                        (verified.then(|| hex32(&vk)), Some(c.digest.clone()), plaintext, header)
                     }
-                    _ => (None, None, None),
+                    _ => (None, None, None, None),
                 };
                 RecordMemo {
                     path: h.path.clone(),
@@ -2069,23 +2148,64 @@ impl JudgeCache {
                     verified,
                     body,
                     plaintext,
+                    header,
                 }
             })
             .collect()
     }
     /// Take a memo back. The caller vouches for it (the engine, from a sealed checkpoint).
-    pub(crate) fn import_memo(&mut self, memo: Vec<RecordMemo>) {
+    pub(crate) fn import_memo(&mut self, memo: Vec<RecordMemo>, account: &AccountId) {
         for m in memo {
-            if let Some(v) = m.verified.as_deref().and_then(unhex32) {
+            let verified = m.verified.as_deref().and_then(unhex32);
+            if let Some(v) = verified {
                 self.verified.insert(v);
             }
-            if let (Some(body), Some(pt)) = (m.body, m.plaintext) {
-                if is_lower_hex(&body, 64) {
-                    self.opened.insert(body, Some(pt));
-                }
+            let (Some(body), Some(pt)) = (m.body, m.plaintext) else { continue };
+            if !is_lower_hex(&body, 64) {
+                continue;
             }
+            self.opened.insert(body.clone(), Some(std::sync::Arc::new(pt)));
+            let (Some(h), Some(sha), true) = (m.header, unhex32(&m.sha256), verified.is_some()) else { continue };
+            let (Some(signing), Some(nonce)) = (
+                h.signing.as_deref().and_then(unhex),
+                unhex(&h.nonce),
+            ) else {
+                continue;
+            };
+            let header = OperationHeader {
+                body: Vec::new(),
+                account: account.clone(),
+                namespace: h.namespace,
+                author: h.author.clone(),
+                epoch: h.epoch,
+                id: h.id,
+                clock: h.clock,
+                authority: h.authority,
+                created: h.created,
+                level: h.level,
+                previous: h.previous,
+                nonce,
+                ciphertext: Vec::new(),
+                live: h.live,
+                unknown: h.unknown,
+            };
+            let cand = Cand { path: m.path.clone(), digest: body, header, aad: Vec::new() };
+            self.stage.insert(
+                (m.path, sha),
+                StageEntry { author: Some(h.author), signing: Some(signing), stage: Stage::Ready(Arc::new(cand)) },
+            );
         }
         self.imported_floor = self.imported_floor.max(self.opened.len());
+    }
+    /// Whether a remembered stage can stand for parsing the record again: always, except a lean one (made from a
+    /// sealed memo, without its ciphertext) once the plaintext it needs is no longer remembered.
+    fn usable(&self, e: &StageEntry) -> bool {
+        match &e.stage {
+            Stage::Ready(c) | Stage::Unknown(c) if c.lean() => {
+                matches!(self.opened.get(&c.digest), Some(Some(_)))
+            }
+            _ => true,
+        }
     }
     /// A new, empty cache.
     pub fn new() -> Self {
@@ -2174,12 +2294,16 @@ fn judge_with_prepared(
             (h.path.clone(), d)
         });
         let hit = match (&cache, &memo_key) {
-            (Some((c, _)), Some(k)) => c.stage.get(k).filter(|e| match &e.author {
-                None => true,
-                Some(a) => {
-                    auth.member(a).map(|m| m.request.signing.as_slice()) == e.signing.as_deref()
-                        && unsigned != Some(idx)
-                }
+            (Some((c, _)), Some(k)) => c.stage.get(k).filter(|e| {
+                c.usable(e)
+                    && match &e.author {
+                        None => true,
+                        Some(a) => {
+                            auth.member(a).map(|m| m.request.signing.as_slice())
+                                == e.signing.as_deref()
+                                && unsigned != Some(idx)
+                        }
+                    }
             }),
             _ => None,
         };
@@ -2371,7 +2495,9 @@ fn judge_with_prepared(
             ns_last,
             held: held.len(),
         });
-        if c.stage.len() > held.len().saturating_mul(2).saturating_add(64) {
+        // A memo taken back from a sealed checkpoint is kept until the records it covers are held (the first walks of
+        // an open judge the authority side before any record is read).
+        if c.stage.len() > held.len().max(c.imported_floor).saturating_mul(2).saturating_add(64) {
             let held_keys: BTreeSet<(String, [u8; 32])> = held
                 .iter()
                 .map(|h| (h.path.clone(), Sha256::digest(&h.bytes).into()))
@@ -2464,9 +2590,12 @@ pub(crate) fn judge_extend(
     for &(at, h) in fresh {
         let d: [u8; 32] = Sha256::digest(&h.bytes).into();
         let k = (h.path.clone(), d);
-        let hit = cache.stage.get(&k).filter(|e| match &e.author {
-            None => true,
-            Some(a) => auth.member(a).map(|m| m.request.signing.clone()) == e.signing,
+        let hit = cache.stage.get(&k).filter(|e| {
+            cache.usable(e)
+                && match &e.author {
+                    None => true,
+                    Some(a) => auth.member(a).map(|m| m.request.signing.clone()) == e.signing,
+                }
         });
         let stage = match hit {
             Some(e) => e.stage.clone(),
@@ -3101,6 +3230,7 @@ mod cache_tests {
                 verified: None,
                 body: Some(format!("{i:064x}")),
                 plaintext: Some(json!({"synthetic": i})),
+                header: None,
             })
             .collect();
         memo.push(RecordMemo {
@@ -3109,9 +3239,10 @@ mod cache_tests {
             verified: None,
             body: Some(c.digest.clone()),
             plaintext: Some(plaintext.clone()),
+            header: None,
         });
         let mut cache = JudgeCache::new();
-        cache.import_memo(memo);
+        cache.import_memo(memo, auth.account());
         let mut keys = EpochKeys::new();
         keys.insert(EpochKey::from_secret(
             auth.account(),
@@ -3128,7 +3259,7 @@ mod cache_tests {
         let got = judge_cached(&auth, &keys, &batch, &mut cache, [0; 32]);
         assert_eq!(cache.last_run().opened, 0);
         assert_eq!(cache.opened.len(), 70_001);
-        assert_eq!(got.records[0].plaintext, Some(plaintext));
+        assert_eq!(got.records[0].plaintext.as_deref(), Some(&plaintext));
         let cold = judge_core(&auth, &keys, std::slice::from_ref(&held), None);
         assert_ne!(
             cold.records[0].plaintext, got.records[0].plaintext,
@@ -3149,7 +3280,8 @@ mod cache_tests {
             verified: None,
             body: Some(format!("{:064x}", 1)),
             plaintext: Some(Value::Null),
-        }]);
+            header: None,
+        }], auth.account());
         cache.wipe_plaintext();
         assert_eq!(cache.imported_floor, 0);
     }
