@@ -1610,6 +1610,24 @@ actor SessionWorker {
         }
     }
 
+    /// The bringing device keeps its journey decisions in the kept library (`library.devices`), as the CLI's bring-in
+    /// approval gives it: its own request names only the collections it brings. Only a change that takes effect now,
+    /// and never a grant with a write budget, which spans every namespace it names.
+    private func giveDeviceRecords(to id: String, access: AccountMember, using owner: CombineSigningSession) async throws {
+        let devices = ColophonSession.deviceNamespace
+        guard let grant = access.grant, !grant.namespaces.contains(devices), grant.writeBudget == nil,
+              try Self.declaredNames(try await owner.engine.run { try $0.namespacesJson() }).contains(devices) else { return }
+        let records = try Self.writeRecordsJSON([devices])
+        let arguments = Data(#"{"member":"\#(id)","records":\#(records)}"#.utf8)
+        do {
+            try await runAct("member.access", arguments: arguments, owner: owner.engine, custody: owner.custody,
+                             ownerID: owner.keyID, requireImmediate: true)
+        } catch {
+            // The bring-in goes on without it: the decisions are then held for the run.
+            NSLog("[colophon] device records: the bringing device was not widened (%@)", String(reflecting: error))
+        }
+    }
+
     private func shareCombineAccess(with id: String, using owner: CombineSigningSession) async throws {
         let engine = owner.engine
         if try await engine.run({ try $0.owedShares().contains(where: { $0.member == id && !$0.provisional }) }) {
@@ -1661,6 +1679,7 @@ actor SessionWorker {
                 throw CombineFailure.pendingAccess
             }
             try await shareCombineAccess(with: id, using: owner)
+            try await giveDeviceRecords(to: id, access: access, using: owner)
             if spaces.contains(LibraryCatalog.displayNames.namespace) {
                 try await linkCombineImporter(id, using: owner)
             }
@@ -2205,9 +2224,9 @@ actor SessionWorker {
         return CatalogPlan(member: member, missing: missing, unreachable: unreachable, withoutDecisions: withoutDecisions)
     }
 
-    /// Publish first: the entries are made in a separate owner engine and kept out of this device's copy until the home
-    /// has taken them, so two apps or devices declaring from the same head never leave the loser holding an entry no
-    /// one else has. A library with no home saves them at once.
+    /// The entries are made in a separate owner engine and held (`Staging`). With no home they go into the device's
+    /// shared copy by compare-and-swap before they are saved, so two apps declaring from the same head never leave the
+    /// loser holding an entry no one else has. With a home they are saved at once.
     private func declareCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
         guard let plan = try await gated({ () -> CatalogPlan? in _ = try await reconcile(); return try await catalogPlan(catalog) })
         else { return nil }
@@ -2253,8 +2272,9 @@ actor SessionWorker {
                     try await persist(staged, on: owner)
                 }
             } else {
-                let sent = try await exchange(signingAs: CombineSigningSession(engine: owner, custody: custody, keyID: ownerID))
-                guard sent.clean else { throw SessionError.syncRequired }
+                // With a home: saved here and sent by the next sync. Sending from the owner engine before saving left
+                // the session's exchange without progress (mini run f, AppointHomes and ProvisionGrant); until that is
+                // understood, a race between two devices on a hosted library stays open.
                 try await gated { try await persist(staged, on: owner) }
             }
         }
