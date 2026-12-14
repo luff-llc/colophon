@@ -24,7 +24,7 @@ pub use journey::{
     PlanFacts,
 };
 pub use launch::{
-    Arrival, Decisions, Device, DeviceEvent, DeviceFacts, DeviceNote, DeviceState, Effect,
+    Arrival, Decisions, Device, DeviceEvent, DeviceFacts, DeviceNote, DeviceState, Effect, LibrarySide,
     OpenPhase, OpenedLibrary, Owner, PairChoice, PasskeyOutcome, RecordsOnDevice, Removal, Step, SyncResult,
     Trigger,
 };

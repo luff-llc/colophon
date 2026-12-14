@@ -81,6 +81,18 @@ pub struct Decisions {
     pub bringing: bool,
     /// The copy finished and the device switched to the kept library.
     pub brought_in: bool,
+    /// Which library the app works on (Keep Them Separate takes a side); none: the default for the step.
+    pub working: Option<LibrarySide>,
+}
+
+/// One library of a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LibrarySide {
+    /// The library the app's records came from.
+    Earlier,
+    /// The library the device belongs to.
+    Kept,
 }
 
 /// The phase the engine reached when it couldn't hand over a usable library.

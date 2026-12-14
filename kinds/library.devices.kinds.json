@@ -4,12 +4,28 @@
     "version": 1,
     "merge": "fields",
     "fields": {
-      "earlier": { "type": "string", "max": 200 },
-      "choice": { "type": "string", "max": 16 },
-      "bringing": { "type": "boolean" },
-      "broughtIn": { "type": "boolean" }
+      "earlier": {
+        "type": "string",
+        "max": 200
+      },
+      "choice": {
+        "type": "string",
+        "max": 16
+      },
+      "bringing": {
+        "type": "boolean"
+      },
+      "broughtIn": {
+        "type": "boolean"
+      },
+      "working": {
+        "type": "string",
+        "max": 8
+      }
     },
-    "required": ["earlier"],
+    "required": [
+      "earlier"
+    ],
     "maxBytes": 2048
   },
   {
@@ -17,10 +33,16 @@
     "version": 1,
     "merge": "fields",
     "fields": {
-      "count": { "type": "integer" },
-      "lastMs": { "type": "integer" }
+      "count": {
+        "type": "integer"
+      },
+      "lastMs": {
+        "type": "integer"
+      }
     },
-    "required": ["count"],
+    "required": [
+      "count"
+    ],
     "maxBytes": 1024
   }
 ]
