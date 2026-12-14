@@ -31,6 +31,8 @@ jobs:
       # .github/open-speed-base names the commit without the fixes (default: the parent of the last commit). Both run here, on the
       # same machine and framework (the fix is Swift only), so the numbers compare.
       - name: Benchmark before (the base) and after (HEAD)
+        # A commit that only needs the suite adds .github/open-speed-tests-only.
+        if: hashFiles('.github/open-speed-tests-only') == ''
         env:
           OPEN_SPEED_SIZES: ${{ vars.OPEN_SPEED_SIZES || '1000,4000' }}
           COLOPHON_SOFTWARE_KEYS: '1'
@@ -58,11 +60,11 @@ jobs:
         run: |
           mkdir -p .build/module-cache
           export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache" SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
-          swift test --disable-sandbox > "$RUNNER_TEMP/tests.log" 2>&1; code=$?
+          code=0; swift test --disable-sandbox > "$RUNNER_TEMP/tests.log" 2>&1 || code=$?
           python3 - "$RUNNER_TEMP/tests.log" "$code" <<'PY'
           import sys
           lines = open(sys.argv[1], errors='replace').read().splitlines()
-          keep = [l for l in lines if any(k in l for k in ('error:', 'Expectation failed', '✘', 'failed after', 'passed after', 'Executed'))][-40:]
+          keep = [l for l in lines if any(k in l for k in ('error:', 'Expectation failed', '✘', 'failed after', 'passed after', 'Executed', 'Fatal', 'crashed'))][-40:] or lines[-30:]
           print("::notice title=swift tests exit " + sys.argv[2] + "::" + '%0A'.join(l.replace('%', '%25')[:300] for l in keep))
           PY
           exit $code
