@@ -1483,6 +1483,20 @@ impl AccountEngine {
         }
         r
     }
+    /// [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+    /// saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+    pub fn unlock_epochs_before_load(&self, answers: Vec<EpochAnswer>) -> Result<Changes, AccountError> {
+        let mut answers = answers;
+        let r = self.run(|e| {
+            let want = e.begin_unlock_epochs();
+            let s = cv::epoch_secrets(want, &mut answers)?;
+            Ok(cv::changes(&e.unlock_epochs_before_load(s)?))
+        });
+        for a in &mut answers {
+            wipe(&mut a.shared);
+        }
+        r
+    }
     /// Paths a checkpoint covered that the listing no longer names.
     pub fn missing_covered(&self) -> Result<Vec<String>, AccountError> {
         self.run(|e| Ok(e.missing_covered()))
@@ -1579,6 +1593,17 @@ impl AccountEngine {
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
         self.run(|e| outcome_json!(e.query(&namespace, &name, a)?))
+    }
+    /// [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+    /// records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+    pub fn query_saved_json(
+        &self,
+        namespace: String,
+        name: String,
+        args_json: String,
+    ) -> Result<String, AccountError> {
+        let a = json_or_null(&args_json, "args")?;
+        self.run(|e| outcome_json!(e.query_saved(&namespace, &name, a)?))
     }
     /// One page (1 to 200) of admitted operations in fold order, as a JSON outcome whose value
     /// is `{"items":[..],"nextOffset":n|null}`.

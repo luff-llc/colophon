@@ -1204,6 +1204,28 @@ impl Account {
         Ok(Outcome::success(view))
     }
 
+    /// [`Account::query`] over the fold a saved state restored, before the records are loaded: the same access
+    /// checks, answered from what this device folded when it saved. `None` when no saved fold was made under the
+    /// standing the account holds now (then only a load answers).
+    pub fn query_saved(&self, namespace: &str, name: &str, args: Value) -> Result<Option<Outcome<Value>>> {
+        if !args.is_object() {
+            return Err(crate::v05::malformed("query arguments must be an object"));
+        }
+        if let Some(d) = self.authorize(namespace, Access::Read) {
+            return Ok(Some(Outcome::failure(d)));
+        }
+        if let Some(d) = self.notreadable(namespace) {
+            return Ok(Some(Outcome::failure(d)));
+        }
+        let Some(fold) = self.saved_fold(namespace) else {
+            return Ok(None);
+        };
+        match fold.query(name, &args) {
+            Ok(v) => Ok(Some(Outcome::success(v))),
+            Err(e) => Err(crate::v05::malformed(e.to_string())),
+        }
+    }
+
     /// A bounded projection of a namespace by a domain query (docs/engine.md).
     pub fn query(&self, namespace: &str, name: &str, args: Value) -> Result<Outcome<Value>> {
         if !args.is_object() {

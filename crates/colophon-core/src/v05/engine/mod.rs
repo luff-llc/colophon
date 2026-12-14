@@ -433,6 +433,8 @@ pub struct Engine<S: RecordSource> {
     chunks: BTreeMap<String, Vec<SavedChunk>>,
     /// The sealed fold of each namespace in the saved state, with where it stands.
     fold_parts: BTreeMap<String, SavedFold>,
+    /// Record memo chunks whose seals opened, decoded at `load` (the first rows need only the folds).
+    memo_pending: Vec<PendingChunk>,
 }
 
 /// One sealed memo chunk the saved state holds.
@@ -451,6 +453,13 @@ struct SavedFold {
     print: String,
     len: usize,
     prefix: [u8; 32],
+}
+/// A record memo chunk whose seal opened at `open`, decoded at `load`.
+struct PendingChunk {
+    namespace: String,
+    name: String,
+    sealed: Vec<u8>,
+    plain: Vec<u8>,
 }
 /// A fold part: the fold and the prefix hash of the operations it folded.
 #[derive(Serialize, Deserialize)]
@@ -575,8 +584,9 @@ impl<S: RecordSource> Engine<S> {
         let mut saved_exchange = BTreeMap::new();
         let mut intake_dependencies_changed = None;
         let mut bad_parts: Vec<String> = Vec::new();
-        let mut chunks: BTreeMap<String, Vec<SavedChunk>> = BTreeMap::new();
+        let chunks: BTreeMap<String, Vec<SavedChunk>> = BTreeMap::new();
         let mut fold_parts: BTreeMap<String, SavedFold> = BTreeMap::new();
+        let mut memo_pending: Vec<PendingChunk> = Vec::new();
         if let Some(b) = body {
             intake_dependencies_changed = b
                 .intake_pending_count
@@ -599,30 +609,12 @@ impl<S: RecordSource> Engine<S> {
                     };
                     match chunk {
                         true => {
-                            let Some(mut memo) = snapshot::decode_memo(&plain) else {
-                                bad_parts.push(name.clone());
-                                continue;
-                            };
-                            let mut covers = BTreeMap::new();
-                            for m in &memo {
-                                if let Some(d) = unhex32(&m.sha256) {
-                                    covers.insert(m.path.clone(), d);
-                                    restored.insert(
-                                        m.path.clone(),
-                                        checkpoint::IndexEntry {
-                                            path: m.path.clone(),
-                                            version: None,
-                                            sha256: m.sha256.clone(),
-                                        },
-                                    );
-                                }
-                            }
-                            memo.retain(|m| ix.listing.contains(&m.path));
-                            account.import_judge_memo(memo);
-                            chunks.entry(ns.to_string()).or_insert_with(Vec::new).push(SavedChunk {
+                            // Records are not needed for the first rows: the chunk is decoded at `load`.
+                            memo_pending.push(PendingChunk {
+                                namespace: ns.to_string(),
                                 name: name.clone(),
                                 sealed: bytes.clone(),
-                                covers,
+                                plain,
                             });
                         }
                         false => {
@@ -693,6 +685,7 @@ impl<S: RecordSource> Engine<S> {
             exchange: exchange::State::default(),
             chunks,
             fold_parts,
+            memo_pending,
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
@@ -792,6 +785,7 @@ impl<S: RecordSource> Engine<S> {
     pub fn load(&mut self) -> Result<Changes> {
         self.check_usable()?;
         require(!self.locked, "the engine is locked: open a new one")?;
+        self.absorb_memo();
         let paths: Vec<String> = self.ix.unread.iter().cloned().collect();
         let c = {
             self.loading = true;
@@ -1195,6 +1189,61 @@ impl<S: RecordSource> Engine<S> {
     pub fn begin_unlock_epochs(&self) -> Vec<crate::v05::account::EpochAgreement> {
         self.account.begin_unlock_epochs()
     }
+    /// Decodes the saved record memo chunks `open` set aside (their seals already verified) and takes them in.
+    fn absorb_memo(&mut self) {
+        let mut bad = Vec::new();
+        for chunk in std::mem::take(&mut self.memo_pending) {
+            let Some(mut memo) = snapshot::decode_memo(&chunk.plain) else {
+                bad.push(chunk.name);
+                continue;
+            };
+            let mut covers = BTreeMap::new();
+            for m in &memo {
+                if let Some(d) = unhex32(&m.sha256) {
+                    covers.insert(m.path.clone(), d);
+                    if !self.ix.listing.contains(&m.path) {
+                        self.missing.insert(m.path.clone());
+                    }
+                    self.restored.insert(
+                        m.path.clone(),
+                        checkpoint::IndexEntry {
+                            path: m.path.clone(),
+                            version: None,
+                            sha256: m.sha256.clone(),
+                        },
+                    );
+                }
+            }
+            memo.retain(|m| self.ix.listing.contains(&m.path));
+            self.account.import_judge_memo(memo);
+            self.chunks.entry(chunk.namespace).or_default().push(SavedChunk {
+                name: chunk.name,
+                sealed: chunk.sealed,
+                covers,
+            });
+        }
+        // Tiers run from the largest chunk to the smallest (part names carry no order).
+        for list in self.chunks.values_mut() {
+            list.sort_by(|a, b| b.covers.len().cmp(&a.covers.len()));
+        }
+        if !bad.is_empty() {
+            self.mode = OpenMode::Invalidated(format!(
+                "saved part(s) failed their seal and open cold: {}",
+                bad.join(", ")
+            ));
+        }
+    }
+
+    /// A member opens its shares and the records are not read yet: [`Engine::query_saved`] answers from the saved
+    /// folds at once, and the host calls [`Engine::load`] next (off the path to the first rows).
+    pub fn unlock_epochs_before_load(
+        &mut self,
+        results: Vec<crate::v05::account::EpochSecret>,
+    ) -> Result<Changes> {
+        self.check_usable()?;
+        require(!self.locked, "the engine is locked: open a new one")?;
+        self.account.finish_unlock_epochs(results)
+    }
     /// A member opens its shares, then the records are read once.
     pub fn finish_unlock_epochs(
         &mut self,
@@ -1347,6 +1396,18 @@ impl<S: RecordSource> Engine<S> {
     pub fn view(&self, namespace: &str) -> Result<Outcome<crate::model::NamespaceView>> {
         self.check_ready()?;
         self.account.view(namespace)
+    }
+    /// A domain query answered from the saved state alone, before the records are loaded: what this device saw
+    /// when it last saved (the fold sealed with its device key), so the first rows show while the load runs. Only a
+    /// namespace whose fold part opened answers; anything else is `notReady` until `load`. Writes always wait.
+    pub fn query_saved(&self, namespace: &str, name: &str, args: Value) -> Result<Outcome<Value>> {
+        self.check_usable()?;
+        if self.ready {
+            return self.account.query(namespace, name, args);
+        }
+        self.account.query_saved(namespace, name, args)?.ok_or_else(|| {
+            Failure::Unavailable("no saved fold for this namespace under the standing held now: call load".into())
+        })
     }
     /// A domain query.
     pub fn query(&self, namespace: &str, name: &str, args: Value) -> Result<Outcome<Value>> {

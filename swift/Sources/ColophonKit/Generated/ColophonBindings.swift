@@ -1772,6 +1772,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func queryJson(namespace: String, name: String, argsJson: String) throws  -> String
     
     /**
+     * [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+     * records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+     */
+    func querySavedJson(namespace: String, name: String, argsJson: String) throws  -> String
+    
+    /**
      * The whole blob's authenticated plaintext.
      */
     func readBlob(namespace: String, digest: String) throws  -> Data
@@ -1869,6 +1875,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * The tools this session can call (JSON array).
      */
     func toolsJson() throws  -> String
+    
+    /**
+     * [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+     * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+     */
+    func unlockEpochsBeforeLoad(answers: [EpochAnswer]) throws  -> Changes
     
     /**
      * The verdict the engine would give `bytes` at `path`, without holding them.
@@ -3502,6 +3514,22 @@ open func queryJson(namespace: String, name: String, argsJson: String)throws  ->
 }
     
     /**
+     * [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+     * records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+     */
+open func querySavedJson(namespace: String, name: String, argsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_query_saved_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(argsJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The whole blob's authenticated plaintext.
      */
 open func readBlob(namespace: String, digest: String)throws  -> Data  {
@@ -3741,6 +3769,20 @@ open func toolsJson()throws  -> String  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_tools_json(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+     * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+     */
+open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
+    return try  FfiConverterTypeChanges_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeEpochAnswer.lower(answers),uniffiCallStatus
     )
 })
 }
@@ -23578,6 +23620,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_query_json() != 13438) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json() != 42594) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_read_blob() != 64929) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23633,6 +23678,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_tools_json() != 21819) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() != 13329) {

@@ -1089,6 +1089,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_query_json(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_read_blob(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_receipted_by(
@@ -1126,6 +1128,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_tools_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_verdict_of(
     ): Int
@@ -1750,6 +1754,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_query_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_query_saved_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_read_blob(`ptr`: Long,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_receipted_by(`ptr`: Long,`object`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1787,6 +1793,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_test_copy_law_json(`ptr`: Long,`expiresMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_tools_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(`ptr`: Long,`answers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_verdict_of(`ptr`: Long,`path`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2821,6 +2829,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_query_json() and 0xFFFF) != 13438) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json() and 0xFFFF) != 42594) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_read_blob() and 0xFFFF) != 64929) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2876,6 +2887,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_tools_json() and 0xFFFF) != 21819) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() and 0xFFFF) != 13329) {
@@ -5508,6 +5522,12 @@ public interface AccountEngineInterface {
     fun `queryJson`(`namespace`: kotlin.String, `name`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
     
     /**
+     * [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+     * records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+     */
+    fun `querySavedJson`(`namespace`: kotlin.String, `name`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
+    
+    /**
      * The whole blob's authenticated plaintext.
      */
     fun `readBlob`(`namespace`: kotlin.String, `digest`: kotlin.String): kotlin.ByteArray
@@ -5605,6 +5625,12 @@ public interface AccountEngineInterface {
      * The tools this session can call (JSON array).
      */
     fun `toolsJson`(): kotlin.String
+    
+    /**
+     * [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+     * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+     */
+    fun `unlockEpochsBeforeLoad`(`answers`: List<EpochAnswer>): Changes
     
     /**
      * The verdict the engine would give `bytes` at `path`, without holding them.
@@ -7749,6 +7775,27 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+     * records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+     */
+    @Throws(AccountException::class)override fun `querySavedJson`(`namespace`: kotlin.String, `name`: kotlin.String, `argsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_query_saved_json(
+        it,
+        
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`argsJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The whole blob's authenticated plaintext.
      */
     @Throws(AccountException::class)override fun `readBlob`(`namespace`: kotlin.String, `digest`: kotlin.String): kotlin.ByteArray {
@@ -8080,6 +8127,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_tools_json(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+     * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+     */
+    @Throws(AccountException::class)override fun `unlockEpochsBeforeLoad`(`answers`: List<EpochAnswer>): Changes {
+            return FfiConverterTypeChanges.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(
+        it,
+        
+        FfiConverterSequenceTypeEpochAnswer.lower(`answers`),_status)
 }
     }
     )

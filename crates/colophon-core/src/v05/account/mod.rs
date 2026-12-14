@@ -1497,6 +1497,14 @@ impl Account {
         self.d.folded.get(namespace)?.fold.hashes.get(n).copied()
     }
     /// The print of the verified standing the folds were made under, hex.
+    /// The fold a saved state restored for `namespace`, when it was made under the standing held now.
+    pub(crate) fn saved_fold(&self, namespace: &str) -> Option<&crate::engine::Namespace> {
+        let print = crate::v05::engine::hex(&self.d.print);
+        self.fold_seed
+            .get(namespace)
+            .filter(|(p, _)| *p == print)
+            .map(|(_, f)| &f.fold)
+    }
     pub(crate) fn fold_print(&self) -> String {
         crate::v05::engine::hex(&self.d.print)
     }
