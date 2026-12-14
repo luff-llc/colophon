@@ -1110,7 +1110,10 @@ import ColophonKeys
         #expect(flow.notice?.kind == .passkeyNotMade, "\(String(describing: flow.notice))")
         #expect(LibraryFlowWords(appName: "First", collection: "podcasts", items: "podcasts", device: "iPhone").notice(.passkeyNotMade)
             == "Couldn’t make a passkey on this iPhone. Nothing changed. Try again on your iPhone.")
-        #expect(flow.keys == before)
+        // Which keys, not when each was made: the key watch can fill a date in between.
+        let keysAfter = flow.keys.map(\.id)
+        let keysBefore = before.map(\.id)
+        #expect(keysAfter == keysBefore)
         #expect(flow.protection != .passkey)
         #expect(flow.lastFailure?.hasPrefix("PasskeyNotMade") == true, "\(String(describing: flow.lastFailure))")
 

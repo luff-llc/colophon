@@ -1840,7 +1840,7 @@ actor SessionWorker {
             // asked for instead of having it dropped.
             if ownerController.form == .raw, let engine {
                 let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
-                if !declared.contains(Self.deviceNamespace) {
+                if !declared.contains(ColophonSession.deviceNamespace) {
                     do { _ = try await declareCatalog(LibraryCatalog.defaultNamespaces) }
                     catch { NSLog("[colophon] approve: declaring the catalog failed (%@); dropping device records", "\(error)") }
                 }
@@ -1859,33 +1859,8 @@ actor SessionWorker {
             }
             // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
             if let account = accountID { keepLedgerChange(account) }
-            let approved = try await reconcile()
-            guard ownerController.form == .raw, request.kind == .device else { return approved }
-            do { return try await widenToCatalog(request.id) ?? approved }
-            catch {
-                NSLog("[colophon] approve: widening %@ to the catalog failed (%@)", request.id, String(reflecting: error))
-                return approved
-            }
+            return try await reconcile()
         }
-    }
-    /// The CLI's approve does the same: a device a key lets in writes every collection of the shared catalog the library
-    /// declares, whichever tool approved it. Only a change that takes effect now; nil when nothing was needed.
-    private func widenToCatalog(_ id: String) async throws -> SessionSnapshot? {
-        guard let engine else { return nil }
-        let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
-        guard let joined = try await engine.run({ try $0.members() }).first(where: {
-            $0.id == id && $0.revokedAt == nil && !$0.provisional
-        }), let grant = joined.grant else { return nil }
-        let unreached = LibraryCatalog.defaultNamespaces.map(\.namespace)
-            .filter { declared.contains($0) && !grant.namespaces.contains($0) }
-        guard !unreached.isEmpty else { return nil }
-        let records = try Self.writeRecordsJSON(unreached)
-        try await withOwner { owner, custody, ownerID in
-            let arguments = Data(#"{"member":"\#(id)","records":\#(records)}"#.utf8)
-            try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
-                             requireImmediate: true)
-        }
-        return try await reconcile()
     }
     /// One named act of the library's law (`device.add`, `app.add`, `agent.add`, `home.main` …) with its arguments, as
     /// the JSON the core takes for a preview (`{"act", "args"}`) or a change (`{"operation": "do", "act", "args"}`).
@@ -2188,12 +2163,13 @@ actor SessionWorker {
         let unreachable = catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
         // Every other device keeps its own decisions here too: one approved before the library declared that namespace
         // had it dropped from its grant, so this key gives it back once the namespace is (or is about to be) declared.
-        let devices = Self.deviceNamespace
+        let devices = ColophonSession.deviceNamespace
         var withoutDecisions: [String] = []
         if catalog.contains(where: { $0.namespace == devices }) {
             withoutDecisions = try await engine.run { try $0.members() }.filter {
                 $0.id != member && $0.kind == .device && $0.revokedAt == nil && !$0.provisional
-                    && $0.grant.map { !$0.namespaces.contains(devices) } == true
+                    // A write budget spans its grant: widening it would leave replicas reading only part of it.
+                    && $0.grant.map { !$0.namespaces.contains(devices) && $0.writeBudget == nil } == true
             }.map(\.id)
         }
         guard !missing.isEmpty || !unreachable.isEmpty || !withoutDecisions.isEmpty else { return nil }
