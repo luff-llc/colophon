@@ -524,3 +524,69 @@ fn cost_of_a_bring_in_plan_for_the_sizes_asked() {
         }
     }
 }
+
+/// The release gate's large podcast library: the shape `colophon fill listening.podcasts --count N` writes
+/// (follows, episodes, 1-3 positions on 80%, finished on a third, a queue every 100), opened cold and resumed.
+#[test]
+#[ignore]
+fn cost_of_opening_a_filled_podcast_library() {
+    const PODCASTS: &str = "listening.podcasts";
+    let n: usize = std::env::var("COST_SIZES").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
+    let (mut s, ids) = setup(PODCASTS, &[("Writer", 31, "write")]);
+    let writer = ids[0].clone();
+    let src = device_source(&s);
+    let mut host = std::mem::replace(&mut s.f.host, Host::new());
+    let mut e = member_engine(&s.f, &host, &src, &writer, NOW);
+    let shows = (n / 40).max(1);
+    let mut ops = 0;
+    let t = Instant::now();
+    for i in 0..n {
+        let show = format!("show{}", i % shows);
+        let episode = format!("ep{i}");
+        let duration = 1200.0 + (i % 50) as f64 * 60.0;
+        let mut w = |kind: &str, payload: serde_json::Value| {
+            engine_write(&mut e, &mut host, &src, PODCASTS, kind, payload);
+            ops += 1;
+        };
+        if i < shows {
+            w("follow", json!({"id": format!("show{i}"), "url": format!("https://example.org/{i}.xml"), "title": format!("Show {i}")}));
+        }
+        w("episode", json!({"id": episode, "show": show, "feed": format!("https://example.org/{}.xml", i % shows),
+            "guid": format!("g{i}"), "title": format!("Episode {i}"), "showTitle": "Show",
+            "audioURL": format!("https://example.org/a/{i}.mp3"), "duration": duration, "published": "2024-01-01T08:00:00Z"}));
+        if i % 5 != 0 {
+            for step in 1..=(1 + i % 3) {
+                w("position", json!({"id": episode, "show": show, "seconds": duration * step as f64 / 4.0, "duration": duration}));
+            }
+        }
+        if i % 3 == 0 {
+            w("setState", json!({"id": episode, "show": show, "consumption": "completed"}));
+        }
+        if i % 100 == 99 {
+            let queued: Vec<String> = (i - 19..=i).map(|k| format!("ep{k}")).collect();
+            w("queue", json!({"episodes": queued}));
+        }
+    }
+    println!("N = {n}: {ops} operations written in {:.1} s", t.elapsed().as_secs_f64());
+    let saved = e.save([1; 32]).unwrap();
+    drop(e);
+    let t = Instant::now();
+    let cold = member_engine(&s.f, &host, &src, &writer, NOW);
+    row("cold open + unlock + load", &EngineStats::default(), &cold.stats(), t);
+    let held = cold.account().held_bytes();
+    println!("  held: {:.0} B per operation", (held.records + held.plaintext + held.folds) as f64 / ops as f64);
+    drop(cold);
+    let t = Instant::now();
+    let mut r = Engine::open(src.clone(), src.listing(),
+        colophon_core::v05::account::Identity::Member(writer.clone()),
+        colophon_core::v05::engine::EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
+        Some(&saved), NOW).unwrap();
+    let steps = r.begin_unlock_epochs();
+    r.finish_unlock_epochs(host.answer_epochs(&writer, steps)).unwrap();
+    row("resumed open (nothing new)", &EngineStats::default(), &r.stats(), t);
+    let t = Instant::now();
+    let view = r.view(PODCASTS).unwrap();
+    println!("  full view of {PODCASTS}: {:.1} ms ({} B as JSON)", t.elapsed().as_secs_f64() * 1e3,
+        serde_json::to_vec(&view).map_or(0, |v| v.len()));
+}
