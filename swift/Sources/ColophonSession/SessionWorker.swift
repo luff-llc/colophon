@@ -604,6 +604,29 @@ actor SessionWorker {
         publishedDeviceAuthority = entries
     }
 
+    /// Publish first for a library with no home: the device's shared copy gains the staged authority files, by
+    /// compare-and-swap on the keychain note, before they are saved here. `staleRevision` when a sibling's copy is ahead
+    /// of this store or replaced it meanwhile. Nothing to do when this device keeps no shared copy.
+    private func publishStagedDeviceAuthority(_ staged: [Store]) throws {
+        guard let account = accountID, let keychain = deviceKeychain, let note = try keychain.account(),
+              note.account == account, note.home == nil, let previous = note.history else { return }
+        let medium = try storage()
+        var files = try DeviceAuthorityCopy.files(in: medium, entries: medium.listing().filter { DeviceAuthorityCopy.contains($0.path) })
+        let old = try previous.load(from: keychain)
+        guard old.allSatisfy({ files[$0.key] == $0.value }) else { throw SessionError.staleRevision }
+        for store in staged where DeviceAuthorityCopy.contains(store.path) { files[store.path] = store.bytes }
+        guard files != old else { return }
+        let copy = try DeviceAuthorityCopy.save(files, to: keychain)
+        var replaced = false
+        try keychain.updateAccount(account) { note in
+            replaced = false
+            guard note.home == nil, note.history == previous else { return }
+            note.history = copy
+            replaced = true
+        }
+        guard replaced else { throw SessionError.staleRevision }
+    }
+
     private func openEngine(_ entries: [MediumEntry]) async throws {
         let account = try journal.account ?? discoverAccount(entries)
         if let known = journal.account, known != account { throw SessionError.destinationChanged }
@@ -2142,11 +2165,11 @@ actor SessionWorker {
         guard try await gated({ () -> Bool in _ = try await reconcile(); return try await catalogPlan(catalog) != nil }) else { return nil }
         do { return try await declareCatalog(catalog) }
         catch {
-            // Another app or device declared it from the same head and the home took theirs: nothing of ours was saved.
-            // Catch up from the home and check again, once.
-            guard !homeConfigurations.isEmpty else { throw error }
-            NSLog("[colophon] catalog: not taken by the home (%@); checking again", String(reflecting: error))
-            _ = try await exchange()
+            // Another app or device declared it from the same head and the home (or the device's shared copy) took
+            // theirs: nothing of ours was saved. Catch up and check again, once; declareCatalog reconciles, which
+            // brings in the shared copy.
+            NSLog("[colophon] catalog: not taken (%@); checking again", String(reflecting: error))
+            if !homeConfigurations.isEmpty { _ = try? await exchange() }
             return try await declareCatalog(catalog)
         }
     }
@@ -2222,11 +2245,18 @@ actor SessionWorker {
                 }
                 return staging?.stores ?? []
             }
-            if !homeConfigurations.isEmpty {
+            if try await owner.run({ try $0.exchangeHomes() }).isEmpty {
+                // No home: the device's shared copy is where the apps on it meet. Swap it in first; a sibling that
+                // published since wins, and this one saves nothing.
+                try await gated {
+                    try publishStagedDeviceAuthority(staged)
+                    try await persist(staged, on: owner)
+                }
+            } else {
                 let sent = try await exchange(signingAs: CombineSigningSession(engine: owner, custody: custody, keyID: ownerID))
                 guard sent.clean else { throw SessionError.syncRequired }
+                try await gated { try await persist(staged, on: owner) }
             }
-            try await gated { try await persist(staged, on: owner) }
         }
         return try await gated { try await reconcile() }
     }
