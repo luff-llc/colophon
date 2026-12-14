@@ -221,7 +221,7 @@
   summary: On the device a library is a sealed snapshot per kind plus an append-only tail. Open reads the snapshot (MACed
     with the device secret) and replays the tail; signatures are checked once on arrival, never at open. Compaction is a scheduler
     job. Operation files remain the unit of exchange with homes and other apps; locally they are packed. Proposed 14 Dec 2026
-    ("A sturdier Colophon foundation"); not built.
+    ("A sturdier Colophon foundation"). Partial: sealed header plus per-kind parts, saves write only new parts, packs; resumed open 211 ms at 4,000 and 2.6 s at 40,000 (core, x86), not yet flat.
   surfaces:
   - library
   interactions:
@@ -250,12 +250,16 @@
   impact: high
   platforms:
     core:
-      status: missing
-      source: []
+      status: partial
+      source:
+      - crates/colophon-core/src/v05/engine/snapshot.rs
+      - crates/colophon-core/src/v05/engine/checkpoint.rs
       tests: []
     swift:
-      status: missing
-      source: []
+      status: partial
+      source:
+      - swift/Sources/ColophonKitStorage/FolderMedium.swift
+      - swift/Sources/ColophonKitStorage/PackFile.swift
       tests: []
     kotlin:
       status: missing
