@@ -2131,7 +2131,22 @@ actor SessionWorker {
     func ensureCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
         guard ownerController.form == .raw, !catalog.isEmpty else { return nil }
         return try await gated {
-            if engine == nil { _ = try await reconcile() }
+            // Another app on this device may have declared it a moment ago: bring its entries in first, so this one never
+            // signs a second entry at the same position (two apps each declaring from the same head conflicted).
+            _ = try await reconcile()
+            do { return try await declareCatalog(catalog) }
+            catch let error as StorageError {
+                guard case .conflict = error else { throw error }
+                // Lost the race anyway: take what the other app wrote, then add only what is still missing, once.
+                _ = try await reconcile()
+                return try await declareCatalog(catalog)
+            }
+        }
+    }
+
+    /// The declaration and widen of `ensureCatalog`, inside its gate, after a reconcile.
+    private func declareCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
+        do {
             guard let engine, let member = memberID else { return nil }
             let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
             let current = try await engine.run { try $0.members() }.first { $0.id == member && $0.revokedAt == nil && !$0.provisional }
