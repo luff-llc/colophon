@@ -30,6 +30,24 @@ struct FolderMediumTests {
         #expect(try medium.listing().first { $0.path == "authority/00000001.json" }?.version == before)
     }
 
+    @Test func packedRecordsListAndReadAsTheyWereWritten() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let ops = (1 ... 300).map { MediumWrite(path: String(format: "ops/a/notes/%012d-b.json", $0), bytes: Data("op \($0)".utf8)) }
+        try medium.write(ops + [MediumWrite(path: "state/a/notes/slot.json", bytes: Data([5]))])
+        let before = try medium.listing().map(\.path)
+        #expect(try medium.pack(minimumLoose: 256) == 300)
+        #expect(try medium.pack(minimumLoose: 256) == 0, "nothing is loose any more")
+        #expect(try medium.listing().map(\.path) == before, "a pack changes how records are kept, not which")
+        #expect(try medium.read(ops[41].path) == ops[41].bytes)
+        let some = try medium.read([ops[0].path, ops[299].path, "state/a/notes/slot.json"])
+        #expect(some == [ops[0].path: ops[0].bytes, ops[299].path: ops[299].bytes, "state/a/notes/slot.json": Data([5])])
+        try medium.write([ops[7]]) // the same bytes again: nothing to do
+        #expect(throws: StorageError.conflict(ops[7].path)) {
+            try medium.write([MediumWrite(path: ops[7].path, bytes: Data([0]))])
+        }
+    }
+
     @Test func aBatchThatConflictsPublishesNothing() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let medium = FolderMedium(folder: root, coordinated: false)

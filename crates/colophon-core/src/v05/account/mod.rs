@@ -342,7 +342,9 @@ pub struct FoldSnapshot {
     pub clock: u64,
     /// Operations applied.
     pub applied: u64,
-    /// The admitted operations.
+    /// The admitted operations. Not stored: they are the views of the operations folded, which the judgement
+    /// gives again at open.
+    #[serde(skip)]
     pub admitted: Vec<crate::model::OperationView>,
 }
 
@@ -1473,22 +1475,39 @@ impl Account {
     pub(crate) fn checkpoint_verifier(&mut self) {
         self.persisted = Persisted::checkpoint_exact(&self.objects, &self.persisted, self.now_ms);
     }
-    /// What this device may remember of the held records' crypto, for the engine's sealed
-    /// checkpoint (crate-private: a caller could not tell it from verified state).
-    pub(crate) fn export_judge_memo(&self) -> Vec<crate::v05::records::RecordMemo> {
+    /// What this device may remember of the crypto of the held records `keep` takes, for the engine's sealed
+    /// state (crate-private: a caller could not tell it from verified state). A save seals the memo of what arrived
+    /// since.
+    pub(crate) fn export_judge_memo_where(
+        &self,
+        keep: impl Fn(&HeldRecord) -> bool,
+    ) -> Vec<crate::v05::records::RecordMemo> {
         self.d
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .export_memo(&self.records)
+            .export_memo(self.records.iter().filter(|r| keep(r)))
+    }
+    /// The namespaces folded, each with the number of operations folded.
+    pub(crate) fn fold_lengths(&self) -> BTreeMap<String, usize> {
+        self.d.folded.iter().map(|(ns, f)| (ns.clone(), f.fold.order.len())).collect()
+    }
+    /// The rolling hash of the first `n` operations a namespace folds, when it folds that many.
+    pub(crate) fn fold_prefix(&self, namespace: &str, n: usize) -> Option<[u8; 32]> {
+        self.d.folded.get(namespace)?.fold.hashes.get(n).copied()
+    }
+    /// The print of the verified standing the folds were made under, hex.
+    pub(crate) fn fold_print(&self) -> String {
+        crate::v05::engine::hex(&self.d.print)
     }
     /// Take a memo back from a checkpoint whose seal verified.
     pub(crate) fn import_judge_memo(&mut self, memo: Vec<crate::v05::records::RecordMemo>) {
+        let account = self.d.auth.account().clone();
         self.d
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .import_memo(memo);
+            .import_memo(memo, &account);
     }
     /// The live candidates held (sorted by path and bytes): what is left after each is judged
     /// and what can no longer matter is dropped. A merge of exactly these into an account with
@@ -1976,23 +1995,17 @@ impl Account {
     }
     /// The namespace folds, for the engine's sealed checkpoint: what a resumed open reuses
     /// instead of folding every operation again. Crate-private (it holds plaintext state).
-    pub(crate) fn export_folds(&self) -> Vec<FoldSnapshot> {
-        let print = crate::v05::engine::hex(&self.d.print);
-        self.d
-            .folded
-            .iter()
-            .filter_map(|(ns, f)| {
-                Some(FoldSnapshot {
-                    namespace: ns.clone(),
-                    print: print.clone(),
-                    state: f.fold.state.checkpoint().ok()?,
-                    order: f.fold.order.clone(),
-                    clock: f.fold.clock,
-                    applied: f.fold.applied,
-                    admitted: f.admitted.clone(),
-                })
-            })
-            .collect()
+    pub(crate) fn export_fold(&self, namespace: &str) -> Option<FoldSnapshot> {
+        let f = self.d.folded.get(namespace)?;
+        Some(FoldSnapshot {
+            namespace: namespace.to_string(),
+            print: crate::v05::engine::hex(&self.d.print),
+            state: f.fold.state.checkpoint().ok()?,
+            order: f.fold.order.clone(),
+            clock: f.fold.clock,
+            applied: f.fold.applied,
+            admitted: Vec::new(),
+        })
     }
     /// Take namespace folds back from a checkpoint whose seal verified. They are used only
     /// when the verified standing they were made under (the print) and the operations folded

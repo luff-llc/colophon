@@ -32,25 +32,64 @@ public enum StorageLocation: Sendable {
 /// Opaque saved-state bytes the host keeps between sessions (the sealed caches `AccountEngine.save`
 /// returns). This folder must be in the app's private container, never the library or an App Group.
 /// A cache is never an authority: a missing or wrong one makes the engine replay the history.
+///
+/// One folder per saved state (`Checkpoints/<library>[.reader]/`): `verifier` and `checkpoint` (small, written each
+/// save) and one file per part under `parts/`. Every part name ends in an ID made from its content, so a save writes only
+/// the parts this folder does not hold yet (the tail that arrived since) and removes the ones the state no longer
+/// names. New parts are written before the header, so a save cut short leaves a state that still opens.
 public actor CheckpointCache {
     private let folder: URL
     public init(privateContainer: URL) { folder = privateContainer.appendingPathComponent("Checkpoints") }
+
+    /// A saved state as stored: the verifier, the checkpoint header and the named parts.
+    public struct Stored: Sendable, Equatable {
+        public var verifier: Data
+        public var checkpoint: Data
+        public var parts: [String: Data]
+        public init(verifier: Data, checkpoint: Data, parts: [String: Data]) {
+            self.verifier = verifier; self.checkpoint = checkpoint; self.parts = parts
+        }
+    }
+    static let maximumBytes = 256 * 1024 * 1024
+
     /// `part` names a second saved state of one library (the whole-library reader a narrower session opens for a
     /// bring-in); nil is the session's own.
-    public func load(libraryID: String, part: String? = nil) throws -> Data? {
-        let url = try location(libraryID, part: part)
-        do { return try AtomicFile.read(url, maximumBytes: 64 * 1024 * 1024) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
+    public func load(libraryID: String, part: String? = nil) throws -> Stored? {
+        let dir = try location(libraryID, part: part)
+        guard let verifier = try readIfPresent(dir.appendingPathComponent("verifier")),
+              let checkpoint = try readIfPresent(dir.appendingPathComponent("checkpoint")) else { return nil }
+        var parts: [String: Data] = [:]
+        let partsDir = dir.appendingPathComponent("parts")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: partsDir.path)) ?? []
+        for file in names where !file.hasPrefix(".") {
+            guard let bytes = try readIfPresent(partsDir.appendingPathComponent(file)) else { continue }
+            parts[Self.partName(file)] = bytes
+        }
+        return Stored(verifier: verifier, checkpoint: checkpoint, parts: parts)
     }
-    public func save(_ bytes: Data, libraryID: String, part: String? = nil) throws {
-        guard bytes.count <= 64 * 1024 * 1024 else { throw StorageError.limitExceeded }
-        let url = try location(libraryID, part: part)
-        try AtomicFile.write(bytes, to: url)
+
+    public func save(_ stored: Stored, libraryID: String, part: String? = nil) throws {
+        let total = stored.verifier.count + stored.checkpoint.count + stored.parts.values.reduce(0) { $0 + $1.count }
+        guard total <= Self.maximumBytes else { throw StorageError.limitExceeded }
+        let dir = try location(libraryID, part: part)
+        let partsDir = dir.appendingPathComponent("parts")
+        try FileManager.default.createDirectory(at: partsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        var mutable = url
-        try mutable.setResourceValues(values)
+        var mutable = dir
+        try? mutable.setResourceValues(values)
+        let held = Set(((try? FileManager.default.contentsOfDirectory(atPath: partsDir.path)) ?? []).filter { !$0.hasPrefix(".") })
+        let wanted = Dictionary(uniqueKeysWithValues: stored.parts.map { (Self.fileName($0.key), $0.value) })
+        for (file, bytes) in wanted where !held.contains(file) {
+            try AtomicFile.write(bytes, to: partsDir.appendingPathComponent(file))
+        }
+        try AtomicFile.write(stored.verifier, to: dir.appendingPathComponent("verifier"))
+        try AtomicFile.write(stored.checkpoint, to: dir.appendingPathComponent("checkpoint"))
+        for file in held where wanted[file] == nil {
+            try? FileManager.default.removeItem(at: partsDir.appendingPathComponent(file))
+        }
     }
+
     /// Removes every saved state of the library.
     public func remove(libraryID: String) throws {
         for part in [nil, Self.readerPart] {
@@ -59,9 +98,17 @@ public actor CheckpointCache {
         }
     }
     public static let readerPart = "reader"
+
+    private func readIfPresent(_ url: URL) throws -> Data? {
+        do { return try AtomicFile.read(url, maximumBytes: Self.maximumBytes) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
+    }
+    /// A part name as a file name: its `/` become `~`, which no part name holds.
+    static func fileName(_ part: String) -> String { part.replacingOccurrences(of: "/", with: "~") }
+    static func partName(_ file: String) -> String { file.replacingOccurrences(of: "~", with: "/") }
     private func location(_ id: String, part: String?) throws -> URL {
         guard id.count == 64, id.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { throw StorageError.invalidPath(id) }
         guard part == nil || part == Self.readerPart else { throw StorageError.invalidPath(part ?? "") }
-        return folder.appendingPathComponent(id + (part.map { "." + $0 } ?? "") + ".checkpoint")
+        return folder.appendingPathComponent(id + (part.map { "." + $0 } ?? ""))
     }
 }

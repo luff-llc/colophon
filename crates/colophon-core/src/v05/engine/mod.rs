@@ -31,7 +31,7 @@ use crate::v05::history::Objects;
 use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Failure, Reason, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +44,7 @@ pub mod exchange;
 pub mod live;
 pub mod paths;
 pub mod seal;
+pub mod snapshot;
 pub mod stream;
 
 use paths::Kind;
@@ -427,6 +428,35 @@ pub struct Engine<S: RecordSource> {
     failure: Option<Failure>,
     verify_cursor: usize,
     pub(crate) exchange: exchange::State,
+    /// The sealed memo chunks of the saved state, by namespace, and the records each covers: a save seals only what
+    /// arrived since (see [`snapshot`]).
+    chunks: BTreeMap<String, Vec<SavedChunk>>,
+    /// The sealed fold of each namespace in the saved state, with where it stands.
+    fold_parts: BTreeMap<String, SavedFold>,
+}
+
+/// One sealed memo chunk the saved state holds.
+#[derive(Clone)]
+struct SavedChunk {
+    name: String,
+    sealed: Vec<u8>,
+    covers: BTreeMap<String, [u8; 32]>,
+}
+/// One sealed fold the saved state holds: the print it was made under, how many operations it folded and the
+/// rolling hash of those (the fold's own prefix hash), so a save knows whether it is still a prefix of the fold.
+#[derive(Clone)]
+struct SavedFold {
+    name: String,
+    sealed: Vec<u8>,
+    print: String,
+    len: usize,
+    prefix: [u8; 32],
+}
+/// A fold part: the fold and the prefix hash of the operations it folded.
+#[derive(Serialize, Deserialize)]
+struct FoldPart {
+    fold: crate::v05::account::FoldSnapshot,
+    prefix: String,
 }
 
 impl<S: RecordSource> std::fmt::Debug for Engine<S> {
@@ -482,7 +512,7 @@ impl<S: RecordSource> Engine<S> {
                 // Unreadable now; `refresh` tries again.
                 continue;
             };
-            let version = source.content_version(p).unwrap_or(None);
+            let version = if is_replaceable(p) { source.content_version(p).unwrap_or(None) } else { None };
             hold_object(&mut ix, &mut objects, k, p, bytes, version);
         }
         let key = KeyCopy(options.checkpoint_key);
@@ -545,50 +575,89 @@ impl<S: RecordSource> Engine<S> {
         let mut saved_exchange = BTreeMap::new();
         let mut intake_dependencies_changed = None;
         let mut bad_parts: Vec<String> = Vec::new();
+        let mut chunks: BTreeMap<String, Vec<SavedChunk>> = BTreeMap::new();
+        let mut fold_parts: BTreeMap<String, SavedFold> = BTreeMap::new();
         if let Some(b) = body {
             intake_dependencies_changed = b
                 .intake_pending_count
                 .map(|count| account.head() != b.head || account.objects().pending.len() > count);
-            // A changed provider token drops that path's memo (0.3 §7.1): the work is done
-            // again even for identical bytes.
-            let tokens: BTreeMap<&str, &Option<String>> = b
-                .index
-                .iter()
-                .map(|i| (i.path.as_str(), &i.version))
-                .collect();
+            // The memo is keyed by the exact bytes and the author's key, never by a provider's token: the same bytes
+            // judge the same however a medium stores them (a record moved into a pack keeps its memo).
             let mut folds = Vec::new();
+            restored = b.index.into_iter().map(|i| (i.path.clone(), i)).collect();
             if let Some(sv) = saved {
-                for (ns, bytes) in &sv.parts {
-                    let mut ps = scope.clone();
-                    ps.push(format!("ns:{ns}"));
-                    let part = seal::open(bytes, &options.account, &me, &ps, &key.0)
-                        .and_then(|p| serde_json::from_slice::<checkpoint::NsPart>(&p).ok())
-                        .filter(|p| p.namespace == *ns);
-                    let Some(part) = part else {
-                        bad_parts.push(ns.clone());
+                for (name, bytes) in &sv.parts {
+                    let Some((ns, chunk)) = snapshot::parse_part(name) else {
+                        bad_parts.push(name.clone());
                         continue;
                     };
-                    let mut memo = part.memo;
-                    memo.retain(|m| match tokens.get(m.path.as_str()) {
-                        None => false,
-                        Some(was) => {
-                            ix.listing.contains(&m.path)
-                                && **was == source.content_version(&m.path).unwrap_or(None)
+                    let mut ps = scope.clone();
+                    ps.push(format!("part:{name}"));
+                    let Some(plain) = seal::open(bytes, &options.account, &me, &ps, &key.0) else {
+                        bad_parts.push(name.clone());
+                        continue;
+                    };
+                    match chunk {
+                        true => {
+                            let Some(mut memo) = snapshot::decode_memo(&plain) else {
+                                bad_parts.push(name.clone());
+                                continue;
+                            };
+                            let mut covers = BTreeMap::new();
+                            for m in &memo {
+                                if let Some(d) = unhex32(&m.sha256) {
+                                    covers.insert(m.path.clone(), d);
+                                    restored.insert(
+                                        m.path.clone(),
+                                        checkpoint::IndexEntry {
+                                            path: m.path.clone(),
+                                            version: None,
+                                            sha256: m.sha256.clone(),
+                                        },
+                                    );
+                                }
+                            }
+                            memo.retain(|m| ix.listing.contains(&m.path));
+                            account.import_judge_memo(memo);
+                            chunks.entry(ns.to_string()).or_insert_with(Vec::new).push(SavedChunk {
+                                name: name.clone(),
+                                sealed: bytes.clone(),
+                                covers,
+                            });
                         }
-                    });
-                    account.import_judge_memo(memo);
-                    folds.extend(part.fold);
+                        false => {
+                            let Some(part) = serde_json::from_slice::<FoldPart>(&plain)
+                                .ok()
+                                .filter(|p| p.fold.namespace == ns)
+                            else {
+                                bad_parts.push(name.clone());
+                                continue;
+                            };
+                            if let Some(prefix) = unhex32(&part.prefix) {
+                                fold_parts.insert(
+                                    ns.to_string(),
+                                    SavedFold {
+                                        name: name.clone(),
+                                        sealed: bytes.clone(),
+                                        print: part.fold.print.clone(),
+                                        len: part.fold.order.len(),
+                                        prefix,
+                                    },
+                                );
+                            }
+                            folds.push(part.fold);
+                        }
+                    }
                 }
             }
             account.import_folds(folds);
-            restored = b.index.into_iter().map(|i| (i.path.clone(), i)).collect();
             restored_revisions = Some(b.revisions);
             live_witness = b.live_witness;
             saved_exchange = b.exchange;
         }
         if !bad_parts.is_empty() {
             mode = OpenMode::Invalidated(format!(
-                "namespace part(s) failed their seal and open cold: {}",
+                "saved part(s) failed their seal and open cold: {}",
                 bad_parts.join(", ")
             ));
         }
@@ -622,6 +691,8 @@ impl<S: RecordSource> Engine<S> {
             failure: None,
             verify_cursor: 0,
             exchange: exchange::State::default(),
+            chunks,
+            fold_parts,
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
@@ -812,25 +883,26 @@ impl<S: RecordSource> Engine<S> {
                     }
                 }
                 Kind::Live { .. } | Kind::Blob(_) | Kind::History | Kind::Request => {}
+                // An immutable path is read once: its bytes never change (other bytes there are equivocation, which
+                // the rolling audit finds), so a provider's token says nothing about it and is not asked for. A record
+                // moved between files by its medium (packed) is not read again.
                 Kind::Op { namespace, .. } => {
-                    if in_scope(&self.options, namespace) {
-                        if self.ix.unread.contains(p) {
-                            todo.push(p.clone());
-                        } else if let Some(h) = self.ix.have.get(p) {
-                            let n = now();
-                            if n.is_some() && n != h.version {
-                                todo.push(p.clone());
-                            }
-                        }
+                    if in_scope(&self.options, namespace) && self.ix.unread.contains(p) {
+                        todo.push(p.clone());
                     }
                 }
-                _ => {
+                Kind::Head => {
                     let new = !self.ix.have.contains_key(p);
                     let changed = self.ix.have.get(p).is_some_and(|h| {
                         let n = now();
                         n.is_some() && n != h.version
                     });
                     if new || changed || self.ix.unread.contains(p) {
+                        todo.push(p.clone());
+                    }
+                }
+                _ => {
+                    if !self.ix.have.contains_key(p) || self.ix.unread.contains(p) {
                         todo.push(p.clone());
                     }
                 }
@@ -849,11 +921,13 @@ impl<S: RecordSource> Engine<S> {
     /// The paths whose provider versions a [`Engine::refresh_batched`] wants: every path held or
     /// listed that a refresh compares. The host asks its provider for all of them in one call.
     pub fn version_paths(&self, listing: &[String]) -> Vec<String> {
+        // Only replaceable paths (live slots and head marks) are compared by version.
         self.ix
             .have
             .keys()
             .chain(self.ix.live_have.keys())
             .chain(listing.iter())
+            .filter(|p| crate::v05::engine::is_replaceable(p))
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -875,6 +949,10 @@ impl<S: RecordSource> Engine<S> {
     }
 
     fn version_of(&self, path: &str) -> Option<String> {
+        // An immutable path's version is never compared: the source is not asked (one host call per record).
+        if !is_replaceable(path) {
+            return None;
+        }
         match self.version_hint.get(path) {
             Some(v) => v.clone(),
             None => self.source.content_version(path).unwrap_or(None),
@@ -956,7 +1034,14 @@ impl<S: RecordSource> Engine<S> {
         let now = self.account.now_ms();
         let mut total = Changes::default();
         let mut first = Some(objects);
-        let mut chunks = records.chunks(self.options.batch.max(1));
+        // A resumed open merges what its saved state covers at once: in batches, each batch would fold its namespace
+        // again from nothing until the saved fold is a prefix of what is held (a whole fold per batch).
+        let batch = if self.loading && !self.restored.is_empty() {
+            records.len().max(1)
+        } else {
+            self.options.batch.max(1)
+        };
+        let mut chunks = records.chunks(batch);
         loop {
             let mut incoming = Incoming {
                 objects: first.take().unwrap_or_default(),
@@ -1815,6 +1900,10 @@ impl<S: RecordSource> Engine<S> {
     /// The sealed state to store atomically: the account's verifier state and the engine's
     /// checkpoint, both caches under the device-held key. `nonce_seed` is fresh host entropy.
     pub fn save(&mut self, nonce_seed: [u8; 32]) -> Result<Saved> {
+        self.save_with(nonce_seed, false)
+    }
+
+    fn save_with(&mut self, nonce_seed: [u8; 32], compact: bool) -> Result<Saved> {
         self.check_ready()?;
         require(
             !self.locked,
@@ -1836,10 +1925,12 @@ impl<S: RecordSource> Engine<S> {
         }
         let key = KeyCopy(self.options.checkpoint_key);
         let verifier = self.account.export_persisted(&key.0, nonce_seed)?;
+        // The header's index names the authority side only; the records are named by the memo chunks.
         let mut index: Vec<checkpoint::IndexEntry> = self
             .ix
             .have
             .iter()
+            .filter(|(p, _)| !matches!(paths::classify(p), Some(Kind::Op { .. })))
             .map(|(p, h)| checkpoint::IndexEntry {
                 path: p.clone(),
                 version: h.version.clone(),
@@ -1872,50 +1963,138 @@ impl<S: RecordSource> Engine<S> {
             &key.0,
             seed2,
         )?;
-        // One sealed part per namespace: the memo of its records and its fold.
-        let mut memos: BTreeMap<String, Vec<crate::v05::records::RecordMemo>> = BTreeMap::new();
-        for m in self.account.export_judge_memo() {
-            if let Some(Kind::Op { namespace, .. }) = paths::classify(&m.path) {
-                memos.entry(namespace).or_default().push(m);
-            }
-        }
-        let mut folds: BTreeMap<String, crate::v05::account::FoldSnapshot> = self
-            .account
-            .export_folds()
-            .into_iter()
-            .map(|f| (f.namespace.clone(), f))
-            .collect();
-        let names: BTreeSet<String> = memos.keys().chain(folds.keys()).cloned().collect();
-        let mut parts = BTreeMap::new();
-        for ns in names {
-            let part = checkpoint::NsPart {
-                namespace: ns.clone(),
-                memo: memos.remove(&ns).unwrap_or_default(),
-                fold: folds.remove(&ns),
-            };
-            let plain = serde_json::to_vec(&part).map_err(|e| malformed(e.to_string()))?;
+        let seal_part = |name: &str, plain: &[u8]| -> Result<Vec<u8>> {
             let mut hh = Sha256::new();
             hh.update(seed2);
-            hh.update(ns.as_bytes());
+            hh.update(name.as_bytes());
             let mut ps = scope.clone();
-            ps.push(format!("ns:{ns}"));
-            parts.insert(
-                ns,
-                seal::seal(
-                    &plain,
-                    &self.options.account,
-                    &self.me,
-                    &ps,
-                    &key.0,
-                    hh.finalize().into(),
-                )?,
-            );
+            ps.push(format!("part:{name}"));
+            seal::seal(plain, &self.options.account, &self.me, &ps, &key.0, hh.finalize().into())
+        };
+
+        // Memo: one new chunk per namespace for the records held that no chunk covers. Chunks stay in tiers (each at
+        // least four times the size of the next, at most `MAX_CHUNKS`): a new chunk merges only with the small ones
+        // before it, so a save writes about what changed, not the whole history. All of a namespace's records go in
+        // one chunk at a compaction.
+        let mut held_by_ns: BTreeMap<String, usize> = BTreeMap::new();
+        let mut fresh: BTreeMap<String, BTreeMap<String, [u8; 32]>> = BTreeMap::new();
+        for (p, have) in &self.ix.have {
+            let Some(Kind::Op { namespace, .. }) = paths::classify(p) else { continue };
+            *held_by_ns.entry(namespace.clone()).or_default() += 1;
+            let covered = self
+                .chunks
+                .get(&namespace)
+                .is_some_and(|cs| cs.iter().any(|c| c.covers.get(p) == Some(&have.sha)));
+            if !covered {
+                fresh.entry(namespace).or_default().insert(p.clone(), have.sha);
+            }
+        }
+        // A namespace no longer held has no chunks.
+        self.chunks.retain(|ns, _| held_by_ns.contains_key(ns));
+        for (ns, held) in &held_by_ns {
+            let new = fresh.get(ns).map_or(0, BTreeMap::len);
+            let covered: usize = self
+                .chunks
+                .get(ns)
+                .map_or(0, |cs| cs.iter().map(|c| c.covers.len()).sum());
+            // Rewrite the namespace's memo whole at a compaction or when the chunks cover more than is held (records
+            // were let go).
+            let whole = compact || covered + new > *held;
+            if !whole && new == 0 {
+                continue;
+            }
+            let mut want: BTreeMap<String, [u8; 32]> = if whole {
+                self.ix
+                    .have
+                    .iter()
+                    .filter(|(p, _)| matches!(paths::classify(p), Some(Kind::Op { namespace, .. }) if namespace == *ns))
+                    .map(|(p, h)| (p.clone(), h.sha))
+                    .collect()
+            } else {
+                fresh.remove(ns).unwrap_or_default()
+            };
+            if !whole {
+                // Merge the tail chunks that are not at least four times the new one's size.
+                let list = self.chunks.entry(ns.clone()).or_default();
+                while let Some(last) = list.last() {
+                    let small = last.covers.len() < want.len().saturating_mul(4);
+                    if !small && list.len() < snapshot::MAX_CHUNKS {
+                        break;
+                    }
+                    if let Some(merged) = list.pop() {
+                        want.extend(merged.covers);
+                    }
+                }
+            }
+            let memo = self.account.export_judge_memo_where(|r| want.contains_key(&r.path));
+            let plain = snapshot::encode_memo(&memo);
+            let name = snapshot::memo_part(ns, &snapshot::chunk_id(&plain));
+            let sealed = seal_part(&name, &plain)?;
+            let chunk = SavedChunk { name, sealed, covers: want };
+            let list = self.chunks.entry(ns.clone()).or_default();
+            if whole {
+                list.clear();
+            }
+            list.push(chunk);
+        }
+
+        // Folds: sealed again only when there is none, it was made under another standing, it is no longer a prefix
+        // of the fold, or the fold has grown past it by more than a bounded tail (or at a compaction).
+        let print = self.account.fold_print();
+        let lengths = self.account.fold_lengths();
+        self.fold_parts.retain(|ns, _| lengths.contains_key(ns));
+        for (ns, len) in &lengths {
+            let stale = match self.fold_parts.get(ns) {
+                None => true,
+                Some(f) => {
+                    f.print != print
+                        || self.account.fold_prefix(ns, f.len) != Some(f.prefix)
+                        || len.saturating_sub(f.len) > (f.len / 8).max(256)
+                }
+            };
+            let behind = self.fold_parts.get(ns).is_none_or(|f| f.len != *len);
+            if !(stale || (compact && behind)) {
+                continue;
+            }
+            let Some(fold) = self.account.export_fold(ns) else { continue };
+            let Some(prefix) = self.account.fold_prefix(ns, *len) else { continue };
+            let part = FoldPart { fold, prefix: hex(&prefix) };
+            let plain = serde_json::to_vec(&part).map_err(|e| malformed(e.to_string()))?;
+            let name = snapshot::fold_part(ns, &snapshot::chunk_id(&plain));
+            let sealed = seal_part(&name, &plain)?;
+            self.fold_parts.insert(ns.clone(), SavedFold { name, sealed, print: print.clone(), len: *len, prefix });
+        }
+
+        let mut parts = BTreeMap::new();
+        for cs in self.chunks.values() {
+            for c in cs {
+                parts.insert(c.name.clone(), c.sealed.clone());
+            }
+        }
+        for f in self.fold_parts.values() {
+            parts.insert(f.name.clone(), f.sealed.clone());
         }
         Ok(Saved {
             verifier,
             checkpoint,
             parts,
         })
+    }
+
+    /// [`Engine::save`], folding the memo chunks into one per namespace and sealing every fold at where it stands:
+    /// what a background job runs when [`Engine::wants_compaction`] says so. A save after it seals only the tail.
+    pub fn compact(&mut self, nonce_seed: [u8; 32]) -> Result<Saved> {
+        self.save_with(nonce_seed, true)
+    }
+
+    /// Whether the saved state has grown a tail worth folding: a namespace with more than one memo chunk, or a fold
+    /// more than a few hundred operations behind.
+    pub fn wants_compaction(&self) -> bool {
+        let lengths = self.account.fold_lengths();
+        self.chunks.values().any(|cs| cs.len() > 1)
+            || lengths.iter().any(|(ns, len)| {
+                self.fold_parts.get(ns).is_none_or(|f| len.saturating_sub(f.len) > 64)
+            })
     }
 
     /// Recheck up to `limit` held paths from where the last call stopped: the source still
@@ -1984,6 +2163,21 @@ impl<S: RecordSource> Engine<S> {
     }
 }
 
+/// Whether a path's bytes can be replaced (live slots and head marks): the only paths whose provider version matters.
+pub fn is_replaceable(path: &str) -> bool {
+    path.starts_with("state/") || path.starts_with("heads/")
+}
+fn unhex32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 || !crate::v05::encoding::is_lower_hex(s, 64) {
+        return None;
+    }
+    let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
+    let mut out = [0u8; 32];
+    for (i, p) in s.as_bytes().chunks_exact(2).enumerate() {
+        out[i] = digit(p[0]) * 16 + digit(p[1]);
+    }
+    Some(out)
+}
 fn sha_of(e: &checkpoint::IndexEntry) -> [u8; 32] {
     let mut out = [0u8; 32];
     if e.sha256.len() == 64 {
