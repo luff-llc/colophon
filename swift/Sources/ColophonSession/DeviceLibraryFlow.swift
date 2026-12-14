@@ -37,12 +37,21 @@ import os
     /// From Another Device needs a library to set aside on this device and a meeting place at the app's default home.
     public var canAskAnotherDevice: Bool { canUseAnotherLibrary && HomeInbox.meetingPlace(settings.defaultHomeBase) != nil }
     public var unsentItemsIfLeft: Int? {
-        guard allowsDeviceLibraryActions, let session, session.hasUsableContent,
-              let entries = try? app.records.resolve().listing() else { return nil }
+        guard allowsDeviceLibraryActions, let session, session.hasUsableContent else { return nil }
+        // Screens read this from their bodies (a confirmation's message is built with the view), and the count lists the
+        // library's folder: about 50 ms on the main thread at 4,000 episodes, on every pass. The folder changes only with
+        // the session's records, so the answer is kept until the session, its revision or its homes change.
+        let key = UnsentKey(session: ObjectIdentifier(session), revision: session.revision, hasHomes: !session.homes.isEmpty)
+        if let cached = unsentItemsCache, cached.key == key { return cached.value }
+        guard let entries = try? app.records.resolve().listing() else { return nil }
         // The app's own count of its items (a book, not its operation and state files), when the app gives one.
         let count = LibraryRecords.itemCount(entries) == 0 ? 0 : settings.itemCount?(session) ?? LibraryRecords.itemCount(entries)
-        return session.homes.isEmpty || count == 0 ? count : nil
+        let value = session.homes.isEmpty || count == 0 ? count : nil
+        unsentItemsCache = (key, value)
+        return value
     }
+    private struct UnsentKey: Equatable { let session: ObjectIdentifier; let revision: UInt64; let hasHomes: Bool }
+    @ObservationIgnored private var unsentItemsCache: (key: UnsentKey, value: Int?)?
     public var protection: LibraryProtection { protection(for: session?.libraryKeys ?? []) }
 
     /// A key held on this device changes the library's keys: the device's own key, or a passkey stored for it here.
@@ -1947,7 +1956,7 @@ import os
 
     func launch(tryQuietPasskey: Bool, expires: Duration?, selectedLibrary: String? = nil) async throws {
         testLibraryEnds = nil
-        let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+        let records = try await OpenTiming.measure("launch.inspect") { try await LibraryRecords.inspect(app.records, now: settings.now()) }
         let hasKey = try app.keychain.hasMemberKey()
         let note = try hasKey ? app.keychain.account() : nil
         let memberID: String? = if note != nil { try await KeyCustody.keyID(of: app.keychain.keys) } else { nil }
@@ -2015,7 +2024,7 @@ import os
         } else {
             owner = hasOwner ? app.keychain.ownerKeys : NoOwnerHere()
         }
-        switch try await ColophonDevice.open(app, owner: owner) {
+        switch try await OpenTiming.measure("launch.deviceOpen", { try await ColophonDevice.open(app, owner: owner) }) {
         case .noAccount:
             throw SessionError.destinationChanged
         case .waiting(let request):
@@ -2031,7 +2040,11 @@ import os
             // the skeleton for 40 s and more. A short pass still lands what the home has before the first screen;
             // past it the app opens from this device's copy, and the pass goes on behind it.
             var syncing: Task<Bool, Never>?
-            if note.home != nil { syncing = await Self.syncBriefly(candidate, within: Self.launchSyncAllowance) }
+            if note.home != nil {
+                let waited = ContinuousClock.now
+                syncing = await Self.syncBriefly(candidate, within: Self.launchSyncAllowance)
+                OpenTiming.note("launch.syncWait", since: waited, detail: syncing == nil ? "finished" : "behind")
+            }
             if candidate.combinedInto != nil, candidate.libraryID == note.account, !candidate.hasUsableContent {
                 session = candidate
                 state = .open(.returning)
