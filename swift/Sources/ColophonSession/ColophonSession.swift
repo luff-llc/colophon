@@ -982,8 +982,8 @@ import Observation
             _ = await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
             guard let self, !Task.isCancelled else { return false }
             var ok = await self.runSync()
-            // The pass applied a change of its own (an acknowledgement, a receipt it now owes): one follow-up pass, as
-            // the background loop runs, so an explicit sync settles the same way. Never more than one.
+            // The pass sent records or applied a change of its own (an acknowledgement, a receipt it now owes): one
+            // follow-up pass, so an explicit sync settles the same way the background loop does. Never more than one.
             if ok, self.passMoved, !Task.isCancelled, !self.phase.isStopped { ok = await self.runSync() }
             await self.finishWaitingSlots()
             return ok
@@ -992,7 +992,7 @@ import Observation
         return await task.value
     }
     @ObservationIgnored private var syncChain: Task<Bool, Never>?
-    /// The pass in flight applied a change of its own (`apply(_:fromPass:)`).
+    /// The pass in flight sent records or applied a change of its own (`apply(_:fromPass:)`).
     @ObservationIgnored private var passMoved = false
     private func runSync() async -> Bool {
         let lease = context, generation = lockGeneration
@@ -1019,6 +1019,8 @@ import Observation
                 DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
             homeFaults = result.faults; homeIssues = result.issues
+            // Sending owes one more exchange, so what the home makes of it comes back (`syncNow` runs it, once).
+            if result.sent { passMoved = true }
             if result.stopped { syncState = .disabled; await passRefresh(); return true }
             // A reachable home can supply new records even when the whole sync must retry.
             if result.unauthorized { syncState = .unauthorized }
