@@ -1,0 +1,473 @@
+//! The device machine: launch paths, journey steps and the closed list of reasons
+//! (Concordance `foundation.reasons`, `foundation.device-state`).
+use colophon_core::device::*;
+
+const NOW: u64 = 1_800_000_000_000;
+
+fn note(library: &str, home: bool) -> DeviceNote {
+    DeviceNote {
+        library: library.into(),
+        member: Some("k1".into()),
+        has_home: home,
+        joining_kept_from: None,
+        owner_passkey: false,
+    }
+}
+
+fn facts(records: Option<&str>, note: Option<DeviceNote>) -> DeviceFacts {
+    DeviceFacts {
+        records: RecordsOnDevice {
+            present: records.is_some(),
+            library: records.map(Into::into),
+        },
+        member_key: note.as_ref().map(|_| "k1".into()),
+        note,
+        has_owner_key: true,
+        test_library: false,
+    }
+}
+
+fn opened(library: &str) -> OpenedLibrary {
+    OpenedLibrary {
+        library: library.into(),
+        member: Some("k1".into()),
+        usable: true,
+        phase: OpenPhase::Ready,
+        removed: None,
+        combined_into: false,
+        test_ends_ms: None,
+        sync: SyncResult {
+            finished: true,
+            ..Default::default()
+        },
+        other_apps: vec![],
+        first_open_here: false,
+    }
+}
+
+fn launch(machine: &mut Device, facts: DeviceFacts) -> Step {
+    machine.step(DeviceEvent::Launch { facts }, NOW)
+}
+
+#[test]
+fn first_open_tries_a_passkey_once_then_always_makes_a_library() {
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(None, None));
+    assert_eq!(s.state, DeviceState::SigningIn);
+    assert_eq!(s.effects, vec![Effect::TryQuietPasskey]);
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::Cancelled,
+        },
+        NOW,
+    );
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+    assert_eq!(s.notice, Some(Reason::PasskeyCancelledMadeLibrary));
+    let s = m.step(
+        DeviceEvent::Created {
+            library: "L".into(),
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.state,
+        DeviceState::Open {
+            library: "L".into(),
+            arrival: Arrival::Created
+        }
+    );
+    // Try Again never raises the sheet again.
+    let s = launch(&mut m, facts(None, None));
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+}
+
+#[test]
+fn a_known_library_opens_with_a_short_sync_only_when_it_has_a_home() {
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    assert_eq!(
+        s.effects,
+        vec![Effect::OpenLibrary {
+            library: "L".into(),
+            owner: Owner::OwnerKey,
+            sync_briefly_ms: Some(2_000),
+            switching_from: None
+        }]
+    );
+    let mut behind = opened("L");
+    behind.sync = SyncResult {
+        behind: true,
+        ..Default::default()
+    };
+    let s = m.step(DeviceEvent::Opened { opened: behind }, NOW);
+    assert!(matches!(s.state, DeviceState::Open { .. }));
+    assert_eq!(s.notice, Some(Reason::NotSyncing));
+    let s = m.step(
+        DeviceEvent::LaunchSyncFinished {
+            sync: SyncResult {
+                finished: true,
+                ..Default::default()
+            },
+            removed: None,
+        },
+        NOW,
+    );
+    assert_eq!(s.notice, None);
+
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(Some("L"), Some(note("L", false))));
+    assert!(matches!(
+        &s.effects[0],
+        Effect::OpenLibrary {
+            sync_briefly_ms: None,
+            ..
+        }
+    ));
+    let mut unsynced = opened("L");
+    unsynced.sync = SyncResult::default();
+    let s = m.step(DeviceEvent::Opened { opened: unsynced }, NOW);
+    assert_eq!(
+        s.notice, None,
+        "a library with no home is never Not Syncing"
+    );
+}
+
+#[test]
+fn another_librarys_records_start_the_journey() {
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(Some("E"), Some(note("K", true))));
+    assert_eq!(
+        s.state,
+        DeviceState::OtherLibrary {
+            earlier: "E".into(),
+            kept: "K".into()
+        }
+    );
+    assert_eq!(
+        s.effects,
+        vec![Effect::ArriveAtPair {
+            earlier: "E".into(),
+            kept: "K".into()
+        }]
+    );
+}
+
+#[test]
+fn records_without_a_key_are_found_records() {
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(Some("L"), None));
+    assert_eq!(s.state, DeviceState::FoundRecords);
+}
+
+#[test]
+fn offline_waits_by_itself_with_a_backoff_and_retries_on_return() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::Offline,
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.state,
+        DeviceState::CannotOpen {
+            reason: Reason::Offline {
+                retry_at_ms: Some(NOW + 30_000)
+            }
+        }
+    );
+    assert_eq!(
+        s.effects,
+        vec![Effect::Wake {
+            trigger: Trigger::AtOrNetwork {
+                at_ms: NOW + 30_000
+            }
+        }]
+    );
+    let s = m.step(DeviceEvent::Foreground, NOW);
+    assert_eq!(s.effects, vec![Effect::GatherFacts]);
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::Offline,
+        },
+        NOW,
+    );
+    assert!(
+        matches!(s.effects[0], Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms } } if at_ms == NOW + 60_000)
+    );
+}
+
+#[test]
+fn removal_locks_and_says_so() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let mut gone = opened("L");
+    gone.removed = Some(Some(NOW - 1));
+    let s = m.step(DeviceEvent::Opened { opened: gone }, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::Removed {
+            since_ms: Some(NOW - 1),
+            can_still_read: true
+        }
+    );
+    assert_eq!(s.effects, vec![Effect::Lock]);
+}
+
+#[test]
+fn a_failure_behind_an_open_library_is_a_notice_not_a_screen() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    m.step(
+        DeviceEvent::Opened {
+            opened: opened("L"),
+        },
+        NOW,
+    );
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::HomeRefused {
+                refusal: HomeRefusal::Full,
+            },
+        },
+        NOW,
+    );
+    assert!(matches!(s.state, DeviceState::Open { .. }));
+    assert_eq!(
+        s.notice,
+        Some(Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::Full
+        })
+    );
+}
+
+#[test]
+fn an_unnamed_error_is_shown_honestly_and_logged_as_a_bug() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::Unexpected {
+                type_name: "Foo".into(),
+            },
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.effects,
+        vec![Effect::LogBug {
+            type_name: "Foo".into()
+        }]
+    );
+    let DeviceState::CannotOpen { reason } = s.state else {
+        panic!("{:?}", s.state)
+    };
+    assert!(reason.is_sdk_bug());
+    assert_eq!(reason.way_on(), WayOn::TryAgain);
+}
+
+#[test]
+fn a_test_library_past_its_end_cannot_open() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let mut ended = opened("L");
+    ended.test_ends_ms = Some(NOW - 5);
+    let s = m.step(DeviceEvent::Opened { opened: ended }, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::CannotOpen {
+            reason: Reason::TestLibraryEnded { ended_ms: NOW - 5 }
+        }
+    );
+}
+
+#[test]
+fn every_reason_has_what_still_works_and_a_way_on() {
+    let all = [
+        Reason::Offline { retry_at_ms: None },
+        Reason::HomeBusy {
+            retry_at_ms: Some(1),
+        },
+        Reason::NotSyncing,
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::Unnamed,
+        },
+        Reason::UpdateRequired,
+        Reason::KeysUnavailable,
+        Reason::DeviceFull,
+        Reason::StorageUnavailable,
+        Reason::HomeGone,
+        Reason::TestLibraryEnded { ended_ms: 1 },
+        Reason::Removed {
+            since_ms: None,
+            can_still_read: false,
+        },
+        Reason::LibraryChanged,
+        Reason::PasskeyCancelledMadeLibrary,
+        Reason::PasskeyLibraryNotReached,
+        Reason::PasskeyNotForLibrary,
+        Reason::PasskeyForAnotherLibrary,
+        Reason::EarlierHomeUnreachable,
+        Reason::KeptHomeUnreachable,
+        Reason::BringInStopped,
+        Reason::Unexpected {
+            type_name: "T".into(),
+        },
+    ];
+    for reason in &all {
+        let json = serde_json::to_value(reason).expect("encodes");
+        assert!(json["code"].is_string(), "{reason:?} has a code");
+        let _ = (reason.still_works(), reason.way_on());
+    }
+    // Only Not Syncing is a pill.
+    assert_eq!(all.iter().filter(|r| r.is_quiet()).count(), 1);
+}
+
+#[test]
+fn journey_follows_the_librarys_decisions_not_app_files() {
+    let keys = JourneyFacts {
+        key_devices: vec!["MacBook".into()],
+        ..Default::default()
+    };
+    let none = Decisions::default();
+    assert_eq!(
+        journey_step(&none, &PlanFacts::default(), &keys, NOW),
+        JourneyStep::Found
+    );
+    let bring = Decisions {
+        choice: Some(PairChoice::BringIn),
+        ..Default::default()
+    };
+    let waiting = PlanFacts {
+        import_request: Some(ImportRequest {
+            state: ImportRequestState::Pending,
+            due_ms: Some(NOW + 10),
+        }),
+        ..Default::default()
+    };
+    let step = journey_step(&bring, &waiting, &keys, NOW);
+    assert_eq!(
+        step,
+        JourneyStep::Waiting {
+            due_ms: NOW + 10,
+            finish_on: vec!["MacBook".into()]
+        }
+    );
+    assert_eq!(
+        step.next_check(),
+        Some(Trigger::AtOrNetwork { at_ms: NOW + 10 }),
+        "no 30 s poll"
+    );
+    let due = journey_step(&bring, &waiting, &keys, NOW + 11);
+    assert!(matches!(due, JourneyStep::Approval { expired: false, .. }));
+    let done = PlanFacts {
+        already_imported: 3,
+        everything_in: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        journey_step(&bring, &done, &keys, NOW),
+        JourneyStep::BroughtIn
+    );
+    let finished = Decisions {
+        brought_in: true,
+        ..bring
+    };
+    assert_eq!(
+        journey_step(&finished, &PlanFacts::default(), &keys, NOW),
+        JourneyStep::BroughtIn
+    );
+    assert_eq!(JourneyStep::BroughtIn.next_check(), None);
+}
+
+#[test]
+fn the_json_surface_round_trips_the_machine() {
+    let input = serde_json::json!({"event": {"kind": "launch", "facts": {"records": {"present": false}}}, "nowMs": NOW});
+    let out = step_json(&serde_json::to_vec(&input).expect("json")).expect("steps");
+    let step: serde_json::Value = serde_json::from_slice(&out).expect("json");
+    assert_eq!(step["state"]["kind"], "signingIn");
+    let again = serde_json::json!({"machine": step["machine"], "event": {"kind": "passkeyDone", "outcome": {"kind": "noPasskey"}}, "nowMs": NOW});
+    let out = step_json(&serde_json::to_vec(&again).expect("json")).expect("steps");
+    let step: serde_json::Value = serde_json::from_slice(&out).expect("json");
+    assert_eq!(step["effects"][0]["kind"], "makeLibrary");
+}
+
+/// `conformance/device/reasons.json`: every reason with what still works and its way on, for the
+/// Swift and Kotlin acceptance tests (each must give words for every code). `UPDATE_VECTORS=1`
+/// rewrites it from the core.
+#[test]
+fn the_reason_vectors_match_the_core() {
+    let reasons = [
+        Reason::Offline {
+            retry_at_ms: Some(NOW),
+        },
+        Reason::HomeBusy {
+            retry_at_ms: Some(NOW),
+        },
+        Reason::NotSyncing,
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::Full,
+        },
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::AccessEnded,
+        },
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::NeedsAccess,
+        },
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::Unnamed,
+        },
+        Reason::UpdateRequired,
+        Reason::KeysUnavailable,
+        Reason::DeviceFull,
+        Reason::StorageUnavailable,
+        Reason::HomeGone,
+        Reason::TestLibraryEnded { ended_ms: NOW },
+        Reason::Removed {
+            since_ms: Some(NOW),
+            can_still_read: true,
+        },
+        Reason::Removed {
+            since_ms: None,
+            can_still_read: false,
+        },
+        Reason::LibraryChanged,
+        Reason::PasskeyCancelledMadeLibrary,
+        Reason::PasskeyLibraryNotReached,
+        Reason::PasskeyNotForLibrary,
+        Reason::PasskeyForAnotherLibrary,
+        Reason::EarlierHomeUnreachable,
+        Reason::KeptHomeUnreachable,
+        Reason::BringInStopped,
+        Reason::Unexpected {
+            type_name: "SomeError".into(),
+        },
+    ];
+    let vectors: Vec<serde_json::Value> = reasons
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "reason": r,
+                "stillWorks": r.still_works(),
+                "wayOn": r.way_on(),
+                "quiet": r.is_quiet(),
+                "sdkBug": r.is_sdk_bug(),
+            })
+        })
+        .collect();
+    let text = serde_json::to_string_pretty(&vectors).expect("json") + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/device/reasons.json");
+    if std::env::var("UPDATE_VECTORS").is_ok() {
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        std::fs::write(&path, &text).expect("write");
+        return;
+    }
+    let held = std::fs::read_to_string(&path).expect("conformance/device/reasons.json exists");
+    assert_eq!(
+        held, text,
+        "reasons changed: run with UPDATE_VECTORS=1 and give every platform words for them"
+    );
+}

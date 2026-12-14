@@ -111,7 +111,8 @@
   summary: The device keeps secrets (keychain) and caches only. Every cache is stamped with its format and build and is deleted
     and rebuilt on any mismatch, never read in an old shape. Decisions (a choice for a pair of libraries, a finished bring-in,
     a nudge shown) are signed records in the library the device has open; facts the history proves are read from it, never
-    copied. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built.
+    copied. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built. Core reads Decisions; the device-scoped record
+    kind that stores them is not built yet.
   surfaces:
   - library
   interactions:
@@ -137,9 +138,12 @@
   impact: high
   platforms:
     core:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source:
+      - crates/colophon-core/src/device/journey.rs#journey_step
+      - crates/colophon-core/src/device/launch.rs#Decisions
+      tests:
+      - crates/colophon-core/tests/device.rs#journey_follows_the_librarys_decisions_not_app_files
     swift:
       status: missing
       source: []
@@ -267,7 +271,8 @@
   summary: 'A sans-IO device state machine in the core takes the facts (records present, device note, verified history, scheduler
     events) and returns the next state and effects; Swift, Kotlin and JS perform the effects only. Every failure is one code
     from a closed list, each with what still works and the way on. No catch-all: an uncovered error is logged as an SDK bug
-    by type name and shown as the nearest honest reason. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built.'
+    by type name and shown as the nearest honest reason. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built.
+    Shared vectors: conformance/device/reasons.json; check: scripts/reasons-acceptance.sh (core, Swift, Kotlin).'
   surfaces:
   - library
   interactions:
@@ -292,9 +297,14 @@
   impact: high
   platforms:
     core:
-      status: missing
-      source: []
-      tests: []
+      status: implemented
+      source:
+      - crates/colophon-core/src/device/reasons.rs
+      - crates/colophon-core/src/device/launch.rs
+      - crates/colophon-core/src/device/journey.rs
+      tests:
+      - crates/colophon-core/tests/device.rs#every_reason_has_what_still_works_and_a_way_on
+      - crates/colophon-core/tests/device.rs#the_reason_vectors_match_the_core
     swift:
       status: missing
       source: []
