@@ -2465,8 +2465,12 @@ import ColophonKeys
         clock.set(Int64(wait.due.timeIntervalSince1970 * 1_000) + 1_000)
         _ = try await kept.worker.recordDue()
         try #require(await kept.syncNow())
-        await flow.refreshJourney()
-        if flow.journey?.step != .broughtIn { await flow.refreshJourney() }
+        // Each refresh is one pass; a pass no longer wakes another by itself, so a busy run may take a few to bring the
+        // records in. Bounded: the step must arrive within these.
+        for _ in 0..<5 where flow.journey?.step != .broughtIn {
+            await flow.session?.syncNow()
+            await flow.refreshJourney()
+        }
         #expect(flow.journey?.step == .broughtIn, "\(String(describing: flow.journey?.step))")
         let arrived = try #require(flow.session)
         #expect(arrived.libraryID == keptID)
