@@ -25,7 +25,7 @@ pub use journey::{
 };
 pub use launch::{
     Arrival, Decisions, Device, DeviceEvent, DeviceFacts, DeviceNote, DeviceState, Effect,
-    OpenPhase, OpenedLibrary, Owner, PairChoice, PasskeyOutcome, RecordsOnDevice, Step, SyncResult,
+    OpenPhase, OpenedLibrary, Owner, PairChoice, PasskeyOutcome, RecordsOnDevice, Removal, Step, SyncResult,
     Trigger,
 };
 pub use reasons::{Fault, HomeRefusal, Reason, ReasonInfo, StillWorks, WayOn};
