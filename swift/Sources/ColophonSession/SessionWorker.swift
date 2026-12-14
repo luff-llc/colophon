@@ -1829,14 +1829,16 @@ actor SessionWorker {
             // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it.
             // Only that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
             // namespace is still refused by the core, by name.
-            var terms = terms
+            let granted: String
             if let engine {
                 let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
-                terms = try Self.droppingUndeclaredDeviceRecords(terms, declared: declared)
+                granted = try Self.droppingUndeclaredDeviceRecords(terms, declared: declared)
+            } else {
+                granted = terms
             }
             try await withOwner { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .member)
-                let written = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: request.record, termsJson: terms, signers: signers, pairing: pairing, entropy: $0) } }
+                let written = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: request.record, termsJson: granted, signers: signers, pairing: pairing, entropy: $0) } }
                 try await persist(written, on: owner)
             }
             // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).

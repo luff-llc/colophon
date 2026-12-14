@@ -628,11 +628,17 @@ import os
         return nil
     }
 
+    /// What a bring-in carries: the app's collections, never the device's own decisions (`library.devices`), which each
+    /// library keeps for itself. Writing a decision between a review and its apply must not change what was reviewed.
+    private var broughtInNamespaces: [String] {
+        originalApp.namespaces.filter { $0 != ColophonSession.deviceNamespace }
+    }
+
     private func withImportReader<T>(
         _ pair: LibraryPair, source: ColophonSession, kept: ColophonSession,
         _ body: (CombinePlan, SessionWorker?, [String]) async throws -> T
     ) async throws -> T {
-        let spaces = originalApp.namespaces
+        let spaces = broughtInNamespaces
         let device = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces)
         let requested = device.importAccessNamespaces
         guard let grant = try await importKey(pair, kept: kept, for: requested),
@@ -1271,7 +1277,7 @@ import os
         guard let reviewed = reviewedAside, reviewed.canCloseSource else { throw CloseAsideFailure.notAllowed }
         reviewedAside = nil
         let (source, kept) = try await openedPair(pair)
-        let current = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: originalApp.namespaces)
+        let current = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: broughtInNamespaces)
         guard current.canCloseSource, current.review == reviewed.review else { throw SessionError.destinationChanged }
         var keys: [any AsyncKeyProvider] = [originalApp.keychain.keys]
         if try originalApp.keychain.hasOwnerKey() { keys.append(originalApp.keychain.ownerKeys) }
@@ -2487,7 +2493,10 @@ import os
         Task { [weak session] in
             guard let session else { return }
             do { try await session.ensureCatalog() }
-            catch { Self.log.notice("catalog not declared: \(Self.kind(of: error), privacy: .public)") }
+            catch {
+                Self.log.notice("catalog not declared: \(Self.kind(of: error), privacy: .public)")
+                Self.trace("catalog not declared: \(String(reflecting: error))")
+            }
         }
     }
 

@@ -43,7 +43,7 @@ struct DeviceNudge: Equatable, Sendable {
 }
 
 extension ColophonSession {
-    static let deviceNamespace = "library.devices"
+    nonisolated static let deviceNamespace = "library.devices"
 
     /// Whether this session reads and writes the device records: the library declared the namespace and the device was
     /// let in with it.
@@ -69,6 +69,7 @@ extension ColophonSession {
     /// isn't declared, or the device wasn't let in with it): the caller holds the choice in memory.
     @discardableResult
     func keepPairDecisions(_ decisions: PairDecisions, earlier: String) async -> Bool {
+        await declareDeviceRecordsIfMissing()
         guard keepsDeviceRecords else {
             DeviceLibraryFlow.trace("pair decisions not kept in \(libraryID ?? "-"): no device records here (revisions \(namespaceRevisions.keys.sorted()))")
             return false
@@ -94,6 +95,7 @@ extension ColophonSession {
 
     @discardableResult
     func keepDeviceNudge(_ nudge: DeviceNudge) async -> Bool {
+        await declareDeviceRecordsIfMissing()
         guard keepsDeviceRecords, let member = memberID else {
             DeviceLibraryFlow.trace("nudge not kept in \(libraryID ?? "-"): no device records here (revisions \(namespaceRevisions.keys.sorted()))")
             return false
@@ -103,6 +105,15 @@ extension ColophonSession {
         let write: [String: Any] = ["kind": "nudge", "id": "nudge:\(member)", "fields": fields]
         guard let data = try? JSONSerialization.data(withJSONObject: write) else { return false }
         return await writeDeviceRecord(String(decoding: data, as: UTF8.self))
+    }
+
+    /// A key of this library declares the catalog in the background at open; a decision made before that finished
+    /// waits for it here instead of being held for the run only. Nothing for a device that isn't a key (it signs
+    /// nothing, and is never asked).
+    private func declareDeviceRecordsIfMissing() async {
+        guard !keepsDeviceRecords else { return }
+        do { try await ensureCatalog() }
+        catch { DeviceLibraryFlow.trace("device records: catalog not declared: \(DeviceLibraryFlow.kind(of: error))") }
     }
 
     /// One record in the core's `{id, author, fields}` shape, read only when this device signed its latest change.
