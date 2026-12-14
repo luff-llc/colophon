@@ -33,3 +33,25 @@ free_fn! {
         })
     }
 }
+
+free_fn! {
+    /// The `library.devices` record for a pair's decisions: `{member, earlier, decisions}` in,
+    /// `{kind, id, fields}` out.
+    pub fn device_pair_write(input_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let out = colophon_core::device::pair_write_json(input_json.as_bytes()).map_err(AccountError::bad)?;
+            String::from_utf8(out).map_err(|_| AccountError::internal("pair write output"))
+        })
+    }
+}
+
+free_fn! {
+    /// This device's decisions for a pair, read only from records it signed: `{member, earlier,
+    /// records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
+    pub fn device_decisions(input_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let out = colophon_core::device::decisions_json(input_json.as_bytes()).map_err(AccountError::bad)?;
+            String::from_utf8(out).map_err(|_| AccountError::internal("decisions output"))
+        })
+    }
+}
