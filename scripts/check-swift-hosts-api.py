@@ -50,6 +50,16 @@ def types_named(symbol):
     return names
 
 
+def sdk_synthesized(symbol):
+    """A member the compiler adds from another module's default implementation (the macOS 27 SDK's CoreVideo gives
+    every RawRepresentable `rawAttachmentValueRepresentation`): not part of this package's surface, and it moves with
+    the SDK, not with Colophon."""
+    if "::SYNTHESIZED::" not in symbol["identifier"]["precise"]:
+        return False
+    origin = (symbol.get("sourceOrigin") or {}).get("identifier", "")
+    return not origin.startswith(("s:12ColophonHosts", "s:15ColophonSession", "s:11ColophonKit"))
+
+
 def returns(symbol):
     return {f["spelling"] for f in (symbol.get("functionSignature") or {}).get("returns", []) if f.get("kind") == "typeIdentifier"}
 
@@ -69,6 +79,8 @@ def main():
     for path in host_files:
         graph = load(path)
         for s in graph["symbols"]:
+            if sdk_synthesized(s):
+                continue
             by_id[s["identifier"]["precise"]] = ".".join(s["pathComponents"])
             where = ".".join(s["pathComponents"])
             if s.get("spi"):

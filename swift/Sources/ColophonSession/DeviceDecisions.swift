@@ -69,7 +69,11 @@ extension ColophonSession {
     /// isn't declared, or the device wasn't let in with it): the caller holds the choice in memory.
     @discardableResult
     func keepPairDecisions(_ decisions: PairDecisions, earlier: String) async -> Bool {
-        guard keepsDeviceRecords, let member = memberID,
+        guard keepsDeviceRecords else {
+            DeviceLibraryFlow.trace("pair decisions not kept in \(libraryID ?? "-"): no device records here (revisions \(namespaceRevisions.keys.sorted()))")
+            return false
+        }
+        guard let member = memberID,
               let encoded = try? JSONEncoder().encode(decisions),
               let decisionsJSON = try? JSONSerialization.jsonObject(with: encoded),
               let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": earlier, "decisions": decisionsJSON]),
@@ -90,7 +94,10 @@ extension ColophonSession {
 
     @discardableResult
     func keepDeviceNudge(_ nudge: DeviceNudge) async -> Bool {
-        guard keepsDeviceRecords, let member = memberID else { return false }
+        guard keepsDeviceRecords, let member = memberID else {
+            DeviceLibraryFlow.trace("nudge not kept in \(libraryID ?? "-"): no device records here (revisions \(namespaceRevisions.keys.sorted()))")
+            return false
+        }
         var fields: [String: Any] = ["count": nudge.count]
         if let last = nudge.last { fields["lastMs"] = Int64(last.timeIntervalSince1970 * 1000) }
         let write: [String: Any] = ["kind": "nudge", "id": "nudge:\(member)", "fields": fields]
@@ -100,12 +107,23 @@ extension ColophonSession {
 
     /// One record in the core's `{id, author, fields}` shape, read only when this device signed its latest change.
     private func deviceRecord(kind: String, id: String) async -> [String: Any]? {
-        guard let arguments = try? JSONSerialization.data(withJSONObject: ["kind": kind, "id": id]),
-              let data = try? await query(namespace: Self.deviceNamespace, name: "get", arguments: arguments),
-              let found = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let arguments = try? JSONSerialization.data(withJSONObject: ["kind": kind, "id": id]) else { return nil }
+        let data: Data
+        do { data = try await query(namespace: Self.deviceNamespace, name: "get", arguments: arguments) }
+        catch {
+            DeviceLibraryFlow.trace("device record \(id) unread in \(libraryID ?? "-"): \(DeviceLibraryFlow.kind(of: error))")
+            return nil
+        }
+        guard let found = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let value = found["value"] as? [String: Any],
-              let author = (found["updated"] as? [String: Any])?["author"] as? String,
-              author == memberID else { return nil }
+              let author = (found["updated"] as? [String: Any])?["author"] as? String else {
+            DeviceLibraryFlow.trace("device record \(id) absent in \(libraryID ?? "-")")
+            return nil
+        }
+        guard author == memberID else {
+            DeviceLibraryFlow.trace("device record \(id) in \(libraryID ?? "-") signed by another member")
+            return nil
+        }
         return ["id": id, "author": author, "fields": value]
     }
 
