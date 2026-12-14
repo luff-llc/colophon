@@ -2139,9 +2139,24 @@ actor SessionWorker {
     /// when nothing was needed or possible; otherwise the snapshot after both entries.
     func ensureCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
         guard ownerController.form == .raw, !catalog.isEmpty else { return nil }
-        return try await gated {
-            // Another app on this device may have declared it a moment ago: bring its entries in first, so this one never
-            // signs a second entry at the same position (two apps each declaring from the same head conflicted).
+        // Every open asks; almost every open finds nothing to do and costs one local read.
+        guard try await gated({ () -> Bool in _ = try await reconcile(); return try await catalogPlan(catalog) != nil }) else { return nil }
+        // Publish first: one app on this device at a time (the keychain lease), and only from the home's head, sent to
+        // the home before another app can sign from the same one. Another app holding the lease is declaring it now;
+        // this one leaves it, and its next open finds the declaration.
+        let holder = UUID()
+        if let deviceKeychain, let account = accountID {
+            guard try deviceKeychain.takeAuthorityLease(account, holder: holder, nowMs: nowMs) else {
+                NSLog("[colophon] catalog: another app on this device is changing the library; not declared here")
+                return nil
+            }
+        }
+        defer { if let deviceKeychain, let account = accountID { deviceKeychain.releaseAuthorityLease(account, holder: holder) } }
+        if !homeConfigurations.isEmpty {
+            // Without the home's head, a declaration here could sign a position another device already used.
+            guard try await exchange().clean else { return nil }
+        }
+        let declared = try await gated { () -> SessionSnapshot? in
             _ = try await reconcile()
             do { return try await declareCatalog(catalog) }
             catch let error as StorageError {
@@ -2151,10 +2166,20 @@ actor SessionWorker {
                 return try await declareCatalog(catalog)
             }
         }
+        if declared != nil, !homeConfigurations.isEmpty { _ = try? await exchange() }
+        return declared
     }
 
     /// The declaration and widen of `ensureCatalog`, inside its gate, after a reconcile.
-    private func declareCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
+    private struct CatalogPlan {
+        let member: String
+        let missing: [CatalogNamespace]
+        let unreachable: [String]
+        let withoutDecisions: [String]
+    }
+
+    /// What `declareCatalog` would write; nil when nothing.
+    private func catalogPlan(_ catalog: [CatalogNamespace]) async throws -> CatalogPlan? {
         guard let engine, let member = memberID else { return nil }
         let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
         let current = try await engine.run { try $0.members() }.first { $0.id == member && $0.revokedAt == nil && !$0.provisional }
@@ -2173,6 +2198,13 @@ actor SessionWorker {
             }.map(\.id)
         }
         guard !missing.isEmpty || !unreachable.isEmpty || !withoutDecisions.isEmpty else { return nil }
+        return CatalogPlan(member: member, missing: missing, unreachable: unreachable, withoutDecisions: withoutDecisions)
+    }
+
+    private func declareCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
+        guard let plan = try await catalogPlan(catalog) else { return nil }
+        let (member, missing, unreachable, withoutDecisions) = (plan.member, plan.missing, plan.unreachable, plan.withoutDecisions)
+        let devices = ColophonSession.deviceNamespace
         let declarations = try Self.declarationsJSON(missing)
         let records = try Self.writeRecordsJSON(unreachable)
         try await withOwner { owner, custody, ownerID in

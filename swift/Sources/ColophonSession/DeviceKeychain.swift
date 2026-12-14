@@ -278,3 +278,41 @@ extension DeviceKeychain {
         throw SessionError.staleRevision
     }
 }
+
+// One process at a time changes a library's law from this device. Two LUFF apps share the device's owner key, and each
+// declared the catalog from the same head at open: both signed the same position, and the one the home refused was left
+// holding an entry no one else has. The lease is one item in the shared group, added atomically; an expired one (a
+// process that died holding it) is taken over by tag, so two processes never both take it.
+extension DeviceKeychain {
+    private func authorityLeaseItem(_ library: String) -> KeychainItem {
+        KeychainItem(service: Self.service + ".authority-lease", account: library, accessGroup: accessGroup)
+    }
+
+    private struct AuthorityLease: Codable {
+        let holder: UUID
+        let untilMs: Int64
+        var tag: Data { Data(holder.uuidString.utf8) }
+    }
+
+    /// True when `holder` now holds the lease for `library` (until `nowMs + forMs`); false while another process does.
+    func takeAuthorityLease(_ library: String, holder: UUID, nowMs: Int64, forMs: Int64 = 60_000) throws -> Bool {
+        let item = authorityLeaseItem(library)
+        let lease = AuthorityLease(holder: holder, untilMs: nowMs + forMs)
+        let bytes = try JSONEncoder().encode(lease)
+        var status = items.add(item, secret: SecretBytes(copying: bytes), tag: lease.tag)
+        if status == errSecDuplicateItem {
+            guard let held = try items.read(item),
+                  let current = try? JSONDecoder().decode(AuthorityLease.self, from: held.withUnsafeBytes { Data($0) }),
+                  current.untilMs < nowMs || current.holder == holder else { return false }
+            guard items.remove(item, matchingTag: current.tag) == errSecSuccess else { return false }
+            status = items.add(item, secret: SecretBytes(copying: bytes), tag: lease.tag)
+            if status == errSecDuplicateItem { return false }
+        }
+        guard status == errSecSuccess else { throw StorageError.unavailable("Keychain lease write failed") }
+        return true
+    }
+
+    func releaseAuthorityLease(_ library: String, holder: UUID) {
+        _ = items.remove(authorityLeaseItem(library), matchingTag: Data(holder.uuidString.utf8))
+    }
+}
