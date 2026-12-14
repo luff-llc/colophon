@@ -653,21 +653,38 @@ actor SessionWorker {
             try await persistSaved(engine, account: account)
         }
     }
+    /// What the last stored saved state held: the engine, its head, its namespace revisions and the paths it holds. A
+    /// session applies a snapshot after every sync pass, and each asks for a checkpoint; sealing an unchanged state again
+    /// re-encodes and re-encrypts the whole library (about 1 s of CPU a minute at 4,000 episodes while the app sat idle).
+    private var lastSavedMark: (engine: ObjectIdentifier, account: String, mark: String)?
+
     /// Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a
-    /// floor, so a relaunch whose store no longer holds the raise stays stopped (spec §1 "A stop").
-    private func persistSaved(_ engine: ColophonEngine, account: String) async throws {
+    /// floor, so a relaunch whose store no longer holds the raise stays stopped (spec §1 "A stop"). An unchanged state is
+    /// not sealed again unless `force`.
+    private func persistSaved(_ engine: ColophonEngine, account: String, force: Bool = false) async throws {
         let state: SavedState
+        let previous = lastSavedMark.flatMap { $0.engine == ObjectIdentifier(engine) && $0.account == account ? $0.mark : nil }
+        let mark: String
         do {
-            state = try await engine.run { engine in
+            // The rolling integrity audit runs on every request, whether or not the state is sealed again.
+            let (saved, current): (SavedState?, String) = try await engine.run { engine in
                 _ = try engine.verifyBatch(limit: 128)
-                return try withEntropy(32) { try engine.save(nonceSeed: $0) }
+                let stats = try engine.stats()
+                let revisions = try engine.revisions().map { "\($0.namespace)=\($0.revision)" }.sorted().joined(separator: ",")
+                let current = "\(try engine.headSeq()) \(try engine.headDigest()) \(stats.heldPaths) \(stats.unreadPaths) \(revisions)"
+                guard force || current != previous else { return (nil, current) }
+                return (try withEntropy(32) { try engine.save(nonceSeed: $0) }, current)
             }
+            guard let saved else { return }
+            state = saved
+            mark = current
         } catch let error as ColophonError {
             // A failed audit makes this engine unusable. Reopen on the next hint, even for an unchanged folder.
             if case .integrity = error { await discard(engine) }
             throw error
         }
         try await cache.save(JSONEncoder().encode(SavedFile(state)), libraryID: account)
+        lastSavedMark = (ObjectIdentifier(engine), account, mark)
     }
 
     // MARK: Snapshot
@@ -788,7 +805,7 @@ actor SessionWorker {
     /// a stopped reader answers no question of currency, and the host builds nothing.
     private func stoppedSnapshot(_ engine: ColophonEngine, stop: AccountStop, standing: Standing) async throws -> SessionSnapshot {
         // The moment the stop is verified it is persisted (the sealed saved state carries it as a floor).
-        if !lastPhase.isStopped, let account = accountID { try await persistSaved(engine, account: account) }
+        if !lastPhase.isStopped, let account = accountID { try await persistSaved(engine, account: account, force: true) }
         let members = try await engine.run { try $0.members() }
         let homes = try await engine.run { try $0.homes() }
         var revisions: [String: UInt64] = [:]
