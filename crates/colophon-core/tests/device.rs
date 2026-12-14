@@ -481,7 +481,7 @@ fn the_reason_vectors_match_the_core() {
 #[test]
 fn decisions_are_read_only_from_records_this_device_signed() {
     use colophon_core::device::records::*;
-    let mine = Decisions { choice: Some(PairChoice::BringIn), bringing: true, brought_in: false };
+    let mine = Decisions { choice: Some(PairChoice::Separate), bringing: false, brought_in: false, working: Some(LibrarySide::Earlier) };
     let write = pair_write("me", "E", &mine);
     assert_eq!(write.kind, "pair");
     let held = DeviceRecord { id: write.id.clone(), author: "me".into(), fields: write.fields.clone() };

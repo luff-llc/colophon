@@ -2,7 +2,7 @@
 //!
 //! A device reads only records it authored itself: another member can write a record with this
 //! device's ID in it, but not with this device's signature, so the author check is the guard.
-use super::launch::{Decisions, PairChoice};
+use super::launch::{Decisions, LibrarySide, PairChoice};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -76,6 +76,12 @@ pub fn pair_write(member: &str, earlier: &str, decisions: &Decisions) -> DeviceW
         "bringing": decisions.bringing,
         "broughtIn": decisions.brought_in,
     });
+    if let Some(side) = decisions.working {
+        fields["working"] = json!(match side {
+            LibrarySide::Earlier => "earlier",
+            LibrarySide::Kept => "kept",
+        });
+    }
     if let Some(choice) = decisions.choice {
         fields["choice"] = json!(choice_text(choice));
     }
@@ -106,6 +112,11 @@ pub fn decisions(records: &[DeviceRecord], member: &str, earlier: &str) -> Decis
         choice: f["choice"].as_str().and_then(choice_of),
         bringing: f["bringing"].as_bool().unwrap_or(false),
         brought_in: f["broughtIn"].as_bool().unwrap_or(false),
+        working: match f["working"].as_str() {
+            Some("earlier") => Some(LibrarySide::Earlier),
+            Some("kept") => Some(LibrarySide::Kept),
+            _ => None,
+        },
     }
 }
 
