@@ -1001,7 +1001,7 @@ import ColophonKeys
     /// even when the home now holds the request and never answers; the pass runs behind the open library.
     @Test func aLaunchMinutesAfterASyncOpensWithoutWaitingForTheHome() async throws {
         let fixture = try Fixture()
-        let app = fixture.app("First")
+        let app = fixture.app("First", transport: fixture.home)
         try await fixture.createHostedLibrary(in: app)
         let first = fixture.flow(app, named: "First")
         await first.start()
@@ -1028,7 +1028,7 @@ import ColophonKeys
     /// The window is minutes: past it, or after a bring-in (which forgets the sync), the launch waits for the home again.
     @Test func aSyncOlderThanTheWindowOrForgottenMakesTheLaunchWait() async throws {
         let fixture = try Fixture()
-        var app = fixture.app("First")
+        var app = fixture.app("First", transport: fixture.home)
         try await fixture.createHostedLibrary(in: app)
         let first = fixture.flow(app, named: "First")
         await first.start()
