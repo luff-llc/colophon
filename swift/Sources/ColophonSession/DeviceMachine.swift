@@ -50,6 +50,8 @@ struct DeviceMachine: Sendable {
         var memberKey: String?
         var hasOwnerKey: Bool
         var testLibrary: Bool
+        /// The records are a library this device's own keys made, with no note yet.
+        var unfinishedLibrary = false
     }
 
     enum PasskeyOutcome: String, Codable, Sendable {
@@ -83,7 +85,7 @@ struct DeviceMachine: Sendable {
         var member: String?
         var usable: Bool
         var phase: OpenPhase
-        /// Outer nil: not removed. Inner: when, when known. Encoded as the core reads `Option<Option<u64>>`.
+        /// Nil: not removed. Else when, when known.
         var removed: Removal?
         var combinedInto: Bool
         var testEndsMs: Int64?
@@ -119,9 +121,7 @@ struct DeviceMachine: Sendable {
             try c.encode(member, forKey: .member)
             try c.encode(usable, forKey: .usable)
             try c.encode(phase, forKey: .phase)
-            // serde reads `null` as None and a number as Some(Some(n)); Some(None) can't be written as JSON, so a
-            // removal at an unknown time is sent as 0 ("since the start"), which the screens show without a date.
-            if let removed { try c.encode(removed.sinceMs ?? 0, forKey: .removed) } else { try c.encodeNil(forKey: .removed) }
+            try c.encodeIfPresent(removed, forKey: .removed)
             try c.encode(combinedInto, forKey: .combinedInto)
             try c.encode(testEndsMs, forKey: .testEndsMs)
             try c.encode(sync, forKey: .sync)
@@ -130,17 +130,17 @@ struct DeviceMachine: Sendable {
         }
     }
 
-    /// A removal the verified history names, at this time when known.
+    /// A removal the verified history names, at this time when known: `{"sinceMs": n|null}`.
     struct Removal: Codable, Sendable, Equatable {
         var sinceMs: Int64?
         init(sinceMs: Int64?) { self.sinceMs = sinceMs }
+        private enum Keys: String, CodingKey { case sinceMs }
         init(from decoder: any Decoder) throws {
-            let c = try decoder.singleValueContainer()
-            sinceMs = c.decodeNil() ? nil : try c.decode(Int64.self)
+            sinceMs = try decoder.container(keyedBy: Keys.self).decodeIfPresent(Int64.self, forKey: .sinceMs)
         }
         func encode(to encoder: any Encoder) throws {
-            var c = encoder.singleValueContainer()
-            if let sinceMs { try c.encode(sinceMs) } else { try c.encodeNil() }
+            var c = encoder.container(keyedBy: Keys.self)
+            try c.encode(sinceMs, forKey: .sinceMs)
         }
     }
 
@@ -216,7 +216,7 @@ struct DeviceMachine: Sendable {
             case .failed(let fault): try c.encode("failed", forKey: .kind); try c.encode(fault, forKey: .fault)
             case .launchSyncFinished(let sync, let removed):
                 try c.encode("launchSyncFinished", forKey: .kind); try c.encode(sync, forKey: .sync)
-                if let removed { try c.encode(removed.sinceMs ?? 0, forKey: .removed) } else { try c.encodeNil(forKey: .removed) }
+                try c.encodeIfPresent(removed, forKey: .removed)
             case .wake: try c.encode("wake", forKey: .kind)
             case .foreground: try c.encode("foreground", forKey: .kind)
             }
@@ -232,7 +232,7 @@ struct DeviceMachine: Sendable {
     }
 
     enum Arrival: Decodable, Sendable, Equatable {
-        case returning, created
+        case returning, created, welcomedBack
         case sharedWithOtherApps(apps: [String])
 
         private enum Keys: String, CodingKey { case kind, apps }
@@ -240,6 +240,7 @@ struct DeviceMachine: Sendable {
             let c = try decoder.container(keyedBy: Keys.self)
             switch try c.decode(String.self, forKey: .kind) {
             case "created": self = .created
+            case "welcomedBack": self = .welcomedBack
             case "sharedWithOtherApps": self = .sharedWithOtherApps(apps: try c.decode([String].self, forKey: .apps))
             default: self = .returning
             }
@@ -251,11 +252,13 @@ struct DeviceMachine: Sendable {
         case open(library: String, arrival: Arrival)
         case foundRecords
         case otherLibrary(earlier: String, kept: String)
-        case waitingForDevice
+        case waitingForDevice(cannotReachHome: Bool)
         case removed(sinceMs: Int64?, canStillRead: Bool)
         case cannotOpen(LibraryReason)
 
-        private enum Keys: String, CodingKey { case kind, library, arrival, earlier, kept, sinceMs, canStillRead, reason }
+        private enum Keys: String, CodingKey {
+            case kind, library, arrival, earlier, kept, sinceMs, canStillRead, reason, cannotReachHome
+        }
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
             switch try c.decode(String.self, forKey: .kind) {
@@ -265,7 +268,8 @@ struct DeviceMachine: Sendable {
             case "foundRecords": self = .foundRecords
             case "otherLibrary": self = .otherLibrary(earlier: try c.decode(String.self, forKey: .earlier),
                                                       kept: try c.decode(String.self, forKey: .kept))
-            case "waitingForDevice": self = .waitingForDevice
+            case "waitingForDevice":
+                self = .waitingForDevice(cannotReachHome: try c.decodeIfPresent(Bool.self, forKey: .cannotReachHome) ?? false)
             case "removed": self = .removed(sinceMs: try c.decodeIfPresent(Int64.self, forKey: .sinceMs),
                                             canStillRead: try c.decode(Bool.self, forKey: .canStillRead))
             case "cannotOpen": self = .cannotOpen(try c.decode(LibraryReason.self, forKey: .reason))
@@ -296,6 +300,7 @@ struct DeviceMachine: Sendable {
         case tryQuietPasskey
         case makeLibrary(withHome: Bool)
         case openLibrary(library: String, owner: Owner, syncBrieflyMs: Int64?, switchingFrom: String?)
+        case finishNote(library: String)
         case discardStaleNote
         case arriveAtPair(earlier: String, kept: String)
         case askAtHome
@@ -323,6 +328,7 @@ struct DeviceMachine: Sendable {
                                     owner: try c.decode(Owner.self, forKey: .owner),
                                     syncBrieflyMs: try c.decodeIfPresent(Int64.self, forKey: .syncBrieflyMs),
                                     switchingFrom: try c.decodeIfPresent(String.self, forKey: .switchingFrom))
+            case "finishNote": self = .finishNote(library: try c.decode(String.self, forKey: .library))
             case "discardStaleNote": self = .discardStaleNote
             case "arriveAtPair": self = .arriveAtPair(earlier: try c.decode(String.self, forKey: .earlier),
                                                       kept: try c.decode(String.self, forKey: .kept))

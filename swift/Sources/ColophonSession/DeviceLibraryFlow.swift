@@ -355,8 +355,8 @@ import os
     @ObservationIgnored private var launchSelected: String?
     /// The waiting screen a check started from: a check that can't reach the home leaves it waiting.
     @ObservationIgnored private var launchChecking: LibraryState?
-    /// The passkey let this device in: the open library welcomes it back.
-    @ObservationIgnored private var passkeyArrival = false
+    /// The records looked like this device's own unfinished library but weren't: launch treats them as found records.
+    @ObservationIgnored private var unfinishedRejected = false
     /// An effect opened an engine in this launch: the next Open the machine names is a new arrival.
     @ObservationIgnored private var openedNow = false
 
@@ -1968,14 +1968,8 @@ import os
         launchExpiry = expires
         launchQuietPasskey = tryQuietPasskey
         launchSelected = selectedLibrary
-        passkeyArrival = false
+        unfinishedRejected = false
         let records = try await OpenTiming.measure("launch.inspect") { try await LibraryRecords.inspect(app.records, now: settings.now()) }
-        // A first open that stopped between the records and the note is this device's own library: finish it rather
-        // than calling it a library from another device. A repair of this device's own half-written step, not a decision.
-        if records.hasRecords, try app.keychain.account() == nil, try await finishUnfinishedLibrary(records) {
-            machine.reset()
-            return
-        }
         let facts = try await deviceFacts(records)
         if let selectedLibrary {
             guard facts.note?.library == selectedLibrary, records.account == nil || records.account == selectedLibrary
@@ -1998,7 +1992,8 @@ import os
                                    joiningKeptFrom: $0.joiningKeptFrom, ownerPasskey: $0.ownerPasskey != nil) },
             memberKey: memberID,
             hasOwnerKey: hasOwner,
-            testLibrary: launchExpiry != nil)
+            testLibrary: launchExpiry != nil,
+            unfinishedLibrary: note == nil && records.hasRecords && records.localOnly && hasKey && hasOwner && !unfinishedRejected)
     }
 
     /// Steps the machine with `first` and every event its effects answer with, until it rests.
@@ -2057,11 +2052,10 @@ import os
             var alreadyOpen = false
             if case .open = state { alreadyOpen = !openedNow }
             if !alreadyOpen {
-                state = .open(passkeyArrival ? .welcomedBack(itemsOnTheirWay: nil) : await libraryArrival(arrival))
+                state = .open(await libraryArrival(arrival))
             }
             openedNow = false
             notice = shown
-            if arrival == .created, let session { declareCatalog(in: session) }
         case .foundRecords:
             dropPendingCandidate()
             if let records = launchRecords {
@@ -2073,10 +2067,19 @@ import os
         case .otherLibrary:
             // `arriveAtPair` showed the journey's screen.
             dropPendingCandidate()
-        case .waitingForDevice:
+        case .waitingForDevice(let cannotReachHome):
             dropPendingCandidate()
-            guard let request = pendingRequest else { return }
-            state = .waiting(waitingScreen(for: request, note: try? app.keychain.account()))
+            var waiting: WaitingForDevice
+            if let request = pendingRequest {
+                waiting = waitingScreen(for: request, note: try? app.keychain.account())
+            } else if case .waiting(let shown) = state {
+                waiting = shown
+            } else {
+                return
+            }
+            // Offline or busy while waiting: the code stays on screen and its line says the home can't be reached.
+            waiting.cannotReachHome = cannotReachHome
+            state = .waiting(waiting)
         case .removed(let sinceMs, let canStillRead):
             if case .open = state {
                 // The launch's sync, behind the open library, brought this device's removal.
@@ -2088,19 +2091,12 @@ import os
                 state = .cannotOpen(.other)
                 return
             }
-            let since = sinceMs.flatMap { $0 > 0 ? Self.date($0) : nil }
+            let since = sinceMs.map(Self.date)
             let removed = RemovedDevice(since: since, canStillRead: canStillRead, canUsePasskey: await libraryHasPasskey())
             do { try showRemoval(removed, account: note.account, member: member) }
             catch { state = .cannotOpen(.other) }
         case .cannotOpen(let reason):
             dropPendingCandidate()
-            if let previous = launchChecking, case .waiting(var waiting) = previous, Self.waitsForNetwork(reason) {
-                // Offline or busy while waiting: still waiting. The code stays on screen and its line says the home
-                // can't be reached; the machine's wake checks again.
-                waiting.cannotReachHome = true
-                state = .waiting(waiting)
-                return
-            }
             switch reason {
             case .offline:
                 state = .unreachable
@@ -2138,6 +2134,15 @@ import os
                 return .created(library: library)
             case .openLibrary(let library, let owner, let syncBrieflyMs, let switchingFrom):
                 return try await openLibrary(library, owner: owner, syncBrieflyMs: syncBrieflyMs, switchingFrom: switchingFrom)
+            case .finishNote(let library):
+                guard let candidate = try await finishUnfinishedLibrary(library) else {
+                    unfinishedRejected = true
+                    let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                    return .launch(try await deviceFacts(records))
+                }
+                pendingCandidate = candidate
+                openedNow = true
+                return .created(library: library)
             case .discardStaleNote:
                 try app.keychain.discardStaleAccount(try app.keychain.account())
             case .arriveAtPair(let earlier, let kept):
@@ -2178,7 +2183,6 @@ import os
         do {
             guard try await openWithPasskey(immediatelyAvailable: true) else { return .noPasskey }
             // `openWithPasskey` opened the library and let this device in: the machine hears about it as an open.
-            passkeyArrival = true
             pendingCandidate = session
             pendingOpened = session.map(openedFacts(_:))
             return .opened
@@ -2356,16 +2360,9 @@ import os
         switch arrival {
         case .returning: .returning
         case .created: .created
+        case .welcomedBack: .welcomedBack(itemsOnTheirWay: nil)
         case .sharedWithOtherApps(let apps):
             .sharedWithOtherApps(otherApps: apps, protection: protection(for: session?.libraryKeys ?? []))
-        }
-    }
-
-    /// The reasons that wait for the network by themselves.
-    nonisolated static func waitsForNetwork(_ reason: LibraryReason) -> Bool {
-        switch reason {
-        case .offline, .homeBusy: true
-        default: false
         }
     }
 
@@ -2406,9 +2403,10 @@ import os
     /// A first open that stopped between writing the new library's records and storing the device's note (the app was
     /// closed or killed): the records are this device's own library, made by its keys, which are still here. Finish the
     /// note and open it as the first open would have, instead of calling it "your library from another device".
-    private func finishUnfinishedLibrary(_ records: LibraryRecords) async throws -> Bool {
-        guard let account = records.account, records.localOnly, try app.keychain.account() == nil,
-              try app.keychain.hasMemberKey(), try app.keychain.hasOwnerKey() else { return false }
+    /// The core asks for this (`FinishNote`) when the facts say so; this checks the records really are this device's own
+    /// before it writes the note. Nil when they aren't: launch then treats them as found records.
+    private func finishUnfinishedLibrary(_ account: String) async throws -> ColophonSession? {
+        guard try app.keychain.account() == nil, try app.keychain.hasMemberKey(), try app.keychain.hasOwnerKey() else { return nil }
         let member = try await KeyCustody.keyID(of: app.keychain.keys)
         let ownerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
         let candidate = ColophonSession(configuration: app.configuration(home: nil, owner: app.keychain.ownerKeys),
@@ -2417,7 +2415,7 @@ import os
         guard candidate.libraryID == account, candidate.memberID == member, candidate.hasUsableContent,
               candidate.homes.isEmpty, ColophonDevice.hasControl(ownerID, in: candidate) else {
             candidate.stopSync()
-            return false
+            return nil
         }
         do {
             var note = DeviceAccount(account: account, home: nil, homeLabel: "")
@@ -2429,8 +2427,8 @@ import os
             throw error
         }
         Self.log.notice("finished a library this device began making")
-        try await openCreated(candidate)
-        return true
+        deviceOwnerID = ownerID
+        return candidate
     }
 
     /// An app that opens a library for the first time takes its history as it stands: the key changes made before
@@ -2462,22 +2460,6 @@ import os
         var address = url.absoluteString
         while address.hasSuffix("/") { address.removeLast() }
         return address
-    }
-
-    private func openCreated(_ candidate: ColophonSession) async throws {
-        do {
-            guard let account = candidate.libraryID else { throw SessionError.notReady }
-            deviceOwnerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
-            _ = try registerApp(in: account)
-            loadNudge(for: account)
-            testLibraryEnds = await candidate.testLibraryEnd()
-            session = candidate
-            state = .open(.created)
-            declareCatalog(in: candidate)
-        } catch {
-            candidate.stopSync()
-            throw error
-        }
     }
 
     /// Declares the shared catalog (`LibraryCatalog`) once this device holds the library's own key as a device key: the
