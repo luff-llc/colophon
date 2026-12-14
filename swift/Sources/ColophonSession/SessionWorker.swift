@@ -326,6 +326,15 @@ actor SessionWorker {
 
     // MARK: Storage
 
+    /// Packs settled records when the folder holds enough loose ones (`FolderMedium.pack`; cheap when it doesn't). Between
+    /// the worker's other steps; a failure leaves every record where it was and is tried on the next trigger.
+    func packRecords() async {
+        _ = try? await gated {
+            guard let folder = try storage() as? FolderMedium else { return 0 }
+            return try folder.pack()
+        }
+    }
+
     func storage() throws -> any RecordMedium {
         if let medium { return medium }
         let resolved = try configuration.location.resolve(); medium = resolved; return resolved

@@ -69,6 +69,9 @@ import Observation
     /// (`LibraryScheduler`), never loops of their own. `syncOn`/`dueOn` say whether each takes triggers now.
     @ObservationIgnored let syncJob = JobID("sync")
     @ObservationIgnored let dueJob = JobID("due")
+    /// Moves settled records into a few pack files (`FolderMedium.pack`): on coming to the foreground (never per write: it
+    /// lists the folder), within the scheduler's budget. Not paused with the exchange.
+    @ObservationIgnored let packJob = JobID("storage.pack")
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
@@ -106,17 +109,20 @@ import Observation
     init(configuration: SessionConfiguration, expectedAccount: String?, deviceKeychain: DeviceKeychain? = nil) {
         worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount, deviceKeychain: deviceKeychain); homesConfigured = !configuration.homes.isEmpty
         if homesConfigured { syncState = .idle }
-        let syncJob = syncJob, dueJob = dueJob
+        let syncJob = syncJob, dueJob = dueJob, packJob = packJob
         let sync: @Sendable () async -> JobNext = { [weak self] in await self?.syncPass() ?? .idle }
         let due: @Sendable () async -> JobNext = { [weak self] in await self?.duePass() ?? .idle }
+        let worker = worker
+        let pack: @Sendable () async -> JobNext = { await worker.packRecords(); return .idle }
         schedule { scheduler in
             await scheduler.register(syncJob, on: [.foreground, .homeEvent, .networkChange], paused: true, run: sync)
             await scheduler.register(dueJob, on: [.foreground], paused: true, run: due)
+            await scheduler.register(packJob, on: [.foreground], run: pack)
         }
     }
     deinit {
         checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel()
-        let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob], previous = schedulerChain
+        let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob, packJob], previous = schedulerChain
         Task { await previous?.value; for job in jobs { await scheduler.remove(job) } }
     }
 
