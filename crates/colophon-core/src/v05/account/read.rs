@@ -690,6 +690,14 @@ impl Account {
         out
     }
 
+    /// Whether a current member's grant carries a write budget, which is counted across every
+    /// namespace it names (so widening it changes what the budget spans).
+    pub fn has_write_budget(&self, member: &str) -> bool {
+        self.d.auth.state().members().iter().any(|m| {
+            m.revoked_seq.is_none() && m.request.member_id() == member && m.terms.writes().is_some()
+        })
+    }
+
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.
     pub fn members(&self) -> Vec<MemberInfo> {
         let st = self.d.auth.state();

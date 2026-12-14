@@ -2202,10 +2202,18 @@ fn ensure_catalog(
             .engine
             .account()
             .begin_add_namespaces(&declarations, std::slice::from_ref(&me), fresh()?)?;
-        owner.act(action)?;
+        // Publish first: another program on this library may declare the catalog at the same
+        // seq. Only the entry the home takes is saved here; a lost race saves nothing.
+        let stores = owner.stage_action(action)?;
         owner.sync_required(env).map_err(|e| e.with_detail(|d| {
-            format!("{d}. The catalog was saved locally. Publication is unconfirmed. Check device access before retrying.")
+            format!("{d}. The catalog was not saved. Run the approval again: it reads the library first.")
         }))?;
+        owner.commit_actions(&stores)?;
+    }
+    // A grant with a write budget is counted across every namespace it names, so widening it
+    // to collections a replica doesn't read would stop that replica writing. Leave it as asked.
+    if owner.engine.account().has_write_budget(device) {
+        return Ok(());
     }
     let given: Vec<_> = missing.iter().chain(unreached.iter()).copied().collect();
     let records: Vec<Value> = given
