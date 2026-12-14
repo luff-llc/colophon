@@ -795,6 +795,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_default_policy(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_device_decisions(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_device_pair_write(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_device_reason_info(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_device_step(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_history_page(
@@ -2174,6 +2182,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_default_policy(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_device_decisions(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_device_pair_write(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_device_reason_info(`reasonJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_device_step(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_current_webauthn_controller(`entries`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_history_page(`body`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2370,6 +2386,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_default_policy() and 0xFFFF) != 14553) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_decisions() and 0xFFFF) != 63534) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_pair_write() and 0xFFFF) != 27846) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_reason_info() and 0xFFFF) != 24114) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_step() and 0xFFFF) != 26101) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() and 0xFFFF) != 989) {
@@ -26026,6 +26054,69 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     UniffiLib.uniffi_colophon_ffi_fn_func_account_default_policy(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * This device's decisions for a pair, read only from records it signed: `{member, earlier,
+         * records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
+         */
+    @Throws(AccountException::class) fun `deviceDecisions`(`inputJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_device_decisions(
+    
+        
+        FfiConverterString.lower(`inputJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The `library.devices` record for a pair's decisions: `{member, earlier, decisions}` in,
+         * `{kind, id, fields}` out.
+         */
+    @Throws(AccountException::class) fun `devicePairWrite`(`inputJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_device_pair_write(
+    
+        
+        FfiConverterString.lower(`inputJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * What every platform shows for a reason: a `Reason` JSON in, `{stillWorks, wayOn, quiet, bug}` out.
+         */
+    @Throws(AccountException::class) fun `deviceReasonInfo`(`reasonJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_device_reason_info(
+    
+        
+        FfiConverterString.lower(`reasonJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * One step of the device machine: `{machine?, event, nowMs}` in, `{machine, state, notice,
+         * effects}` out. The host keeps `machine` as an opaque value and performs `effects` in order.
+         */
+    @Throws(AccountException::class) fun `deviceStep`(`inputJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_device_step(
+    
+        
+        FfiConverterString.lower(`inputJson`),_status)
 }
     )
     }

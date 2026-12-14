@@ -68,7 +68,7 @@ public actor LibraryScheduler {
     private struct Job {
         let id: JobID
         let triggers: Set<JobTrigger>
-        let run: @Sendable () async -> JobNext
+        let run: @Sendable (JobTrigger) async -> JobNext
         var paused = false
         var running: Task<Void, Never>?
         var again: JobTrigger?
@@ -93,6 +93,13 @@ public actor LibraryScheduler {
     @discardableResult
     public func register(_ id: JobID, on triggers: Set<JobTrigger>, paused: Bool = false,
                          run: @escaping @Sendable () async -> JobNext) -> JobID {
+        register(id, on: triggers, paused: paused, trigger: { _ in await run() })
+    }
+
+    /// Registers a job whose run is told the trigger that started it (a timer, the network, the foreground).
+    @discardableResult
+    public func register(_ id: JobID, on triggers: Set<JobTrigger>, paused: Bool = false,
+                         trigger run: @escaping @Sendable (JobTrigger) async -> JobNext) -> JobID {
         guard jobs[id.raw] == nil else { return id }
         jobs[id.raw] = Job(id: id, triggers: triggers.union([.time]), run: run, paused: paused)
         return id
@@ -199,7 +206,7 @@ public actor LibraryScheduler {
         job.running = Task { [weak self] in
             let wall = ContinuousClock.now
             let cpu = Self.processCPU()
-            let next = await run()
+            let next = await run(trigger)
             let used = Self.processCPU() - cpu
             OpenTiming.noteJob(name, since: wall, cpu: used, detail: "\(trigger.rawValue) \(mode.rawValue)")
             await self?.finished(key, cpu: used, next: next)
