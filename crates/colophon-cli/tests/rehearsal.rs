@@ -410,7 +410,7 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     // The library also declares the shared catalog, as an app's first open would.
     assert_eq!(
         invite["namespaces"],
-        json!(["connections", "library", "library.purchases", "reading.books", "reading.projects"])
+        json!(["connections", "library", "library.devices", "library.purchases", "reading.books", "reading.projects"])
     );
     assert_eq!(
         invite["address"],

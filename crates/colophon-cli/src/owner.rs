@@ -1573,6 +1573,23 @@ pub(crate) fn library_expiry(home: &str, duration: &str, now: i64) -> CliResult<
         .map_err(|error| usage(error.detail()))
 }
 
+/// Removes `library.devices` from a grant's record terms when the library doesn't declare it.
+/// Only that namespace: every other undeclared namespace is still refused by name.
+pub fn drop_undeclared_device_notes(mut terms: Value, declared: &Value) -> Value {
+    let ns = colophon_core::device::records::NAMESPACE;
+    let is_declared = declared
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|d| d["namespace"] == ns);
+    if !is_declared {
+        if let Some(records) = terms.get_mut("records").and_then(Value::as_array_mut) {
+            records.retain(|r| r["namespace"] != ns);
+        }
+    }
+    terms
+}
+
 /// What to let in, from what was asked: never wider. With no namespace option, everything as
 /// asked. With them, each namespace at the highest level named for it that the request
 /// reaches: `--write` keeps write (or the propose asked for), `--propose` keeps propose (a
@@ -2321,8 +2338,12 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         expires_ms,
         allowed.as_ref(),
     )?;
-    // A namespace the library doesn't declare is refused now, by name, before the prompt.
     let declared = s.engine.account().declared_namespaces();
+    // A device always asks for its own notes (`library.devices`). A library that doesn't
+    // declare it yet lets the device in without them, rather than refusing: the namespace
+    // arrives later with the catalog, and the grant still never reaches past the request.
+    let terms = drop_undeclared_device_notes(terms, &declared);
+    // A namespace the library doesn't declare is refused now, by name, before the prompt.
     let missing: Vec<&str> = terms["records"]
         .as_array()
         .into_iter()
@@ -4163,6 +4184,28 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    #[test]
+    fn device_notes_drop_only_when_undeclared_and_nothing_else_does() {
+        use serde_json::json;
+        let terms = json!({"records": [
+            {"namespace": "listening.podcasts", "access": "write"},
+            {"namespace": "library.devices", "access": "write"},
+            {"namespace": "reading.books", "access": "read"}
+        ]});
+        let without = json!([{"namespace": "listening.podcasts"}]);
+        let kept = super::drop_undeclared_device_notes(terms.clone(), &without);
+        let names: Vec<&str> = kept["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["namespace"].as_str().unwrap())
+            .collect();
+        // Only the device notes go; an undeclared kind is left for the refusal by name.
+        assert_eq!(names, ["listening.podcasts", "reading.books"]);
+        let with = json!([{"namespace": "listening.podcasts"}, {"namespace": "library.devices"}]);
+        assert_eq!(super::drop_undeclared_device_notes(terms.clone(), &with), terms);
+    }
+
     #[test]
     fn a_service_grant_takes_an_https_or_urn_audience() {
         let t = super::service_terms(Some("urn:typeset"), Some("typeset.check")).unwrap();
