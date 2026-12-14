@@ -737,9 +737,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused; it is spent whatever the answer. */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?): SessionSnapshot = gated {
         if (engine == null) reconcile()
+        // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it. Only
+        // that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
+        // namespace is still refused by the core, by name.
+        val declared = engine?.run { e -> DeviceRecordsTerms.declaredNames(e.namespacesJson()) }
         withOwner { owner, custody, ownerId ->
             val signers = signers(owner, ownerId, SignerNeed.MEMBER)
-            val t = terms ?: narrowed(request.termsJson)
+            val asked = terms ?: narrowed(request.termsJson)
+            val t = if (declared == null) asked else DeviceRecordsTerms.droppingUndeclaredDeviceRecords(asked, declared)
             owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(request.record, t, signers, pairing, it) } }
         }
         // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
@@ -1800,3 +1805,22 @@ internal object AccountCreator {
 
 /** One monitor per ledger lock file in this JVM: a JVM cannot hold two file locks on one file, so sessions in one process wait here first. */
 private val ledgerMonitors = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+internal object DeviceRecordsTerms {
+    const val DEVICE_NAMESPACE = "library.devices"
+
+    fun declaredNames(json: String): Set<String> =
+        ((Json.parse(json) as? List<*>) ?: emptyList<Any?>()).mapNotNull { (it as? Map<*, *>)?.get("namespace") as? String }.toSet()
+
+    /** The terms without their `library.devices` record when the library doesn't declare it. Never wider: only removes. */
+    fun droppingUndeclaredDeviceRecords(terms: String, declared: Set<String>): String {
+        if (DEVICE_NAMESPACE in declared) return terms
+        val obj = Json.parse(terms) as? Map<*, *> ?: return terms
+        val records = obj["records"] as? List<*> ?: return terms
+        if (records.none { (it as? Map<*, *>)?.get("namespace") == DEVICE_NAMESPACE }) return terms
+        val kept = records.filter { (it as? Map<*, *>)?.get("namespace") != DEVICE_NAMESPACE }
+        val out = obj.entries.associate { (k, v) -> k.toString() to v }.toMutableMap()
+        if (kept.isEmpty()) out.remove("records") else out["records"] = kept
+        return Json.write(out)
+    }
+}
