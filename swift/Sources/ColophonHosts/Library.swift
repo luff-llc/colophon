@@ -119,7 +119,11 @@ public final class Library: Sendable {
     /// the outbox applies it as soon as the library opens.
     public func write(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil,
                       waitingAtMost limit: Duration) async -> OutboxFate {
-        let ticket = await write(command, observed: observed, coalescing: key)
+        await settled(await write(command, observed: observed, coalescing: key), within: limit)
+    }
+
+    /// The ticket's fate once it leaves `waiting`, or `waiting` after `limit` (the library is still opening).
+    public func settled(_ ticket: OutboxTicket, within limit: Duration) async -> OutboxFate {
         guard ticket.fate == .waiting else { return ticket.fate }
         let outbox = outbox
         return await withTaskGroup(of: OutboxFate?.self) { group in
