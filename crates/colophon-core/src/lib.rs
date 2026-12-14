@@ -5,6 +5,7 @@
 pub mod blobs;
 pub mod catalog;
 pub mod crypto;
+pub mod device;
 pub mod domain;
 pub mod engine;
 pub mod gateway;

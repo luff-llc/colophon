@@ -1,0 +1,323 @@
+- id: foundation.one-library
+  title: Every entry point gets the same library from the SDK
+  summary: One process-wide Library per app, made in the app's initializer. Screens, intents, widgets, CarPlay, background
+    tasks and the gateway call library.ready(), which is single-flight and runs off the main actor. No caller opens, locks
+    or replaces a session. The owning app's kinds stay open in the background; locking is only an exception a kind's rules
+    ask for. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built.
+  surfaces:
+  - library
+  interactions:
+  - trigger: A Shortcut, CarPlay or a widget starts the app with no screen
+    result: The library opens as at launch and the action runs
+  - trigger: Two entry points call ready() at once
+    result: One open runs; both get its result
+  states:
+  - opening
+  - open
+  - cannot open (reason)
+  settings: []
+  data:
+    reads:
+    - device note
+    - records
+    writes: []
+  copy: []
+  accessibility:
+    label: ''
+    identifier: ''
+    notes: []
+  design: []
+  depends_on: &id001 []
+  impact: high
+  platforms:
+    core:
+      status: missing
+      source: []
+      tests: []
+    swift:
+      status: missing
+      source: []
+      tests: []
+    kotlin:
+      status: missing
+      source: []
+      tests: []
+    js:
+      status: missing
+      source: []
+      tests: []
+  acceptance:
+  - given: The app is not running
+    when: The person runs Add to Play Next from Shortcuts
+    then: The episode is in Up Next and no screen was shown
+- id: foundation.outbox
+  title: A write is accepted whenever it is made
+  summary: library.write(command) appends to a device outbox sealed with the device key and returns at once, whether the library
+    is open, opening, syncing or locked by protected data. Entries apply in order when the engine can take them; each one's
+    fate (applied, sent, refused with a reason) is observable. Everyday commands carry no revision fence; a command that reflects
+    what the person saw opts in with observed:. High-rate writes such as positions coalesce. Proposed 14 Dec 2026 ("A sturdier
+    Colophon foundation"); not built.
+  surfaces:
+  - library
+  interactions:
+  - trigger: A write while the library is still opening or the phone is locked
+    result: It is kept and applied once the library can take it
+  - trigger: The library's rules refuse an entry
+    result: The person sees the reason and the way on; nothing is dropped silently
+  states:
+  - queued
+  - applied
+  - sent
+  - refused
+  settings: []
+  data:
+    reads:
+    - outbox
+    writes:
+    - outbox
+    - records
+  copy: []
+  accessibility:
+    label: ''
+    identifier: ''
+    notes: []
+  design: []
+  depends_on:
+  - foundation.one-library
+  impact: high
+  platforms:
+    core:
+      status: missing
+      source: []
+      tests: []
+    swift:
+      status: missing
+      source: []
+      tests: []
+    kotlin:
+      status: missing
+      source: []
+      tests: []
+    js:
+      status: missing
+      source: []
+      tests: []
+  acceptance:
+  - given: Playback runs with the phone locked for 10 minutes
+    when: The person adds an episode to Play Next from Siri
+    then: The positions and the add reach the library and the home within one sync
+- id: foundation.device-state
+  title: The library is the only record of decisions
+  summary: The device keeps secrets (keychain) and caches only. Every cache is stamped with its format and build and is deleted
+    and rebuilt on any mismatch, never read in an old shape. Decisions (a choice for a pair of libraries, a finished bring-in,
+    a nudge shown) are signed records in the library the device has open; facts the history proves are read from it, never
+    copied. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built. Core reads Decisions; the device-scoped record
+    kind that stores them is not built yet.
+  surfaces:
+  - library
+  interactions:
+  - trigger: An update installs over a build that left a bring-in half done
+    result: The first launch shows the step the library's history says
+  states:
+  - cache valid
+  - cache discarded
+  settings: []
+  data:
+    reads:
+    - verified history
+    - keychain
+    writes:
+    - device records in the library
+  copy: []
+  accessibility:
+    label: ''
+    identifier: ''
+    notes: []
+  design: []
+  depends_on: *id001
+  impact: high
+  platforms:
+    core:
+      status: partial
+      source:
+      - crates/colophon-core/src/device/journey.rs#journey_step
+      - crates/colophon-core/src/device/launch.rs#Decisions
+      tests:
+      - crates/colophon-core/tests/device.rs#journey_follows_the_librarys_decisions_not_app_files
+    swift:
+      status: missing
+      source: []
+      tests: []
+    kotlin:
+      status: missing
+      source: []
+      tests: []
+    js:
+      status: missing
+      source: []
+      tests: []
+  acceptance:
+  - given: A bring-in was started on an older build
+    when: The new build launches
+    then: The screen matches the history and no file from the older build is read
+- id: foundation.scheduler
+  title: Background work runs from triggers, within a budget
+  summary: One SDK scheduler runs sync, the journey check, retries, checkpoints, compaction and relay answers. Each job has
+    a trigger (write, foreground, home event, network change) and a cost class; nothing runs on a fixed timer. CPU budgets
+    per mode match the gate's library.idle-energy entry (foreground idle, background playing, background idle). Every job
+    logs a timing line; a breach is logged by job name. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built.
+  surfaces:
+  - library
+  interactions:
+  - trigger: Nothing changes while the app is idle
+    result: No library job runs
+  - trigger: An approval is waiting
+    result: A home event or a return to the foreground checks it; no poll
+  states:
+  - idle
+  - running
+  - deferred over budget
+  settings: []
+  data:
+    reads:
+    - triggers
+    writes:
+    - timing log
+  copy: []
+  accessibility:
+    label: ''
+    identifier: ''
+    notes: []
+  design: []
+  depends_on:
+  - foundation.one-library
+  impact: high
+  platforms:
+    core:
+      status: missing
+      source: []
+      tests: []
+    swift:
+      status: missing
+      source: []
+      tests: []
+    kotlin:
+      status: missing
+      source: []
+      tests: []
+    js:
+      status: missing
+      source: []
+      tests: []
+  acceptance:
+  - given: The app plays in the background for 30 minutes with a bring-in waiting
+    when: CPU is sampled per minute
+    then: It stays within the background-playing budget
+- id: foundation.storage
+  title: Opening costs what changed, not the whole history
+  summary: On the device a library is a sealed snapshot per kind plus an append-only tail. Open reads the snapshot (MACed
+    with the device secret) and replays the tail; signatures are checked once on arrival, never at open. Compaction is a scheduler
+    job. Operation files remain the unit of exchange with homes and other apps; locally they are packed. Proposed 14 Dec 2026
+    ("A sturdier Colophon foundation"); not built.
+  surfaces:
+  - library
+  interactions:
+  - trigger: A library grows from 4,000 to 40,000 records
+    result: Warm open time stays about the same
+  states:
+  - snapshot
+  - tail
+  - compacting
+  settings: []
+  data:
+    reads:
+    - snapshot
+    - tail
+    writes:
+    - snapshot
+    - tail
+  copy: []
+  accessibility:
+    label: ''
+    identifier: ''
+    notes: []
+  design: []
+  depends_on:
+  - foundation.scheduler
+  impact: high
+  platforms:
+    core:
+      status: missing
+      source: []
+      tests: []
+    swift:
+      status: missing
+      source: []
+      tests: []
+    kotlin:
+      status: missing
+      source: []
+      tests: []
+    js:
+      status: missing
+      source: []
+      tests: []
+  acceptance:
+  - given: A library of 40,000 records on a phone
+    when: The app opens warm
+    then: Open under 300 ms and first row under 1 s
+- id: foundation.reasons
+  title: Launch rules and failure reasons live once, in the core
+  summary: 'A sans-IO device state machine in the core takes the facts (records present, device note, verified history, scheduler
+    events) and returns the next state and effects; Swift, Kotlin and JS perform the effects only. Every failure is one code
+    from a closed list, each with what still works and the way on. No catch-all: an uncovered error is logged as an SDK bug
+    by type name and shown as the nearest honest reason. Proposed 14 Dec 2026 ("A sturdier Colophon foundation"); not built.
+    Shared vectors: conformance/device/reasons.json; check: scripts/reasons-acceptance.sh (core, Swift, Kotlin).'
+  surfaces:
+  - library
+  interactions:
+  - trigger: Any launch failure
+    result: The person sees the reason's words and its way on, the same on every platform
+  states:
+  - each reason
+  settings: []
+  data:
+    reads:
+    - facts
+    writes:
+    - effects
+  copy: []
+  accessibility:
+    label: ''
+    identifier: ''
+    notes: []
+  design: []
+  depends_on:
+  - foundation.one-library
+  impact: high
+  platforms:
+    core:
+      status: implemented
+      source:
+      - crates/colophon-core/src/device/reasons.rs
+      - crates/colophon-core/src/device/launch.rs
+      - crates/colophon-core/src/device/journey.rs
+      tests:
+      - crates/colophon-core/tests/device.rs#every_reason_has_what_still_works_and_a_way_on
+      - crates/colophon-core/tests/device.rs#the_reason_vectors_match_the_core
+    swift:
+      status: missing
+      source: []
+      tests: []
+    kotlin:
+      status: missing
+      source: []
+      tests: []
+    js:
+      status: missing
+      source: []
+      tests: []
+  acceptance:
+  - given: Each reason in the list
+    when: Its acceptance test runs against the core, Swift and Kotlin
+    then: Each shows its words and way on; none shows a generic failure

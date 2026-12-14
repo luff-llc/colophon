@@ -29,6 +29,7 @@ mod types;
 mod action;
 mod convert;
 mod create;
+mod device;
 mod engine;
 mod fault;
 mod gateway;
@@ -45,6 +46,7 @@ mod websocket;
 
 pub use action::AccountAction;
 pub use create::{account_check_library_expiry, account_default_policy, AccountCreation};
+pub use device::device_step;
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 pub use fault::{AccountError, REFUSAL_REASONS};
 pub use gateway::*;
