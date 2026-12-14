@@ -114,6 +114,26 @@ public final class Library: Sendable {
         return await outbox.settled(ticket.id) ?? .waiting
     }
 
+    /// Writes `command` and waits at most `limit` for it to reach the library: for a screen that shows the change made
+    /// when it can be, and kept on the device (`waiting`) when the library can't take it yet. It is never lost either way:
+    /// the outbox applies it as soon as the library opens.
+    public func write(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil,
+                      waitingAtMost limit: Duration) async -> OutboxFate {
+        let ticket = await write(command, observed: observed, coalescing: key)
+        guard ticket.fate == .waiting else { return ticket.fate }
+        let outbox = outbox
+        return await withTaskGroup(of: OutboxFate?.self) { group in
+            group.addTask { await outbox.settled(ticket.id) }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? .waiting
+        }
+    }
+
     // MARK: The app's mode
 
     /// The app plays (or runs something the person started) in the background, or stopped. Background work keeps to the
