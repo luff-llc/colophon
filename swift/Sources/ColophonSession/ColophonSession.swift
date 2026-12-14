@@ -144,10 +144,12 @@ import Observation
         await task.value
     }
     public func refresh() async { await refresh(coalescing: false) }
+    /// A pass's own refresh: what it applies doesn't wake the sync loop again (`apply(_:fromPass:)`).
+    private func passRefresh(coalescing: Bool = false) async { await refresh(coalescing: coalescing, fromPass: true) }
     /// `coalescing`: a refresh for a hint (the folder watcher, the end of an exchange) while the session is ready lists
     /// the folder once and reconciles only when it holds something the engine has not read, or the engine holds
     /// something not yet shown (`SessionWorker.refreshIfStale`). Any other phase takes the full refresh.
-    private func refresh(coalescing: Bool) async {
+    private func refresh(coalescing: Bool, fromPass: Bool = false) async {
         guard !suspended, !Task.isCancelled else { return }
         let id = UUID(), lease = context, lockEpoch = lockGeneration
         refreshWaiters[id] = []
@@ -183,7 +185,7 @@ import Observation
             // Nothing new: what is shown is current.
             guard let snapshot = fresh else { return }
             if snapshot.phase == .ready, failureHoldsPhase { return }
-            apply(snapshot)
+            apply(snapshot, fromPass: fromPass)
             await startWatching()
         } catch { if current, !Task.isCancelled, !failureHoldsPhase { fail(error) } }
     }
@@ -950,8 +952,11 @@ import Observation
         return await task.value
     }
     @ObservationIgnored private var syncChain: Task<Bool, Never>?
+    /// The pass in flight applied a change of its own (`apply(_:fromPass:)`).
+    @ObservationIgnored private var passMoved = false
     private func runSync() async -> Bool {
         let lease = context, generation = lockGeneration
+        passMoved = false
         await restore()
         guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return false }
         // With no library there is nothing to exchange. A pass here would refresh to `noLibrary` and erase what a failed
@@ -974,16 +979,16 @@ import Observation
                 DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
             homeFaults = result.faults; homeIssues = result.issues
-            if result.stopped { syncState = .disabled; await refresh(); return true }
+            if result.stopped { syncState = .disabled; await passRefresh(); return true }
             // A reachable home can supply new records even when the whole sync must retry.
             if result.unauthorized { syncState = .unauthorized }
             else if result.failed { syncState = .error(reason: "A home exchange could not finish.") }
             else if offline { syncState = .offline(reason: HomeWords.unavailable) }
             else { syncState = .idle; lastSynced = .now }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
-            if phase != .ready { await refresh() }
-            else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
-            else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot) }
+            if phase != .ready { await passRefresh() }
+            else if result.changed || result.owesRefresh { await passRefresh(coalescing: true) }
+            else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot, fromPass: true) }
             return !result.unauthorized && !result.failed && !offline
         } catch SessionError.notReady {
             if canPublish(lease, generation) { syncState = stateBeforeExchange }
@@ -1012,7 +1017,7 @@ import Observation
     }
     /// An exchange that failed after a folder hint was answered during it: the refresh that hint skipped runs now.
     private func refreshOwed() async {
-        if await worker.owesRefresh { await refresh(coalescing: true) }
+        if await worker.owesRefresh { await passRefresh(coalescing: true) }
     }
 
     /// Wakes the background exchange loop, for example after a host learns the network returned.
@@ -1063,10 +1068,15 @@ import Observation
         syncTask = Task { [weak self, previous = stoppedSyncTask] in
             await previous?.value
             var failures = 0
+            var followUp = false
             while !Task.isCancelled {
                 guard let self else { return }
                 let ok = await self.syncNow()
                 guard !Task.isCancelled else { return }
+                // What a pass brought in can owe the homes something (an acknowledgement, a receipt): one more pass
+                // sends it, and that pass's own outcome doesn't start a third. Build 73 ran four or five per write.
+                if self.passMoved, !followUp, !self.phase.isStopped { followUp = true; continue }
+                followUp = false
                 // Stopped: no timer and no backoff. Only an event (a refresh, lock, unlock, an explicit `requestSync`) wakes the
                 // loop, and each pass returns at once without contacting a home.
                 if self.phase.isStopped { await self.syncSignal.wait(); continue }
@@ -1178,9 +1188,16 @@ import Observation
         !suspended && usable && ([.ready, .refreshing, .waitingForDownload, .retry].contains(phase) || phase.isStopped)
     }
 
-    private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false) {
+    /// `fromPass`: the snapshot a sync pass ends with. It marks `passMoved` instead of waking the loop, which decides
+    /// on one follow-up pass itself. Any other change wakes it. A refresh's own `refreshing` mark is not a change: the
+    /// `ready` that ends it woke the loop on every refresh, so each refresh and each pass that changed anything was
+    /// followed by another exchange.
+    private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false, fromPass: Bool = false) {
         guard !suspended || whileSuspended, snapshot.revision >= revision else { return }
-        if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { Task { [syncSignal] in await syncSignal.fire() } }
+        let shownPhase: SessionPhase = phase == .refreshing ? .ready : phase
+        if homesConfigured, snapshot.revision != revision || snapshot.phase != shownPhase {
+            if fromPass { passMoved = true } else { Task { [syncSignal] in await syncSignal.fire() } }
+        }
         let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
         let lost = !snapshot.usable
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions

@@ -883,13 +883,23 @@ public struct ExistingLibrary: Sendable {
             let left = max(0, wait.due.timeIntervalSince(settings.now()))
             do { try await Task.sleep(for: .seconds(min(left, Self.firstReadDelay))) } catch { return }
         }
+        var pause = interval
         while !Task.isCancelled {
-            switch journey?.step {
+            let before = journey?.step
+            switch before {
             case .approval, .waiting, .bringing: break
             default: return
             }
             await refreshJourney()
-            do { try await Task.sleep(for: interval) } catch { return }
+            // Approval waits on another device, and each check reads both libraries in full (the cheap check can't see
+            // an approval made elsewhere). While it stays the same, check half as often each time, down to a quarter of
+            // the caller's pace (every 2 minutes for the gate's 30 s); any change, and every other step, keeps its pace.
+            if case .approval = before, journey?.step == before, journey?.failure == nil {
+                pause = min(pause * 2, interval * 4)
+            } else {
+                pause = interval
+            }
+            do { try await Task.sleep(for: pause) } catch { return }
         }
     }
 

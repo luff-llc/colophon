@@ -10,7 +10,7 @@ private let openSpeedSizes: [Int] = (ProcessInfo.processInfo.environment["OPEN_S
     .split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
 private let openSpeedEnabled = !openSpeedSizes.isEmpty
 /// Seconds of each idle window (`OPEN_SPEED_IDLE_SECONDS`, 0 skips them); run for the largest size only.
-private let openSpeedIdleSeconds = Int(ProcessInfo.processInfo.environment["OPEN_SPEED_IDLE_SECONDS"] ?? "") ?? 60
+private let openSpeedIdleSeconds = Int(ProcessInfo.processInfo.environment["OPEN_SPEED_IDLE_SECONDS"] ?? "") ?? 120
 
 #if DEBUG || targetEnvironment(simulator)
 @MainActor struct OpenSpeedBenchmark {
