@@ -2181,7 +2181,8 @@ import os
 
     /// Keeps when `session` last finished a sync, so the next launch knows. Its own clock says how long ago that was.
     func noteSynced(_ session: ColophonSession) {
-        guard let account = session.libraryID, let last = session.lastSynced else { return }
+        // A rehearsal opens a copy in scratch and leaves nothing in the app's own folders.
+        guard allowsDeviceLibraryActions, let account = session.libraryID, let last = session.lastSynced else { return }
         let at = settings.now().addingTimeInterval(min(0, last.timeIntervalSinceNow))
         try? AtomicFile.write(JSONEncoder().encode(SyncedRecord(account: account, at: at)), to: syncedFile)
     }
