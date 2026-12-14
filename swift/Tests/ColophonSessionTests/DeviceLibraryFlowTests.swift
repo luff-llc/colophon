@@ -2467,7 +2467,10 @@ import ColophonKeys
         try #require(await kept.syncNow())
         // Each refresh is one pass; a pass no longer wakes another by itself, so a busy run may take a few to bring the
         // records in. Bounded: the step must arrive within these.
+        // Both devices keep exchanging, as their background loops do: the computer owes the home a second exchange
+        // after it records the due change.
         for _ in 0..<5 where flow.journey?.step != .broughtIn {
+            _ = await kept.syncNow()
             await flow.session?.syncNow()
             await flow.refreshJourney()
         }
