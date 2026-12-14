@@ -53,21 +53,36 @@ jobs:
                 | tee -a "$RUNNER_TEMP/bench.log" | grep -E "OPENSPEED|error:|failed|passed" || true )
           done
           grep -q "OPENSPEED" "$RUNNER_TEMP/bench.log"
-      - name: Swift tests (HEAD)
+      - name: Swift tests (HEAD, and the base named in .github/open-speed-tests-base)
         if: always()
         env:
           COLOPHON_SOFTWARE_KEYS: '1'
         run: |
-          mkdir -p .build/module-cache
-          export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache" SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
-          code=0; swift test --disable-sandbox > "$RUNNER_TEMP/tests.log" 2>&1 || code=$?
-          python3 - "$RUNNER_TEMP/tests.log" "$code" <<'PY'
-          import sys
+          status=0
+          for side in head base; do
+            dir="$PWD"
+            if [ "$side" = base ]; then
+              [ -f .github/open-speed-tests-base ] || continue
+              git fetch --depth=50 origin "$(cat .github/open-speed-tests-base)" >/dev/null 2>&1 || true
+              dir="$RUNNER_TEMP/tests-base"; git worktree add "$dir" "$(cat .github/open-speed-tests-base)" >/dev/null 2>&1
+              mkdir -p "$dir/sdk/apple" && rm -rf "$dir/sdk/apple/ColophonFFI.xcframework" && cp -R sdk/apple/ColophonFFI.xcframework "$dir/sdk/apple/"
+            fi
+            code=0
+            ( cd "$dir"; mkdir -p .build/module-cache
+              export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache" SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
+              swift test --disable-sandbox > "$RUNNER_TEMP/tests-$side.log" 2>&1 ) || code=$?
+            [ "$side" = head ] && status=$code
+            python3 - "$RUNNER_TEMP/tests-$side.log" "$side $code" <<'PY'
+          import sys, re
           lines = open(sys.argv[1], errors='replace').read().splitlines()
-          keep = [l for l in lines if any(k in l for k in ('error:', 'Expectation failed', '✘', 'failed after', 'passed after', 'Executed', 'Fatal', 'crashed'))][-40:] or lines[-30:]
-          print("::notice title=swift tests exit " + sys.argv[2] + "::" + '%0A'.join(l.replace('%', '%25')[:300] for l in keep))
+          failed = sorted({m.group(1) for l in lines for m in [re.search(r'✘ Test (\S+?)\(', l)] if m})
+          issues = [l for l in lines if 'error:' in l or 'Expectation failed' in l or 'recorded an issue' in l][:12]
+          summary = [l for l in lines if 'Test run with' in l][-1:]
+          body = summary + ['failed: ' + ', '.join(failed)] + issues
+          print("::notice title=swift tests " + sys.argv[2] + "::" + '%0A'.join(l.replace('%', '%25')[:400] for l in body)[:3800])
           PY
-          exit $code
+          done
+          exit $status
       - name: Attach the timings
         if: always()
         run: |
