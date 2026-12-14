@@ -995,6 +995,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_compact(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_controllers(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_copy_plan_json(
@@ -1130,6 +1132,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_verify_batch(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_view_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_wants_compaction(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_write_denial(
     ): Int
@@ -1652,6 +1656,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_combine_plan_json(`ptr`: Long,`readers`: RustBuffer.ByValue,`into`: Long,`keepKeys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_compact(`ptr`: Long,`nonceSeed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_controllers(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_copy_plan_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1788,6 +1794,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_view_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_wants_compaction(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_write_denial(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_close_aside_run(`ptr`: Long,`into`: Long,`held`: RustBuffer.ByValue,`host`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2672,6 +2680,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() and 0xFFFF) != 55587) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_compact() and 0xFFFF) != 52343) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_controllers() and 0xFFFF) != 46747) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2874,6 +2885,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_view_json() and 0xFFFF) != 37856) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_wants_compaction() and 0xFFFF) != 38552) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_write_denial() and 0xFFFF) != 3368) {
@@ -5247,6 +5261,12 @@ public interface AccountEngineInterface {
     fun `combinePlanJson`(`readers`: List<AccountEngine>, `into`: AccountEngine, `keepKeys`: List<kotlin.String>): kotlin.String
     
     /**
+     * [`save`](Self::save), with the record memo rewritten as one chunk per kind and every fold sealed where it
+     * stands: a background job, run when [`wants_compaction`](Self::wants_compaction) says so.
+     */
+    fun `compact`(`nonceSeed`: kotlin.ByteArray): SavedState
+    
+    /**
      * The controllers of the verified keyring.
      */
     fun `controllers`(): List<Controller>
@@ -5601,6 +5621,11 @@ public interface AccountEngineInterface {
      * A namespace's folded view: JSON `{"ok":true,"value":{..}}` or `{"ok":false,"reason",..}`.
      */
     fun `viewJson`(`namespace`: kotlin.String): kotlin.String
+    
+    /**
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+     */
+    fun `wantsCompaction`(): kotlin.Boolean
     
     /**
      * Why this session may not write `namespace` now, or none.
@@ -6869,6 +6894,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * [`save`](Self::save), with the record memo rewritten as one chunk per kind and every fold sealed where it
+     * stands: a background job, run when [`wants_compaction`](Self::wants_compaction) says so.
+     */
+    @Throws(AccountException::class)override fun `compact`(`nonceSeed`: kotlin.ByteArray): SavedState {
+            return FfiConverterTypeSavedState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_compact(
+        it,
+        
+        FfiConverterByteArray.lower(`nonceSeed`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The controllers of the verified keyring.
      */
     @Throws(AccountException::class)override fun `controllers`(): List<Controller> {
@@ -8092,6 +8136,23 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`namespace`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+     */
+    @Throws(AccountException::class)override fun `wantsCompaction`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_wants_compaction(
+        it,
+        _status)
 }
     }
     )
