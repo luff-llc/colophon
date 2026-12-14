@@ -43,7 +43,7 @@ struct DeviceNudge: Equatable, Sendable {
 }
 
 extension ColophonSession {
-    nonisolated static let deviceNamespace = "library.devices"
+    public nonisolated static let deviceNamespace = "library.devices"
 
     /// Whether this session reads and writes the device records: the library declared the namespace and the device was
     /// let in with it.
