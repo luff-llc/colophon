@@ -24,7 +24,8 @@ import Observation
     /// position or a reading mark is written without an unlock. False for a plain device member and for any session
     /// that works in a namespace the law holds back.
     public var staysOpen: Bool {
-        !worker.configuration.namespaces.isEmpty && Set(worker.configuration.namespaces).isSubset(of: everydayNamespaces)
+        let spaces = worker.configuration.namespaces.filter { $0 != Self.deviceNamespace }
+        return !spaces.isEmpty && Set(spaces).isSubset(of: everydayNamespaces)
     }
     private(set) var libraryKeys: [Controller] = []
     /// The library's current passkeys that can change its keys, as verified history names them: cosigners for

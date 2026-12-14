@@ -1688,15 +1688,14 @@ actor SessionWorker {
         }
     }
 
-    func takeBack(_ library: String, reviewed: String, beforeWriting: @escaping @Sendable () throws -> Void) async throws {
+    func takeBack(_ library: String, reviewed: String) async throws {
         try await withCombineReader { reader in
-            try await self.retractImports(from: library, as: reader, reviewed: reviewed, beforeWriting: beforeWriting)
+            try await self.retractImports(from: library, as: reader, reviewed: reviewed)
             try await self.publishCombine(as: reader)
         }
     }
 
-    private func retractImports(from library: String, as reader: CombineSigningSession, reviewed: String,
-                                beforeWriting: @escaping @Sendable () throws -> Void) async throws {
+    private func retractImports(from library: String, as reader: CombineSigningSession, reviewed: String) async throws {
         try await gated {
             let engine = reader.engine
             guard !locked, accountID == engine.account else { throw SessionError.destinationChanged }
@@ -1711,7 +1710,6 @@ actor SessionWorker {
             }
             var plan = try await remaining(expected: reviewed)
             guard !plan.isEmpty else { throw SessionError.destinationChanged }
-            try beforeWriting()
             while let space = plan.keys.sorted().first {
                 try Task.checkCancellation()
                 let written = try await engine.execute(custody: reader.custody) { engine in

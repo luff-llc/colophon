@@ -184,13 +184,15 @@ import ColophonKeys
     }
 
     @Test func aLaunchRestoresBringingOnlyForAStartedCopy() {
-        typealias Record = DeviceLibraryFlow.JourneyRecord
-        var asked = Record(source: "e", kept: "k", working: .earlier, choice: .bringIn)
+        var asked = PairDecisions(choice: .bringIn, working: .earlier)
         #expect(DeviceLibraryFlow.restoredStep(asked) == .found)
         asked.bringing = true
         #expect(DeviceLibraryFlow.restoredStep(asked) == .bringing)
-        #expect(DeviceLibraryFlow.restoredStep(Record(source: "e", kept: "k", working: .earlier, choice: .notNow)) == .notNow)
-        #expect(DeviceLibraryFlow.restoredStep(Record(source: "e", kept: "k", working: .kept, choice: .separate)) == .separate)
+        #expect(DeviceLibraryFlow.restoredStep(PairDecisions(choice: .notNow, working: .earlier)) == .notNow)
+        #expect(DeviceLibraryFlow.restoredStep(PairDecisions(choice: .separate, working: .kept)) == .separate)
+        let separate = PairDecisions(choice: .separate)
+        #expect(separate.side == .kept)
+        #expect(PairDecisions(choice: .separate, working: .earlier).side == .earlier)
     }
 
     @Test func theSwitchWaitsForABlockedCatchUp() throws {
@@ -2219,13 +2221,10 @@ import ColophonKeys
 
         // Reopen on the earlier library with the records already copied, as after a stop between the last
         // operation and saving completion. No new edit should be needed to finish the switch.
+        var interrupted = PairDecisions(choice: .bringIn, working: .earlier)
+        interrupted.bringing = true
+        await flow.keepDecisionsForTesting(interrupted, for: pair)
         await flow.session?.lock()
-        let selection = phone.privateContainer.appendingPathComponent("Libraries/\(keptID)/selected-for-source")
-        try FileManager.default.removeItem(at: selection)
-        let interrupted = DeviceLibraryFlow.JourneyRecord(source: earlier, kept: keptID, working: .earlier,
-                                                          choice: .bringIn, bringing: true)
-        let journal = phone.privateContainer.appendingPathComponent("library-journey.json")
-        try JSONEncoder().encode(interrupted).write(to: journal, options: .atomic)
         flow = await launch()
         try #require(flow.journey?.step == .broughtIn)
         #expect(flow.session?.libraryID == keptID)
