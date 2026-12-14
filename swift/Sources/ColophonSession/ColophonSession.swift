@@ -981,7 +981,10 @@ import Observation
             // Cancelling the newest pass (lock() does) cancels the one it waits behind, so the chain ends together.
             _ = await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
             guard let self, !Task.isCancelled else { return false }
-            let ok = await self.runSync()
+            var ok = await self.runSync()
+            // The pass applied a change of its own (an acknowledgement, a receipt it now owes): one follow-up pass, as
+            // the background loop runs, so an explicit sync settles the same way. Never more than one.
+            if ok, self.passMoved, !Task.isCancelled, !self.phase.isStopped { ok = await self.runSync() }
             await self.finishWaitingSlots()
             return ok
         }
