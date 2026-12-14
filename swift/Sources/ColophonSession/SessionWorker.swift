@@ -560,7 +560,15 @@ actor SessionWorker {
         // still bring the approval in. A member opens its epoch shares in `unlockIfPossible`.
         if try await opened.run({ try $0.me() }).kind != .member { try await load(opened) }
         if journal.account == nil { journal.account = account; try saveJournal() }
-        try await OpenTiming.measure("engine.unlock") { try await unlockIfPossible() }
+        let before = try? await opened.run({ try $0.stats() })
+        let unlockStart = ContinuousClock.now
+        try await unlockIfPossible()
+        // What the unlock had to do: records the checkpoint didn't cover are verified, decrypted and folded here.
+        let after = try? await opened.run({ try $0.stats() })
+        let work = if let before, let after {
+            "verified \(after.signaturesVerified &- before.signaturesVerified) decrypted \(after.payloadsDecrypted &- before.payloadsDecrypted) folded \(after.foldsAppliedLast)"
+        } else { "" }
+        OpenTiming.note("engine.unlock", since: unlockStart, detail: work)
     }
 
     private func refreshEngine(_ entries: [MediumEntry]) async throws {
