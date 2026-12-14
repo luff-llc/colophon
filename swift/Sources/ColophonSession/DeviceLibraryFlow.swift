@@ -152,6 +152,8 @@ import os
     public func lockAsideReaders() async {
         journeyRefresh?.cancel()
         journeyRefresh = nil
+        // The app leaves the foreground: the next launch may come from here, and opens at once if this sync was recent.
+        if let session, session.homes.isEmpty == false, session.settledSyncState != .unauthorized { noteSynced(session) }
         for reader in asideReaders.values { await reader.lock() }
         await session?.worker.dropCombineReader()
     }
@@ -1550,6 +1552,7 @@ import os
             record.broughtIn = true
             try saveJourney(record)
         }
+        forgetSynced()
         setJourney(pair, working: .kept, step: .broughtIn)
     }
 
@@ -2040,10 +2043,20 @@ import os
             // the skeleton for 40 s and more. A short pass still lands what the home has before the first screen;
             // past it the app opens from this device's copy, and the pass goes on behind it.
             var syncing: Task<Bool, Never>?
+            var quietLaunchSync = false
             if note.home != nil {
                 let waited = ContinuousClock.now
-                syncing = await Self.syncBriefly(candidate, within: Self.launchSyncAllowance)
-                OpenTiming.note("launch.syncWait", since: waited, detail: syncing == nil ? "finished" : "behind")
+                if recentlySynced(note.account) {
+                    // This device finished a sync of this library minutes ago: its copy is what the home had, so the
+                    // library opens from it at once and the pass runs behind it. A removal or a refusal still shows
+                    // when the home answers (finishLaunchSync), without a Not syncing notice in the meantime.
+                    syncing = Task { await candidate.syncNow() }
+                    quietLaunchSync = true
+                    OpenTiming.note("launch.syncWait", since: waited, detail: "skipped: synced recently")
+                } else {
+                    syncing = await Self.syncBriefly(candidate, within: Self.launchSyncAllowance)
+                    OpenTiming.note("launch.syncWait", since: waited, detail: syncing == nil ? "finished" : "behind")
+                }
             }
             if candidate.combinedInto != nil, candidate.libraryID == note.account, !candidate.hasUsableContent {
                 session = candidate
@@ -2102,7 +2115,8 @@ import os
             else if isOffline { notice = LibraryNotice(kind: .notSyncing) }
             keepSession = true
             if note.ownerPasskey == nil, hasOwner { declareCatalog(in: candidate) }
-            if let syncing { finishLaunchSync(syncing, for: candidate, member: memberID) }
+            if let syncing { finishLaunchSync(syncing, for: candidate, member: memberID, quietly: quietLaunchSync) }
+            else if note.home != nil { noteSynced(candidate) }
         }
     }
 
@@ -2125,9 +2139,11 @@ import os
 
     /// The launch pass that outlasted its allowance: when it ends, what launch would have checked after it is checked
     /// now. A device removed from the library shows its removal; Not syncing stays only when the pass failed.
-    private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession, member: String?) {
-        // Until the home answers, the library is not syncing, and says so quietly over the content.
-        if notice == nil { notice = LibraryNotice(kind: .notSyncing) }
+    private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession, member: String?,
+                                  quietly: Bool = false) {
+        // Until the home answers, the library is not syncing, and says so quietly over the content. A copy synced
+        // minutes ago shows no notice until the pass says something is wrong.
+        if notice == nil, !quietly { notice = LibraryNotice(kind: .notSyncing) }
         Task { [weak self] in
             let synced = await pass.value
             guard let self, self.session === candidate else { return }
@@ -2138,11 +2154,37 @@ import os
             let refused = candidate.homeFaults.contains { $0.fault.kind == .status || $0.fault.kind == .refused }
             if !synced || refused || self.isOffline || candidate.settledSyncState == .unauthorized {
                 if self.notice == nil { self.notice = LibraryNotice(kind: .notSyncing) }
-            } else if self.notice?.kind == .notSyncing {
-                self.notice = nil
+            } else {
+                if self.notice?.kind == .notSyncing { self.notice = nil }
+                self.noteSynced(candidate)
             }
         }
     }
+
+    // MARK: A recent sync
+
+    /// How long after this device's last finished sync a launch opens without waiting for the home.
+    nonisolated static let recentSyncWindow: TimeInterval = 300
+    private struct SyncedRecord: Codable { var account: String; var at: Date }
+    private var syncedFile: URL { originalApp.privateContainer.appendingPathComponent("library-synced.json") }
+
+    /// This device finished a sync of `account` within `recentSyncWindow`, by the record a launch or the background kept.
+    func recentlySynced(_ account: String) -> Bool {
+        guard let bytes = try? AtomicFile.read(syncedFile, maximumBytes: 1024),
+              let record = try? JSONDecoder().decode(SyncedRecord.self, from: bytes), record.account == account else { return false }
+        let age = settings.now().timeIntervalSince(record.at)
+        return age >= 0 && age < Self.recentSyncWindow
+    }
+
+    /// Keeps when `session` last finished a sync, so the next launch knows. Its own clock says how long ago that was.
+    func noteSynced(_ session: ColophonSession) {
+        guard let account = session.libraryID, let last = session.lastSynced else { return }
+        let at = settings.now().addingTimeInterval(min(0, last.timeIntervalSinceNow))
+        try? AtomicFile.write(JSONEncoder().encode(SyncedRecord(account: account, at: at)), to: syncedFile)
+    }
+
+    /// After a join or a bring-in the next launch waits for the home again: what the device holds just changed.
+    func forgetSynced() { try? FileManager.default.removeItem(at: syncedFile) }
 
     /// A first open that stopped between writing the new library's records and storing the device's note (the app was
     /// closed or killed): the records are this device's own library, made by its keys, which are still here. Finish the
