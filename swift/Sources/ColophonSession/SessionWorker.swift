@@ -2228,14 +2228,16 @@ actor SessionWorker {
     /// shared copy by compare-and-swap before they are saved, so two apps declaring from the same head never leave the
     /// loser holding an entry no one else has. With a home they are saved at once.
     private func declareCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
-        guard let plan = try await gated({ () -> CatalogPlan? in _ = try await reconcile(); return try await catalogPlan(catalog) })
-        else { return nil }
-        let (member, missing, unreachable, withoutDecisions) = (plan.member, plan.missing, plan.unreachable, plan.withoutDecisions)
-        let devices = ColophonSession.deviceNamespace
-        let declarations = try Self.declarationsJSON(missing)
-        let records = try Self.writeRecordsJSON(unreachable)
-        try await withOwner { owner, custody, ownerID in
-            let staged = try await gated { () -> [Store] in
+        // One gate for the whole change, as every other owner act here: an act between the plan and the save (the
+        // everyday-use app.add at open) would sign the same position.
+        try await gated {
+            _ = try await reconcile()
+            guard let plan = try await catalogPlan(catalog) else { return nil }
+            let (member, missing, unreachable, withoutDecisions) = (plan.member, plan.missing, plan.unreachable, plan.withoutDecisions)
+            let devices = ColophonSession.deviceNamespace
+            let declarations = try Self.declarationsJSON(missing)
+            let records = try Self.writeRecordsJSON(unreachable)
+            try await withOwner { owner, custody, ownerID in
                 staging = Staging(owner: owner, stores: [])
                 defer { staging = nil }
                 if !missing.isEmpty {
@@ -2262,23 +2264,19 @@ actor SessionWorker {
                         NSLog("[colophon] device records: widening %@ waits for a proposal; not proposed here", other)
                     }
                 }
-                return staging?.stores ?? []
-            }
-            if try await owner.run({ try $0.exchangeHomes() }).isEmpty {
-                // No home: the device's shared copy is where the apps on it meet. Swap it in first; a sibling that
-                // published since wins, and this one saves nothing.
-                try await gated {
+                let staged = staging?.stores ?? []
+                staging = nil
+                if try await owner.run({ try $0.exchangeHomes() }).isEmpty {
+                    // No home: the device's shared copy is where the apps on it meet. Swap it in first; a sibling that
+                    // published since wins, and this one saves nothing.
                     try publishStagedDeviceAuthority(staged)
-                    try await persist(staged, on: owner)
                 }
-            } else {
-                // With a home: saved here and sent by the next sync. Sending from the owner engine before saving left
-                // the session's exchange without progress (mini run f, AppointHomes and ProvisionGrant); until that is
-                // understood, a race between two devices on a hosted library stays open.
-                try await gated { try await persist(staged, on: owner) }
+                // With a home: saved here and sent by the next sync. (Sending from the owner engine before saving left
+                // the session's exchange without progress, mini run f; a race between two devices stays open.)
+                try await persist(staged, on: owner)
             }
+            return try await reconcile()
         }
-        return try await gated { try await reconcile() }
     }
     /// Operations per collection in this device's copy (`ops/<author>/<collection>/…`), for a person's counts.
     func operationCounts() throws -> [String: Int] {
