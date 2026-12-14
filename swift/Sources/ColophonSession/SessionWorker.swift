@@ -2146,32 +2146,30 @@ actor SessionWorker {
 
     /// The declaration and widen of `ensureCatalog`, inside its gate, after a reconcile.
     private func declareCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
-        do {
-            guard let engine, let member = memberID else { return nil }
-            let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
-            let current = try await engine.run { try $0.members() }.first { $0.id == member && $0.revokedAt == nil && !$0.provisional }
-            guard let current, let grant = current.grant else { return nil }
-            let missing = catalog.filter { !declared.contains($0.namespace) }
-            let unreachable = catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
-            guard !missing.isEmpty || !unreachable.isEmpty else { return nil }
-            let declarations = try Self.declarationsJSON(missing)
-            let records = try Self.writeRecordsJSON(unreachable)
-            try await withOwner { owner, custody, ownerID in
-                if !missing.isEmpty {
-                    let signers = try await signers(owner, ownerID: ownerID, need: .control)
-                    let written = try await owner.execute(custody: custody) { engine in
-                        try withEntropy(32) { try engine.beginAddNamespaces(declarationsJson: declarations, signers: signers, entropy: $0) }
-                    }
-                    try await persist(written, on: owner)
+        guard let engine, let member = memberID else { return nil }
+        let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
+        let current = try await engine.run { try $0.members() }.first { $0.id == member && $0.revokedAt == nil && !$0.provisional }
+        guard let current, let grant = current.grant else { return nil }
+        let missing = catalog.filter { !declared.contains($0.namespace) }
+        let unreachable = catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
+        guard !missing.isEmpty || !unreachable.isEmpty else { return nil }
+        let declarations = try Self.declarationsJSON(missing)
+        let records = try Self.writeRecordsJSON(unreachable)
+        try await withOwner { owner, custody, ownerID in
+            if !missing.isEmpty {
+                let signers = try await signers(owner, ownerID: ownerID, need: .control)
+                let written = try await owner.execute(custody: custody) { engine in
+                    try withEntropy(32) { try engine.beginAddNamespaces(declarationsJson: declarations, signers: signers, entropy: $0) }
                 }
-                if !unreachable.isEmpty {
-                    // More access for a member already in is a change of law that carries its new terms.
-                    let arguments = Data(#"{"member":"\#(member)","records":\#(records)}"#.utf8)
-                    try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
-                }
+                try await persist(written, on: owner)
             }
-            return try await reconcile()
+            if !unreachable.isEmpty {
+                // More access for a member already in is a change of law that carries its new terms.
+                let arguments = Data(#"{"member":"\#(member)","records":\#(records)}"#.utf8)
+                try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
+            }
         }
+        return try await reconcile()
     }
     /// Operations per collection in this device's copy (`ops/<author>/<collection>/…`), for a person's counts.
     func operationCounts() throws -> [String: Int] {
