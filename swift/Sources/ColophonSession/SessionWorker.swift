@@ -1688,15 +1688,14 @@ actor SessionWorker {
         }
     }
 
-    func takeBack(_ library: String, reviewed: String, beforeWriting: @escaping @Sendable () throws -> Void) async throws {
+    func takeBack(_ library: String, reviewed: String) async throws {
         try await withCombineReader { reader in
-            try await self.retractImports(from: library, as: reader, reviewed: reviewed, beforeWriting: beforeWriting)
+            try await self.retractImports(from: library, as: reader, reviewed: reviewed)
             try await self.publishCombine(as: reader)
         }
     }
 
-    private func retractImports(from library: String, as reader: CombineSigningSession, reviewed: String,
-                                beforeWriting: @escaping @Sendable () throws -> Void) async throws {
+    private func retractImports(from library: String, as reader: CombineSigningSession, reviewed: String) async throws {
         try await gated {
             let engine = reader.engine
             guard !locked, accountID == engine.account else { throw SessionError.destinationChanged }
@@ -1711,7 +1710,6 @@ actor SessionWorker {
             }
             var plan = try await remaining(expected: reviewed)
             guard !plan.isEmpty else { throw SessionError.destinationChanged }
-            try beforeWriting()
             while let space = plan.keys.sorted().first {
                 try Task.checkCancellation()
                 let written = try await engine.execute(custody: reader.custody) { engine in
@@ -1828,9 +1826,19 @@ actor SessionWorker {
     func approve(_ request: AccessRequest, pairing: AccountPairing, terms: String) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
+            // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it.
+            // Only that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
+            // namespace is still refused by the core, by name.
+            let granted: String
+            if let engine {
+                let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
+                granted = try Self.droppingUndeclaredDeviceRecords(terms, declared: declared)
+            } else {
+                granted = terms
+            }
             try await withOwner { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .member)
-                let written = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: request.record, termsJson: terms, signers: signers, pairing: pairing, entropy: $0) } }
+                let written = try await owner.execute(custody: custody) { engine in try withEntropy(32) { try engine.beginApprove(request: request.record, termsJson: granted, signers: signers, pairing: pairing, entropy: $0) } }
                 try await persist(written, on: owner)
             }
             // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
@@ -2166,6 +2174,18 @@ actor SessionWorker {
         return try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
     }
     /// An answer that does not parse is a failed read, never an empty library.
+    /// The terms without their `library.devices` record when the library doesn't declare it (as the CLI's approve does,
+    /// `drop_undeclared_device_notes`). Never wider than asked: only removes.
+    nonisolated static func droppingUndeclaredDeviceRecords(_ terms: String, declared: Set<String>) throws -> String {
+        let namespace = ColophonSession.deviceNamespace
+        guard !declared.contains(namespace),
+              var object = try JSONSerialization.jsonObject(with: Data(terms.utf8)) as? [String: Any],
+              let records = object["records"] as? [[String: Any]],
+              records.contains(where: { $0["namespace"] as? String == namespace }) else { return terms }
+        let kept = records.filter { $0["namespace"] as? String != namespace }
+        if kept.isEmpty { object.removeValue(forKey: "records") } else { object["records"] = kept }
+        return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
     nonisolated static func declaredNames(_ json: String) throws -> Set<String> {
         struct Declaration: Decodable { let namespace: String }
         let names = try JSONDecoder().decode([Declaration].self, from: Data(json.utf8)).map(\.namespace)

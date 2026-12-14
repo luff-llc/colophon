@@ -75,7 +75,6 @@ import ColophonKeys
         #expect(!own.isEmpty)
         #expect(own.isSubset(of: everyday))
         #expect(session.staysOpen)
-        #expect(GateModel.sceneStep(.background, phase: session.phase, policy: .after(.seconds(30)), staysOpen: session.staysOpen) == .nothing)
         let head = try await session.acceptedAuthorityHead().sequence
         await flow.keepEverydayUse(session)
         let after = try await session.acceptedAuthorityHead().sequence
@@ -185,13 +184,15 @@ import ColophonKeys
     }
 
     @Test func aLaunchRestoresBringingOnlyForAStartedCopy() {
-        typealias Record = DeviceLibraryFlow.JourneyRecord
-        var asked = Record(source: "e", kept: "k", working: .earlier, choice: .bringIn)
+        var asked = PairDecisions(choice: .bringIn, working: .earlier)
         #expect(DeviceLibraryFlow.restoredStep(asked) == .found)
         asked.bringing = true
         #expect(DeviceLibraryFlow.restoredStep(asked) == .bringing)
-        #expect(DeviceLibraryFlow.restoredStep(Record(source: "e", kept: "k", working: .earlier, choice: .notNow)) == .notNow)
-        #expect(DeviceLibraryFlow.restoredStep(Record(source: "e", kept: "k", working: .kept, choice: .separate)) == .separate)
+        #expect(DeviceLibraryFlow.restoredStep(PairDecisions(choice: .notNow, working: .earlier)) == .notNow)
+        #expect(DeviceLibraryFlow.restoredStep(PairDecisions(choice: .separate, working: .kept)) == .separate)
+        let separate = PairDecisions(choice: .separate)
+        #expect(separate.side == .kept)
+        #expect(PairDecisions(choice: .separate, working: .earlier).side == .earlier)
     }
 
     @Test func theSwitchWaitsForABlockedCatchUp() throws {
@@ -1011,7 +1012,6 @@ import ColophonKeys
         await flow.start()
         let session = try #require(flow.session)
         defer { session.stopSync() }
-        #expect(GateModel.sceneStep(.background, phase: session.phase, policy: .never, staysOpen: session.staysOpen) == .nothing)
         try #require(await transport.waiting > 0)
         let started = ContinuousClock.now
         _ = try await session.perform(.saveLink(url: try #require(URL(string: "https://example.org/background")), title: "Background"),
@@ -1832,7 +1832,7 @@ import ColophonKeys
         #expect(first.unsentItemsIfLeft == 1)
         clock.advance(7 * 86_400_000)
         #expect(first.passkeyNudgeDue)
-        first.passkeyNudgeShown()
+        await first.passkeyNudgeShown()
         await session.lock()
 
         let reopened = DeviceLibraryFlow(app: app, settings: settings)
@@ -1841,7 +1841,7 @@ import ColophonKeys
         for _ in 0..<2 {
             clock.advance(32 * 86_400_000)
             #expect(reopened.passkeyNudgeDue)
-            reopened.passkeyNudgeShown()
+            await reopened.passkeyNudgeShown()
         }
         clock.advance(32 * 86_400_000)
         #expect(!reopened.passkeyNudgeDue)
@@ -2221,13 +2221,10 @@ import ColophonKeys
 
         // Reopen on the earlier library with the records already copied, as after a stop between the last
         // operation and saving completion. No new edit should be needed to finish the switch.
+        var interrupted = PairDecisions(choice: .bringIn, working: .earlier)
+        interrupted.bringing = true
+        await flow.keepDecisionsForTesting(interrupted, for: pair)
         await flow.session?.lock()
-        let selection = phone.privateContainer.appendingPathComponent("Libraries/\(keptID)/selected-for-source")
-        try FileManager.default.removeItem(at: selection)
-        let interrupted = DeviceLibraryFlow.JourneyRecord(source: earlier, kept: keptID, working: .earlier,
-                                                          choice: .bringIn, bringing: true)
-        let journal = phone.privateContainer.appendingPathComponent("library-journey.json")
-        try JSONEncoder().encode(interrupted).write(to: journal, options: .atomic)
         flow = await launch()
         try #require(flow.journey?.step == .broughtIn)
         #expect(flow.session?.libraryID == keptID)

@@ -41,7 +41,9 @@ extension DeviceLibraryFlow {
     func keepEverydayUse(_ session: ColophonSession) async {
         guard allowsDeviceLibraryActions, let library = session.libraryID, let member = session.memberID,
               session.hasUsableContent, !session.staysOpen, canChangeKeys else { return }
-        let namespaces = session.worker.configuration.namespaces
+        // The device's own decisions (`library.devices`) aren't the app's data: a device let in before the catalog had
+        // them keeps them in memory, and that never holds back the app's everyday use.
+        let namespaces = session.worker.configuration.namespaces.filter { $0 != ColophonSession.deviceNamespace }
         guard !namespaces.isEmpty else { return }
         let attempt = "\(library) \(member)"
         // One attempt per library and key in this process: a second caller waits for the first.

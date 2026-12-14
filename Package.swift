@@ -25,7 +25,7 @@ let package = Package(name: "ColophonSDK", platforms: [.macOS(.v14), .iOS(.v17),
   .systemLibrary(name: "ColophonRehearsalFFI", path: "swift/Sources/ColophonRehearsalFFI"),
   .target(name: "ColophonSession", dependencies: ["ColophonKit", "ColophonKitStorage", "ColophonKeys", "ColophonRehearsalFFI"], path: "swift/Sources/ColophonSession"),
   // The 0.6 hosts: the home stream over URLSessionWebSocketTask and session cells (docs/hosts-06.md §6).
-  .target(name: "ColophonHosts", dependencies: ["ColophonSession"], path: "swift/Sources/ColophonHosts",
+  .target(name: "ColophonHosts", dependencies: ["ColophonSession", "ColophonKeys"], path: "swift/Sources/ColophonHosts",
           linkerSettings: [.linkedLibrary("sqlite3")]),
   .testTarget(name: "ColophonHostsTests", dependencies: ["ColophonHosts", "ColophonSession", "ColophonKit", "ColophonListeningKit"],
               path: "swift/Tests/ColophonHostsTests", exclude: ["ColophonHosts.public-api", "ColophonListeningKit-NowPlaying.public-api"]),

@@ -107,7 +107,7 @@ extension DeviceLibraryFlow {
     }
 
     /// The parts this app can give access to.
-    public var accessParts: [String] { app.namespaces }
+    public var accessParts: [String] { app.namespaces.filter { $0 != ColophonSession.deviceNamespace } }
 
     private var currentMembers: [AccountMember] {
         let now = settings.now().timeIntervalSince1970 * 1000

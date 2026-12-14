@@ -10,6 +10,8 @@ public struct DeviceApp: Sendable {
     public var keychain: DeviceKeychain
     public var now: @Sendable () -> Date
     public var homeTransport: (any HomeTransport)?
+    /// Every session opened for this app runs its background work here (`LibraryScheduler`).
+    public var scheduler = LibraryScheduler()
 
     public init(deviceLabel: String, namespaces: [String], deviceNamespaces: [String], libraryNamespaces: [String],
                 records: StorageLocation, privateContainer: URL, keychain: DeviceKeychain,
@@ -21,10 +23,12 @@ public struct DeviceApp: Sendable {
 
     func configuration(home: HomeConfiguration?, owner: any AsyncKeyProvider = NoOwnerHere(),
                                    recoveryKeys: (any AsyncKeyProvider)? = nil, additionalControllers: [AdditionalController] = []) -> SessionConfiguration {
-        SessionConfiguration(memberLabel: deviceLabel, memberKind: .device, namespaces: namespaces, requestNamespaces: deviceNamespaces,
+        var configuration = SessionConfiguration(memberLabel: deviceLabel, memberKind: .device, namespaces: namespaces, requestNamespaces: deviceNamespaces,
             libraryNamespaces: libraryNamespaces, location: records, privateContainer: privateContainer, keys: keychain.keys,
             ownerController: owner, recoveryKeys: recoveryKeys, homes: home.map { [$0] } ?? [], createWithoutHome: home == nil, additionalControllers: additionalControllers,
             deviceSecrets: keychain.secrets, now: now)
+        configuration.scheduler = scheduler
+        return configuration
     }
 }
 

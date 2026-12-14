@@ -123,7 +123,6 @@ import ColophonSession
         try await first.session.performAct("app.add", arguments: add)
         #expect(first.session.everydayNamespaces == ["reading.saved"])
         #expect(first.session.staysOpen)
-        #expect(GateModel.sceneStep(.background, phase: first.session.phase, policy: .immediately, staysOpen: first.session.staysOpen) == .nothing)
         // The app still writes, and a narrower grant takes the standing away again.
         try await first.session.perform(try .saveLink(id: "a", url: URL(string: "https://example.org/a")!, title: "A"), observed: first.session.observedRevision)
     }

@@ -2037,6 +2037,26 @@ RustBuffer uniffi_colophon_ffi_fn_func_account_default_policy(RustCallStatus *_N
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_DECISIONS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_DECISIONS
+RustBuffer uniffi_colophon_ffi_fn_func_device_decisions(RustBuffer input_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_PAIR_WRITE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_PAIR_WRITE
+RustBuffer uniffi_colophon_ffi_fn_func_device_pair_write(RustBuffer input_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_REASON_INFO
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_REASON_INFO
+RustBuffer uniffi_colophon_ffi_fn_func_device_reason_info(RustBuffer reason_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_STEP
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_STEP
+RustBuffer uniffi_colophon_ffi_fn_func_device_step(RustBuffer input_json, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_CURRENT_WEBAUTHN_CONTROLLER
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_CURRENT_WEBAUTHN_CONTROLLER
 RustBuffer uniffi_colophon_ffi_fn_func_account_current_webauthn_controller(RustBuffer entries, RustBuffer id, int64_t now_ms, RustCallStatus *_Nonnull out_status
@@ -2490,6 +2510,30 @@ uint16_t uniffi_colophon_ffi_checksum_func_account_controller_json(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_DEFAULT_POLICY
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_DEFAULT_POLICY
 uint16_t uniffi_colophon_ffi_checksum_func_account_default_policy(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_DECISIONS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_DECISIONS
+uint16_t uniffi_colophon_ffi_checksum_func_device_decisions(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_PAIR_WRITE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_PAIR_WRITE
+uint16_t uniffi_colophon_ffi_checksum_func_device_pair_write(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_REASON_INFO
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_REASON_INFO
+uint16_t uniffi_colophon_ffi_checksum_func_device_reason_info(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_STEP
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_STEP
+uint16_t uniffi_colophon_ffi_checksum_func_device_step(void
     
 );
 #endif

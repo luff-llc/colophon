@@ -9,7 +9,8 @@ extension DeviceLibraryFlow {
         guard let session else { return [] }
         var found: [LibrarySuggestion] = []
         // `library` holds which app is the default for each kind: an app from another maker suggests itself there.
-        for namespace in app.namespaces + (app.namespaces.contains("library") ? [] : ["library"]) {
+        for namespace in app.namespaces + (app.namespaces.contains("library") ? [] : ["library"])
+            where namespace != ColophonSession.deviceNamespace {
             guard let waiting = try? await session.suggestions(in: namespace) else { continue }
             found += await Self.review(waiting, session: session)
         }

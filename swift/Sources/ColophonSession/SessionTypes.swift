@@ -238,6 +238,9 @@ public struct SessionConfiguration: Sendable {
     public let history: HistoryAccess?
     /// `policy.headQuorum` for a new account (spec §12.3): how many homes' fresh heads a call needs. Nil: the default.
     public let headQuorum: Int?
+    /// The process's one owner of background work (`Library` hands its own to every session it opens). A session made
+    /// alone gets one of its own.
+    public var scheduler = LibraryScheduler()
     /// Every namespace this member opens and reads: the ones it reads or writes, then the ones it proposes in.
     public var openedNamespaces: [String] { namespaces + proposeNamespaces }
     /// Whether the owner key alone is enough to sign the controller's own steps (no other control key).

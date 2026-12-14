@@ -22578,6 +22578,53 @@ public func accountDefaultPolicy()throws  -> String  {
 })
 }
 /**
+ * This device's decisions for a pair, read only from records it signed: `{member, earlier,
+ * records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
+ */
+public func deviceDecisions(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_decisions(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * The `library.devices` record for a pair's decisions: `{member, earlier, decisions}` in,
+ * `{kind, id, fields}` out.
+ */
+public func devicePairWrite(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_pair_write(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * What every platform shows for a reason: a `Reason` JSON in, `{stillWorks, wayOn, quiet, bug}` out.
+ */
+public func deviceReasonInfo(reasonJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_reason_info(
+        FfiConverterString.lower(reasonJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * One step of the device machine: `{machine?, event, nowMs}` in, `{machine, state, notice,
+ * effects}` out. The host keeps `machine` as an opaque value and performs `effects` in order.
+ */
+public func deviceStep(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_step(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
  * The descriptor (`rp`, credential, origins) of controller `id` in a verified history, when
  * it is a current WebAuthn controller; none for a removed, provisional, suspended or raw
  * controller or an unknown ID. The history must verify (`ok`), else its failure.
@@ -23098,6 +23145,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_default_policy() != 14553) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_decisions() != 63534) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 27846) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_reason_info() != 24114) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_step() != 26101) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() != 989) {

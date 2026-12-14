@@ -16,7 +16,7 @@ import os
         didSet {
             oldValue?.onVerifiedRemoval = nil
             session?.onVerifiedRemoval = { [weak self] in self?.memberWasRemoved() }
-            if oldValue !== session { watchKeys() }
+            if oldValue !== session { watchKeys(); observedRevision = nil; observeOpenLibrary() }
             // Once the app works on the kept library, its session is what a preview reads: the kept reader goes. (The
             // earlier library's reader stays: it opens every collection, which the app's own session doesn't.)
             if let id = session?.libraryID, id == asideLibraries?.kept, let held = asideReaders.removeValue(forKey: id),
@@ -130,7 +130,7 @@ import os
     }
     /// The libraries read for a bring-in (the earlier one with every collection, the kept one when it is not open), kept
     /// open while their pair stands so a preview, the watch every 30 seconds and the copy each load them once, not every
-    /// time. Locked by `lockAsideReaders()` when the app leaves the foreground; unlocked again on next use.
+    /// time. Locked by `enteredBackground()` when the app leaves the foreground; unlocked again on next use.
     @ObservationIgnored private var asideReaders: [String: ColophonSession] = [:]
     /// The journey's read after a launch or an adoption: runs after the library is open, never before.
     @ObservationIgnored private var journeyRefresh: Task<Void, Never>?
@@ -147,9 +147,9 @@ import os
     }
 
     /// Locks the libraries held for a bring-in, lets go of the open library's full reader, and stops the journey's
-    /// background read: call it when the app enters the background (`LibraryFlowGate` does), whether or not the open
-    /// library locks too.
-    public func lockAsideReaders() async {
+    /// background read: iOS ends an app suspended holding their files. `Library` calls it when the app enters the
+    /// background; the open library itself stays open.
+    package func enteredBackground() async {
         journeyRefresh?.cancel()
         journeyRefresh = nil
         for reader in asideReaders.values { await reader.lock() }
@@ -179,7 +179,7 @@ import os
     private var importedReview: SessionWorker.TakeBackPlan?
     private enum RemovalReview {
         case remove(String)
-        case finish(ReturnChoice)
+        case finish
     }
     @ObservationIgnored private var confirmedRemoval: RemovalReview?
     @ObservationIgnored private var reviewedAside: CombinePlan?
@@ -189,11 +189,12 @@ import os
     /// This device's own key, whichever library is open: read once (never made just to compare).
     var deviceKeyID: String?
     private var created: Date?
-    private struct Nudge: Codable {
-        var count = 0
-        var last: Date?
-    }
-    private var nudge = Nudge()
+    /// The passkey nudge as recorded in the open library (`library.devices`); held here when it can't be kept there.
+    private var nudge = DeviceNudge()
+    /// What this device decided for each pair of libraries this run, read from and kept in the libraries
+    /// (`library.devices`). A choice the libraries can't keep yet (the namespace isn't declared, or the device wasn't
+    /// let in with it) stays here only: after a relaunch it counts as not chosen. Never a file.
+    @ObservationIgnored private var heldDecisions: [String: PairDecisions] = [:]
     var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
     public internal(set) var waitingRequests: [LibraryJoinRequest] = []
     public internal(set) var anotherDevice: AnotherDeviceCode?
@@ -232,11 +233,88 @@ import os
         // A device asks for what this app writes in the shared catalog too (app settings, purchases), not only the
         // content parts: a device let in without them could never keep a purchase or read the library's defaults.
         let catalog = Set(LibraryCatalog.defaultNamespaces.map(\.namespace))
+        // Every device reads and keeps its own decisions in the library it opens (`library.devices`), whichever app it is,
+        // and asks for them. An approver drops that one namespace from the grant while the library doesn't declare it
+        // (`SessionWorker.droppingUndeclaredDeviceRecords`); it comes later with the catalog and a widen.
+        let decisions = ColophonSession.deviceNamespace
+        if !app.namespaces.contains(decisions) { app.namespaces.append(decisions) }
         app.deviceNamespaces += app.namespaces.filter { catalog.contains($0) && !app.deviceNamespaces.contains($0) }
         self.originalApp = app
         self.app = app
         self.settings = settings
         self.ceremonies = ceremonies
+        registerJobs()
+    }
+
+    // MARK: Background work (jobs of the app's `LibraryScheduler`)
+
+    /// Opening again where something outside the app may have changed: the network, a lock, free space. Runs on a return
+    /// to the foreground and when the network changes, and after the wait a busy home asked for; never on a timer.
+    @ObservationIgnored let launchJob = JobID("launch.retry")
+    /// The journey's check while it waits for approval elsewhere, for the safety period or for a bring-in to finish.
+    /// Runs when the open library changes (a home's event or a pass that brought something), on a return to the
+    /// foreground, and when the safety period ends; never every 30 seconds.
+    @ObservationIgnored let journeyJob = JobID("journey")
+    @ObservationIgnored private var observedRevision: (session: ObjectIdentifier, revision: UInt64)?
+
+    var scheduler: LibraryScheduler { originalApp.scheduler }
+
+    private func registerJobs() {
+        let scheduler = self.scheduler, launchJob = launchJob, journeyJob = journeyJob
+        let launch: @Sendable (JobTrigger) async -> JobNext = { [weak self] trigger in await self?.launchPass(trigger) ?? .idle }
+        let journey: @Sendable () async -> JobNext = { [weak self] in await self?.journeyPass() ?? .idle }
+        Task {
+            await scheduler.register(launchJob, on: [.foreground, .networkChange], trigger: launch)
+            await scheduler.register(journeyJob, on: [.foreground, .homeEvent], run: journey)
+        }
+    }
+
+    /// The machine's wake (a timer or the network) or a return to the app: the machine decides whether that tries
+    /// again, and from where.
+    private func launchPass(_ trigger: JobTrigger) async -> JobNext {
+        guard allowsDeviceLibraryActions, !isWorking else { return .idle }
+        isWorking = true
+        defer { isWorking = false }
+        await drive(trigger == .foreground ? .foreground : .wake)
+        return .idle
+    }
+
+    private func journeyPass() async -> JobNext {
+        switch journey?.step {
+        case .approval, .waiting, .bringing: break
+        default: return .idle
+        }
+        if let session, session.phase.isStopped || session.phase == .denied { return .idle }
+        await refreshJourney()
+        if case .waiting(let wait) = journey?.step {
+            let seconds = wait.due.timeIntervalSince(settings.now())
+            if seconds > 0 { return .after(.milliseconds(Int64(seconds * 1_000) + 50), inBackground: true) }
+        }
+        return .idle
+    }
+
+    /// The open library changed (a sync pass or a home's event brought something): a waiting journey looks again.
+    private func observeOpenLibrary() {
+        guard let session else { observedRevision = nil; return }
+        withObservationTracking {
+            _ = session.revision
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.openLibraryChanged() }
+        }
+    }
+
+    private func openLibraryChanged() {
+        guard let session else { observedRevision = nil; return }
+        let mark = (ObjectIdentifier(session), session.revision)
+        defer { observeOpenLibrary() }
+        guard observedRevision.map({ $0.session != mark.0 || $0.revision != mark.1 }) ?? true else { return }
+        observedRevision = mark
+        switch journey?.step {
+        case .approval, .waiting, .bringing:
+            let job = journeyJob, scheduler = self.scheduler
+            Task { await scheduler.fire(job, .homeEvent) }
+        default: break
+        }
     }
 
     /// Opens this device's library.
@@ -246,11 +324,8 @@ import os
         // raise it again: signing in stays one tap away in Use a Library You Already Have.
         let quiet = !quietPasskeyTried
         quietPasskeyTried = true
-        retryTask?.cancel()
-        retryTask = nil
         await OpenTiming.measure("launch") { await performLaunch(quietPasskey: quiet, expires: testLibraryExpiry) }
         scheduleRestoredJourneyRefresh()
-        if state != .unreachable { retryDelay = 30 }
     }
 
     /// A journey restored at launch past Found reads both libraries once, whether or not a journey screen is open: an
@@ -258,7 +333,7 @@ import os
     /// runs after the library is open, in the background, so launch never waits for it (build 71 read both libraries
     /// before the app showed anything). The journey's step shows when the read finishes.
     private func scheduleRestoredJourneyRefresh() {
-        guard let pair = journey?.pair, let record = journeyRecord(pair), record.choice == .bringIn, record.broughtIn != true
+        guard let pair = journey?.pair, let record = decisions(pair), record.choice == .bringIn, !record.broughtIn
         else { return }
         journeyRefresh?.cancel()
         journeyRefresh = Task { [weak self] in
@@ -270,6 +345,26 @@ import os
         }
     }
     @ObservationIgnored private var quietPasskeyTried = false
+
+    // The launch in progress, for the core's device machine (`drive`).
+    @ObservationIgnored var machine = DeviceMachine()
+    /// The engine an effect opened, until the machine says whether it is shown.
+    @ObservationIgnored private var pendingCandidate: ColophonSession?
+    /// An open the passkey already did, reported when the machine asks to open.
+    @ObservationIgnored private var pendingOpened: DeviceMachine.Opened?
+    /// This device's request while it waits to be let in.
+    @ObservationIgnored private var pendingRequest: DeviceRequest?
+    @ObservationIgnored private var launchRecords: LibraryRecords?
+    @ObservationIgnored private var launchMember: String?
+    @ObservationIgnored private var launchExpiry: Duration?
+    @ObservationIgnored private var launchQuietPasskey = true
+    @ObservationIgnored private var launchSelected: String?
+    /// The waiting screen a check started from: a check that can't reach the home leaves it waiting.
+    @ObservationIgnored private var launchChecking: LibraryState?
+    /// The records looked like this device's own unfinished library but weren't: launch treats them as found records.
+    @ObservationIgnored private var unfinishedRejected = false
+    /// An effect opened an engine in this launch: the next Open the machine names is a new arrival.
+    @ObservationIgnored private var openedNow = false
 
     /// Waits for the journey's background read after a launch or an adoption, for tests and hosts that must see its step.
     public func journeyRefreshFinished() async { await journeyRefresh?.value }
@@ -323,47 +418,20 @@ import os
         return records
     }
 
-    // The destination folder records a choice, never permission to import or remove.
-    private struct ReturnChoice: Codable, Equatable {
-        let member: String
-        let review: String
-    }
-
-    private struct Selection: Codable {
-        var returning: ReturnChoice? = nil
-        let source: String
-        let closedHead: String?
-    }
-
-    private func selectKept(_ pair: LibraryPair, closedHead: String? = nil) throws {
-        let selected = Selection(source: pair.source, closedHead: closedHead)
-        try AtomicFile.write(JSONEncoder().encode(selected), to: selectionFile(pair))
-    }
-
-    private func selectionFile(_ pair: LibraryPair) throws -> URL {
-        try keptApp(pair.kept).privateContainer.appendingPathComponent("selected-for-source")
-    }
-
-    private func selection(_ pair: LibraryPair) throws -> Selection {
-        let bytes = try AtomicFile.read(selectionFile(pair), maximumBytes: 512)
-        let selected = try JSONDecoder().decode(Selection.self, from: bytes)
-        guard selected.source == pair.source else { throw SessionError.destinationChanged }
-        return selected
-    }
-
+    /// The app switched to the kept library at the end of a bring-in (the pair's decisions say kept and brought in):
+    /// open it, and finish what the switch left: a close to publish, or a return to the earlier library the person
+    /// started (the kept library's own record then says earlier, written before its take-back).
     private func reopenKept(_ pair: LibraryPair) async throws -> Bool {
-        guard let selected = try? selection(pair) else { return false }
+        guard let decided = decisions(pair), decided.broughtIn, decided.side == .kept else { return false }
         try await showKept(pair.kept)
-        let head = try await checkAside(pair).verifiedHead
+        // The kept library's own record is the newer side: a return the person started is written there first.
+        await loadDecisions(pair, from: session)
+        let records = try await checkAside(pair)
+        let head = records.verifiedHead
         combineState = .idle
         importedReview = nil
-        if let published = selected.closedHead {
-            if published != head { notice = LibraryNotice(kind: .couldNotFinish) }
-            asideLibraries = nil
-            return true
-        }
+        let returning = decisions(pair)?.side == .earlier
         // Read the local copy only. A freeze can reach disk before publication.
-        let returning = selected.returning != nil && selected.returning?.member == session?.memberID
         guard let source = try? await openAsideSource(pair.source, localOnly: true) else {
             if returning {
                 setJourney(pair, working: .kept, step: .broughtIn)
@@ -381,17 +449,42 @@ import os
             }
             if frozen {
                 asideLibraries = nil
-                pendingClose = (pair, head)
+                // The earlier library's history says it closed into the kept one: only its publication can be left.
+                if await !closePublished(source, records: records, pair: pair) { pendingClose = (pair, head) }
+                return true
+            }
+        }
+        if returning {
+            // The take-back is done or never wrote: the earlier library opens again, as the record says.
+            do {
+                try await openEarlier(pair)
+                setJourney(pair, working: .earlier, step: .notNow)
+                return true
+            } catch {
+                recordFailure(error)
+                setJourney(pair, working: .kept, step: .broughtIn)
+                journey?.returnPending = true
+                journey?.failure = .earlierUnreadable
                 return true
             }
         }
         try await checkAside(pair)
         importedReview = try? await session?.worker.importedReview(from: pair.source)
         combineState = importedReview == nil ? .idle : .done(successor: nil)
-        let finished = journeyRecord(pair)?.broughtIn == true
-        setJourney(pair, working: .kept, step: importedReview == nil && !returning && !finished ? .separate : .broughtIn)
-        journey?.returnPending = returning
+        setJourney(pair, working: .kept, step: .broughtIn)
         return true
+    }
+
+    /// Whether the earlier library's close reached where its other devices read it: its home has everything (nothing
+    /// left to send), or, without a home, the device's copy of its history is published again here (never signed anew).
+    private func closePublished(_ source: ColophonSession, records: LibraryRecords, pair: LibraryPair) async -> Bool {
+        if source.hasConfiguredHomes { return records.unsentItemsKnown && records.unsentItems == 0 }
+        do {
+            try await source.worker.publishClosedSource(account: pair.source, to: originalApp.keychain)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func openAsideSource(_ id: String, localOnly: Bool = false) async throws -> ColophonSession {
@@ -425,6 +518,7 @@ import os
                 ownerController: NoOwnerHere(), homes: configured.map { [$0] } ?? [],
                 deviceSecrets: credentials?.deviceSecrets ?? originalApp.keychain.secrets, now: settings.now)
             config.combineSourceOnly = true
+            config.scheduler = originalApp.scheduler
             let source = ColophonSession(configuration: config, expectedAccount: id)
             source.stopSync()
             await source.restore()
@@ -457,22 +551,25 @@ import os
         guard library.hasUsableContent || library.combinedInto != nil else { throw SessionError.notReady }
     }
 
-    private func openAsideKept(_ id: String) async throws -> ColophonSession {
+    private func openAsideKept(_ id: String, localOnly: Bool = false) async throws -> ColophonSession {
         if let session, session.libraryID == id {
-            try await Self.syncForCombine(session)
+            if !localOnly { try await Self.syncForCombine(session) }
             return session
         }
         if let held = await heldReader(id) {
-            try await Self.syncForCombine(held)
+            if !localOnly { try await Self.syncForCombine(held) }
             return held
         }
-        let library = try await openAsideKeptAnew(id)
+        let library = try await openAsideKeptAnew(id, localOnly: localOnly)
         if asideLibraries?.kept == id { asideReaders[id] = library }
         return library
     }
 
-    private func openAsideKeptAnew(_ id: String) async throws -> ColophonSession {
+    private func openAsideKeptAnew(_ id: String, localOnly: Bool) async throws -> ColophonSession {
         let kept = try keptApp(id)
+        // Local only means this device's copy: never made, fetched or caught up here. A kept library this device has no
+        // copy of yet is read once it opens for real.
+        if localOnly, !FileManager.default.fileExists(atPath: kept.privateContainer.path) { throw SessionError.notReady }
         var owner: any AsyncKeyProvider
         if let descriptor = try kept.keychain.account()?.ownerPasskey {
             owner = PasskeyProvider(descriptor: try KeyDescriptor(stored: descriptor), ceremonies: ceremonies)
@@ -496,7 +593,7 @@ import os
             library = reopened
         }
         library.stopSync()
-        try await Self.syncForCombine(library)
+        if !localOnly { try await Self.syncForCombine(library) }
         return library
     }
 
@@ -534,11 +631,17 @@ import os
         return nil
     }
 
+    /// What a bring-in carries: the app's collections, never the device's own decisions (`library.devices`), which each
+    /// library keeps for itself. Writing a decision between a review and its apply must not change what was reviewed.
+    private var broughtInNamespaces: [String] {
+        originalApp.namespaces.filter { $0 != ColophonSession.deviceNamespace }
+    }
+
     private func withImportReader<T>(
         _ pair: LibraryPair, source: ColophonSession, kept: ColophonSession,
         _ body: (CombinePlan, SessionWorker?, [String]) async throws -> T
     ) async throws -> T {
-        let spaces = originalApp.namespaces
+        let spaces = broughtInNamespaces
         let device = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces)
         let requested = device.importAccessNamespaces
         guard let grant = try await importKey(pair, kept: kept, for: requested),
@@ -570,9 +673,9 @@ import os
         isWorking = true
         defer { isWorking = false }
         reviewedAside = nil
-        var record = journeyRecord(pair) ?? JourneyRecord(source: pair.source, kept: pair.kept, working: .earlier, choice: .bringIn)
+        var record = decisions(pair) ?? PairDecisions(working: .earlier)
         record.choice = .bringIn
-        try saveJourney(record)
+        await keepDecisions(record, for: pair)
         let (source, kept) = try await openedPair(pair)
         let current = try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
         // The app keeps writing to its earlier library while it waits, so counts move. Access covers collections.
@@ -738,7 +841,7 @@ import os
     /// The step a fresh preview and this app's recorded choice put the person on. The kept library's history decides
     /// what was allowed; the record only says what the person chose here.
     private func updateJourney(_ pair: LibraryPair, plan: CombinePlan) {
-        let record = journeyRecord(pair)
+        let record = decisions(pair)
         let working: LibrarySide = session?.libraryID == pair.kept ? .kept : .earlier
         let step = Self.step(plan: plan, choice: record?.choice, bringing: record?.bringing == true,
                              facts: lastKeptFacts ?? KeptFacts(), now: settings.now(), current: journey?.step)
@@ -928,9 +1031,9 @@ import os
             let key = try await importKey(pair, kept: kept, for: spaces)?.key
                 ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))
             try await kept.worker.requestImportAccess(key: key, spaces: spaces, label: importerLabel, signHere: false)
-            var record = journeyRecord(pair) ?? JourneyRecord(source: pair.source, kept: pair.kept, working: .earlier, choice: .bringIn)
+            var record = decisions(pair) ?? PairDecisions(working: .earlier)
             record.choice = .bringIn
-            try saveJourney(record)
+            await keepDecisions(record, for: pair)
             guard let line = try await kept.worker.importRequestLine(key: key),
                   let code = Self.approvalCode(line, member: kept.memberID) else { throw SessionError.notReady }
             return "colophon approve \(code)"
@@ -947,7 +1050,7 @@ import os
         await bringIn(pair)
     }
 
-    nonisolated static func step(plan: CombinePlan, choice: JourneyRecord.Choice?, bringing: Bool, facts: KeptFacts,
+    nonisolated static func step(plan: CombinePlan, choice: PairDecisions.Choice?, bringing: Bool, facts: KeptFacts,
                                  now: Date, current: LibraryJourney.Step?) -> LibraryJourney.Step {
         if case .broughtIn = current { return .broughtIn }
         if bringing { return .bringing }
@@ -1020,13 +1123,13 @@ import os
             // Not while the computer is still a key (`bringInKeys`): the person picks how, and signing here alone
             // would start the wait they may not want.
             if case .approval(let approval) = journey?.step, approval.route == .thisDevice || approval.route == .passkey,
-               approval.request == nil, journey?.bringInKeys == nil, journeyRecord(pair)?.choice == .bringIn, !plan.importAccessNamespaces.isEmpty,
+               approval.request == nil, journey?.bringInKeys == nil, decisions(pair)?.choice == .bringIn, !plan.importAccessNamespaces.isEmpty,
                plan.importRequest.map({ $0.state != .ended }) ?? (approval.route == .thisDevice) {
                 try await requestImportAccess(pair)
                 plan = try await previewCombineAside(pair)
             }
             if case .bringing = journey?.step {
-                if plan.canBringIn || journeyRecord(pair)?.canFinish(plan) == true {
+                if plan.canBringIn || decisions(pair)?.canFinish(plan) == true {
                     await combineAside(pair)
                 } else {
                     journey?.failure = .couldNotFinish
@@ -1049,19 +1152,6 @@ import os
         }
         for reader in asideReaders.values { await reader.worker.dropCombineReader() }
         await session?.worker.dropCombineReader()
-    }
-
-    /// Checks again every `interval` while the journey waits for approval elsewhere, for the safety period, or for a
-    /// bring-in to finish, until it moves on or the caller's task ends (a screen calls it from `.task`).
-    public func watchJourney(every interval: Duration = .seconds(30)) async {
-        while !Task.isCancelled {
-            switch journey?.step {
-            case .approval, .waiting, .bringing: break
-            default: return
-            }
-            await refreshJourney()
-            do { try await Task.sleep(for: interval) } catch { return }
-        }
     }
 
     /// Bring Them In, from the review: brings the records in when the kept library allows it, or asks it for access
@@ -1113,13 +1203,11 @@ import os
     /// library. Only this app's record changes. The kept library's access for this device is a separate thing: it is
     /// signed into that library's history, ends at its expiry, and only a key of that library removes it sooner.
     public func stopBringingInHere() async {
-        guard !isWorking, let pair = journey?.pair, var record = journeyRecord(pair), record.choice == .bringIn,
+        guard !isWorking, let pair = journey?.pair, var record = decisions(pair), record.choice == .bringIn,
               !record.bringing else { return }
         record.choice = .notNow
-        do {
-            try saveJourney(record)
-            setJourney(pair, working: record.working, step: .notNow)
-        } catch { notice = LibraryNotice(kind: .couldNotFinish) }
+        await keepDecisions(record, for: pair)
+        setJourney(pair, working: record.side, step: .notNow)
     }
 
     /// The one-line request for this device to become a key of the kept library, inside the approval step
@@ -1140,8 +1228,7 @@ import os
             guard let plan = reviewedAside, asideLibraries == pair else { throw SessionError.destinationChanged }
             reviewedAside = nil
             let (source, kept) = try await openedPair(pair)
-            var record = journeyRecord(pair)
-                ?? JourneyRecord(source: pair.source, kept: pair.kept, working: .earlier, choice: .bringIn)
+            var record = decisions(pair) ?? PairDecisions(working: .earlier)
             try await withImportReader(pair, source: source, kept: kept) { current, importer, spaces in
                 guard current == plan, plan.canBringIn || record.canFinish(plan) else {
                     throw SessionError.destinationChanged
@@ -1151,8 +1238,8 @@ import os
                 // on the library the app was using.
                 record.choice = .bringIn
                 record.bringing = true
-                try saveJourney(record)
-                setJourney(pair, working: record.working, step: .bringing)
+                await keepDecisions(record, for: pair)
+                setJourney(pair, working: record.side, step: .bringing)
                 confirmedRemoval = nil
                 if plan.canBringIn {
                     try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces,
@@ -1193,7 +1280,7 @@ import os
         guard let reviewed = reviewedAside, reviewed.canCloseSource else { throw CloseAsideFailure.notAllowed }
         reviewedAside = nil
         let (source, kept) = try await openedPair(pair)
-        let current = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: originalApp.namespaces)
+        let current = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: broughtInNamespaces)
         guard current.canCloseSource, current.review == reviewed.review else { throw SessionError.destinationChanged }
         var keys: [any AsyncKeyProvider] = [originalApp.keychain.keys]
         if try originalApp.keychain.hasOwnerKey() { keys.append(originalApp.keychain.ownerKeys) }
@@ -1252,7 +1339,13 @@ import os
         if !source.hasConfiguredHomes {
             try await source.worker.publishClosedSource(account: pair.source, to: originalApp.keychain)
         }
-        try selectKept(pair, closedHead: head)
+        // The close itself is in the earlier library's history (`combinedInto`); the pair's record only says where the
+        // app works now.
+        var record = decisions(pair) ?? PairDecisions(choice: .bringIn)
+        record.working = .kept
+        record.bringing = false
+        record.broughtIn = true
+        await keepDecisions(record, for: pair)
         pendingClose = nil
         asideLibraries = nil
         combineState = .idle
@@ -1279,9 +1372,8 @@ import os
         if let plan {
             confirmedRemoval = .remove(plan.review)
         } else if journey?.returnPending == true {
-            guard let choice = try selection(pair).returning, choice.member == kept.memberID
-            else { throw SessionError.destinationChanged }
-            confirmedRemoval = .finish(choice)
+            guard decisions(pair)?.side == .earlier else { throw SessionError.destinationChanged }
+            confirmedRemoval = .finish
         }
         return plan?.counts ?? [:]
     }
@@ -1305,35 +1397,33 @@ import os
         // Re-open both sides and require a clean exchange even when only the switch remains.
         let kept = try await undoDestination(pair)
         reviewedAside = nil
-        let file = try selectionFile(pair)
-        let choice: ReturnChoice
         switch action {
         case .remove(let review):
-            guard importedLibraries == pair, let member = kept.memberID else { throw SessionError.destinationChanged }
-            choice = ReturnChoice(member: member, review: review)
-            let original = try AtomicFile.read(file, maximumBytes: 512)
-            var selected = try JSONDecoder().decode(Selection.self, from: original)
-            guard selected.source == pair.source, selected.closedHead == nil else { throw SessionError.destinationChanged }
-            selected.returning = choice
-            let bytes = try JSONEncoder().encode(selected)
-            defer { journey?.returnPending = (try? selection(pair).returning) == choice }
-            try await kept.worker.takeBack(pair.source, reviewed: review) {
-                guard try AtomicFile.read(file, maximumBytes: 512) == original else { throw SessionError.destinationChanged }
-                try AtomicFile.write(bytes, to: file)
+            guard importedLibraries == pair, let before = decisions(pair), before.side == .kept
+            else { throw SessionError.destinationChanged }
+            // The return is a choice of this device: signed into the kept library before its first take-back, so a
+            // stop anywhere after relaunches onto the earlier library, which finishes the return.
+            await keepDecisions(PairDecisions(choice: .notNow, working: .earlier), for: pair)
+            do {
+                try await kept.worker.takeBack(pair.source, reviewed: review)
+            } catch {
+                // Nothing was taken back when the plan no longer matched: the app stays where it was.
+                if (error as? SessionError) == .destinationChanged { await keepDecisions(before, for: pair) }
+                journey?.returnPending = decisions(pair)?.side == .earlier
+                throw error
             }
             await kept.refresh()
-        case .finish(let saved):
-            // A saved choice can only finish a return. Never retract anything on this path.
-            choice = saved
+        case .finish:
+            // A kept choice can only finish a return. Never retract anything on this path.
+            break
         }
-        guard kept === session, kept.hasUsableContent, !kept.phase.isStopped,
-              kept.memberID == choice.member, try selection(pair).returning == choice,
+        guard kept === session, kept.hasUsableContent, !kept.phase.isStopped, decisions(pair)?.side == .earlier,
               try await kept.worker.importedReview(from: pair.source) == nil else { throw SessionError.destinationChanged }
         try await checkAside(pair)
         importedReview = nil
         combineState = .idle
         do {
-            try await openEarlier(pair, returning: choice)
+            try await openEarlier(pair)
             setJourney(pair, working: .earlier, step: .notNow)
             journey?.returnPending = false
             journey?.failure = nil
@@ -1345,44 +1435,46 @@ import os
 
     // MARK: The journey's working library
 
-    /// What this app chose on this device for a pair of libraries, in the app's own container: another app on the
-    /// device makes its own choice. Which library is open follows it on every launch; what the kept library allowed
-    /// comes from that library's history, never from here.
-    struct JourneyRecord: Codable, Equatable {
-        enum Choice: String, Codable { case notNow, separate, bringIn }
-        let source: String
-        let kept: String
-        var working: LibrarySide
-        var choice: Choice
-        /// The person confirmed Bring In and copying started: a launch resumes it.
-        var bringing = false
-        /// The copy finished and the app switched to the kept library. Nothing after it asks for approval again, even
-        /// when a later launch can't reach a home. Optional so a record an earlier build wrote still reads.
-        var broughtIn: Bool?
-
-        /// A stop after the last write can leave no work for the first pass. Only resume a confirmed
-        /// copy with evidence of imported records. Recheck under the earlier library's lock before switching.
-        func canFinish(_ plan: CombinePlan) -> Bool {
-            choice == .bringIn && bringing && plan.alreadyImported > 0 && plan.everythingIn
-        }
-
-        var pair: LibraryPair { LibraryPair(source: source, kept: kept) }
-    }
-
     /// The catch-up found records it could not bring in: the switch waits.
     struct JourneyIncomplete: Error {}
 
-    private var journeyFile: URL { originalApp.privateContainer.appendingPathComponent("library-journey.json") }
+    /// What this device decided for the pair this run (read from the libraries at arrival, or chosen since).
+    func decisions(_ pair: LibraryPair) -> PairDecisions? { heldDecisions[Self.pairKey(pair)] }
 
-    func journeyRecord(_ pair: LibraryPair) -> JourneyRecord? {
-        guard let bytes = try? AtomicFile.read(journeyFile, maximumBytes: 4096),
-              let record = try? JSONDecoder().decode(JourneyRecord.self, from: bytes), record.pair == pair else { return nil }
-        return record
+    private nonisolated static func pairKey(_ pair: LibraryPair) -> String { pair.source + "\u{1F}" + pair.kept }
+
+    /// Reads this device's record for the pair from `library` (the earlier library's local copy at arrival, the kept one
+    /// once it is open). The kept library's record wins: it is the newer side, and a return is written there first.
+    private func loadDecisions(_ pair: LibraryPair, from library: ColophonSession?) async {
+        guard let library, library.libraryID == pair.source || library.libraryID == pair.kept,
+              let read = await library.pairDecisions(earlier: pair.source) else { return }
+        if library.libraryID == pair.kept || heldDecisions[Self.pairKey(pair)] == nil {
+            heldDecisions[Self.pairKey(pair)] = read
+        }
     }
 
-    private func saveJourney(_ record: JourneyRecord) throws {
-        try AtomicFile.write(JSONEncoder().encode(record), to: journeyFile)
+    /// Keeps the decisions: held here at once, then signed into the kept library (when this device has it open) and
+    /// into the earlier one (its local copy), so that whichever opens first at the next launch knows them. A library
+    /// that keeps no device records yet leaves the choice held here only.
+    private func keepDecisions(_ decided: PairDecisions, for pair: LibraryPair) async {
+        heldDecisions[Self.pairKey(pair)] = decided
+        var libraries: [ColophonSession] = []
+        if let session, session.libraryID == pair.kept || session.libraryID == pair.source { libraries.append(session) }
+        for id in [pair.kept, pair.source] {
+            if let held = asideReaders[id], !libraries.contains(where: { $0 === held }) { libraries.append(held) }
+        }
+        for library in libraries.sorted(by: { first, _ in first.libraryID == pair.kept }) {
+            await library.keepPairDecisions(decided, earlier: pair.source, declaring: library === session && canChangeKeys)
+        }
     }
+
+    #if DEBUG
+    /// Signs `decided` into both libraries of the pair, as a stop between two steps would leave them.
+    func keepDecisionsForTesting(_ decided: PairDecisions, for pair: LibraryPair) async {
+        _ = try? await openAsideSource(pair.source, localOnly: true)
+        await keepDecisions(decided, for: pair)
+    }
+    #endif
 
     /// The libraries' names: their verified names once a preview read them (`plan`), until then what the device knows.
     private func names(_ pair: LibraryPair, plan: CombinePlan? = nil) -> (earlier: String, kept: String) {
@@ -1446,7 +1538,7 @@ import os
     /// selected for its other apps; this app opens the kept library only to preview, ask for access and copy. It opens
     /// with the key that holds it: the app's own session from `adopt` when there is one (never a second session on
     /// the same records), otherwise the device's key.
-    private func openEarlier(_ pair: LibraryPair, returning: ReturnChoice? = nil) async throws {
+    private func openEarlier(_ pair: LibraryPair) async throws {
         if session?.libraryID == pair.source { return }
         let keychain = originalApp.keychain
         guard try keychain.account()?.account == pair.kept else { throw SessionError.destinationChanged }
@@ -1489,21 +1581,6 @@ import os
             candidate = opened
             address = listedAddress
         }
-        if let returning {
-            // Selection takes precedence on launch. Clear it last, after the earlier library is usable.
-            do {
-                try await checkAside(pair)
-                guard candidate.hasUsableContent, !candidate.phase.isStopped, candidate.combinedInto == nil,
-                      session?.libraryID == pair.kept, session?.memberID == returning.member,
-                      try selection(pair).returning == returning
-                else { throw SessionError.destinationChanged }
-                try saveJourney(JourneyRecord(source: pair.source, kept: pair.kept, working: .earlier, choice: .notNow))
-                try FileManager.default.removeItem(at: selectionFile(pair))
-            } catch {
-                if candidate !== adoptedEarlier?.session { candidate.stopSync() }
-                throw error
-            }
-        }
         if let previous = session, previous !== candidate {
             previous.stopSync()
             await previous.lock()
@@ -1511,8 +1588,8 @@ import os
         app = originalApp
         deviceOwnerID = ownerID
         home = address.map { libraryHome($0, account: pair.source, label: note?.homeLabel ?? pendingAdoption?.homeLabel) }
-        loadNudge(for: pair.source)
         session = candidate
+        await loadNudge(from: candidate)
         // The earlier library is now the one the app works on: it syncs like any open library. A session handed over by
         // the app, or one an earlier step paused, would otherwise stay paused and show Not Syncing.
         candidate.startSync()
@@ -1532,36 +1609,34 @@ import os
     private func switchToKept(_ pair: LibraryPair, kept: ColophonSession) async throws {
         // The records reach the home before this device stops using the earlier library and before the import's
         // access narrows: a switch never leaves them only in this device's copy.
-        var selected = false
+        let before = decisions(pair) ?? PairDecisions(choice: .bringIn, working: .earlier)
+        var switched = before
+        switched.working = .kept
+        switched.bringing = false
+        switched.broughtIn = true
+        var recorded = false
         do {
             if kept.homesConfigured, await !kept.syncNow() { throw SessionError.syncRequired }
             try await checkAside(pair)
-            try selectKept(pair)
-            selected = true
+            await keepDecisions(switched, for: pair)
+            recorded = true
             guard try await reopenKept(pair) else { throw SessionError.destinationChanged }
         } catch {
-            if selected { try? FileManager.default.removeItem(at: selectionFile(pair)) }
+            if recorded { await keepDecisions(before, for: pair) }
             if let earlier = session, earlier.libraryID == pair.source { await earlier.unlock() }
             throw error
-        }
-        if var record = journeyRecord(pair) {
-            record.working = .kept
-            record.bringing = false
-            record.broughtIn = true
-            try saveJourney(record)
         }
         setJourney(pair, working: .kept, step: .broughtIn)
     }
 
-    /// Opens the library a journey record names as the one this app works on, and restores the journey's step.
-    private func resume(_ record: JourneyRecord) async throws {
-        let pair = record.pair
-        switch record.working {
+    /// Opens the library the pair's decisions name as the one this app works on, and restores the journey's step.
+    private func resume(_ record: PairDecisions, for pair: LibraryPair) async throws {
+        switch record.side {
         case .earlier: try await openEarlier(pair)
         case .kept: try await showKept(pair.kept)
         }
         asideLibraries = pair
-        setJourney(pair, working: record.working, step: Self.restoredStep(record))
+        setJourney(pair, working: record.side, step: Self.restoredStep(record))
     }
 
     /// The device's records belong to `pair.source` while its key note names `pair.kept`, from a launch or from `adopt`.
@@ -1572,7 +1647,7 @@ import os
     /// finds another library's records, so they can be brought in (Sepia, Dec 13: they were set aside unseen, with no
     /// way back). An empty library it had stays beside it, unasked.
     private func raiseFoundAfterAddressJoin() async throws {
-        guard case .open = state, let pair = asideLibraries, journeyRecord(pair) == nil,
+        guard case .open = state, let pair = asideLibraries, decisions(pair) == nil,
               let note = try app.keychain.account(), note.account == pair.kept, note.joiningInsteadOf != nil,
               let parts = try? await LibraryRecords.contents(originalApp.records), !parts.isEmpty else { return }
         try app.keychain.updateAccount(note.account) { $0.joiningKeptFrom = nil; $0.joiningInsteadOf = nil }
@@ -1587,6 +1662,11 @@ import os
 
     private func arrive(at pair: LibraryPair, records: LibraryRecords) async throws {
         asideLibraries = pair
+        // What this device decided is in the libraries: first the earlier one's local copy, the device's own records,
+        // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
+        if decisions(pair) == nil {
+            await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
+        }
         if try await reopenKept(pair) { return }
         if try await resumeJourney(pair) { return }
         setJourney(pair, working: .earlier, step: .found)
@@ -1609,9 +1689,9 @@ import os
     /// began for this pair decides which library opens: never the gate again (Taupe 70 showed the journey over the app on
     /// every launch). Returns false when there is no journey, so the gate asks.
     private func resumeJourney(_ pair: LibraryPair) async throws -> Bool {
-        guard let record = journeyRecord(pair) else { return false }
-        do { try await resume(record) }
-        catch where record.working == .earlier {
+        guard let record = decisions(pair) else { return false }
+        do { try await resume(record, for: pair) }
+        catch where record.side == .earlier {
             // The earlier library can't open here any more: the kept one still can, and the journey says why.
             recordFailure(error)
             try await showKept(pair.kept)
@@ -1625,17 +1705,19 @@ import os
     /// The step the record gives before both libraries are read: the person's choice, and Bringing only when a copy
     /// really started (a screen resumes it). After Bring Them In, until the first read, the journey stands at Found,
     /// which the open library shows nothing for; `scheduleRestoredJourneyRefresh` gives approval, the safety period or the copy.
-    nonisolated static func restoredStep(_ record: JourneyRecord) -> LibraryJourney.Step {
+    nonisolated static func restoredStep(_ record: PairDecisions) -> LibraryJourney.Step {
+        if record.broughtIn { return .broughtIn }
         switch record.choice {
-        case .notNow: .notNow
-        case .separate: .separate
-        case .bringIn: record.broughtIn == true ? .broughtIn : record.bringing ? .bringing : .found
+        case .notNow: return .notNow
+        case .separate: return .separate
+        case .bringIn: return record.bringing ? .bringing : .found
+        case nil: return .found
         }
     }
 
     /// Not Now (state 3) or Keep Them Separate (state 4): the app opens `side` on this device and the question is not
-    /// asked again on launch. Nothing is written to either library.
-    private func choose(_ choice: JourneyRecord.Choice, working side: LibrarySide) async {
+    /// asked again on launch. Only this device's own record of the choice is written (`library.devices`).
+    private func choose(_ choice: PairDecisions.Choice, working side: LibrarySide) async {
         guard !isWorking, let pair = asideLibraries else { return }
         if case .otherLibrary = state {} else if journey?.pair != pair { return }
         isWorking = true
@@ -1643,13 +1725,13 @@ import os
         defer { isWorking = false }
         do {
             try await checkAside(pair)
-            var record = journeyRecord(pair) ?? JourneyRecord(source: pair.source, kept: pair.kept, working: side, choice: choice)
+            var record = decisions(pair) ?? PairDecisions(choice: choice, working: side)
             guard !record.bringing else { throw SessionError.destinationChanged }
             record.working = side
             record.choice = choice
             // The choice is kept only once its library is open: a failed open leaves the device as it was.
-            try await resume(record)
-            try saveJourney(record)
+            try await resume(record, for: pair)
+            await keepDecisions(record, for: pair)
         } catch {
             notice = failed(error)
         }
@@ -1823,8 +1905,8 @@ import os
             if let address = existing.home {
                 home = libraryHome(address, account: existing.account, label: existing.homeLabel)
             }
-            loadNudge(for: existing.account)
             session = candidate
+            await loadNudge(from: candidate)
             state = .open(.returning)
             if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
             keepSession = true
@@ -1858,6 +1940,8 @@ import os
         defer { isWorking = false }
         await removalLock?.value
         removalLock = nil
+        launchChecking = checking ? previous : nil
+        defer { launchChecking = nil }
         do {
             if settingAside {
                 try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now())
@@ -1867,289 +1951,470 @@ import os
             try await raiseFoundAfterAddressJoin()
             if checking, case .waiting = state { waitingCheckedAt = settings.now() }
         } catch {
-            let failure = failed(error)
-            let kind = failure.kind
-            if checking, case .waiting(var waiting) = previous, Self.problem(for: error) == nil || kind == .passkeyCancelled {
-                // Offline, busy or interrupted: still waiting. The code stays on screen, its line says the home can't
-                // be reached, and the check runs again.
-                waiting.cannotReachHome = kind != .passkeyCancelled
-                state = .waiting(waiting)
-                return
-            }
-            if kind != .passkeyCancelled, Self.isRemoval(error), let note = try? app.keychain.account(), let member = note.memberID,
-               (try? showRemoval(RemovedDevice(since: nil, canStillRead: false), account: note.account, member: member)) != nil {
-                // The history names this device as removed or its access as ended: say so, not "check you're online".
-                return
-            }
-            // `.starting` and `.signingIn` are never states the flow rests in: a cancel there is a failure like another.
+            // Only what comes before the machine (reading the device's own storage and keychain) or a step the core
+            // refuses lands here: everything an effect meets is the machine's to decide.
             let resting = previous != .starting && previous != .signingIn
-            if kind == .passkeyCancelled, resting { state = previous }
-            else if settingAside, state != .starting, resting { state = previous }
-            else { state = Self.problem(for: error).map(LibraryState.cannotOpen) ?? .unreachable }
-            // A screen with no open library has no changes to keep: it says itself why, with no sync notice over it.
-            notice = kind == .notSyncing && session == nil ? nil : failure
-            if state == .unreachable {
-                let at = scheduleRetry()
-                if case .homeBusy = kind { notice = LibraryNotice(kind: .homeBusy(retryAt: at)) }
-            }
+            if settingAside, resting { state = previous }
+            await drive(.failed(DeviceMachine.fault(for: error)))
+            if case .starting = state, resting { state = previous }
         }
     }
 
-    /// While the home doesn't answer, the flow tries again by itself: after 30 seconds, then twice as long each time,
-    /// at most every 5 minutes. Returns when the next try is.
-    private func scheduleRetry() -> Date {
-        retryTask?.cancel()
-        let seconds = retryDelay
-        retryDelay = min(retryDelay * 2, 300)
-        retryTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self, self.state == .unreachable else { return }
-            await self.start()
-        }
-        return settings.now().addingTimeInterval(TimeInterval(seconds))
-    }
-    @ObservationIgnored private var retryTask: Task<Void, Never>?
-    @ObservationIgnored private var retryDelay = 30
+    // MARK: Launch, as the core decides it
 
-    /// A launch that found the library but can't open it, for a reason it names.
-    private struct LaunchProblem: Error { let problem: LibraryProblem }
-
-    /// What keeps a library from opening, or nil when the home didn't answer (`.unreachable`: waiting and the network
-    /// fix it). The error's own text is never shown.
-    static func problem(for error: any Error) -> LibraryProblem? {
-        switch error {
-        case let launch as LaunchProblem: return launch.problem
-        case HomeTransportError.offline, is URLError, SessionError.syncRequired,
-             JoinError.rejected(code: "unavailable", detail: _),
-             JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
-            return nil
-        case JoinError.rejected(code: "newerFormat", detail: _), JoinError.refused(status: _, code: "newerFormat"):
-            return .updateRequired
-        case let colophon as ColophonError where colophon.isNewerFormat:
-            return .updateRequired
-        case JoinError.refused(status: 404, code: _), JoinError.refused(status: 410, code: _):
-            return .homeGone
-        case is SessionKeyFailure, is KeyCustodyError, KeyProviderError.hardwareUnavailable, KeyProviderError.presenceFailed:
-            return .keysUnavailable
-        case StorageError.unavailable(let reason):
-            if isDiskFull(reason) { return .deviceFull }
-            if reason.hasPrefix("Keychain") { return .keysUnavailable }
-            return .other
-        default:
-            return .other
-        }
-    }
-
-    /// The storage layer reports a full disk with the system's own text for `ENOSPC`.
-    static func isDiskFull(_ reason: String) -> Bool {
-        reason.hasSuffix(String(cString: strerror(ENOSPC)))
-    }
-
-    /// The problem a session that restored but can't be used names, by its phase.
-    private static func problem(phase: SessionPhase) -> LibraryProblem {
-        switch phase {
-        case .updateRequired, .stopped: .updateRequired
-        case .failed(.keysUnavailable): .keysUnavailable
-        default: .other
-        }
-    }
-
+    /// Launch: the device's facts go to the core's device machine (`colophon_core::device`), which decides what opens
+    /// and what the app shows; this flow performs the effects it asks for, in order, and reports how each went. The
+    /// decisions are the same on every platform. What stays here is how each effect is done on this device.
+    ///
+    /// `selectedLibrary`: the caller switched the app to that library's storage (a bring-in or a return): the launch
+    /// must open it, and its reads must answer before the app is handed it.
     func launch(tryQuietPasskey: Bool, expires: Duration?, selectedLibrary: String? = nil) async throws {
         testLibraryEnds = nil
+        launchExpiry = expires
+        launchQuietPasskey = tryQuietPasskey
+        launchSelected = selectedLibrary
+        unfinishedRejected = false
         let records = try await OpenTiming.measure("launch.inspect") { try await LibraryRecords.inspect(app.records, now: settings.now()) }
-        let hasKey = try app.keychain.hasMemberKey()
-        let note = try hasKey ? app.keychain.account() : nil
-        let memberID: String? = if note != nil { try await KeyCustody.keyID(of: app.keychain.keys) } else { nil }
-        let hasCurrentKey = note != nil && memberID != nil && (note?.memberID == nil || note?.memberID == memberID)
-
+        let facts = try await deviceFacts(records)
         if let selectedLibrary {
-            guard hasCurrentKey, note?.account == selectedLibrary, records.account == nil || records.account == selectedLibrary
+            guard facts.note?.library == selectedLibrary, records.account == nil || records.account == selectedLibrary
             else { throw SessionError.destinationChanged }
         }
+        await drive(.launch(facts))
+    }
 
-        if records.hasRecords {
-            if hasCurrentKey, let note, let account = records.account, account != note.account {
-                let pair = LibraryPair(source: account, kept: note.account)
-                if note.joiningKeptFrom == account {
-                    asideLibraries = pair
-                    app = try keptApp(note.account)
-                    try await launch(tryQuietPasskey: false, expires: nil, selectedLibrary: note.account)
-                    try await raiseFoundAfterAddressJoin()
-                    return
-                }
-                try await arrive(at: pair, records: records)
-                return
-            }
-            guard hasCurrentKey, let note, records.account == note.account else {
-                if note == nil, try await finishUnfinishedLibrary(records) { return }
-                logFoundRecords(records, hasKey: hasKey, note: note, memberID: memberID)
-                await foundRecords(records)
-                return
-            }
-        }
-
-        guard hasCurrentKey, let note else {
-            // A stale note with no identity is neither admission nor a reason to lose local records.
-            if !hasKey || note != nil { try app.keychain.discardStaleAccount(note) }
-            // The quiet check only saves a step. A passkey that can't open a library still lets the app make its own,
-            // and says why the passkey didn't work.
-            var refused: LibraryNotice.Kind?
-            if tryQuietPasskey {
-                do { if try await openWithPasskey(immediatelyAvailable: true) { return } }
-                catch let refusal as PasskeySignInRefusal {
-                    Self.log.notice("quiet passkey refused: \(String(describing: refusal), privacy: .public)")
-                    refused = Self.notice(for: refusal)
-                } catch {
-                    // Any later step of the quiet attempt (a second passkey sheet cancelled, Face ID failed, the
-                    // passkey's library gone or its home offline) still lets the app open a library of its own, as a
-                    // cancelled first sheet does, unless the attempt already chose this device's library.
-                    guard try app.keychain.account() == nil else { throw error }
-                    Self.log.notice("quiet passkey did not finish: \(Self.kind(of: error), privacy: .public)")
-                    let kind = Self.notice(for: error)
-                    refused = kind == .passkeyCancelled ? .passkeyCancelledMadeLibrary : .passkeyLibraryNotReached
-                }
-            }
-            let home = expires == nil ? nil : provisionedHome()
-            let created = try await ColophonDevice.create(app, home: home, owner: app.keychain.ownerKeys, expires: expires)
-            try await openCreated(created)
-            if let refused { notice = LibraryNotice(kind: refused) }
-            return
-        }
-
+    /// What the device holds, for the machine: keychain and a file listing, no network and no engine.
+    private func deviceFacts(_ records: LibraryRecords) async throws -> DeviceMachine.Facts {
+        launchRecords = records
+        let hasKey = try app.keychain.hasMemberKey()
+        let note = try app.keychain.account()
+        let memberID: String? = hasKey ? try await KeyCustody.keyID(of: app.keychain.keys) : nil
         let hasOwner = try app.keychain.hasOwnerKey()
         deviceOwnerID = hasOwner ? try await KeyCustody.keyID(of: app.keychain.ownerKeys) : nil
-        let owner: any AsyncKeyProvider
-        if let descriptor = note.ownerPasskey {
-            owner = PasskeyProvider(descriptor: try KeyDescriptor(stored: descriptor), ceremonies: ceremonies)
-        } else {
-            owner = hasOwner ? app.keychain.ownerKeys : NoOwnerHere()
+        return DeviceMachine.Facts(
+            records: .init(present: records.hasRecords, library: records.account),
+            note: note.map { .init(library: $0.account, member: $0.memberID, hasHome: $0.home != nil,
+                                   joiningKeptFrom: $0.joiningKeptFrom, ownerPasskey: $0.ownerPasskey != nil) },
+            memberKey: memberID,
+            hasOwnerKey: hasOwner,
+            testLibrary: launchExpiry != nil,
+            unfinishedLibrary: note == nil && records.hasRecords && records.localOnly && hasKey && hasOwner && !unfinishedRejected)
+    }
+
+    /// Steps the machine with `first` and every event its effects answer with, until it rests.
+    func drive(_ first: DeviceMachine.Event) async {
+        var events = [first]
+        var turns = 0
+        while !events.isEmpty, turns < 16 {
+            turns += 1
+            let event = events.removeFirst()
+            let step: DeviceMachine.Step
+            do { step = try machine.step(event, now: settings.now()) }
+            catch {
+                // The core refused its own input: an SDK bug, never the person's problem to solve.
+                Self.log.fault("device machine refused a step: \(Self.kind(of: error), privacy: .public)")
+                lastFailure = Self.kind(of: error)
+                if session == nil { state = .cannotOpen(.other) }
+                return
+            }
+            // What the app shows comes first where the effects need it (an open library for the catalog, the waiting
+            // screen while the request goes to the home); a library that won't be shown is locked before it goes.
+            let showsFirst: Bool = switch step.state {
+            case .open, .waitingForDevice: true
+            default: false
+            }
+            if showsFirst { await show(step) }
+            var answers: [DeviceMachine.Event] = []
+            for effect in step.effects {
+                if let answer = await perform(effect) { answers.append(answer) }
+            }
+            if !showsFirst { await show(step) }
+            events = answers + events
         }
-        switch try await OpenTiming.measure("launch.deviceOpen", { try await ColophonDevice.open(app, owner: owner) }) {
+    }
+
+    /// What the machine decided, on screen.
+    private func show(_ step: DeviceMachine.Step) async {
+        let shown = step.notice.map { LibraryNotice(kind: Self.noticeKind(for: $0)) }
+        switch step.state {
+        case .starting:
+            if launchChecking == nil { state = .starting }
+        case .signingIn:
+            state = .signingIn
+        case .open(let library, let arrival):
+            if let candidate = pendingCandidate {
+                pendingCandidate = nil
+                if session !== candidate { session = candidate }
+            }
+            guard session?.libraryID == library else { return }
+            if let note = try? app.keychain.account(), note.account == library, let address = note.home {
+                home = libraryHome(address, account: library, label: note.homeLabel)
+            }
+            if let session { testLibraryEnds = await session.testLibraryEnd() }
+            if let session { await loadNudge(from: session) }
+            // The machine names the open library again on later steps (the launch's sync ending): the arrival the
+            // screens already took stays taken.
+            var alreadyOpen = false
+            if case .open = state { alreadyOpen = !openedNow }
+            if !alreadyOpen {
+                state = .open(await libraryArrival(arrival))
+            }
+            openedNow = false
+            notice = shown
+        case .foundRecords:
+            dropPendingCandidate()
+            if let records = launchRecords {
+                let note = try? app.keychain.account()
+                logFoundRecords(records, hasKey: (try? app.keychain.hasMemberKey()) ?? false, note: note,
+                                memberID: note?.memberID)
+                await foundRecords(records)
+            }
+        case .otherLibrary:
+            // `arriveAtPair` showed the journey's screen.
+            dropPendingCandidate()
+        case .waitingForDevice(let cannotReachHome):
+            dropPendingCandidate()
+            var waiting: WaitingForDevice
+            if let request = pendingRequest {
+                waiting = waitingScreen(for: request, note: try? app.keychain.account())
+            } else if case .waiting(let shown) = state {
+                waiting = shown
+            } else {
+                return
+            }
+            // Offline or busy while waiting: the code stays on screen and its line says the home can't be reached.
+            waiting.cannotReachHome = cannotReachHome
+            state = .waiting(waiting)
+        case .removed(let sinceMs, let canStillRead):
+            if case .open = state {
+                // The launch's sync, behind the open library, brought this device's removal.
+                memberWasRemoved()
+                return
+            }
+            dropPendingCandidate()
+            guard let note = try? app.keychain.account(), let member = note.memberID ?? launchMember else {
+                state = .cannotOpen(.other)
+                return
+            }
+            let since = sinceMs.map(Self.date)
+            let removed = RemovedDevice(since: since, canStillRead: canStillRead, canUsePasskey: await libraryHasPasskey())
+            do { try showRemoval(removed, account: note.account, member: member) }
+            catch { state = .cannotOpen(.other) }
+        case .cannotOpen(let reason):
+            dropPendingCandidate()
+            switch reason {
+            case .offline:
+                state = .unreachable
+                notice = nil
+            case .homeBusy(let at):
+                state = .unreachable
+                notice = LibraryNotice(kind: .homeBusy(retryAt: at))
+            default:
+                let problem = Self.problem(for: reason)
+                state = .cannotOpen(problem)
+                // A problem with no screen of its own (an unexpected fault) also says that nothing was changed and
+                // it can be tried again; the others' screens say it themselves.
+                notice = problem == .other ? LibraryNotice(kind: .couldNotFinish) : nil
+            }
+            return
+        }
+        if case .open = step.state { return }
+        notice = shown
+    }
+
+    /// One effect, done on this device. Returns the event that reports how it went, or nil for an effect with nothing
+    /// to report.
+    private func perform(_ effect: DeviceMachine.Effect) async -> DeviceMachine.Event? {
+        do {
+            switch effect {
+            case .tryQuietPasskey:
+                return .passkeyDone(await quietPasskey())
+            case .makeLibrary(let withHome):
+                let created = try await ColophonDevice.create(app, home: withHome ? provisionedHome() : nil,
+                                                              owner: app.keychain.ownerKeys, expires: launchExpiry)
+                guard let library = created.libraryID else {
+                    created.stopSync()
+                    throw SessionError.notReady
+                }
+                deviceOwnerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+                pendingCandidate = created
+                openedNow = true
+                return .created(library: library)
+            case .openLibrary(let library, let owner, let syncBrieflyMs, let switchingFrom):
+                return try await openLibrary(library, owner: owner, syncBrieflyMs: syncBrieflyMs, switchingFrom: switchingFrom)
+            case .finishNote(let library):
+                guard let candidate = try await finishUnfinishedLibrary(library) else {
+                    unfinishedRejected = true
+                    let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                    return .launch(try await deviceFacts(records))
+                }
+                pendingCandidate = candidate
+                openedNow = true
+                return .created(library: library)
+            case .discardStaleNote:
+                try app.keychain.discardStaleAccount(try app.keychain.account())
+            case .arriveAtPair(let earlier, let kept):
+                guard let records = launchRecords else { throw SessionError.notReady }
+                try await arrive(at: LibraryPair(source: earlier, kept: kept), records: records)
+            case .askAtHome:
+                if let request = pendingRequest { await askAtHome(request) }
+            case .registerApp(let library):
+                _ = try registerApp(in: library)
+            case .acceptHistory:
+                if let target = pendingCandidate ?? session { await acceptHistory(target) }
+            case .declareCatalog:
+                if let session { declareCatalog(in: session) }
+            case .lock:
+                if let candidate = pendingCandidate { await candidate.lock() } else { await session?.lock() }
+            case .wake(let trigger):
+                await wake(on: trigger)
+            case .gatherFacts:
+                let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                return .launch(try await deviceFacts(records))
+            case .logBug(let typeName):
+                Self.log.fault("unexpected failure: \(typeName, privacy: .public)")
+                lastFailure = typeName
+            case .unknown(let kind):
+                Self.log.fault("device machine asked for an effect this SDK doesn't know: \(kind, privacy: .public)")
+            }
+            return nil
+        } catch {
+            recordFailure(error)
+            return .failed(DeviceMachine.fault(for: error))
+        }
+    }
+
+    /// The system passkey sheet, once and quietly. It never stops the app opening: whatever happens, the machine makes
+    /// the app's own library next and says why the passkey didn't open one.
+    private func quietPasskey() async -> DeviceMachine.PasskeyOutcome {
+        guard launchQuietPasskey else { return .noPasskey }
+        do {
+            guard try await openWithPasskey(immediatelyAvailable: true) else { return .noPasskey }
+            // `openWithPasskey` opened the library and let this device in: the machine hears about it as an open.
+            pendingCandidate = session
+            pendingOpened = session.map(openedFacts(_:))
+            return .opened
+        } catch PasskeySignInRefusal.notALibraryPasskey {
+            return .notForLibrary
+        } catch PasskeySignInRefusal.anotherLibrary {
+            return .forAnotherLibrary
+        } catch {
+            Self.log.notice("quiet passkey did not finish: \(Self.kind(of: error), privacy: .public)")
+            if case .passkeyCancelled = DeviceMachine.fault(for: error) { return .cancelled }
+            return .notReached
+        }
+    }
+
+    /// An open the passkey already did, in the machine's words.
+    private func openedFacts(_ session: ColophonSession) -> DeviceMachine.Opened {
+        DeviceMachine.Opened(library: session.libraryID ?? "", member: session.memberID, usable: session.hasUsableContent,
+                             phase: .ready, removed: nil, combinedInto: false, testEndsMs: nil,
+                             sync: .init(finished: true), otherApps: [], firstOpenHere: false)
+    }
+
+    /// Opens the engine for the device's library and runs the launch's short sync. Opening never waits on the home past
+    /// `syncBrieflyMs`: a home that takes the connection and never answers held launch on the skeleton for 40 s and
+    /// more. Past it the app opens from this device's copy, and the pass goes on behind it.
+    private func openLibrary(_ library: String, owner: DeviceMachine.Owner, syncBrieflyMs: Int64?,
+                             switchingFrom: String?) async throws -> DeviceMachine.Event {
+        if let opened = pendingOpened {
+            // The passkey opened it already.
+            pendingOpened = nil
+            return .opened(opened)
+        }
+        if let switchingFrom {
+            // The app's storage moved to the kept library mid-switch: open it there.
+            asideLibraries = LibraryPair(source: switchingFrom, kept: library)
+            app = try keptApp(library)
+            launchSelected = library
+        }
+        guard let note = try app.keychain.account(), note.account == library else { throw SessionError.destinationChanged }
+        let provider: any AsyncKeyProvider
+        switch owner {
+        case .passkey:
+            if let descriptor = note.ownerPasskey {
+                provider = PasskeyProvider(descriptor: try KeyDescriptor(stored: descriptor), ceremonies: ceremonies)
+            } else {
+                provider = NoOwnerHere()
+            }
+        case .ownerKey: provider = app.keychain.ownerKeys
+        case .none: provider = NoOwnerHere()
+        }
+        launchMember = try await KeyCustody.keyID(of: app.keychain.keys)
+        switch try await OpenTiming.measure("launch.deviceOpen", { try await ColophonDevice.open(app, owner: provider) }) {
         case .noAccount:
             throw SessionError.destinationChanged
         case .waiting(let request):
-            if records.hasRecords { await foundRecords(records) }
-            else {
-                state = .waiting(waitingScreen(for: request, note: note))
-                await askAtHome(request)
-            }
+            pendingRequest = request
+            return .waitingForApproval
         case .opened(let candidate):
-            var keepSession = false
-            defer { if !keepSession { candidate.stopSync() } }
-            // Opening never waits on the home: a home that takes the connection and never answers held launch on
-            // the skeleton for 40 s and more. A short pass still lands what the home has before the first screen;
-            // past it the app opens from this device's copy, and the pass goes on behind it.
-            var syncing: Task<Bool, Never>?
-            if note.home != nil {
+            pendingCandidate = candidate
+            openedNow = true
+            var sync = DeviceMachine.SyncResult()
+            if let syncBrieflyMs {
                 let waited = ContinuousClock.now
-                syncing = await Self.syncBriefly(candidate, within: Self.launchSyncAllowance)
-                OpenTiming.note("launch.syncWait", since: waited, detail: syncing == nil ? "finished" : "behind")
+                let pass = Task { await candidate.syncNow() }
+                let inTime = await Self.finishes(pass, within: .milliseconds(syncBrieflyMs))
+                OpenTiming.note("launch.syncWait", since: waited, detail: inTime ? "finished" : "behind")
+                if inTime {
+                    sync = Self.syncResult(of: candidate, passed: await pass.value)
+                } else {
+                    sync.behind = true
+                    finishLaunchSync(pass, for: candidate)
+                }
             }
-            if candidate.combinedInto != nil, candidate.libraryID == note.account, !candidate.hasUsableContent {
-                session = candidate
-                state = .open(.returning)
-                keepSession = true
-                return
-            }
-            if let memberID, let revoked = candidate.members.first(where: { $0.id == memberID && $0.revokedAt != nil }) {
+            var removed: DeviceMachine.Removal?
+            if let member = launchMember, let revoked = candidate.members.first(where: { $0.id == member && $0.revokedAt != nil }) {
                 var since: Date?
                 if let seq = revoked.revokedAt { since = await Self.entryDates(of: candidate)[seq] }
-                let removed = RemovedDevice(since: since, canStillRead: candidate.hasUsableContent,
-                                            canUsePasskey: await libraryHasPasskey())
-                await candidate.lock()
-                try showRemoval(removed, account: note.account, member: memberID)
-                return
+                removed = DeviceMachine.Removal(sinceMs: since.map { Int64($0.timeIntervalSince1970 * 1000) })
             }
-            guard candidate.memberID == memberID, candidate.libraryID == note.account, candidate.hasUsableContent else {
-                if candidate.phase == .waitingForApproval, records.hasRecords {
-                    await foundRecords(records)
-                    return
-                }
-                throw LaunchProblem(problem: Self.problem(phase: candidate.phase))
-            }
-            if let address = note.home {
-                home = libraryHome(address, account: note.account, label: note.homeLabel)
-            }
-            // A test library past its end no longer syncs: say so, rather than "Not syncing" for ever.
-            let ends = await candidate.testLibraryEnd()
-            if let ends, ends <= settings.now() {
-                await candidate.lock()
-                throw LaunchProblem(problem: .testLibraryEnded(ends))
-            }
-            testLibraryEnds = ends
-            if selectedLibrary != nil {
+            let usable = candidate.hasUsableContent
+            if usable, removed == nil, launchSelected != nil {
                 // The kept library's own copy on this device must answer reads before the app is handed it, or the
                 // app's first read fails ("Couldn't open your library").
                 let declared = try await candidate.worker.declaredNamespaces()
                 for space in app.namespaces where declared.contains(space) { _ = try await candidate.view(namespace: space) }
             }
-            let previousApps = try registerApp(in: note.account)
-            let firstOpenHere = !records.hasRecords && !previousApps.contains(settings.appName)
-            // Name only the apps that registered with this library on this device: a sibling that is not installed (or
-            // never opened it here) is not "already using" it.
-            let knownApps = previousApps.filter { $0 != settings.appName }
-            let arrival: LibraryArrival = firstOpenHere && !knownApps.isEmpty
-                ? .sharedWithOtherApps(otherApps: knownApps, protection: protection(for: candidate.libraryKeys))
-                : .returning
-            if firstOpenHere { await acceptHistory(candidate) }
-            loadNudge(for: note.account)
-            session = candidate
-            state = .open(arrival)
-            // A completed exchange can still include a rejected upload from the previous launch.
-            // The home answering with a refusal is not "until your home answers": it gets its own words.
-            if let refusal = Self.refusal(in: candidate) { notice = LibraryNotice(kind: .homeRefusedChanges(refusal)) }
-            else if candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .homeRefusedChanges(.other)) }
-            else if isOffline { notice = LibraryNotice(kind: .notSyncing) }
-            keepSession = true
-            if note.ownerPasskey == nil, hasOwner { declareCatalog(in: candidate) }
-            if let syncing { finishLaunchSync(syncing, for: candidate, member: memberID) }
+            let firstOpenHere = !(launchRecords?.hasRecords ?? false) && !note.apps.contains(settings.appName)
+            let ends = await candidate.testLibraryEnd()
+            return .opened(DeviceMachine.Opened(
+                library: candidate.libraryID ?? "", member: candidate.memberID, usable: usable,
+                phase: Self.openPhase(candidate.phase, usable: usable), removed: removed,
+                combinedInto: candidate.combinedInto != nil,
+                testEndsMs: ends.map { Int64($0.timeIntervalSince1970 * 1000) }, sync: sync,
+                // Only the apps that registered with this library on this device: a sibling that is not installed
+                // (or never opened it here) is not "already using" it.
+                otherApps: note.apps.filter { $0 != settings.appName }, firstOpenHere: firstOpenHere))
         }
     }
 
-    /// How long launch waits for the home before it opens from this device's copy.
-    nonisolated static let launchSyncAllowance: Duration = .seconds(2)
+    /// The launch pass that outlasted its allowance: when it ends, the machine hears how it went.
+    private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession) {
+        let member = launchMember
+        Task { [weak self] in
+            let passed = await pass.value
+            guard let self, self.session === candidate || self.pendingCandidate === candidate else { return }
+            var removed: DeviceMachine.Removal?
+            if let member, candidate.members.contains(where: { $0.id == member && $0.revokedAt != nil }) {
+                removed = DeviceMachine.Removal(sinceMs: nil)
+            }
+            await self.drive(.launchSyncFinished(Self.syncResult(of: candidate, passed: passed), removed: removed))
+        }
+    }
 
-    /// Runs one sync pass and waits for it at most `limit`. Nil when the pass finished in time; otherwise the pass,
-    /// still running, for the caller to finish behind the open library.
-    private static func syncBriefly(_ session: ColophonSession, within limit: Duration) async -> Task<Bool, Never>? {
-        let pass = Task { await session.syncNow() }
+    /// How a finished sync pass went, in the machine's words.
+    private static func syncResult(of session: ColophonSession, passed: Bool) -> DeviceMachine.SyncResult {
+        var result = DeviceMachine.SyncResult()
+        result.finished = passed
+        if let refusal = refusal(in: session) {
+            result.refused = switch refusal {
+            case .homeFull: .full
+            case .notPaidFor: .needsAccess
+            case .accessEnded: .accessEnded
+            case .other: .unnamed
+            }
+        }
+        result.unauthorized = session.settledSyncState == .unauthorized
+        if case .offline = session.settledSyncState { result.finished = false }
+        return result
+    }
+
+    /// Whether `pass` ends within `limit`.
+    private static func finishes(_ pass: Task<Bool, Never>, within limit: Duration) async -> Bool {
         let (finished, signal) = AsyncStream.makeStream(of: Bool.self)
-        Task { _ = await pass.value; signal.yield(true); signal.finish() }
+        let watcher = Task { _ = await pass.value; signal.yield(true); signal.finish() }
         let timer = Task { try? await Task.sleep(for: limit); signal.yield(false); signal.finish() }
         var first = finished.makeAsyncIterator()
         let inTime = await first.next() ?? false
         timer.cancel()
-        if inTime { return nil }
-        return pass
+        _ = watcher
+        return inTime
     }
 
-    /// The launch pass that outlasted its allowance: when it ends, what launch would have checked after it is checked
-    /// now. A device removed from the library shows its removal; Not syncing stays only when the pass failed.
-    private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession, member: String?) {
-        // Until the home answers, the library is not syncing, and says so quietly over the content.
-        if notice == nil { notice = LibraryNotice(kind: .notSyncing) }
-        Task { [weak self] in
-            let synced = await pass.value
-            guard let self, self.session === candidate else { return }
-            if let member, candidate.members.contains(where: { $0.id == member && $0.revokedAt != nil }) {
-                self.memberWasRemoved()
-                return
-            }
-            let refused = candidate.homeFaults.contains { $0.fault.kind == .status || $0.fault.kind == .refused }
-            if !synced || refused || self.isOffline || candidate.settledSyncState == .unauthorized {
-                if self.notice == nil { self.notice = LibraryNotice(kind: .notSyncing) }
-            } else if self.notice?.kind == .notSyncing {
-                self.notice = nil
-            }
+    private static func openPhase(_ phase: SessionPhase, usable: Bool) -> DeviceMachine.OpenPhase {
+        if usable { return .ready }
+        switch phase {
+        case .waitingForApproval: return .waitingForApproval
+        case .updateRequired, .stopped: return .updateRequired
+        case .failed(.keysUnavailable): return .keysUnavailable
+        default: return .other
         }
+    }
+
+    /// A wake the machine asked for, on the one scheduler: never a fixed period.
+    private func wake(on trigger: DeviceMachine.Trigger) async {
+        let job = launchJob, scheduler = self.scheduler
+        switch trigger {
+        case .atOrNetwork(let atMs):
+            // The network coming back fires the job too (it listens for `.networkChange`).
+            let seconds = max(0, Double(atMs) / 1000 - settings.now().timeIntervalSince1970)
+            await scheduler.wake(job, after: .milliseconds(Int64(seconds * 1000)), inBackground: true)
+        case .foreground, .homeEventOrForeground:
+            // The launch job listens for the foreground; a waiting device also hears its home through the open
+            // request's check on return. Nothing to schedule.
+            break
+        }
+    }
+
+    private func dropPendingCandidate() {
+        guard let candidate = pendingCandidate else { return }
+        pendingCandidate = nil
+        if candidate !== session { candidate.stopSync() }
+    }
+
+    /// The arrival the screens show, with what only this device knows (how well the library survives its loss).
+    private func libraryArrival(_ arrival: DeviceMachine.Arrival) async -> LibraryArrival {
+        switch arrival {
+        case .returning: .returning
+        case .created: .created
+        case .welcomedBack: .welcomedBack(itemsOnTheirWay: nil)
+        case .sharedWithOtherApps(let apps):
+            .sharedWithOtherApps(otherApps: apps, protection: protection(for: session?.libraryKeys ?? []))
+        }
+    }
+
+    /// The screen for a library that can't open, by the core's reason.
+    nonisolated static func problem(for reason: LibraryReason) -> LibraryProblem {
+        switch reason {
+        case .updateRequired: .updateRequired
+        case .keysUnavailable: .keysUnavailable
+        case .deviceFull: .deviceFull
+        case .homeGone: .homeGone
+        case .testLibraryEnded(let ended): .testLibraryEnded(ended)
+        default: .other
+        }
+    }
+
+    /// The notice over an open library, by the core's reason.
+    nonisolated static func noticeKind(for reason: LibraryReason) -> LibraryNotice.Kind {
+        switch reason {
+        case .notSyncing, .offline: .notSyncing
+        case .homeBusy(let at): .homeBusy(retryAt: at)
+        case .homeRefusedChanges(.full): .homeRefusedChanges(.homeFull)
+        case .homeRefusedChanges(.needsAccess): .homeRefusedChanges(.notPaidFor)
+        case .homeRefusedChanges(.accessEnded): .homeRefusedChanges(.accessEnded)
+        case .homeRefusedChanges(.unnamed): .homeRefusedChanges(.other)
+        case .passkeyCancelledMadeLibrary: .passkeyCancelledMadeLibrary
+        case .passkeyLibraryNotReached: .passkeyLibraryNotReached
+        case .passkeyNotForLibrary: .passkeyNotForLibrary
+        case .passkeyForAnotherLibrary: .passkeyForAnotherLibrary
+        default: .couldNotFinish
+        }
+    }
+
+    /// The device's storage reports a full disk with the system's own text for `ENOSPC`.
+    nonisolated static func isDiskFull(_ reason: String) -> Bool {
+        reason.hasSuffix(String(cString: strerror(ENOSPC)))
     }
 
     /// A first open that stopped between writing the new library's records and storing the device's note (the app was
     /// closed or killed): the records are this device's own library, made by its keys, which are still here. Finish the
     /// note and open it as the first open would have, instead of calling it "your library from another device".
-    private func finishUnfinishedLibrary(_ records: LibraryRecords) async throws -> Bool {
-        guard let account = records.account, records.localOnly, try app.keychain.account() == nil,
-              try app.keychain.hasMemberKey(), try app.keychain.hasOwnerKey() else { return false }
+    /// The core asks for this (`FinishNote`) when the facts say so; this checks the records really are this device's own
+    /// before it writes the note. Nil when they aren't: launch then treats them as found records.
+    private func finishUnfinishedLibrary(_ account: String) async throws -> ColophonSession? {
+        guard try app.keychain.account() == nil, try app.keychain.hasMemberKey(), try app.keychain.hasOwnerKey() else { return nil }
         let member = try await KeyCustody.keyID(of: app.keychain.keys)
         let ownerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
         let candidate = ColophonSession(configuration: app.configuration(home: nil, owner: app.keychain.ownerKeys),
@@ -2158,7 +2423,7 @@ import os
         guard candidate.libraryID == account, candidate.memberID == member, candidate.hasUsableContent,
               candidate.homes.isEmpty, ColophonDevice.hasControl(ownerID, in: candidate) else {
             candidate.stopSync()
-            return false
+            return nil
         }
         do {
             var note = DeviceAccount(account: account, home: nil, homeLabel: "")
@@ -2170,8 +2435,8 @@ import os
             throw error
         }
         Self.log.notice("finished a library this device began making")
-        try await openCreated(candidate)
-        return true
+        deviceOwnerID = ownerID
+        return candidate
     }
 
     /// An app that opens a library for the first time takes its history as it stands: the key changes made before
@@ -2205,22 +2470,6 @@ import os
         return address
     }
 
-    private func openCreated(_ candidate: ColophonSession) async throws {
-        do {
-            guard let account = candidate.libraryID else { throw SessionError.notReady }
-            deviceOwnerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
-            _ = try registerApp(in: account)
-            loadNudge(for: account)
-            testLibraryEnds = await candidate.testLibraryEnd()
-            session = candidate
-            state = .open(.created)
-            declareCatalog(in: candidate)
-        } catch {
-            candidate.stopSync()
-            throw error
-        }
-    }
-
     /// Declares the shared catalog (`LibraryCatalog`) once this device holds the library's own key as a device key: the
     /// first LUFF app to open a library that lacks it adds it, so one app's data can point at another's. In the
     /// background; a failure is logged and tried again on the next open.
@@ -2236,7 +2485,10 @@ import os
         Task { [weak session] in
             guard let session else { return }
             do { try await session.ensureCatalog() }
-            catch { Self.log.notice("catalog not declared: \(Self.kind(of: error), privacy: .public)") }
+            catch {
+                Self.log.notice("catalog not declared: \(Self.kind(of: error), privacy: .public)")
+                Self.trace("catalog not declared: \(String(reflecting: error))")
+            }
         }
     }
 
@@ -2334,23 +2586,24 @@ import os
         return .thisDeviceOnly
     }
 
-    private func nudgeFile(for account: String) -> URL {
-        app.privateContainer.appendingPathComponent("Passkey nudges").appendingPathComponent(account + ".json")
-    }
-
-    private func loadNudge(for account: String) {
+    /// Reads the nudge this device recorded in `account` once that library is the open one (every caller sets the
+    /// session right after, on the main actor).
+    /// Reads the nudge this device recorded in the library just opened, before the open is shown, so a reopened
+    /// library never shows a nudge it already showed.
+    private func loadNudge(from library: ColophonSession) async {
         created = LibraryRecords.creationDate(in: app.records)
-        let data = try? AtomicFile.read(nudgeFile(for: account), maximumBytes: 1024)
-        nudge = data.flatMap { try? JSONDecoder().decode(Nudge.self, from: $0) } ?? Nudge()
+        nudge = DeviceNudge()
+        let recorded = await library.deviceNudge()
+        if session === library { nudge = recorded }
     }
 
-    public func passkeyNudgeShown() {
-        guard passkeyNudgeDue, let account = session?.libraryID else { return }
-        let shown = Nudge(count: nudge.count + 1, last: settings.now())
-        do {
-            try AtomicFile.write(JSONEncoder().encode(shown), to: nudgeFile(for: account))
-            nudge = shown
-        } catch { notice = LibraryNotice(kind: .couldNotFinish) }
+    /// Records that the nudge was shown. Held here at once; the record is signed into the library before this returns,
+    /// so a lock right after it keeps it.
+    public func passkeyNudgeShown() async {
+        guard passkeyNudgeDue, let session else { return }
+        let shown = DeviceNudge(count: nudge.count + 1, last: settings.now())
+        nudge = shown
+        await session.keepDeviceNudge(shown, declaring: true)
     }
     public func addPasskey() async {
         if keysShowKept { return await makePasskeyForBringIn() }
@@ -2707,8 +2960,8 @@ import os
         }
         deviceOwnerID = deviceOwner
         await acceptHistory(candidate)
-        loadNudge(for: account)
         session = candidate
+        await loadNudge(from: candidate)
         home = libraryHome(address, account: account, label: homeLabel)
         state = .open(.welcomedBack(itemsOnTheirWay: nil))
         return true

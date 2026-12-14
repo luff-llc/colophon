@@ -130,7 +130,7 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
             Issue.record("Expected the safety period, got \(String(describing: flow.journey?.step))"); return
         }
         await flow.session?.lock()
-        await flow.lockAsideReaders()
+        await flow.enteredBackground()
 
         // The measured moments, twice each so the second shows a warm process.
         for round in 1...2 {
@@ -140,12 +140,12 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
                 #expect(flow.session?.libraryID == earlier)
             }
             await timed(size, "launch#\(round) background read") { await flow.journeyRefreshFinished() }
-            await timed(size, "poll#\(round) (watchJourney, every 30 s while waiting)") { await flow.refreshJourney() }
+            await timed(size, "poll#\(round) (the journey job, on a change while waiting)") { await flow.refreshJourney() }
             for _ in 0..<3 { await flow.refreshJourney() }
             let holding = Self.footprintMB()
             let stillWaiting: Bool = if case .waiting = flow.journey?.step { true } else { false }
             #expect(stillWaiting)
-            await flow.lockAsideReaders()
+            await flow.enteredBackground()
             try await Task.sleep(for: .milliseconds(300))
             let asideLocked = Self.footprintMB()
             await flow.session?.lock()
@@ -156,7 +156,7 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
                 await flow.session?.unlock()
                 await flow.refreshJourney()
             }
-            await flow.lockAsideReaders()
+            await flow.enteredBackground()
             await flow.session?.lock()
         }
     }
