@@ -333,6 +333,20 @@ actor SessionWorker {
             guard let folder = try storage() as? FolderMedium else { return 0 }
             return try folder.pack()
         }
+        await compactIfWanted()
+    }
+
+    /// Rewrites the saved state's chunks into one per kind when the engine asks for it (`wantsCompaction`: rare, near the
+    /// chunk-tier bound or with a long fold tail), and stores it like a save. Between the worker's other steps.
+    private func compactIfWanted() async {
+        _ = try? await gated { () async throws -> Bool in
+            guard let engine, let account = accountID,
+                  try await engine.run({ try $0.wantsCompaction() }) else { return false }
+            let state = try await engine.run { engine in try withEntropy(32) { try engine.compact(nonceSeed: $0) } }
+            try await cache.save(SavedFile.stored(state), libraryID: account)
+            lastSavedMark = nil
+            return true
+        }
     }
 
     func storage() throws -> any RecordMedium {

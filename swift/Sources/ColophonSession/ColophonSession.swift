@@ -69,8 +69,8 @@ import Observation
     /// (`LibraryScheduler`), never loops of their own. `syncOn`/`dueOn` say whether each takes triggers now.
     @ObservationIgnored let syncJob = JobID("sync")
     @ObservationIgnored let dueJob = JobID("due")
-    /// Moves settled records into a few pack files (`FolderMedium.pack`): on coming to the foreground (never per write: it
-    /// lists the folder), within the scheduler's budget. Not paused with the exchange.
+    /// Moves settled records into a few pack files (`FolderMedium.pack`) and compacts the saved state when the engine asks:
+    /// on coming to the foreground (never per write: it lists the folder), within the scheduler's budget.
     @ObservationIgnored let packJob = JobID("storage.pack")
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
