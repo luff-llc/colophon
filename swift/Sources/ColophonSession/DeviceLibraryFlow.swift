@@ -699,7 +699,13 @@ import os
     }
 
     public func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan {
-        do { return try await preview(pair) }
+        do {
+            let plan = try await preview(pair)
+            if !plan.canBringIn || !plan.canCloseSource {
+                Self.trace("plan \(pair.source.prefix(8))->\(pair.kept.prefix(8)): canBringIn \(plan.canBringIn); review \(plan.review == nil ? "nil" : "set"), blockers \(plan.blockers), operations blocked \(plan.operationsBlocked), counts \(plan.countsByCollection), already \(plan.alreadyImported), import access \(plan.importAccessNamespaces), canClose \(plan.canCloseSource)")
+            }
+            return plan
+        }
         catch {
             if journey?.pair == pair, !(error is CancellationError) { journey?.failure = journeyFailed(error) }
             throw error
@@ -1906,6 +1912,12 @@ import os
                   let oldMember = candidate.members.first(where: { $0.id == existing.oldMemberID && $0.kind == .app })
             else { throw SessionError.notReady }
             if oldMember.revokedAt == nil {
+                // The old app member may have been widened to the shared catalog by a key's catalog step; the device
+                // that takes over gets the same from its own key before coverage is compared.
+                if oldMember.grant.map({ !Set($0.namespaces).isSubset(of: Set(candidate.members.first { $0.id == note.memberID }?.grant?.readable ?? [])) }) == true {
+                    do { try await candidate.ensureCatalog() }
+                    catch { Self.trace("adoption: catalog widen before coverage: \(Self.kind(of: error))") }
+                }
                 guard let grant = oldMember.grant,
                       let deviceGrant = candidate.members.first(where: { $0.id == note.memberID && $0.kind == .device })?.grant,
                       // Retirement requires coverage of the old terms even if a later law limited their use.
