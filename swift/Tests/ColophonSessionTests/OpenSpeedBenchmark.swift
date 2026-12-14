@@ -9,6 +9,8 @@ import Testing
 private let openSpeedSizes: [Int] = (ProcessInfo.processInfo.environment["OPEN_SPEED_SIZES"] ?? "")
     .split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
 private let openSpeedEnabled = !openSpeedSizes.isEmpty
+/// Seconds of each idle window (`OPEN_SPEED_IDLE_SECONDS`, 0 skips them); run for the largest size only.
+private let openSpeedIdleSeconds = Int(ProcessInfo.processInfo.environment["OPEN_SPEED_IDLE_SECONDS"] ?? "") ?? 60
 
 #if DEBUG || targetEnvironment(simulator)
 @MainActor struct OpenSpeedBenchmark {
@@ -61,6 +63,48 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
         let value = try await body()
         report(size, moment, ContinuousClock.now - start, OpenTiming.recorded())
         return value
+    }
+
+    /// Process CPU time (user + system) so far, in milliseconds.
+    private func cpuMilliseconds() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        func ms(_ t: timeval) -> Double { Double(t.tv_sec) * 1_000 + Double(t.tv_usec) / 1_000 }
+        return ms(usage.ru_utime) + ms(usage.ru_stime)
+    }
+
+    /// An app left open on a library for `openSpeedIdleSeconds`, with the gate's journey watch running at its real
+    /// 30 s pace and, when `writeEvery` is set, one small write that often (a player saving its place). Prints the
+    /// process CPU spent per minute of wall time, and the stages that ran. CPU here includes the in-process test home.
+    private func idle(_ size: Int, _ moment: String, _ flow: DeviceLibraryFlow, writeEvery: Duration? = nil) async {
+        guard openSpeedIdleSeconds > 0, size == openSpeedSizes.max() else { return }
+        let window = Duration.seconds(openSpeedIdleSeconds)
+        OpenTiming.record()
+        let cpuStart = cpuMilliseconds()
+        let start = ContinuousClock.now
+        let watch = Task { await flow.watchJourney(every: .seconds(30)) }
+        var writes = 0
+        if let writeEvery {
+            while ContinuousClock.now - start < window {
+                try? await Task.sleep(for: writeEvery)
+                guard ContinuousClock.now - start < window, let session = flow.session,
+                      let url = URL(string: "https://example.org/place/\(writes)"),
+                      let command = try? DomainCommand.saveLink(url: url, title: "place \(writes)") else { continue }
+                _ = try? await session.perform([command], observed: session.observedRevision)
+                writes += 1
+            }
+        } else {
+            try? await Task.sleep(for: window)
+        }
+        watch.cancel()
+        await watch.value
+        let wall = ContinuousClock.now - start
+        let cpu = cpuMilliseconds() - cpuStart
+        let wallMs = Double(wall.components.seconds) * 1_000 + Double(wall.components.attoseconds) / 1e15
+        let perMinute = Int((cpu / max(wallMs, 1) * 60_000).rounded())
+        let stages = OpenTiming.recorded()
+        report(size, "idle-\(moment): cpu \(Int(cpu.rounded())) ms over \(Int((wallMs / 1_000).rounded())) s = \(perMinute) ms/min"
+               + (writes > 0 ? ", \(writes) writes" : "") + "; wall", wall, stages)
     }
 
     private func run(_ size: Int) async throws {
@@ -118,6 +162,9 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
         flow = fixture.flow(phone, named: "Reader")
         await flow.start()
         await flow.journeyRefreshFinished()
+        // The Bring In button showing (found): the shape on a phone that has not started the bring-in.
+        await idle(size, "found", flow)
+        await idle(size, "found+writes", flow, writeEvery: .seconds(15))
         let review = try await flow.previewCombineAside(pair)
         await flow.bringIn(pair)
         guard case .approval(let approval) = flow.journey?.step, let code = approval.request,
@@ -125,6 +172,7 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
               let fields = try JSONSerialization.jsonObject(with: wrapped) as? [String: Any],
               let raw = (fields["request"] as? String).flatMap(DeviceLibraryFlow.requestEnvelope)
         else { Issue.record("Expected the approval step, got \(String(describing: flow.journey?.step))"); return }
+        await idle(size, "approval", flow)
         await #expect(throws: CombineFailure.pendingAccess) {
             try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces)
         }
@@ -156,6 +204,16 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
             await flow.lockAsideReaders()
             await flow.session?.lock()
         }
+
+        // Left open while the bring-in waits: past the first read, so the watch polls at its steady pace.
+        flow = fixture.flow(phone, named: "Reader")
+        await flow.start()
+        await flow.journeyRefreshFinished()
+        await flow.refreshJourney()
+        await idle(size, "waiting", flow)
+        await idle(size, "waiting+writes", flow, writeEvery: .seconds(15))
+        await flow.lockAsideReaders()
+        await flow.session?.lock()
     }
 }
 #endif
