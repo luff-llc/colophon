@@ -366,8 +366,13 @@ actor SessionWorker {
 
     /// Persists the stores of one finished step, all or none. If the disk refuses, the engine is ahead of
     /// the disk: discard it so the next operation reopens over what is really stored, then fail.
+    /// While `declareCatalog` signs, what its owner engine writes is held here instead of saved (publish first).
+    private struct Staging { let owner: ColophonEngine; var stores: [Store] }
+    private var staging: Staging?
+
     private func persist(_ stores: [Store], on target: ColophonEngine? = nil) async throws {
         guard !stores.isEmpty else { return }
+        if let target, let held = staging, held.owner === target { staging?.stores += stores; return }
         do { try storage().write(stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) }); noteOwnWrites(stores) }
         catch {
             if let target, target !== engine { await target.discard() } else { await engine?.discard(); engine = nil }
@@ -1831,20 +1836,14 @@ actor SessionWorker {
     /// Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). The core
     /// refuses any other pairing; it is spent whatever the answer.
     func approve(_ request: AccessRequest, pairing: AccountPairing, terms: String) async throws -> SessionSnapshot {
-        try await gated {
+        // A key here declares the catalog first, so the device gets the namespace it asked for instead of having it dropped.
+        do { _ = try await ensureCatalog(LibraryCatalog.defaultNamespaces) }
+        catch { NSLog("[colophon] approve: declaring the catalog failed (%@); dropping device records", String(reflecting: error)) }
+        return try await gated {
             if engine == nil { _ = try await reconcile() }
             // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it.
             // Only that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
             // namespace is still refused by the core, by name.
-            // A key here declares the catalog first (the CLI's approve does the same), so the device gets the namespace it
-            // asked for instead of having it dropped.
-            if ownerController.form == .raw, let engine {
-                let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
-                if !declared.contains(ColophonSession.deviceNamespace) {
-                    do { _ = try await declareCatalog(LibraryCatalog.defaultNamespaces) }
-                    catch { NSLog("[colophon] approve: declaring the catalog failed (%@); dropping device records", "\(error)") }
-                }
-            }
             let granted: String
             if let engine {
                 let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
@@ -2141,36 +2140,18 @@ actor SessionWorker {
         guard ownerController.form == .raw, !catalog.isEmpty else { return nil }
         // Every open asks; almost every open finds nothing to do and costs one local read.
         guard try await gated({ () -> Bool in _ = try await reconcile(); return try await catalogPlan(catalog) != nil }) else { return nil }
-        // Publish first: one app on this device at a time (the keychain lease), and only from the home's head, sent to
-        // the home before another app can sign from the same one. Another app holding the lease is declaring it now;
-        // this one leaves it, and its next open finds the declaration.
-        let holder = UUID()
-        if let deviceKeychain, let account = accountID {
-            guard try deviceKeychain.takeAuthorityLease(account, holder: holder, nowMs: nowMs) else {
-                NSLog("[colophon] catalog: another app on this device is changing the library; not declared here")
-                return nil
-            }
+        do { return try await declareCatalog(catalog) }
+        catch {
+            // Another app or device declared it from the same head and the home took theirs: nothing of ours was saved.
+            // Catch up from the home and check again, once.
+            guard !homeConfigurations.isEmpty else { throw error }
+            NSLog("[colophon] catalog: not taken by the home (%@); checking again", String(reflecting: error))
+            _ = try await exchange()
+            return try await declareCatalog(catalog)
         }
-        defer { if let deviceKeychain, let account = accountID { deviceKeychain.releaseAuthorityLease(account, holder: holder) } }
-        if !homeConfigurations.isEmpty {
-            // Without the home's head, a declaration here could sign a position another device already used.
-            guard try await exchange().clean else { return nil }
-        }
-        let declared = try await gated { () -> SessionSnapshot? in
-            _ = try await reconcile()
-            do { return try await declareCatalog(catalog) }
-            catch let error as StorageError {
-                guard case .conflict = error else { throw error }
-                // Lost the race anyway: take what the other app wrote, then add only what is still missing, once.
-                _ = try await reconcile()
-                return try await declareCatalog(catalog)
-            }
-        }
-        if declared != nil, !homeConfigurations.isEmpty { _ = try? await exchange() }
-        return declared
     }
 
-    /// The declaration and widen of `ensureCatalog`, inside its gate, after a reconcile.
+    /// What `declareCatalog` writes: the namespaces to declare, this device's widen, and other devices' decisions widen.
     private struct CatalogPlan {
         let member: String
         let missing: [CatalogNamespace]
@@ -2201,39 +2182,53 @@ actor SessionWorker {
         return CatalogPlan(member: member, missing: missing, unreachable: unreachable, withoutDecisions: withoutDecisions)
     }
 
+    /// Publish first: the entries are made in a separate owner engine and kept out of this device's copy until the home
+    /// has taken them, so two apps or devices declaring from the same head never leave the loser holding an entry no
+    /// one else has. A library with no home saves them at once.
     private func declareCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
-        guard let plan = try await catalogPlan(catalog) else { return nil }
+        guard let plan = try await gated({ () -> CatalogPlan? in _ = try await reconcile(); return try await catalogPlan(catalog) })
+        else { return nil }
         let (member, missing, unreachable, withoutDecisions) = (plan.member, plan.missing, plan.unreachable, plan.withoutDecisions)
         let devices = ColophonSession.deviceNamespace
         let declarations = try Self.declarationsJSON(missing)
         let records = try Self.writeRecordsJSON(unreachable)
         try await withOwner { owner, custody, ownerID in
-            if !missing.isEmpty {
-                let signers = try await signers(owner, ownerID: ownerID, need: .control)
-                let written = try await owner.execute(custody: custody) { engine in
-                    try withEntropy(32) { try engine.beginAddNamespaces(declarationsJson: declarations, signers: signers, entropy: $0) }
+            let staged = try await gated { () -> [Store] in
+                staging = Staging(owner: owner, stores: [])
+                defer { staging = nil }
+                if !missing.isEmpty {
+                    let signers = try await signers(owner, ownerID: ownerID, need: .control)
+                    let written = try await owner.execute(custody: custody) { engine in
+                        try withEntropy(32) { try engine.beginAddNamespaces(declarationsJson: declarations, signers: signers, entropy: $0) }
+                    }
+                    try await persist(written, on: owner)
                 }
-                try await persist(written, on: owner)
-            }
-            if !unreachable.isEmpty {
-                // More access for a member already in is a change of law that carries its new terms.
-                let arguments = Data(#"{"member":"\#(member)","records":\#(records)}"#.utf8)
-                try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
-            }
-            let decisions = try Self.writeRecordsJSON([devices])
-            for other in withoutDecisions {
-                // Only a change that takes effect now: a law that holds it for a delay would get a new proposal on every
-                // open. Such a device keeps its decisions for the run until a person widens it.
-                do {
-                    let arguments = Data(#"{"member":"\#(other)","records":\#(decisions)}"#.utf8)
-                    try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
-                                     requireImmediate: true)
-                } catch SessionError.invalidCommand {
-                    NSLog("[colophon] device records: widening %@ waits for a proposal; not proposed here", other)
+                if !unreachable.isEmpty {
+                    // More access for a member already in is a change of law that carries its new terms.
+                    let arguments = Data(#"{"member":"\#(member)","records":\#(records)}"#.utf8)
+                    try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
                 }
+                let decisions = try Self.writeRecordsJSON([devices])
+                for other in withoutDecisions {
+                    // Only a change that takes effect now: a law that holds it for a delay would get a new proposal on
+                    // every open. Such a device keeps its decisions for the run until a person widens it.
+                    do {
+                        let arguments = Data(#"{"member":"\#(other)","records":\#(decisions)}"#.utf8)
+                        try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
+                                         requireImmediate: true)
+                    } catch SessionError.invalidCommand {
+                        NSLog("[colophon] device records: widening %@ waits for a proposal; not proposed here", other)
+                    }
+                }
+                return staging?.stores ?? []
             }
+            if !homeConfigurations.isEmpty {
+                let sent = try await exchange(signingAs: CombineSigningSession(engine: owner, custody: custody, keyID: ownerID))
+                guard sent.clean else { throw SessionError.syncRequired }
+            }
+            try await gated { try await persist(staged, on: owner) }
         }
-        return try await reconcile()
+        return try await gated { try await reconcile() }
     }
     /// Operations per collection in this device's copy (`ops/<author>/<collection>/…`), for a person's counts.
     func operationCounts() throws -> [String: Int] {
