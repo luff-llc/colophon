@@ -3243,9 +3243,6 @@ actor SessionWorker {
         /// A folder hint arrived during the exchange and was left to the refresh after it (`refreshIfStale`): the caller
         /// refreshes even when nothing changed.
         var owesRefresh = false
-        /// The pass sent this device's own records or authority entries to a home that took them. The home's answer to
-        /// them (a receipt, another device's reply) arrives on the next pass, so the caller runs one follow-up.
-        var sent = false
     }
     /// One pass with every home. The network calls run outside the gate; each engine step and the
     /// persistence of its stores run inside it, so an unpersisted answer is never visible to a refresh.
@@ -3438,7 +3435,7 @@ actor SessionWorker {
                     // A transport the host supplied is held to the same bound.
                     let limit = HomeLimits.responseBytes(for: request.url)
                     guard answer.body.count <= limit else { stopped = .responseTooLarge(limit: limit); break homeLoop }
-                    if request.method != .get, answer.status < 400 { progress = true; result.sent = true }
+                    if request.method != .get, answer.status < 400 { progress = true }
                     // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated against
                     // the result grammar and bounded (`HomeRefusal`), never any other byte of the body. It is the home's
                     // word about one request, not a verified state of the account.
