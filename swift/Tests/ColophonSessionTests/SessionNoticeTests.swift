@@ -37,21 +37,8 @@ private func activation() -> SeenActivation {
                    receipted: [Receipted(home: "44444444444444444444444444444444", receivedMs: 5)])
 }
 
-/// The scene lock and the security notices of an open session.
+/// The security notices of an open session.
 @MainActor struct SessionNoticeTests {
-    /// The gate locks when the scene goes inactive or to the background, by default at once; one value delays or turns
-    /// it off; returning unlocks a locked session and refreshes an open one.
-    @Test func theSceneDecidesLockAndUnlock() {
-        #expect(GateModel.sceneStep(.background, phase: .ready, policy: .immediately) == .lock(after: .zero))
-        #expect(GateModel.sceneStep(.inactive, phase: .ready, policy: .immediately) == .lock(after: .zero))
-        #expect(GateModel.sceneStep(.inactive, phase: .refreshing, policy: .after(.seconds(30))) == .lock(after: .seconds(30)))
-        #expect(GateModel.sceneStep(.background, phase: .ready, policy: .never) == .nothing)
-        #expect(GateModel.sceneStep(.background, phase: .ready, policy: .immediately, staysOpen: true) == .nothing)
-        #expect(GateModel.sceneStep(.background, phase: .locked, policy: .immediately) == .nothing)
-        #expect(GateModel.sceneStep(.active, phase: .locked, policy: .immediately) == .unlock)
-        #expect(GateModel.sceneStep(.active, phase: .ready, policy: .immediately) == .refresh)
-    }
-
     /// Every notice control calls the session through `GateModel.perform`, the one function the buttons call: the veto
     /// with the change's digest, acknowledge with the activation's seq, sign again.
     @Test func everyControlReachesTheSession() async throws {

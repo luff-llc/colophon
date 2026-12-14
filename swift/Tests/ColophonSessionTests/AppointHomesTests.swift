@@ -116,17 +116,17 @@ import ColophonSavedKit
         await session.configureHomes([configuration])
         #expect(session.hasConfiguredHomes)
         if mode == .active {
-            #expect(session.syncTask != nil)
+            #expect(session.syncOn)
         } else {
             #expect(session.syncState == .idle)
-            #expect(session.syncTask == nil)
+            #expect(!session.syncOn)
             #expect(home.requestLog.count == requestCount)
         }
         if mode == .suspended {
             #expect(session.phase == .locked)
             #expect(await session.syncNow() == false)
             await session.unlock()
-            #expect(session.syncTask != nil)
+            #expect(session.syncOn)
         }
         session.stopSync()
         await session.drainSync()
@@ -136,7 +136,7 @@ import ColophonSavedKit
         let duplicate = SimHome(base: home.base)
         let equivalentEndpoint = try #require(URL(string: home.base))
         await session.configureHomes([HomeConfiguration(endpoint: equivalentEndpoint, transport: duplicate)])
-        #expect(session.syncTask == nil)
+        #expect(!session.syncOn)
         let beforeManualSync = home.requestLog.count
         #expect(await session.syncNow())
         #expect(home.requestLog.count > beforeManualSync)

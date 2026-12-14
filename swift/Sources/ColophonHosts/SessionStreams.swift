@@ -41,6 +41,7 @@ import ColophonSession
         stopped = true
         stopHosts()
         session.onPass = nil
+        session.homesLive = false
         session.livePollCeiling = nil
     }
 
@@ -72,6 +73,7 @@ import ColophonSession
         guard canKeepHosts else {
             if session.phase == .locked { retryOnUnlock = true }
             stopHosts()
+            session.homesLive = false
             session.livePollCeiling = nil
             return
         }
@@ -129,7 +131,10 @@ import ColophonSession
 
     private func updateCeiling(for wanted: Set<String>) {
         guard canKeepHosts else { return }
-        let ceiling: Duration? = wanted.allSatisfy { homes[$0]?.live == true } ? nil : fallback
+        let live = !wanted.isEmpty && wanted.allSatisfy { homes[$0]?.live == true }
+        // Live: the home says when something changed, and the session's exchange waits for that (no poll).
+        session.homesLive = live
+        let ceiling: Duration? = live ? nil : fallback
         if session.livePollCeiling != ceiling { session.livePollCeiling = ceiling }
     }
 

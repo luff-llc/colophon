@@ -16,7 +16,7 @@ import os
         didSet {
             oldValue?.onVerifiedRemoval = nil
             session?.onVerifiedRemoval = { [weak self] in self?.memberWasRemoved() }
-            if oldValue !== session { watchKeys() }
+            if oldValue !== session { watchKeys(); observedRevision = nil; observeOpenLibrary() }
             // Once the app works on the kept library, its session is what a preview reads: the kept reader goes. (The
             // earlier library's reader stays: it opens every collection, which the app's own session doesn't.)
             if let id = session?.libraryID, id == asideLibraries?.kept, let held = asideReaders.removeValue(forKey: id),
@@ -130,7 +130,7 @@ import os
     }
     /// The libraries read for a bring-in (the earlier one with every collection, the kept one when it is not open), kept
     /// open while their pair stands so a preview, the watch every 30 seconds and the copy each load them once, not every
-    /// time. Locked by `lockAsideReaders()` when the app leaves the foreground; unlocked again on next use.
+    /// time. Locked by `enteredBackground()` when the app leaves the foreground; unlocked again on next use.
     @ObservationIgnored private var asideReaders: [String: ColophonSession] = [:]
     /// The journey's read after a launch or an adoption: runs after the library is open, never before.
     @ObservationIgnored private var journeyRefresh: Task<Void, Never>?
@@ -147,9 +147,9 @@ import os
     }
 
     /// Locks the libraries held for a bring-in, lets go of the open library's full reader, and stops the journey's
-    /// background read: call it when the app enters the background (`LibraryFlowGate` does), whether or not the open
-    /// library locks too.
-    public func lockAsideReaders() async {
+    /// background read: iOS ends an app suspended holding their files. `Library` calls it when the app enters the
+    /// background; the open library itself stays open.
+    package func enteredBackground() async {
         journeyRefresh?.cancel()
         journeyRefresh = nil
         for reader in asideReaders.values { await reader.lock() }
@@ -237,6 +237,82 @@ import os
         self.app = app
         self.settings = settings
         self.ceremonies = ceremonies
+        registerJobs()
+    }
+
+    // MARK: Background work (jobs of the app's `LibraryScheduler`)
+
+    /// Opening again where something outside the app may have changed: the network, a lock, free space. Runs on a return
+    /// to the foreground and when the network changes, and after the wait a busy home asked for; never on a timer.
+    @ObservationIgnored let launchJob = JobID("launch.retry")
+    /// The journey's check while it waits for approval elsewhere, for the safety period or for a bring-in to finish.
+    /// Runs when the open library changes (a home's event or a pass that brought something), on a return to the
+    /// foreground, and when the safety period ends; never every 30 seconds.
+    @ObservationIgnored let journeyJob = JobID("journey")
+    @ObservationIgnored private var observedRevision: (session: ObjectIdentifier, revision: UInt64)?
+
+    var scheduler: LibraryScheduler { originalApp.scheduler }
+
+    private func registerJobs() {
+        let scheduler = self.scheduler, launchJob = launchJob, journeyJob = journeyJob
+        let launch: @Sendable () async -> JobNext = { [weak self] in await self?.launchPass() ?? .idle }
+        let journey: @Sendable () async -> JobNext = { [weak self] in await self?.journeyPass() ?? .idle }
+        Task {
+            await scheduler.register(launchJob, on: [.foreground, .networkChange], run: launch)
+            await scheduler.register(journeyJob, on: [.foreground, .homeEvent], run: journey)
+        }
+    }
+
+    private func launchPass() async -> JobNext {
+        guard Self.retriesOnReturn(state) else { return .idle }
+        await start()
+        return .idle
+    }
+
+    /// The states a return to the app, or the network's, tries again from.
+    static func retriesOnReturn(_ state: LibraryState) -> Bool {
+        switch state {
+        case .unreachable, .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull), .cannotOpen(.updateRequired): true
+        default: false
+        }
+    }
+
+    private func journeyPass() async -> JobNext {
+        switch journey?.step {
+        case .approval, .waiting, .bringing: break
+        default: return .idle
+        }
+        if let session, session.phase.isStopped || session.phase == .denied { return .idle }
+        await refreshJourney()
+        if case .waiting(let wait) = journey?.step {
+            let seconds = wait.due.timeIntervalSince(settings.now())
+            if seconds > 0 { return .after(.milliseconds(Int64(seconds * 1_000) + 50), inBackground: true) }
+        }
+        return .idle
+    }
+
+    /// The open library changed (a sync pass or a home's event brought something): a waiting journey looks again.
+    private func observeOpenLibrary() {
+        guard let session else { observedRevision = nil; return }
+        withObservationTracking {
+            _ = session.revision
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.openLibraryChanged() }
+        }
+    }
+
+    private func openLibraryChanged() {
+        guard let session else { observedRevision = nil; return }
+        let mark = (ObjectIdentifier(session), session.revision)
+        defer { observeOpenLibrary() }
+        guard observedRevision.map({ $0.session != mark.0 || $0.revision != mark.1 }) ?? true else { return }
+        observedRevision = mark
+        switch journey?.step {
+        case .approval, .waiting, .bringing:
+            let job = journeyJob, scheduler = self.scheduler
+            Task { await scheduler.fire(job, .homeEvent) }
+        default: break
+        }
     }
 
     /// Opens this device's library.
@@ -246,8 +322,6 @@ import os
         // raise it again: signing in stays one tap away in Use a Library You Already Have.
         let quiet = !quietPasskeyTried
         quietPasskeyTried = true
-        retryTask?.cancel()
-        retryTask = nil
         await OpenTiming.measure("launch") { await performLaunch(quietPasskey: quiet, expires: testLibraryExpiry) }
         scheduleRestoredJourneyRefresh()
         if state != .unreachable { retryDelay = 30 }
@@ -425,6 +499,7 @@ import os
                 ownerController: NoOwnerHere(), homes: configured.map { [$0] } ?? [],
                 deviceSecrets: credentials?.deviceSecrets ?? originalApp.keychain.secrets, now: settings.now)
             config.combineSourceOnly = true
+            config.scheduler = originalApp.scheduler
             let source = ColophonSession(configuration: config, expectedAccount: id)
             source.stopSync()
             await source.restore()
@@ -1049,19 +1124,6 @@ import os
         }
         for reader in asideReaders.values { await reader.worker.dropCombineReader() }
         await session?.worker.dropCombineReader()
-    }
-
-    /// Checks again every `interval` while the journey waits for approval elsewhere, for the safety period, or for a
-    /// bring-in to finish, until it moves on or the caller's task ends (a screen calls it from `.task`).
-    public func watchJourney(every interval: Duration = .seconds(30)) async {
-        while !Task.isCancelled {
-            switch journey?.step {
-            case .approval, .waiting, .bringing: break
-            default: return
-            }
-            await refreshJourney()
-            do { try await Task.sleep(for: interval) } catch { return }
-        }
     }
 
     /// Bring Them In, from the review: brings the records in when the kept library allows it, or asks it for access
@@ -1895,20 +1957,15 @@ import os
         }
     }
 
-    /// While the home doesn't answer, the flow tries again by itself: after 30 seconds, then twice as long each time,
-    /// at most every 5 minutes. Returns when the next try is.
+    /// While the home doesn't answer, the flow tries again when the network changes or the person returns, and while the
+    /// app is in front after 30 seconds, then twice as long each time, at most every 5 minutes. Returns when that is.
     private func scheduleRetry() -> Date {
-        retryTask?.cancel()
         let seconds = retryDelay
         retryDelay = min(retryDelay * 2, 300)
-        retryTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self, self.state == .unreachable else { return }
-            await self.start()
-        }
+        let job = launchJob, scheduler = self.scheduler
+        Task { await scheduler.wake(job, after: .seconds(seconds)) }
         return settings.now().addingTimeInterval(TimeInterval(seconds))
     }
-    @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var retryDelay = 30
 
     /// A launch that found the library but can't open it, for a reason it names.

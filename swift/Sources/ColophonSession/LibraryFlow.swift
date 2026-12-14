@@ -595,8 +595,6 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func bringIn(_ pair: LibraryPair) async
     /// Reads both libraries again and moves `journey` to the step their history gives; resumes a confirmed bring-in.
     func refreshJourney() async
-    /// Checks again every `interval` while the journey waits for approval or the safety period. Call from `.task`.
-    func watchJourney(every interval: Duration) async
     /// Stop the bring-in on this device only: this app stops bringing the records in by itself and stays on its own
     /// library. It does not end the access the kept library already gave this device; that access ends at its own
     /// expiry, or earlier when a key of the kept library removes it. Nothing is written to either library.
@@ -759,9 +757,6 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func signOnBothCommand() async -> String?
     /// Way `.wait`: this device allows it alone; it takes effect after the library's delay.
     func bringInAfterTheWait() async
-    /// Locks what the flow holds open beside its library for a bring-in, and stops the journey's background read: the
-    /// gate calls it when the app enters the background.
-    func lockAsideReaders() async
     /// The person names a library once (`journey.keptNeedsName`). Kept on this device at once; written into the
     /// library's own names too when this device may write them (a key of that library), so every app sees it.
     func nameLibrary(_ id: String, _ name: String) async
@@ -773,7 +768,6 @@ public extension LibraryFlow {
     var testLibraryEnds: Date? { nil }
     var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
     var waitingCheckedAt: Date? { nil }
-    func lockAsideReaders() async {}
     var keySetup: LibraryKeySetup? { nil }
     var keyApproval: LibraryKeyApproval? { nil }
     func makeThisDeviceAKey() async {}
@@ -805,7 +799,6 @@ public extension LibraryFlow {
     func keepSeparate(using side: LibrarySide) async {}
     func bringIn(_ pair: LibraryPair) async {}
     func refreshJourney() async {}
-    func watchJourney(every interval: Duration) async {}
     func stopBringingInHere() async {}
     func keptKeyRequest(named name: String) async -> String? { nil }
     var devicesAsking: [LibraryDeviceRequest] { [] }

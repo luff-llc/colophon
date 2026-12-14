@@ -64,11 +64,20 @@ import Observation
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
     @ObservationIgnored private(set) var watchTask: Task<Void, Never>?
     @ObservationIgnored private(set) var batchTask: Task<Void, Never>?
-    @ObservationIgnored private(set) var syncTask: Task<Void, Never>?
-    @ObservationIgnored private(set) var dueTask: Task<Void, Never>?
-    @ObservationIgnored private var stoppedSyncTask: Task<Void, Never>?
-    @ObservationIgnored private var stoppedDueTask: Task<Void, Never>?
-    @ObservationIgnored private var dueWork: Task<Void, Never>?
+    /// The exchange with the homes and the recording of transitions that came due: two jobs of the process's scheduler
+    /// (`LibraryScheduler`), never loops of their own. `syncOn`/`dueOn` say whether each takes triggers now.
+    @ObservationIgnored let syncJob = JobID("sync")
+    @ObservationIgnored let dueJob = JobID("due")
+    @ObservationIgnored private(set) var syncOn = false
+    @ObservationIgnored private(set) var dueOn = false
+    @ObservationIgnored private var syncFailures = 0
+    @ObservationIgnored private var plannedDue: Int64?
+    /// Scheduler calls in the order the session made them (a start then a stop never arrive reversed).
+    @ObservationIgnored private var schedulerChain: Task<Void, Never>?
+    /// Whether every home this session exchanges with has a live stream (`SessionStreams`): then a home tells the
+    /// session when something changed, and nothing polls.
+    @ObservationIgnored package var homesLive = false
+    var scheduler: LibraryScheduler { worker.configuration.scheduler }
     @ObservationIgnored private var refreshWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     @ObservationIgnored private var batchNeedsRefresh = false
     @ObservationIgnored private var syncPaused = false
@@ -81,7 +90,6 @@ import Observation
     @ObservationIgnored private var usable = false
     @ObservationIgnored private var caches: [UUID: @MainActor (Set<String>, Bool) -> Void] = [:]
     @ObservationIgnored private(set) var homesConfigured: Bool
-    @ObservationIgnored private let syncSignal = SyncSignal()
     @ObservationIgnored private var commandFailureRevision: UInt64 = 0
     /// Counts the refreshes that moved `ready` to `refreshing`; only the latest such refresh puts `ready` back.
     @ObservationIgnored private var refreshMark: UInt64 = 0
@@ -97,8 +105,25 @@ import Observation
     init(configuration: SessionConfiguration, expectedAccount: String?, deviceKeychain: DeviceKeychain? = nil) {
         worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount, deviceKeychain: deviceKeychain); homesConfigured = !configuration.homes.isEmpty
         if homesConfigured { syncState = .idle }
+        let syncJob = syncJob, dueJob = dueJob
+        let sync: @Sendable () async -> JobNext = { [weak self] in await self?.syncPass() ?? .idle }
+        let due: @Sendable () async -> JobNext = { [weak self] in await self?.duePass() ?? .idle }
+        schedule { scheduler in
+            await scheduler.register(syncJob, on: [.foreground, .homeEvent, .networkChange], paused: true, run: sync)
+            await scheduler.register(dueJob, on: [.foreground], paused: true, run: due)
+        }
     }
-    deinit { checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel(); syncTask?.cancel(); dueTask?.cancel() }
+    deinit {
+        checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel()
+        let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob], previous = schedulerChain
+        Task { await previous?.value; for job in jobs { await scheduler.remove(job) } }
+    }
+
+    /// Runs `step` on the scheduler after every step asked before it.
+    private func schedule(_ step: @escaping @Sendable (LibraryScheduler) async -> Void) {
+        let previous = schedulerChain, scheduler = self.scheduler
+        schedulerChain = Task { await previous?.value; await step(scheduler) }
+    }
     var relayConfigured: Bool { homesConfigured }
 
     private func scheduleCheckpoint() {
@@ -952,7 +977,7 @@ import Observation
     package var livePollCeiling: Duration? = nil {
         didSet {
             // A loss of the stream can happen during a wait of several hours. Wake that wait when tightening it.
-            if let ceiling = livePollCeiling, ceiling < (oldValue ?? duties.pollInterval) { requestSync() }
+            if let ceiling = livePollCeiling, ceiling < (oldValue ?? duties.pollInterval) { requestSync(.homeEvent) }
         }
     }
 
@@ -964,7 +989,7 @@ import Observation
         if syncState == .disabled, !phase.isStopped { syncState = .idle }
         if !suspended, !syncPaused, !phase.isStopped {
             startSyncLoop()
-            Task { [syncSignal] in await syncSignal.fire() }
+            requestSync()
         }
     }
 
@@ -1055,8 +1080,13 @@ import Observation
         if await worker.owesRefresh { await refresh(coalescing: true) }
     }
 
-    /// Wakes the background exchange loop, for example after a host learns the network returned.
-    public func requestSync() { Task { await syncSignal.fire() } }
+    /// Asks for an exchange: after a change on this device by default, or for another reason a host learned (the network
+    /// returned, a home said something changed). The scheduler runs it; nothing runs while the exchange is stopped.
+    public func requestSync(_ reason: JobTrigger = .write) {
+        guard syncOn else { return }
+        let job = syncJob
+        schedule { await $0.fire(job, reason) }
+    }
     /// Stops the background exchange. Local storage and the session keep working.
     public func stopSync() {
         syncPaused = true
@@ -1064,14 +1094,12 @@ import Observation
     }
 
     private func stopSyncLoops() {
-        if let syncTask { stoppedSyncTask = syncTask }
-        if let dueTask { stoppedDueTask = dueTask }
-        syncTask?.cancel(); syncTask = nil
-        dueTask?.cancel(); dueTask = nil
-        dueWork?.cancel()
+        syncOn = false; dueOn = false
+        let syncJob = syncJob, dueJob = dueJob
+        schedule { await $0.pause(syncJob); await $0.pause(dueJob) }
     }
 
-    /// Restarts periodic exchange and due work for an active session.
+    /// Restarts the exchange and due work for an active session.
     public func startSync() {
         guard !suspended, homesConfigured || libraryID != nil else { return }
         syncPaused = false
@@ -1081,9 +1109,9 @@ import Observation
     /// Waits for the current exchanges, refreshes and due work. A running loop's next timer is outside this barrier.
     public func drainSync() async {
         let sync = syncChain, batch = batchTask
-        let refreshes = Array(refreshWaiters.keys), due = dueWork
+        let refreshes = Array(refreshWaiters.keys)
         let refusal = refusalRefresh
-        let stoppedSync = stoppedSyncTask, stoppedDue = stoppedDueTask
+        let chain = schedulerChain, scheduler = self.scheduler
         _ = await sync?.value
         await batch?.value
         for id in refreshes {
@@ -1093,58 +1121,66 @@ import Observation
             }
         }
         await refusal?.value
-        await due?.value
-        await stoppedSync?.value
-        await stoppedDue?.value
+        await chain?.value
+        await scheduler.settled(dueJob)
+        await scheduler.settled(syncJob)
     }
 
+    /// Puts the exchange in the scheduler's hands and runs a first pass, as opening always did. A pass ends by naming
+    /// when it wants the next one (`syncPass`); triggers bring it sooner.
     private func startSyncLoop() {
-        guard homesConfigured, !syncPaused, !suspended, syncTask == nil else { return }
-        syncTask = Task { [weak self, previous = stoppedSyncTask] in
-            await previous?.value
-            var failures = 0
-            while !Task.isCancelled {
-                guard let self else { return }
-                let ok = await self.syncNow()
-                guard !Task.isCancelled else { return }
-                // Stopped: no timer and no backoff. Only an event (a refresh, lock, unlock, an explicit `requestSync`) wakes the
-                // loop, and each pass returns at once without contacting a home.
-                if self.phase.isStopped { await self.syncSignal.wait(); continue }
-                failures = ok ? 0 : failures + 1
-                let signal = self.syncSignal
-                // Success: observe the duties interval and the stream fallback ceiling. Failure: capped, jittered backoff.
-                let poll = self.duties.pollInterval
-                let wait = ok
-                    ? min(poll, self.livePollCeiling ?? poll)
-                    : .seconds(min(60.0, pow(2.0, Double(max(0, failures - 1)))) * Double.random(in: 0.5...1.0))
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { await signal.wait() }
-                    group.addTask { try? await Task.sleep(for: wait) }
-                    await group.next(); group.cancelAll()
-                }
-            }
-        }
+        guard homesConfigured, !syncPaused, !suspended, !syncOn else { return }
+        syncOn = true
+        let job = syncJob
+        schedule { await $0.resume(job); await $0.fire(job, .foreground) }
     }
-    /// `record_due` on a schedule: transitions that came due are recorded without waiting for a pass.
-    private func startDueLoop() {
-        guard !syncPaused, !suspended, dueTask == nil else { return }
-        dueTask = Task { [weak self, previous = stoppedDueTask] in
-            await previous?.value
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                guard let self, !Task.isCancelled else { return }
-                guard phase == .ready, !suspended else { continue }
-                let lease = context, generation = lockGeneration
-                let work = Task {
-                    if let snapshot = try? await worker.recordDue(), canPublish(lease, generation), !Task.isCancelled {
-                        apply(snapshot)
-                    }
-                }
-                dueWork = work
-                await work.value
-                dueWork = nil
-            }
+
+    /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
+    /// home says when something changed. Without one, the fallback poll, in the foreground only. A failure backs off
+    /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again.
+    func syncPass() async -> JobNext {
+        guard syncOn, homesConfigured, !suspended else { return .idle }
+        let ok = await syncNow()
+        guard syncOn else { return .idle }
+        if phase.isStopped { syncFailures = 0; return .idle }
+        syncFailures = ok ? 0 : syncFailures + 1
+        if ok {
+            if homesLive { return .idle }
+            let poll = duties.pollInterval
+            return .after(min(poll, livePollCeiling ?? poll), inBackground: false)
         }
+        let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
+        return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)
+    }
+
+    /// `record_due` when a transition comes due: the scheduler wakes the session at the soonest due time the notices
+    /// name, in any mode, and on a return to the foreground. Nothing wakes it while nothing is due.
+    private func startDueLoop() {
+        guard !syncPaused, !suspended, !dueOn else { return }
+        dueOn = true
+        plannedDue = nil
+        let job = dueJob
+        schedule { await $0.resume(job); await $0.fire(job, .time) }
+    }
+
+    func duePass() async -> JobNext {
+        guard dueOn, !suspended else { return .idle }
+        if phase == .ready {
+            let lease = context, generation = lockGeneration
+            if let snapshot = try? await worker.recordDue(), canPublish(lease, generation) { apply(snapshot) }
+        }
+        return nextDue()
+    }
+
+    private var soonestDue: Int64? { notices.pending.compactMap(\.dueMs).min() }
+
+    private func nextDue() -> JobNext {
+        plannedDue = soonestDue
+        guard dueOn, let due = plannedDue else { return .idle }
+        let wait = Double(due) / 1_000 - worker.configuration.now().timeIntervalSince1970
+        // Already due but not recordable yet (a home has not receipted it): look again gently, while the person is here.
+        guard wait > 0 else { return .after(.seconds(60), inBackground: false) }
+        return .after(.milliseconds(Int64(wait * 1_000) + 50), inBackground: true)
     }
 
     /// Returns per-envelope outcomes; invalid items stay queued for user review, never acknowledged.
@@ -1220,7 +1256,7 @@ import Observation
 
     private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false) {
         guard !suspended || whileSuspended, snapshot.revision >= revision else { return }
-        if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { Task { [syncSignal] in await syncSignal.fire() } }
+        if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync() }
         let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
         let lost = !snapshot.usable
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions
@@ -1235,6 +1271,11 @@ import Observation
         if !lost { scheduleCheckpoint() }
         for invalidate in caches.values { invalidate(changed, lost) }
         lastError = nil
+        if dueOn, soonestDue != plannedDue {
+            plannedDue = soonestDue
+            let job = dueJob
+            schedule { await $0.fire(job, .time) }
+        }
         // A transport refusal, expiry or a signed successor alone does not mean removal.
         if phase == .denied, combinedInto == nil, let memberID,
            members.contains(where: { $0.id == memberID && $0.revokedAt != nil }) {
@@ -1307,20 +1348,4 @@ import Observation
     func unregisterCache(_ id: UUID) { caches[id] = nil }
     /// Persist acceleration state in the private cache, after durable publication.
     public func flushCheckpoint() async throws { checkpointTask?.cancel(); checkpointTask = nil; try await checkpoint() }
-}
-
-/// A one-shot wake-up for the sync loop. Firing while nobody waits is remembered once.
-actor SyncSignal {
-    private var pending = false
-    private var waiter: CheckedContinuation<Void, Never>?
-    func fire() { if let waiter { self.waiter = nil; waiter.resume() } else { pending = true } }
-    func wait() async {
-        if pending { pending = false; return }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if Task.isCancelled || pending { pending = false; continuation.resume() } else { waiter?.resume(); waiter = continuation }
-            }
-        } onCancel: { Task { await self.cancelWait() } }
-    }
-    private func cancelWait() { waiter?.resume(); waiter = nil }
 }

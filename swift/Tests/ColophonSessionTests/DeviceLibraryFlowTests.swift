@@ -75,7 +75,6 @@ import ColophonKeys
         #expect(!own.isEmpty)
         #expect(own.isSubset(of: everyday))
         #expect(session.staysOpen)
-        #expect(GateModel.sceneStep(.background, phase: session.phase, policy: .after(.seconds(30)), staysOpen: session.staysOpen) == .nothing)
         let head = try await session.acceptedAuthorityHead().sequence
         await flow.keepEverydayUse(session)
         let after = try await session.acceptedAuthorityHead().sequence
@@ -1011,7 +1010,6 @@ import ColophonKeys
         await flow.start()
         let session = try #require(flow.session)
         defer { session.stopSync() }
-        #expect(GateModel.sceneStep(.background, phase: session.phase, policy: .never, staysOpen: session.staysOpen) == .nothing)
         try #require(await transport.waiting > 0)
         let started = ContinuousClock.now
         _ = try await session.perform(.saveLink(url: try #require(URL(string: "https://example.org/background")), title: "Background"),

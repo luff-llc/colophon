@@ -41,6 +41,15 @@ package enum OpenTiming {
         kept.withLock { $0?.append(Stage(name: name, milliseconds: ms, detail: detail)) }
     }
 
+    /// Logs one run of a scheduler job (`LibraryScheduler`): `timing job.<name> <ms> ms cpu <ms> <detail>`.
+    package static func noteJob(_ job: String, since start: ContinuousClock.Instant, cpu: Duration, detail: String) {
+        func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1_000 + Double(d.components.attoseconds) / 1e15 }
+        let wall = ms(ContinuousClock.now - start), used = ms(cpu)
+        let name = "job." + job
+        log.notice("timing \(name, privacy: .public) \(Int(wall.rounded()), privacy: .public) ms cpu \(Int(used.rounded()), privacy: .public) \(detail, privacy: .public)")
+        kept.withLock { $0?.append(Stage(name: name, milliseconds: wall, detail: detail)) }
+    }
+
     /// Starts keeping stages in memory (tests and the benchmark), dropping any kept before.
     package static func record() { kept.withLock { $0 = [] } }
 

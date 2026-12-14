@@ -1,27 +1,5 @@
 import Foundation
 
-/// When the gate locks the session after the scene leaves the foreground.
-public enum BackgroundLock: Equatable, Sendable {
-    /// Lock this long after the scene goes inactive or to the background (`.zero`: at once). Returning first cancels it.
-    case after(Duration)
-    /// Never lock on scene changes (the host locks itself, or the content is not sensitive).
-    case never
-    /// Lock as soon as the scene goes inactive or to the background (for content an app hides behind its own lock; the
-    /// library gate's default is `.never`).
-    public static let immediately = BackgroundLock.after(.zero)
-}
-
-/// The scene's phase as the gate reads it (SwiftUI's `ScenePhase`, without SwiftUI).
-public enum GateScene: Equatable, Sendable { case active, inactive, background }
-
-/// What the gate does when the scene changes.
-public enum GateSceneStep: Equatable, Sendable {
-    case lock(after: Duration)
-    case unlock
-    case refresh
-    case nothing
-}
-
 /// What a notice's control does. The view's buttons call `GateModel.perform` with it; nothing else is wired in the view.
 public enum GateAction: Hashable, Sendable {
     case veto(String)
@@ -52,21 +30,8 @@ public struct NoticeCard: Equatable, Identifiable, Sendable {
     public let controls: [GateControl]
 }
 
-/// The scene lock and the security notices of an open session, as pure functions of its published state.
+/// The security notices of an open session, as pure functions of its published state.
 public enum GateModel {
-    // MARK: Scene
-
-    /// `staysOpen` is the session's (`ColophonSession.staysOpen`): a session whose namespaces the library granted an
-    /// app for everyday use is not locked when the scene leaves the foreground.
-    public static func sceneStep(_ scene: GateScene, phase: SessionPhase, policy: BackgroundLock, staysOpen: Bool = false) -> GateSceneStep {
-        switch scene {
-        case .active: return phase == .locked ? .unlock : .refresh
-        case .inactive, .background:
-            guard case .after(let delay) = policy, phase != .locked, !staysOpen else { return .nothing }
-            return .lock(after: delay)
-        }
-    }
-
     // MARK: Notices
 
     /// Every notice, in the order a person should read them. A library on one device with no home is an ordinary
