@@ -967,7 +967,7 @@ import Observation
             syncState = .syncing
         }
         do {
-            let result = try await worker.exchange()
+            let result = try await OpenTiming.measure("sync.exchange") { try await worker.exchange() }
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
             let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable }
             if result.unauthorized || result.failed || offline {

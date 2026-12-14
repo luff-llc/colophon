@@ -664,6 +664,7 @@ actor SessionWorker {
     private func persistSaved(_ engine: ColophonEngine, account: String, force: Bool = false) async throws {
         let state: SavedState
         let previous = lastSavedMark.flatMap { $0.engine == ObjectIdentifier(engine) && $0.account == account ? $0.mark : nil }
+        let start = ContinuousClock.now
         let mark: String
         do {
             // The rolling integrity audit runs on every request, whether or not the state is sealed again.
@@ -683,8 +684,10 @@ actor SessionWorker {
             if case .integrity = error { await discard(engine) }
             throw error
         }
-        try await cache.save(JSONEncoder().encode(SavedFile(state)), libraryID: account)
+        let encoded = try JSONEncoder().encode(SavedFile(state))
+        try await cache.save(encoded, libraryID: account)
         lastSavedMark = (ObjectIdentifier(engine), account, mark)
+        OpenTiming.note("save.seal", since: start, detail: "\(encoded.count / 1_024) KB")
     }
 
     // MARK: Snapshot
@@ -709,6 +712,10 @@ actor SessionWorker {
     }
 
     private func build() async throws -> SessionSnapshot {
+        try await OpenTiming.measure("session.build") { try await buildSnapshot() }
+    }
+
+    private func buildSnapshot() async throws -> SessionSnapshot {
         guard let engine else { return snapshot(phase: .noLibrary) }
         let standing = try await engine.run { try $0.me() }
         let status = try await engine.run { try $0.status() }
