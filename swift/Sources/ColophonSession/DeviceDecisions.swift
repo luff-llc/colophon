@@ -52,7 +52,9 @@ extension ColophonSession {
     /// This device's decisions for the pair whose earlier library is `earlier`, from records it signed here. Nil when
     /// this library keeps no device records or holds none for the pair.
     func pairDecisions(earlier: String) async -> PairDecisions? {
-        guard keepsDeviceRecords, let member = memberID else { return nil }
+        // No `keepsDeviceRecords` check: a reader opened for every collection its key can read (the earlier library's
+        // aside copy) lists no namespace revisions, yet its records answer the query.
+        guard let member = memberID else { return nil }
         let id = "pair:\(member):\(earlier)"
         guard let record = await deviceRecord(kind: "pair", id: id),
               let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": earlier, "records": [record]]),
@@ -78,7 +80,7 @@ extension ColophonSession {
 
     /// The passkey nudge this device recorded in this library.
     func deviceNudge() async -> DeviceNudge {
-        guard keepsDeviceRecords, let member = memberID,
+        guard let member = memberID,
               let record = await deviceRecord(kind: "nudge", id: "nudge:\(member)"),
               let fields = record["fields"] as? [String: Any] else { return DeviceNudge() }
         let lastMs = (fields["lastMs"] as? NSNumber)?.doubleValue

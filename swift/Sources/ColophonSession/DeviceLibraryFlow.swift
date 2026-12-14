@@ -233,10 +233,13 @@ import os
         // A device asks for what this app writes in the shared catalog too (app settings, purchases), not only the
         // content parts: a device let in without them could never keep a purchase or read the library's defaults.
         let catalog = Set(LibraryCatalog.defaultNamespaces.map(\.namespace))
-        // Every device keeps its own decisions in the library it opens (`library.devices`), whichever app it is.
+        // Every device reads and keeps its own decisions in the library it opens (`library.devices`), whichever app it is.
+        // It is opened, never asked for: a library made before the namespace existed doesn't declare it, and a request
+        // naming it there could not be approved (an earlier library's adoption failed so). A key gets it with the
+        // catalog it declares; a device without it holds its choices for the run only.
         let decisions = ColophonSession.deviceNamespace
         if !app.namespaces.contains(decisions) { app.namespaces.append(decisions) }
-        app.deviceNamespaces += app.namespaces.filter { catalog.contains($0) && !app.deviceNamespaces.contains($0) }
+        app.deviceNamespaces += app.namespaces.filter { catalog.contains($0) && $0 != decisions && !app.deviceNamespaces.contains($0) }
         self.originalApp = app
         self.app = app
         self.settings = settings
@@ -549,21 +552,21 @@ import os
         guard library.hasUsableContent || library.combinedInto != nil else { throw SessionError.notReady }
     }
 
-    private func openAsideKept(_ id: String) async throws -> ColophonSession {
+    private func openAsideKept(_ id: String, localOnly: Bool = false) async throws -> ColophonSession {
         if let session, session.libraryID == id {
-            try await Self.syncForCombine(session)
+            if !localOnly { try await Self.syncForCombine(session) }
             return session
         }
         if let held = await heldReader(id) {
-            try await Self.syncForCombine(held)
+            if !localOnly { try await Self.syncForCombine(held) }
             return held
         }
-        let library = try await openAsideKeptAnew(id)
+        let library = try await openAsideKeptAnew(id, localOnly: localOnly)
         if asideLibraries?.kept == id { asideReaders[id] = library }
         return library
     }
 
-    private func openAsideKeptAnew(_ id: String) async throws -> ColophonSession {
+    private func openAsideKeptAnew(_ id: String, localOnly: Bool) async throws -> ColophonSession {
         let kept = try keptApp(id)
         var owner: any AsyncKeyProvider
         if let descriptor = try kept.keychain.account()?.ownerPasskey {
@@ -588,7 +591,7 @@ import os
             library = reopened
         }
         library.stopSync()
-        try await Self.syncForCombine(library)
+        if !localOnly { try await Self.syncForCombine(library) }
         return library
     }
 
@@ -1452,6 +1455,12 @@ import os
         for id in [pair.kept, pair.source] {
             if let held = asideReaders[id], !libraries.contains(where: { $0 === held }) { libraries.append(held) }
         }
+        // The kept library always gets the record (the earlier one may keep no device records): its local copy, opened
+        // here when nothing has it open, sends it when the kept library next syncs.
+        if !libraries.contains(where: { $0.libraryID == pair.kept }),
+           let kept = try? await openAsideKept(pair.kept, localOnly: true) {
+            libraries.append(kept)
+        }
         for library in libraries.sorted(by: { first, _ in first.libraryID == pair.kept }) {
             await library.keepPairDecisions(decided, earlier: pair.source)
         }
@@ -1577,8 +1586,8 @@ import os
         app = originalApp
         deviceOwnerID = ownerID
         home = address.map { libraryHome($0, account: pair.source, label: note?.homeLabel ?? pendingAdoption?.homeLabel) }
-        loadNudge(for: pair.source)
         session = candidate
+        await loadNudge(from: candidate)
         // The earlier library is now the one the app works on: it syncs like any open library. A session handed over by
         // the app, or one an earlier step paused, would otherwise stay paused and show Not Syncing.
         candidate.startSync()
@@ -1655,6 +1664,11 @@ import os
         // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
         if decisions(pair) == nil {
             await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
+        }
+        // An earlier library that keeps no device records (made before they existed, or this device was let in without
+        // them): the kept library's local copy, where every decision is also signed, says what was decided.
+        if decisions(pair) == nil {
+            await loadDecisions(pair, from: try? await openAsideKept(pair.kept, localOnly: true))
         }
         if try await reopenKept(pair) { return }
         if try await resumeJourney(pair) { return }
@@ -1894,8 +1908,8 @@ import os
             if let address = existing.home {
                 home = libraryHome(address, account: existing.account, label: existing.homeLabel)
             }
-            loadNudge(for: existing.account)
             session = candidate
+            await loadNudge(from: candidate)
             state = .open(.returning)
             if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
             keepSession = true
@@ -2040,7 +2054,7 @@ import os
                 home = libraryHome(address, account: library, label: note.homeLabel)
             }
             if let session { testLibraryEnds = await session.testLibraryEnd() }
-            loadNudge(for: library)
+            if let session { await loadNudge(from: session) }
             // The machine names the open library again on later steps (the launch's sync ending): the arrival the
             // screens already took stays taken.
             var alreadyOpen = false
@@ -2099,8 +2113,11 @@ import os
                 state = .unreachable
                 notice = LibraryNotice(kind: .homeBusy(retryAt: at))
             default:
-                state = .cannotOpen(Self.problem(for: reason))
-                notice = nil
+                let problem = Self.problem(for: reason)
+                state = .cannotOpen(problem)
+                // A problem with no screen of its own (an unexpected fault) also says that nothing was changed and
+                // it can be tried again; the others' screens say it themselves.
+                notice = problem == .other ? LibraryNotice(kind: .couldNotFinish) : nil
             }
             return
         }
@@ -2571,21 +2588,22 @@ import os
 
     /// Reads the nudge this device recorded in `account` once that library is the open one (every caller sets the
     /// session right after, on the main actor).
-    private func loadNudge(for account: String) {
+    /// Reads the nudge this device recorded in the library just opened, before the open is shown, so a reopened
+    /// library never shows a nudge it already showed.
+    private func loadNudge(from library: ColophonSession) async {
         created = LibraryRecords.creationDate(in: app.records)
         nudge = DeviceNudge()
-        Task { [weak self] in
-            guard let self, let session = self.session, session.libraryID == account else { return }
-            let recorded = await session.deviceNudge()
-            if self.session === session { self.nudge = recorded }
-        }
+        let recorded = await library.deviceNudge()
+        if session === library { nudge = recorded }
     }
 
-    public func passkeyNudgeShown() {
+    /// Records that the nudge was shown. Held here at once; the record is signed into the library before this returns,
+    /// so a lock right after it keeps it.
+    public func passkeyNudgeShown() async {
         guard passkeyNudgeDue, let session else { return }
         let shown = DeviceNudge(count: nudge.count + 1, last: settings.now())
         nudge = shown
-        Task { await session.keepDeviceNudge(shown) }
+        await session.keepDeviceNudge(shown)
     }
     public func addPasskey() async {
         if keysShowKept { return await makePasskeyForBringIn() }
@@ -2942,8 +2960,8 @@ import os
         }
         deviceOwnerID = deviceOwner
         await acceptHistory(candidate)
-        loadNudge(for: account)
         session = candidate
+        await loadNudge(from: candidate)
         home = libraryHome(address, account: account, label: homeLabel)
         state = .open(.welcomedBack(itemsOnTheirWay: nil))
         return true

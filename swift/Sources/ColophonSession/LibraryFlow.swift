@@ -626,7 +626,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     #endif
     func acknowledgeArrival()
     func dismissNotice()
-    func passkeyNudgeShown()
+    func passkeyNudgeShown() async
 
     /// Makes a passkey, adds it as a key of the library, and gives the library a home.
     /// Registration creates the credential. A second, challenge-bound assertion proves possession

@@ -1832,7 +1832,7 @@ import ColophonKeys
         #expect(first.unsentItemsIfLeft == 1)
         clock.advance(7 * 86_400_000)
         #expect(first.passkeyNudgeDue)
-        first.passkeyNudgeShown()
+        await first.passkeyNudgeShown()
         await session.lock()
 
         let reopened = DeviceLibraryFlow(app: app, settings: settings)
@@ -1841,7 +1841,7 @@ import ColophonKeys
         for _ in 0..<2 {
             clock.advance(32 * 86_400_000)
             #expect(reopened.passkeyNudgeDue)
-            reopened.passkeyNudgeShown()
+            await reopened.passkeyNudgeShown()
         }
         clock.advance(32 * 86_400_000)
         #expect(!reopened.passkeyNudgeDue)

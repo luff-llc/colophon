@@ -120,7 +120,7 @@ import Observation
         if case .open = state { state = .open(.returning) }
     }
     public func dismissNotice() { notice = nil }
-    public func passkeyNudgeShown() { calls.append("passkeyNudgeShown"); passkeyNudgeDue = false }
+    public func passkeyNudgeShown() async { calls.append("passkeyNudgeShown"); passkeyNudgeDue = false }
 
     public func addPasskey() async {
         calls.append("addPasskey")

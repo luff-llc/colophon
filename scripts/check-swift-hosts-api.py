@@ -19,10 +19,12 @@ Reads the symbol graphs `swift package dump-symbol-graph --minimum-access-level 
 """
 import json
 import pathlib
+import re
 import sys
 
 FORBIDDEN_TYPES = {"AccountEngine", "ColophonEngine", "SessionEndpoint", "HomeStream", "SessionAccountView",
                    "SessionHostAccess", "SessionHostAccount", "HostAccount"}
+PLAIN_DATA = re.compile(r"^(let|var) \w+: (String|Bool|Int|UInt64|Date)\??( \{ get \})?$")
 FORBIDDEN_NAMES = {"signRaw(_:)", "engine()", "streamCall(home:)", "current", "source", "hostAccess", "SessionHostAccess"}
 
 
@@ -93,7 +95,9 @@ def main():
             problems.append(f"SPI symbol in ColophonSession: {where}")
         if not own:
             continue
-        if s["pathComponents"][-1] in FORBIDDEN_NAMES or "SessionHostAccess" in types_named(s):
+        # A name alone is not host access when it is plain data (`LibraryPair.source`, a library ID).
+        named = s["pathComponents"][-1] in FORBIDDEN_NAMES and not PLAIN_DATA.search(declaration(s))
+        if named or "SessionHostAccess" in types_named(s):
             problems.append(f"ColophonSession.{where} exposes the hosts' access: {declaration(s)}")
         hit = returns(s) & FORBIDDEN_TYPES
         if hit:
