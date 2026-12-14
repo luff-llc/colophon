@@ -118,6 +118,31 @@ fn run(n: usize) {
     );
     row("one write (prepare + finish)", &before, &r.stats(), t);
     assert!(r.stats().signatures_verified - before.signatures_verified <= 2);
+    // What a save after one write puts on disk: the parts the last save did not have, plus the header.
+    let mut last = saved.clone();
+    for i in 0..3u8 {
+        if i > 0 {
+            let id = format!("one{i}");
+            engine_write(&mut r, &mut host, &src, NS, "createNotebook", json!({"id": id, "title": "One"}));
+        }
+        let t = Instant::now();
+        let next = r.save([9 + i; 32]).unwrap();
+        let new: usize = next
+            .parts
+            .iter()
+            .filter(|(k, _)| !last.parts.contains_key(*k))
+            .map(|(_, v)| v.len())
+            .sum();
+        println!(
+            "  save after one write: {:>7.1} ms, {} KiB new parts + {} KiB header + {} KiB verifier ({} parts)",
+            t.elapsed().as_secs_f64() * 1000.0,
+            new / 1024,
+            next.checkpoint.len() / 1024,
+            next.verifier.len() / 1024,
+            next.parts.len()
+        );
+        last = next;
+    }
     // A refresh adding 100 records (written by another session of the same writer's chain).
     let mut other = member_engine(&s.f, &host, &src, &writer, NOW);
     let other_src = src.clone();

@@ -61,6 +61,35 @@ final class DirectoryHandle: @unchecked Sendable {
         return data
     }
 
+    /// `length` bytes at `offset` of the regular file `name` (a record inside a pack); nil when the file is absent.
+    func readRange(_ name: String, offset: Int, length: Int) throws -> Data? {
+        let fd = openat(self.fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            if errno == ENOENT { return nil }
+            throw FolderFiles.failure(errno, name)
+        }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw FolderFiles.failure(errno, name) }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { throw StorageError.invalidPath(name) }
+        guard offset >= 0, length >= 0, offset + length <= Int(info.st_size) else {
+            throw StorageError.unavailable("Short pack: \(name)")
+        }
+        var data = Data(count: length)
+        var done = 0
+        try data.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            while done < length {
+                let got = pread(fd, base + done, length - done, off_t(offset + done))
+                if got < 0 { if errno == EINTR { continue }; throw FolderFiles.failure(errno, name) }
+                if got == 0 { break }
+                done += got
+            }
+        }
+        guard done == length else { throw StorageError.unavailable("Short read: \(name)") }
+        return data
+    }
+
     /// Creates `name` exclusively (0600), writes `bytes`, synchronises it. Never follows a link, never replaces.
     func create(_ name: String, bytes: Data) throws {
         let fd = openat(self.fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)

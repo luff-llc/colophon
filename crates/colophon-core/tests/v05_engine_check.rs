@@ -178,12 +178,12 @@ fn saved_connection_creation_checks_the_writers_observed_items() {
     }
 }
 
-/// F-1 (checkpoint): a covered immutable record whose bytes changed between sessions is
-/// silently replaced on a resumed open. In a session the same change is equivocation and
-/// poisons the engine; across a restart it drops the verified record without a word, the
-/// open still says `Resumed`, nothing is listed as missing, and the integrity audit passes.
+/// F-1 (checkpoint): the folder's bytes at a covered immutable path change outside the medium's rules (a sync
+/// conflict, a hostile folder). A running session's listing refresh does not read a held record again (a path the
+/// host names as changed is, and fails closed: `different_bytes_at_an_immutable_path_fail_closed`). A resumed open
+/// reads the bytes, finds they are not the ones the checkpoint saw, judges that path again and says so.
 #[test]
-fn check_resume_accepts_changed_bytes_at_a_covered_immutable_path() {
+fn check_resume_judges_again_a_covered_path_whose_bytes_changed() {
     let w = notes(10);
     let mut e = open_notes(&w, &w.src, None).unwrap();
     assert_eq!(admitted_ids(&e, NOTES).len(), 10);
@@ -194,17 +194,10 @@ fn check_resume_accepts_changed_bytes_at_a_covered_immutable_path() {
         .into_iter()
         .find(|p| p.starts_with("ops/"))
         .unwrap();
-    // The folder's bytes at that path change (a sync conflict, a hostile folder) to bytes that
-    // are no record at all.
-    let twin = b"{}".to_vec();
-    // In a running session: fail closed.
-    w.src.put(&victim, twin.clone());
-    let in_session = e.refresh(w.src.listing());
-    assert!(
-        in_session.is_err(),
-        "in a session it is equivocation: {in_session:?}"
-    );
-    // After a restart with the checkpoint: accepted, the record is gone, no fault.
+    w.src.put(&victim, b"{}".to_vec());
+    e.refresh(w.src.listing())
+        .expect("a listing refresh does not read a held record again");
+    assert_eq!(admitted_ids(&e, NOTES).len(), 10);
     let mut r = open_notes(&w, &w.src, Some(&saved)).unwrap();
     assert!(
         matches!(r.open_mode(), OpenMode::Invalidated(m) if m.contains("covered")),

@@ -138,10 +138,8 @@ actor SessionWorker {
     private var engine: ColophonEngine? { didSet { if engine == nil { memberOpened = false } } }
     private var memberCustody: KeyCustody?
     /// The listing the engine last took (see `take(_:into:)`). Nil means the next reconcile refreshes in full.
-    private var listingBaseline: ListingBaseline?
     /// How many reconciles handed the engine the whole listing, and how many only what changed (tests read these).
     private(set) var fullRefreshes = 0
-    private(set) var incrementalRefreshes = 0
     private(set) var accountID: String?
     private(set) var memberID: String?
     private var journal = SessionJournalFile()
@@ -385,8 +383,6 @@ actor SessionWorker {
     }
 
     private func refresh(_ engine: ColophonEngine, listing: [ListedPath]) async throws {
-        // The engine's listing is now this one: a baseline taken earlier no longer describes it.
-        listingBaseline = nil
         let changes = try await trackInterruptedAuthorityChange(in: engine) {
             try await engine.run { try $0.refresh(listing: listing) }
         }
@@ -598,12 +594,7 @@ actor SessionWorker {
                 saved: saved, deviceKey: key, nowMs: nowMs)
         }
         engine = opened; accountID = account
-        // Without a baseline the next reconcile refreshes in full: never a reason to fail this one. A read the open
-        // could not confirm leaves none, so the next reconcile's full refresh reads that path again. The load and
-        // unlock below can still drop a path; the next reconcile sees the counters moved and refreshes in full.
-        if let initial = await drops(opened), initial.reads == 0, initial.stale == 0 {
-            listingBaseline = try? await ListingBaseline(engine: opened, entries: entries, drops: initial)
-        }
+        if let initial = await drops(opened), initial.reads == 0, initial.stale == 0 { lastTaken = TakenListing(engine: opened, entries: entries, drops: initial) }
         // A member that is not approved yet holds no keys; the records can still be read and the exchange can
         // still bring the approval in. A member opens its epoch shares in `unlockIfPossible`.
         if try await opened.run({ try $0.me() }).kind != .member { try await load(opened) }
@@ -629,44 +620,37 @@ actor SessionWorker {
         try await unlockIfPossible()
     }
 
-    /// Hands the engine a fresh, complete listing of the medium. When the listing only adds paths or changes versions
-    /// relative to the listing the engine last took, the engine reads just those paths (`apply_paths`), which is what
-    /// a full refresh would read: it reads a listed path again only when it is new, its version changed or it is
-    /// unread. Anything else refreshes in full: a removed path, a path without a version, a listing out of path order
-    /// or over the engine's listing bound, unread paths the engine retries, or a path the engine reports missing that
-    /// reappeared. The listing itself is always complete, so missing, replaced and unavailable files are still found
-    /// on every reconcile.
-    ///
-    /// A baseline is kept only when the engine held every path it was given: no read failed or was refused for its
-    /// size, and no live slot was refused as stale. Otherwise a path may be listed but not held, which only a full
-    /// refresh reads again, so the next reconcile refreshes in full. The baseline records those counters, and is used
-    /// only while they have not moved since: a load, unlock or other call after it that dropped a path retires it too.
+    /// Hands the engine a fresh, complete listing of the medium. The engine reads only what it has not read: an
+    /// immutable path once (its bytes never change, so its version is not compared), a live slot or head mark when its
+    /// version changed. So a full listing costs the paths that changed, and missing, replaced and unavailable files are
+    /// still found on every reconcile.
     private func take(_ entries: [MediumEntry], into engine: ColophonEngine) async throws {
-        let baseline = listingBaseline
-        listingBaseline = nil // set again only once the engine took this listing
         let before = await drops(engine)
-        if let baseline, let before, baseline.drops == before, baseline.engine === engine,
-           let delta = ListingBaseline.delta(from: baseline.entries, to: entries),
-           !delta.contains(where: { baseline.missing.contains($0.path) }),
-           try await engine.run({ try $0.stats() }).unreadPaths == 0 {
-            if !delta.isEmpty { try await applyPaths(engine, listed(delta)) }
-            incrementalRefreshes += 1
-            if let after = await drops(engine), after == before {
-                listingBaseline = ListingBaseline(engine: engine, entries: entries, missing: baseline.missing, drops: after)
-            }
-            return
-        }
         try await refresh(engine, listing: listed(entries))
         fullRefreshes += 1
-        if let before, let after = await drops(engine), after == before {
-            listingBaseline = (try? await ListingBaseline(engine: engine, entries: entries, drops: after)) ?? nil
-        }
+        if let before, let after = await drops(engine), after == before { lastTaken = TakenListing(engine: engine, entries: entries, drops: after) }
+        else { lastTaken = nil }
+    }
+    /// The listing an engine last took in full and held every path of: what a coalesced refresh is marked against.
+    /// Weak: a discarded engine is not kept alive by it.
+    private struct TakenListing {
+        weak var engine: ColophonEngine?
+        let entries: [MediumEntry]
+        let drops: ReadDrops
+    }
+    private var lastTaken: TakenListing?
+
+    /// Counters of paths an engine was given but may not hold: reads the source could not confirm, live slots refused
+    /// as stale. Either one moving since a listing was taken means a path of it may be listed but not held.
+    struct ReadDrops: Equatable {
+        let reads: UInt64
+        let stale: Int
     }
 
-    /// The counters of paths `engine` may have dropped, or nil when they cannot be read (no baseline is kept then).
-    private func drops(_ engine: ColophonEngine) async -> ListingBaseline.Drops? {
+    /// The counters of paths `engine` may have dropped, or nil when they cannot be read.
+    private func drops(_ engine: ColophonEngine) async -> ReadDrops? {
         try? await engine.run {
-            try ListingBaseline.Drops(reads: $0.stats().skippedReads, stale: $0.staleLive().count)
+            try ReadDrops(reads: $0.stats().skippedReads, stale: $0.staleLive().count)
         }
     }
 
@@ -692,8 +676,8 @@ actor SessionWorker {
     }
 
     private func loadSaved(_ account: String, part: String? = nil) async throws -> SavedState? {
-        guard let bytes = try await cache.load(libraryID: account, part: part) else { return nil }
-        return try? JSONDecoder().decode(SavedFile.self, from: bytes).state
+        guard let stored = try? await cache.load(libraryID: account, part: part) else { return nil }
+        return SavedFile.state(stored)
     }
     func saveCheckpoint() async throws {
         try await gated {
@@ -731,7 +715,7 @@ actor SessionWorker {
             if case .integrity = error { await discard(engine) }
             throw error
         }
-        try await cache.save(JSONEncoder().encode(SavedFile(state)), libraryID: account)
+        try await cache.save(SavedFile.stored(state), libraryID: account)
         lastSavedMark = (ObjectIdentifier(engine), account, mark)
     }
 
@@ -1295,7 +1279,7 @@ actor SessionWorker {
                     _ = try engine.verifyBatch(limit: 128)
                     return try withEntropy(32) { try engine.save(nonceSeed: $0) }
                 }
-                try await cache.save(JSONEncoder().encode(SavedFile(state)), libraryID: account, part: CheckpointCache.readerPart)
+                try await cache.save(SavedFile.stored(state), libraryID: account, part: CheckpointCache.readerPart)
             } catch {
                 Self.storageLog.notice("reader checkpoint not saved: \(String(describing: type(of: error)), privacy: .public)")
             }
@@ -3120,13 +3104,13 @@ actor SessionWorker {
     // MARK: Coalesced refreshes
 
     /// What an engine last read from the folder: the listing it was refreshed with, that engine, and the counters of
-    /// paths it may have dropped (`ListingBaseline.Drops`) when it held every path of that listing. A mark exists only
+    /// paths it may have dropped (`ReadDrops`) when it held every path of that listing. A mark exists only
     /// for a listing the engine took in full; either counter moving since, or an unread path, retires it.
     private struct FolderMark {
         weak var engine: ColophonEngine?
         var versions: [String: String?]
-        let drops: ListingBaseline.Drops
-        init(engine: ColophonEngine, entries: [MediumEntry], drops: ListingBaseline.Drops) {
+        let drops: ReadDrops
+        init(engine: ColophonEngine, entries: [MediumEntry], drops: ReadDrops) {
             self.engine = engine; self.drops = drops
             versions = Dictionary(entries.map { ($0.path, $0.version) }, uniquingKeysWith: { first, _ in first })
         }
@@ -3195,7 +3179,7 @@ actor SessionWorker {
     /// The engine was refreshed with `entries` (an exchange's own refresh), the drop counters `before` it: they become
     /// the mark when the refresh dropped nothing. A change the old mark did not hold is unpublished until the exchange's
     /// caller refreshes.
-    private func markRead(_ entries: [MediumEntry], by engine: ColophonEngine, covered: Bool, before: ListingBaseline.Drops?) async {
+    private func markRead(_ entries: [MediumEntry], by engine: ColophonEngine, covered: Bool, before: ReadDrops?) async {
         if !covered { unpublished = true }
         ownWrites = [:]
         if let before, await drops(engine) == before { folderMark = FolderMark(engine: engine, entries: entries, drops: before) }
@@ -3230,9 +3214,9 @@ actor SessionWorker {
         folderMark = nil; ownWrites = [:]
         let snapshot = try await reconcile(listing: entries)
         markedReconciles += 1
-        // Marked only when the reconcile kept a listing baseline for exactly this listing: the engine held every path.
-        if let engine, let baseline = listingBaseline, baseline.engine === engine, baseline.entries == entries {
-            folderMark = FolderMark(engine: engine, entries: entries, drops: baseline.drops)
+        // Marked only when the engine took exactly this listing and held every path of it.
+        if let engine, let taken = lastTaken, taken.engine === engine, taken.entries == entries {
+            folderMark = FolderMark(engine: engine, entries: entries, drops: taken.drops)
         }
         unpublished = false; deferredHint = false
         return snapshot
@@ -3740,11 +3724,14 @@ actor SessionWorker {
     }
 }
 
-struct SavedFile: Codable {
-    var verifier: Data
-    var checkpoint: Data
-    var parts: [Part]
-    struct Part: Codable { var namespace: String; var bytes: Data }
-    init(_ state: SavedState) { verifier = state.verifier; checkpoint = state.checkpoint; parts = state.parts.map { Part(namespace: $0.namespace, bytes: $0.bytes) } }
-    var state: SavedState { SavedState(verifier: verifier, checkpoint: checkpoint, parts: parts.map { SavedPart(namespace: $0.namespace, bytes: $0.bytes) }) }
+/// The engine's saved state as the checkpoint cache stores it: a part per name, written only when new.
+enum SavedFile {
+    static func stored(_ state: SavedState) -> CheckpointCache.Stored {
+        CheckpointCache.Stored(verifier: state.verifier, checkpoint: state.checkpoint,
+                               parts: Dictionary(state.parts.map { ($0.namespace, $0.bytes) }, uniquingKeysWith: { _, last in last }))
+    }
+    static func state(_ stored: CheckpointCache.Stored) -> SavedState {
+        SavedState(verifier: stored.verifier, checkpoint: stored.checkpoint,
+                   parts: stored.parts.sorted { $0.key < $1.key }.map { SavedPart(namespace: $0.key, bytes: $0.value) })
+    }
 }

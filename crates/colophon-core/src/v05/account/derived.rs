@@ -1277,7 +1277,16 @@ impl Derived {
                 (a, b) => a.or(b),
             };
             let (mut fold, mut admitted, start) = match chosen {
-                Some(f) => (f.fold.clone(), f.admitted.clone(), f.fold.order.len()),
+                Some(f) => {
+                    let start = f.fold.order.len();
+                    // A stored fold keeps no views: they are the views of its operations, here in `ops`.
+                    let admitted = if f.admitted.len() == start {
+                        f.admitted.clone()
+                    } else {
+                        ops[..start].iter().map(|o| o.1.clone()).collect()
+                    };
+                    (f.fold.clone(), admitted, start)
+                }
                 None => (
                     Namespace::new(&ns, self.auth.kinds(&ns), self.auth.modules()),
                     Vec::new(),
@@ -1590,7 +1599,7 @@ pub(super) fn held_bytes(d: &Derived) -> (usize, usize) {
         .judgement
         .records
         .iter()
-        .filter_map(|j| j.plaintext.as_ref())
+        .filter_map(|j| j.plaintext.as_deref())
         .map(|p| serde_json::to_vec(p).map_or(0, |b| b.len()))
         .sum();
     let folds = d
@@ -1629,7 +1638,7 @@ impl Derived {
     /// Overwrite the opened plaintext this derivation (and its cache) holds, before it is freed.
     pub(super) fn wipe_plaintext(&mut self) {
         for j in &mut self.judgement.records {
-            if let Some(p) = j.plaintext.as_mut() {
+            if let Some(p) = j.plaintext.as_mut().and_then(std::sync::Arc::get_mut) {
                 wipe_value(p);
             }
         }
