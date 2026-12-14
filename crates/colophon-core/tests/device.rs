@@ -453,7 +453,7 @@ fn the_reason_vectors_match_the_core() {
                 "stillWorks": r.still_works(),
                 "wayOn": r.way_on(),
                 "quiet": r.is_quiet(),
-                "sdkBug": r.is_sdk_bug(),
+                "bug": r.is_bug(),
             })
         })
         .collect();
@@ -470,4 +470,27 @@ fn the_reason_vectors_match_the_core() {
         held, text,
         "reasons changed: run with UPDATE_VECTORS=1 and give every platform words for them"
     );
+}
+
+#[test]
+fn decisions_are_read_only_from_records_this_device_signed() {
+    use colophon_core::device::records::*;
+    let mine = Decisions { choice: Some(PairChoice::BringIn), bringing: true, brought_in: false };
+    let write = pair_write("me", "E", &mine);
+    assert_eq!(write.kind, "pair");
+    let held = DeviceRecord { id: write.id.clone(), author: "me".into(), fields: write.fields.clone() };
+    assert_eq!(decisions(std::slice::from_ref(&held), "me", "E"), mine);
+    let forged = DeviceRecord { author: "someone".into(), ..held };
+    assert_eq!(decisions(&[forged], "me", "E"), Decisions::default(), "another member's record is ignored");
+    let n = nudge_write("me", &Nudge { count: 2, last_ms: Some(NOW) });
+    let n = DeviceRecord { id: n.id, author: "me".into(), fields: n.fields };
+    assert_eq!(nudge(&[n], "me"), Nudge { count: 2, last_ms: Some(NOW) });
+}
+
+#[test]
+fn the_device_decisions_kinds_are_in_the_catalog() {
+    let ns = colophon_core::catalog::namespace("library.devices").expect("declared");
+    let names: Vec<String> = ns.kinds().iter().map(|k| k["name"].as_str().unwrap_or_default().to_owned()).collect();
+    assert_eq!(names, vec!["nudge".to_owned(), "pair".to_owned()]);
+    assert!(colophon_core::catalog::default_namespaces().any(|n| n.namespace == "library.devices"));
 }

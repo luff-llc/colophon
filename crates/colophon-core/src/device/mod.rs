@@ -17,6 +17,7 @@
 mod journey;
 mod launch;
 mod reasons;
+pub mod records;
 
 pub use journey::{
     journey_step, ApprovalRoute, ImportRequest, ImportRequestState, JourneyFacts, JourneyStep,
@@ -27,7 +28,7 @@ pub use launch::{
     OpenPhase, OpenedLibrary, Owner, PairChoice, PasskeyOutcome, RecordsOnDevice, Step, SyncResult,
     Trigger,
 };
-pub use reasons::{Fault, HomeRefusal, Reason, StillWorks, WayOn};
+pub use reasons::{Fault, HomeRefusal, Reason, ReasonInfo, StillWorks, WayOn};
 
 /// One call from a host: the machine it holds (or none on first use), an event and the time.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -49,4 +50,35 @@ pub fn step_json(input: &[u8]) -> Result<Vec<u8>, String> {
     let mut machine = input.machine.unwrap_or_default();
     let step = machine.step(input.event, input.now_ms);
     serde_json::to_vec(&step).map_err(|e| format!("device step output: {e}"))
+}
+
+/// [`Reason::info`] over JSON: a reason in, `{stillWorks, wayOn, quiet, bug}` out.
+pub fn reason_info_json(reason: &[u8]) -> Result<Vec<u8>, String> {
+    let reason: Reason = serde_json::from_slice(reason).map_err(|e| format!("reason: {e}"))?;
+    serde_json::to_vec(&reason.info()).map_err(|e| format!("reason info: {e}"))
+}
+
+/// The `library.devices` record for a pair's decisions, over JSON: `{member, earlier, decisions}` in,
+/// a [`records::DeviceWrite`] out.
+pub fn pair_write_json(input: &[u8]) -> Result<Vec<u8>, String> {
+    #[derive(serde::Deserialize)]
+    struct In {
+        member: String,
+        earlier: String,
+        decisions: Decisions,
+    }
+    let i: In = serde_json::from_slice(input).map_err(|e| format!("pair write: {e}"))?;
+    serde_json::to_vec(&records::pair_write(&i.member, &i.earlier, &i.decisions)).map_err(|e| e.to_string())
+}
+
+/// This device's decisions for a pair, over JSON: `{member, earlier, records}` in, [`Decisions`] out.
+pub fn decisions_json(input: &[u8]) -> Result<Vec<u8>, String> {
+    #[derive(serde::Deserialize)]
+    struct In {
+        member: String,
+        earlier: String,
+        records: Vec<records::DeviceRecord>,
+    }
+    let i: In = serde_json::from_slice(input).map_err(|e| format!("decisions: {e}"))?;
+    serde_json::to_vec(&records::decisions(&i.records, &i.member, &i.earlier)).map_err(|e| e.to_string())
 }

@@ -39,6 +39,8 @@ pub enum WayOn {
     UseExistingLibrary,
     /// Ask a device or person that holds a key of the library.
     AskKeyHolder,
+    /// Nothing can or need be done: the reason only says what happened.
+    Nothing,
 }
 
 /// Why a home refused this device's changes.
@@ -120,6 +122,16 @@ pub enum Reason {
     KeptHomeUnreachable,
     /// A bring-in stopped before it finished; nothing was lost.
     BringInStopped,
+    /// The library's rules refused a write (access removed or the kind not allowed).
+    WriteRefused,
+    /// A write made for what the person saw found the library changed since: shown, never dropped.
+    ChangedSinceSeen,
+    /// A write was made for a library this device no longer has open; it was not applied.
+    ForAnotherLibrary,
+    /// A write the app built is malformed. A bug in the app, logged.
+    InvalidChange,
+    /// Too many writes wait on this device; new ones wait until earlier ones are applied.
+    TooManyWaiting,
     /// An error the SDK has no reason for. A bug in the SDK, logged with `type_name`.
     #[serde(rename_all = "camelCase")]
     Unexpected {
@@ -141,7 +153,10 @@ impl Reason {
             | PasskeyForAnotherLibrary
             | EarlierHomeUnreachable
             | KeptHomeUnreachable
-            | BringInStopped => StillWorks::Everything,
+            | BringInStopped | WriteRefused | ChangedSinceSeen | ForAnotherLibrary | InvalidChange => {
+                StillWorks::Everything
+            }
+            TooManyWaiting => StillWorks::ReadingOnDevice,
             UpdateRequired | HomeGone | TestLibraryEnded { .. } => StillWorks::ReadingOnDevice,
             Removed { can_still_read, .. } => {
                 if *can_still_read {
@@ -180,7 +195,10 @@ impl Reason {
             KeysUnavailable => WayOn::UnlockDevice,
             DeviceFull => WayOn::FreeSpace,
             HomeGone | TestLibraryEnded { .. } => WayOn::LeaveLibrary,
-            Removed { .. } => WayOn::AskKeyHolder,
+            Removed { .. } | WriteRefused => WayOn::AskKeyHolder,
+            TooManyWaiting => WayOn::WaitsByItself { retry_at_ms: None },
+            ForAnotherLibrary => WayOn::Nothing,
+            ChangedSinceSeen | InvalidChange => WayOn::TryAgain,
             PasskeyCancelledMadeLibrary
             | PasskeyLibraryNotReached
             | PasskeyNotForLibrary
@@ -200,6 +218,30 @@ impl Reason {
     pub fn is_sdk_bug(&self) -> bool {
         matches!(self, Reason::Unexpected { .. })
     }
+
+    /// A bug in the SDK or the app: the host logs it.
+    pub fn is_bug(&self) -> bool {
+        matches!(self, Reason::Unexpected { .. } | Reason::InvalidChange)
+    }
+
+    /// What every platform shows for this reason, so no platform keeps its own table.
+    pub fn info(&self) -> ReasonInfo {
+        ReasonInfo { still_works: self.still_works(), way_on: self.way_on(), quiet: self.is_quiet(), bug: self.is_bug() }
+    }
+}
+
+/// What still works, the way on, and how loud a reason is: `Reason::info`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReasonInfo {
+    /// What still works.
+    pub still_works: StillWorks,
+    /// The way on.
+    pub way_on: WayOn,
+    /// A pill, not a card.
+    pub quiet: bool,
+    /// A bug the host logs.
+    pub bug: bool,
 }
 
 /// What went wrong, as the host classifies its own platform error. Every host maps each error

@@ -1,11 +1,11 @@
 [
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "offline",
       "retryAtMs": 1800000000000
     },
-    "sdkBug": false,
     "stillWorks": "nothing",
     "wayOn": {
       "kind": "waitsByItself",
@@ -13,12 +13,12 @@
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "homeBusy",
       "retryAtMs": 1800000000000
     },
-    "sdkBug": false,
     "stillWorks": "nothing",
     "wayOn": {
       "kind": "waitsByItself",
@@ -26,11 +26,11 @@
     }
   },
   {
+    "bug": false,
     "quiet": true,
     "reason": {
       "code": "notSyncing"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "waitsByItself",
@@ -38,207 +38,207 @@
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "homeRefusedChanges",
       "refusal": "full"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "seeHome"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "homeRefusedChanges",
       "refusal": "accessEnded"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "seeHome"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "homeRefusedChanges",
       "refusal": "needsAccess"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "seeHome"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "homeRefusedChanges",
       "refusal": "unnamed"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "tryAgain"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "updateRequired"
     },
-    "sdkBug": false,
     "stillWorks": "readingOnDevice",
     "wayOn": {
       "kind": "update"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "keysUnavailable"
     },
-    "sdkBug": false,
     "stillWorks": "nothing",
     "wayOn": {
       "kind": "unlockDevice"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "deviceFull"
     },
-    "sdkBug": false,
     "stillWorks": "nothing",
     "wayOn": {
       "kind": "freeSpace"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "storageUnavailable"
     },
-    "sdkBug": false,
     "stillWorks": "nothing",
     "wayOn": {
       "kind": "tryAgain"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "homeGone"
     },
-    "sdkBug": false,
     "stillWorks": "readingOnDevice",
     "wayOn": {
       "kind": "leaveLibrary"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "testLibraryEnded",
       "endedMs": 1800000000000
     },
-    "sdkBug": false,
     "stillWorks": "readingOnDevice",
     "wayOn": {
       "kind": "leaveLibrary"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "canStillRead": true,
       "code": "removed",
       "sinceMs": 1800000000000
     },
-    "sdkBug": false,
     "stillWorks": "readingOnDevice",
     "wayOn": {
       "kind": "askKeyHolder"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "canStillRead": false,
       "code": "removed",
       "sinceMs": null
     },
-    "sdkBug": false,
     "stillWorks": "nothing",
     "wayOn": {
       "kind": "askKeyHolder"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "libraryChanged"
     },
-    "sdkBug": false,
     "stillWorks": "nothing",
     "wayOn": {
       "kind": "tryAgain"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "passkeyCancelledMadeLibrary"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "useExistingLibrary"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "passkeyLibraryNotReached"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "useExistingLibrary"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "passkeyNotForLibrary"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "useExistingLibrary"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "passkeyForAnotherLibrary"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "useExistingLibrary"
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "earlierHomeUnreachable"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "waitsByItself",
@@ -246,11 +246,11 @@
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "keptHomeUnreachable"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "waitsByItself",
@@ -258,23 +258,23 @@
     }
   },
   {
+    "bug": false,
     "quiet": false,
     "reason": {
       "code": "bringInStopped"
     },
-    "sdkBug": false,
     "stillWorks": "everything",
     "wayOn": {
       "kind": "tryAgain"
     }
   },
   {
+    "bug": true,
     "quiet": false,
     "reason": {
       "code": "unexpected",
       "typeName": "SomeError"
     },
-    "sdkBug": true,
     "stillWorks": "nothing",
     "wayOn": {
       "kind": "tryAgain"
