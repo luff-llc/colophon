@@ -2006,6 +2006,9 @@ import ColophonKeys
         var joining = phone
         joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(keptID)
         joining.records = .privateContainer(joining.privateContainer)
+        // Its other apps open the kept library through the flow, which asks for this device's decisions too.
+        joining.namespaces.append(ColophonSession.deviceNamespace)
+        joining.deviceNamespaces.append(ColophonSession.deviceNamespace)
         guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: keptID, home: keptPlace, homeLabel: "Home")
         else { Issue.record("Expected the phone to ask to join the kept library"); return }
         let scanned = try await kept.scanRequest(ask.request)
@@ -2077,6 +2080,9 @@ import ColophonKeys
         var joining = phone
         joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(keptID)
         joining.records = .privateContainer(joining.privateContainer)
+        // Its other apps open the kept library through the flow, which asks for this device's decisions too.
+        joining.namespaces.append(ColophonSession.deviceNamespace)
+        joining.deviceNamespaces.append(ColophonSession.deviceNamespace)
         guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: keptID, home: keptPlace, homeLabel: "Home")
         else { Issue.record("Expected the phone to ask to join the kept library"); return }
         let scanned = try await kept.scanRequest(ask.request)
@@ -2302,6 +2308,9 @@ import ColophonKeys
         var joining = phone
         joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(keptID)
         joining.records = .privateContainer(joining.privateContainer)
+        // Its other apps open the kept library through the flow, which asks for this device's decisions too.
+        joining.namespaces.append(ColophonSession.deviceNamespace)
+        joining.deviceNamespaces.append(ColophonSession.deviceNamespace)
         guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: keptID, home: keptPlace, homeLabel: "Home")
         else { Issue.record("Expected the phone to ask to join the kept library"); return }
         let scanned = try await kept.scanRequest(ask.request)
@@ -2553,6 +2562,9 @@ import ColophonKeys
         var joining = phone
         joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(keptID)
         joining.records = .privateContainer(joining.privateContainer)
+        // Its other apps open the kept library through the flow, which asks for this device's decisions too.
+        joining.namespaces.append(ColophonSession.deviceNamespace)
+        joining.deviceNamespaces.append(ColophonSession.deviceNamespace)
         guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: keptID, home: keptPlace, homeLabel: "Home")
         else { Issue.record("Expected the phone to ask to join the kept library"); return }
         let scanned = try await kept.scanRequest(ask.request)
@@ -2992,6 +3004,9 @@ import ColophonKeys
             var joining = phone
             joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(id)
             joining.records = .privateContainer(joining.privateContainer)
+            // Its other apps open the kept library through the flow, which asks for this device's decisions too.
+            joining.namespaces.append(ColophonSession.deviceNamespace)
+            joining.deviceNamespaces.append(ColophonSession.deviceNamespace)
             let place = try #require(URL(string: keptBase))
             guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: id, home: place, homeLabel: "Home")
             else { throw SessionError.notReady }

@@ -1450,7 +1450,8 @@ import os
         guard let kept = try? keptApp(pair.kept), FileManager.default.fileExists(atPath: kept.privateContainer.path) else { return nil }
         var config = SessionConfiguration(memberLabel: kept.deviceLabel, namespaces: [ColophonSession.deviceNamespace],
             access: [.read], location: kept.records,
-            privateContainer: kept.privateContainer.appendingPathComponent("Decisions reader", isDirectory: true),
+            privateContainer: kept.privateContainer.deletingLastPathComponent()
+                .appendingPathComponent(pair.kept + ".decisions", isDirectory: true),
             keys: kept.keychain.keys, ownerController: NoOwnerHere(), homes: [], deviceSecrets: kept.keychain.secrets,
             now: settings.now)
         config.combineSourceOnly = true
