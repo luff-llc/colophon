@@ -1549,7 +1549,10 @@ impl Account {
     fn scoped_import_operations(&self) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
         Ok(
             self.scan_import(self.read_import_operations(true, None)?, |op| {
-                self.d
+                // A device's decisions belong to the library it signed them in: never carried, never
+                // counted as left behind.
+                op.namespace != crate::catalog::DEVICE_DECISIONS.namespace
+                    && self.d
                     .auth
                     .member(self.identity().id())
                     .and_then(|member| member.terms.records())
