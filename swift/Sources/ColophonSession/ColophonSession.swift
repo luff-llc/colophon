@@ -1113,15 +1113,12 @@ import Observation
         syncTask = Task { [weak self, previous = stoppedSyncTask] in
             await previous?.value
             var failures = 0
-            var followUp = false
             while !Task.isCancelled {
                 guard let self else { return }
                 let ok = await self.syncNow()
                 guard !Task.isCancelled else { return }
-                // What a pass brought in can owe the homes something (an acknowledgement, a receipt): one more pass
-                // sends it, and that pass's own outcome doesn't start a third. Build 73 ran four or five per write.
-                if self.passMoved, !followUp, !self.phase.isStopped { followUp = true; continue }
-                followUp = false
+                // `syncNow` already ran the one follow-up a pass's own change owes (an acknowledgement, a receipt), and
+                // that pass's outcome doesn't start a third. Build 73 ran four or five per write.
                 // Stopped: no timer and no backoff. Only an event (a refresh, lock, unlock, an explicit `requestSync`) wakes the
                 // loop, and each pass returns at once without contacting a home.
                 if self.phase.isStopped { await self.syncSignal.wait(); continue }
