@@ -16,6 +16,9 @@ import os
         didSet {
             oldValue?.onVerifiedRemoval = nil
             session?.onVerifiedRemoval = { [weak self] in self?.memberWasRemoved() }
+            // Every finished pass of the app's library, at launch, behind it or later, counts as this device's last sync.
+            oldValue?.onSynced = nil
+            session?.onSynced = { [weak self, weak session] in if let self, let session { self.noteSynced(session) } }
             if oldValue !== session { watchKeys() }
             // Once the app works on the kept library, its session is what a preview reads: the kept reader goes. (The
             // earlier library's reader stays: it opens every collection, which the app's own session doesn't.)

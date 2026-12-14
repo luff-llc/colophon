@@ -1007,7 +1007,9 @@ import ColophonKeys
         await first.start()
         #expect(first.state == .open(.returning))
         let account = try #require(first.session?.libraryID)
-        #expect(first.recentlySynced(account), "the launch's finished pass is kept")
+        // The launch's own pass may still be running behind the open library: a finished pass is what counts.
+        #expect(await first.session?.syncNow() == true)
+        #expect(first.recentlySynced(account), "a finished pass is kept")
         await first.lockAsideReaders()
         await first.session?.lock()
 
@@ -1031,6 +1033,7 @@ import ColophonKeys
         let first = fixture.flow(app, named: "First")
         await first.start()
         let account = try #require(first.session?.libraryID)
+        #expect(await first.session?.syncNow() == true)
         #expect(first.recentlySynced(account))
         await first.session?.lock()
 
