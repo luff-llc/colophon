@@ -158,6 +158,9 @@ public enum HomeProblem: Error, Equatable, Sendable {
         default: false
         }
     }
+    /// The pass stopped at its own step limit: it moved forward and the next pass carries on. Not a slow pass, which a
+    /// hung home also gives.
+    var isPassLimit: Bool { if case .tooManySteps = self { true } else { false } }
 }
 
 /// The one thing a session reads from a home's error answer: its `result`, only when it is a result the spec's §1 grammar
