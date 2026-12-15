@@ -843,6 +843,7 @@ impl<S: RecordSource> Engine<S> {
             c?
         };
         self.ready = true;
+        self.account.drop_fold_seed();
         if let Some(was) = self.restored_revisions.take() {
             // A resume must agree with a cold open: when the records read are exactly the
             // ones the checkpoint covered, the revisions it recorded are the ones derived now.

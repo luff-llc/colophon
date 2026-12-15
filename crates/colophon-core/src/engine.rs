@@ -68,7 +68,21 @@ impl Default for CheckpointPolicy {
 pub(crate) struct Snapshot {
     pub position: usize,
     pub digest: [u8; 32],
-    pub state: State,
+    /// The state at `position` as its compact checkpoint JSON: a tree of values in memory costs several times the
+    /// bytes, and a snapshot is read only when a late record takes the fold back to it.
+    pub state: std::sync::Arc<[u8]>,
+}
+impl Snapshot {
+    /// The state it holds, restored; `None` when it does not restore (then the fold starts from nothing).
+    pub fn restore(
+        &self,
+        ns: &str,
+        kinds: Option<&Arc<crate::v05::kinds::Kinds>>,
+        modules: &crate::domain::ModuleRegistry,
+    ) -> Option<State> {
+        let value = serde_json::from_slice(&self.state).ok()?;
+        State::restore(ns, kinds, modules, value).ok()
+    }
 }
 #[derive(Clone)]
 pub(crate) struct Namespace {
@@ -111,18 +125,22 @@ impl Namespace {
         self.state
             .bind_admitted_prefix(*self.hashes.last().expect("prefix"));
         if policy.every > 0 && policy.retain > 0 && self.order.len() % policy.every == 0 {
-            self.checkpoints.push(self.snapshot());
+            let Some(s) = self.snapshot() else { return };
+            self.checkpoints.push(s);
             if self.checkpoints.len() > policy.retain {
                 self.checkpoints.remove(0);
             }
         }
     }
-    pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
+    /// A snapshot of the state where the fold stands; `None` when the state does not checkpoint.
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        let value = self.state.checkpoint().ok()?;
+        let bytes = serde_json::to_vec(&value).ok()?;
+        Some(Snapshot {
             position: self.order.len(),
             digest: self.hashes.last().copied().unwrap_or([0; 32]),
-            state: self.state.clone(),
-        }
+            state: bytes.into(),
+        })
     }
     pub fn query(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value> {
         self.state.query(name, args)

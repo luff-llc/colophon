@@ -1497,6 +1497,11 @@ impl Account {
         self.d.folded.get(namespace)?.fold.hashes.get(n).copied()
     }
     /// The print of the verified standing the folds were made under, hex.
+    /// Lets go of the folds a saved state restored, once the records are loaded: the derived folds have taken over
+    /// from them (a whole second copy of each namespace's state otherwise).
+    pub(crate) fn drop_fold_seed(&mut self) {
+        self.fold_seed.clear();
+    }
     /// The fold a saved state restored for `namespace`, when it was made under the standing held now.
     pub(crate) fn saved_fold(&self, namespace: &str) -> Option<&crate::engine::Namespace> {
         let print = crate::v05::engine::hex(&self.d.print);
