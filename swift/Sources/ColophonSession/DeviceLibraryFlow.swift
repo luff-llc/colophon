@@ -3460,7 +3460,7 @@ import os
     public func leave() async {
         guard allowsDeviceLibraryActions, !isWorking else { return }
         let leaving = session
-        let removed = leaving == nil ? removedSelection : nil
+        var removed = leaving == nil ? removedSelection : nil
         let stuck = leaving == nil && removed == nil ? stuckLibrary : nil
         if leaving == nil, stuck == nil {
             guard case .removed = state, removed != nil else { return }
@@ -3471,8 +3471,13 @@ import os
         do {
             let keychain = app.keychain
             guard let account = leaving?.libraryID ?? removed?.account ?? stuck else { throw SessionError.destinationChanged }
-            if let removed {
+            if let shown = removed {
                 await removalLock?.value
+                // The drain may have taken the note's revision after this device's own write (`memberWasRemoved`).
+                if let drained = removedSelection, drained.account == shown.account, drained.member == shown.member {
+                    removed = drained
+                }
+                guard let removed else { throw SessionError.destinationChanged }
                 let records = try await LibraryRecords.inspect(app.records, now: settings.now())
                 guard records.account == account else {
                     Self.trace("leave: the records here are \(records.account?.prefix(8) ?? "none"), not \(account.prefix(8))")
