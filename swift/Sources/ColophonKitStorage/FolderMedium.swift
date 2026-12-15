@@ -57,7 +57,9 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     private var protectedJournal: FileIdentity?
     /// The index of each pack read, by file name. A pack never changes (its name is the digest of its bytes), so an
     /// index is good for as long as a file of that name and size is there.
-    private var packIndexes: [String: PackFile.Index] = [:]
+    /// Pack indexes by pack name, for the process: a pack is named by the digest of its bytes, so a name's index never
+    /// changes, and every `FolderMedium` over the folder (a launch resolves several) reads each header once.
+    private static let packIndexCache = PackIndexCache()
     static let journalName = ".colophon.nosync"
     static let packsName = "packs"
 
@@ -278,7 +280,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
             try checkPlaceholder(dir, entry.name, path)
             try checkDataless(entry.info, path)
             let size = Int(entry.info.st_size)
-            if let known = lock.withLock({ packIndexes[entry.name] }), known.size == size {
+            if let known = Self.packIndexCache[entry.name], known.size == size {
                 out.append((entry.name, known))
                 continue
             }
@@ -287,7 +289,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                   let length = PackFile.headerLength(first), length <= size,
                   let header = try dir.readRange(entry.name, offset: 0, length: length),
                   let index = PackFile.index(header, size: size) else { continue } // not a pack: never a record
-            lock.withLock { packIndexes[entry.name] = index }
+            Self.packIndexCache[entry.name] = index
             out.append((entry.name, index))
         }
         return out.sorted { $0.0 < $1.0 }
@@ -384,7 +386,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                         let gone = small.map(\.name).filter { !written.contains($0) }
                         for name in gone { try dir.remove(name) }
                         try dir.sync()
-                        lock.withLock { for name in gone { packIndexes[name] = nil } }
+                        for name in gone { Self.packIndexCache[name] = nil }
                     }
                     var parents: [String: DirectoryHandle] = [:]
                     for path in stale {
@@ -764,5 +766,15 @@ private final class FolderPresenter: NSObject, NSFilePresenter, Sendable {
     func presentedSubitemDidChange(at url: URL) { changed() }
     func accommodatePresentedSubitemDeletion(at url: URL, completionHandler: @escaping (Error?) -> Void) {
         changed(); completionHandler(nil)
+    }
+}
+
+/// The process's pack indexes by pack name (`FolderMedium.packs`), behind a lock.
+private final class PackIndexCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var indexes: [String: PackFile.Index] = [:]
+    subscript(name: String) -> PackFile.Index? {
+        get { lock.withLock { indexes[name] } }
+        set { lock.withLock { indexes[name] = newValue } }
     }
 }
