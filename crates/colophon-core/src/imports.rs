@@ -1720,6 +1720,10 @@ impl Account {
             ..Default::default()
         };
         for namespace in self.d.auth.namespaces() {
+            // Each library keeps its own device decisions: they are never carried or awaited.
+            if namespace.as_str() == crate::catalog::DEVICE_DECISIONS.namespace {
+                continue;
+            }
             let rows = readers.iter().copied()
                 .filter(|reader| {
                     reader.head() == head
