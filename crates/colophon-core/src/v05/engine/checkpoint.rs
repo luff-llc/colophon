@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The checkpoint format.
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 
 /// One path the engine had read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,7 +53,7 @@ pub struct Body {
     /// answers before the load only when the listing names exactly these paths and the part is that long.
     #[serde(default)]
     pub covered: BTreeMap<String, Cover>,
-    /// Every sealed part of this saved state, by name: SHA-256 (hex) of its sealed bytes.
+    /// Every sealed part of this saved state, by name: its seal's tag (hex), which names one sealing exactly.
     #[serde(default)]
     pub parts: BTreeMap<String, String>,
 }

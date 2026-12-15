@@ -67,6 +67,16 @@ pub fn seal(
     Ok(out)
 }
 
+/// The authentication tag a seal ends with: names one sealing of one plaintext (it changes with every nonce), so a
+/// header can name a part exactly without hashing it again; only [`open`] says the part is genuine.
+pub fn tag(sealed: &[u8]) -> [u8; 16] {
+    let mut t = [0u8; 16];
+    if sealed.len() >= 16 {
+        t.copy_from_slice(&sealed[sealed.len() - 16..]);
+    }
+    t
+}
+
 /// The plaintext, when the tag verifies under `key` for exactly this `account`, `me` and
 /// `scope`; `None` for everything else.
 pub fn open(

@@ -465,8 +465,8 @@ pub struct Engine<S: RecordSource> {
 #[derive(Clone)]
 struct SavedChunk {
     name: String,
-    /// SHA-256 of the sealed bytes the host keeps (the engine does not hold them).
-    digest: [u8; 32],
+    /// The seal's tag of the bytes the host keeps (the engine does not hold them).
+    tag: [u8; 16],
     covers: BTreeMap<String, [u8; 32]>,
 }
 /// One sealed fold the saved state holds: the print it was made under, how many operations it folded and the
@@ -474,8 +474,8 @@ struct SavedChunk {
 #[derive(Clone)]
 struct SavedFold {
     name: String,
-    /// SHA-256 of the sealed bytes the host keeps.
-    digest: [u8; 32],
+    /// The seal's tag of the bytes the host keeps.
+    tag: [u8; 16],
     print: String,
     len: usize,
     prefix: [u8; 32],
@@ -508,7 +508,7 @@ impl SavedReader {
 struct PendingChunk {
     namespace: String,
     name: String,
-    digest: [u8; 32],
+    tag: [u8; 16],
     plain: Vec<u8>,
 }
 /// A fold part: the fold and the prefix hash of the operations it folded.
@@ -665,8 +665,10 @@ impl<S: RecordSource> Engine<S> {
                 }
                 for (name, bytes) in &sv.parts {
                     let Some(want) = b.parts.get(name) else { continue };
-                    let digest: [u8; 32] = Sha256::digest(bytes).into();
-                    if hex(&digest) != *want {
+                    // The tag names this sealing exactly (the seal's open below checks it is genuine): no hash
+                    // over the part's bytes.
+                    let tag = seal::tag(bytes);
+                    if hex(&tag) != *want {
                         bad_parts.push(name.clone());
                         continue;
                     }
@@ -686,7 +688,7 @@ impl<S: RecordSource> Engine<S> {
                             memo_pending.push(PendingChunk {
                                 namespace: ns.to_string(),
                                 name: name.clone(),
-                                digest,
+                                tag,
                                 plain,
                             });
                         }
@@ -703,7 +705,7 @@ impl<S: RecordSource> Engine<S> {
                                     ns.to_string(),
                                     SavedFold {
                                         name: name.clone(),
-                                        digest,
+                                        tag,
                                         print: part.fold.print.clone(),
                                         len: part.fold.order.len(),
                                         prefix,
@@ -1319,7 +1321,7 @@ impl<S: RecordSource> Engine<S> {
             self.account.import_judge_memo(memo);
             self.chunks.entry(chunk.namespace).or_default().push(SavedChunk {
                 name: chunk.name,
-                digest: chunk.digest,
+                tag: chunk.tag,
                 covers,
             });
         }
@@ -2251,7 +2253,7 @@ impl<S: RecordSource> Engine<S> {
             let plain = snapshot::encode_memo(&memo);
             let name = snapshot::memo_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
-            let chunk = SavedChunk { name: name.clone(), digest: Sha256::digest(&sealed).into(), covers: want };
+            let chunk = SavedChunk { name: name.clone(), tag: seal::tag(&sealed), covers: want };
             new_parts.insert(name, sealed);
             let list = self.chunks.entry(ns.clone()).or_default();
             if whole {
@@ -2284,19 +2286,19 @@ impl<S: RecordSource> Engine<S> {
             let plain = serde_json::to_vec(&part).map_err(|e| malformed(e.to_string()))?;
             let name = snapshot::fold_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
-            let digest = Sha256::digest(&sealed).into();
+            let tag = seal::tag(&sealed);
             new_parts.insert(name.clone(), sealed);
-            self.fold_parts.insert(ns.clone(), SavedFold { name, digest, print: print.clone(), len: *len, prefix });
+            self.fold_parts.insert(ns.clone(), SavedFold { name, tag, print: print.clone(), len: *len, prefix });
         }
 
-        // The header names every part of this saved state with the digest of its sealed bytes: a part the host kept
-        // from before is used only if it is exactly the one named (never an older one put in its place).
+        // The header names every part of this saved state with its seal's tag: a part the host kept from before is
+        // used only if it is exactly the sealing named (never an older one put in its place).
         body.parts = self
             .chunks
             .values()
             .flatten()
-            .map(|c| (c.name.clone(), hex(&c.digest)))
-            .chain(self.fold_parts.values().map(|f| (f.name.clone(), hex(&f.digest))))
+            .map(|c| (c.name.clone(), hex(&c.tag)))
+            .chain(self.fold_parts.values().map(|f| (f.name.clone(), hex(&f.tag))))
             .collect();
         let kept = body.parts.keys().filter(|n| !new_parts.contains_key(*n)).cloned().collect();
         let plain = serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?;

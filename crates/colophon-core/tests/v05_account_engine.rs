@@ -1098,16 +1098,17 @@ fn a_kept_part_that_is_missing_or_changed_opens_cold_once_and_is_written_again()
     assert_eq!(*want.open_mode(), OpenMode::Resumed);
     assert_eq!(want.stats().refused_parts, 0);
     let rows = view(&want);
-    for damage in ["missing", "changed"] {
+    for damage in ["missing", "changed", "changed inside"] {
         let mut bad = held.clone();
         let victim = second.kept.iter().next().cloned().expect("a kept part");
         match damage {
             "missing" => {
                 bad.parts.remove(&victim);
             }
+            // The tag at the end (the header names another sealing) or a byte inside (the seal does not open).
             _ => {
                 let bytes = bad.parts.get_mut(&victim).unwrap();
-                let n = bytes.len() - 1;
+                let n = if damage == "changed" { bytes.len() - 1 } else { bytes.len() / 2 };
                 bytes[n] ^= 1;
             }
         }
