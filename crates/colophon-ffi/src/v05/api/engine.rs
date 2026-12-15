@@ -365,6 +365,7 @@ impl AccountEngine {
                     .into_iter()
                     .map(|(namespace, bytes)| SavedPart { namespace, bytes })
                     .collect(),
+                kept: s.kept.into_iter().collect(),
             })
         });
         wipe(&mut nonce_seed);
@@ -388,6 +389,7 @@ fn saved_in(s: SavedState) -> R<Option<Saved>> {
             .into_iter()
             .map(|p| (p.namespace, p.bytes))
             .collect(),
+        kept: Default::default(),
     }))
 }
 

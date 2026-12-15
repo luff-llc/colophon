@@ -291,6 +291,7 @@ impl World {
             .find(|j| j.path == rec.path)
             .unwrap()
             .outcome
+            .clone()
     }
 }
 
@@ -1457,6 +1458,7 @@ fn op_id(w: &World, rec: &HeldRecord) -> String {
         .find(|j| j.path == rec.path)
         .unwrap()
         .id
+        .clone()
         .unwrap()
 }
 

@@ -13757,14 +13757,30 @@ public func FfiConverterTypeSavedPart_lower(_ value: SavedPart) -> RustBuffer {
 public struct SavedState: Equatable, Hashable {
     public let verifier: Data
     public let checkpoint: Data
+    /**
+     * From a save: only the parts it made. To an open: every part the host holds.
+     */
     public let parts: [SavedPart]
+    /**
+     * From a save: the parts from before that it still names. Keep those files; write `parts`, then the
+     * checkpoint, and only then delete the part files named in neither. Ignored on an open.
+     */
+    public let kept: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(verifier: Data, checkpoint: Data, parts: [SavedPart]) {
+    public init(verifier: Data, checkpoint: Data, 
+        /**
+         * From a save: only the parts it made. To an open: every part the host holds.
+         */parts: [SavedPart], 
+        /**
+         * From a save: the parts from before that it still names. Keep those files; write `parts`, then the
+         * checkpoint, and only then delete the part files named in neither. Ignored on an open.
+         */kept: [String]) {
         self.verifier = verifier
         self.checkpoint = checkpoint
         self.parts = parts
+        self.kept = kept
     }
 
     
@@ -13785,7 +13801,8 @@ public struct FfiConverterTypeSavedState: FfiConverterRustBuffer {
             try SavedState(
                 verifier: FfiConverterData.read(from: &buf), 
                 checkpoint: FfiConverterData.read(from: &buf), 
-                parts: FfiConverterSequenceTypeSavedPart.read(from: &buf)
+                parts: FfiConverterSequenceTypeSavedPart.read(from: &buf), 
+                kept: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -13793,6 +13810,7 @@ public struct FfiConverterTypeSavedState: FfiConverterRustBuffer {
         FfiConverterData.write(value.verifier, into: &buf)
         FfiConverterData.write(value.checkpoint, into: &buf)
         FfiConverterSequenceTypeSavedPart.write(value.parts, into: &buf)
+        FfiConverterSequenceString.write(value.kept, into: &buf)
     }
 }
 
