@@ -476,8 +476,12 @@ import os
     /// left to send), or, without a home, the device's copy of its history is published again here (never signed anew).
     private func closePublished(_ source: ColophonSession, records: LibraryRecords, pair: LibraryPair) async -> Bool {
         // With a home, published means the home took everything this copy holds, the freeze included: one clean
-        // sync says so (item counts can't: they are unknown for any hosted library with items).
-        if source.hasConfiguredHomes { return (try? await Self.syncForCombine(source)) != nil }
+        // exchange says so (item counts can't: they are unknown for any hosted library with items).
+        // A closed library refuses an ordinary sync (its phase is denied), so ask with the exchange that publishes a close.
+        if source.hasConfiguredHomes {
+            guard let result = try? await source.worker.exchange() else { return false }
+            return result.passes > 0 && result.clean && !result.deferred
+        }
         do {
             try await source.worker.publishClosedSource(account: pair.source, to: originalApp.keychain)
             return true
