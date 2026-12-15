@@ -1395,7 +1395,8 @@ impl AccountEngine {
     }
     /// Work the engine did.
     pub fn stats(&self) -> Result<EngineStats, AccountError> {
-        self.run(|e| {
+        // Counters only: never forces a deferred load (before it, held and unread count what `open` read).
+        self.run_early(|e| {
             let s = e.stats();
             Ok(EngineStats {
                 records_read: s.records_read,
