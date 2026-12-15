@@ -85,7 +85,9 @@ fn run(n: usize) {
         "  (building {n} records by {n} writes took {:.1} s)",
         t.elapsed().as_secs_f64()
     );
+    let t = Instant::now();
     let saved = e.save([1; 32]).unwrap();
+    println!("  first save of {n} records                {:>7.1} ms", t.elapsed().as_secs_f64() * 1000.0);
     let mem = saved.parts.values().map(Vec::len).sum::<usize>() + saved.checkpoint.len();
 
     // Cold open.

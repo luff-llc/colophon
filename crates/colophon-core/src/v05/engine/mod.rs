@@ -255,7 +255,7 @@ pub(crate) fn sha(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 pub(crate) fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    crate::v05::encoding::hex(b)
 }
 /// Whether a verdict code (§1 failure codes against §11.5 admission spellings) says the
 /// header never became a record: it did not parse, or its signature, account or path is wrong.

@@ -2001,7 +2001,7 @@ pub struct RecordMemo {
     /// The body digest, when it opened.
     pub body: Option<String>,
     /// The opened plaintext.
-    pub plaintext: Option<Value>,
+    pub plaintext: Option<std::sync::Arc<Value>>,
     /// Stage one of the record (parsed, bound, path- and signature-checked), so that a restart does not parse it
     /// again: present only with the plaintext, the one case where the ciphertext is never read again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2050,7 +2050,7 @@ pub(crate) fn verified_key(bytes: &[u8], signing: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 fn hex32(b: &[u8; 32]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    crate::v05::encoding::hex(b)
 }
 fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -2108,16 +2108,18 @@ impl JudgeCache {
     }
     /// The memo of the given held records.
     pub(crate) fn export_memo<'a>(&self, held: impl Iterator<Item = &'a HeldRecord>) -> Vec<RecordMemo> {
+        held.map(|h| self.memo_of(h)).collect()
+    }
+    fn memo_of(&self, h: &HeldRecord) -> RecordMemo {
         use sha2::{Digest, Sha256};
-        held
-            .map(|h| {
+        {
                 let d: [u8; 32] = Sha256::digest(&h.bytes).into();
                 let entry = self.stage.get(&(h.path.clone(), d));
                 let (verified, body, plaintext, header) = match entry.map(|e| (&e.stage, &e.signing)) {
                     Some((Stage::Ready(c), Some(sk))) => {
                         let vk = verified_key(&h.bytes, sk);
                         let verified = self.verified.contains(&vk);
-                        let plaintext = self.opened.get(&c.digest).cloned().flatten().map(|v| (*v).clone());
+                        let plaintext = self.opened.get(&c.digest).cloned().flatten();
                         // Stage one is kept only for a record whose signature verified and whose payload opened:
                         // then nothing of the envelope but these facts is read again.
                         let header = (verified && plaintext.is_some()).then(|| {
@@ -2150,8 +2152,7 @@ impl JudgeCache {
                     plaintext,
                     header,
                 }
-            })
-            .collect()
+        }
     }
     /// Take a memo back. The caller vouches for it (the engine, from a sealed checkpoint).
     pub(crate) fn import_memo(&mut self, memo: Vec<RecordMemo>, account: &AccountId) {
@@ -2164,7 +2165,7 @@ impl JudgeCache {
             if !is_lower_hex(&body, 64) {
                 continue;
             }
-            self.opened.insert(body.clone(), Some(std::sync::Arc::new(pt)));
+            self.opened.insert(body.clone(), Some(pt));
             let (Some(h), Some(sha), true) = (m.header, unhex32(&m.sha256), verified.is_some()) else { continue };
             let (Some(signing), Some(nonce)) = (
                 h.signing.as_deref().and_then(unhex),
@@ -3232,7 +3233,7 @@ mod cache_tests {
                 sha256: String::new(),
                 verified: None,
                 body: Some(format!("{i:064x}")),
-                plaintext: Some(json!({"synthetic": i})),
+                plaintext: Some(json!({"synthetic": i}).into()),
                 header: None,
             })
             .collect();
@@ -3241,7 +3242,7 @@ mod cache_tests {
             sha256: String::new(),
             verified: None,
             body: Some(c.digest.clone()),
-            plaintext: Some(plaintext.clone()),
+            plaintext: Some(plaintext.clone().into()),
             header: None,
         });
         let mut cache = JudgeCache::new();
@@ -3282,7 +3283,7 @@ mod cache_tests {
             sha256: String::new(),
             verified: None,
             body: Some(format!("{:064x}", 1)),
-            plaintext: Some(Value::Null),
+            plaintext: Some(Value::Null.into()),
             header: None,
         }], auth.account());
         cache.wipe_plaintext();

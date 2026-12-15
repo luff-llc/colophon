@@ -369,7 +369,7 @@ mod tests {
                 sha256: "e".repeat(64),
                 verified: Some("f".repeat(64)),
                 body: Some("1".repeat(64)),
-                plaintext: Some(json!({"kind": "x", "payload": {"a": 1}})),
+                plaintext: Some(json!({"kind": "x", "payload": {"a": 1}}).into()),
                 header: Some(h),
             },
             RecordMemo {
