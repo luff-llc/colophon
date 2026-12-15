@@ -2751,7 +2751,6 @@ import os
     /// Reads the nudge this device recorded in the library just opened, before the open is shown, so a reopened
     /// library never shows a nudge it already showed.
     private func loadNudge(from library: ColophonSession) async {
-        created = LibraryRecords.creationDate(in: app.records)
         nudge = DeviceNudge()
         nudgeLoaded = false
         // With the load deferred, the device records aren't in a saved fold: reading them waits for the load, and the
@@ -2768,8 +2767,12 @@ import os
     package func nudgeSettled() async { await nudgeRead?.value }
 
     private func readNudge(from library: ColophonSession) async {
+        // The library's first entry, read from the records (a pack read at 40,000 records): with the nudge, off the first screen.
+        let records = app.records
+        let made = await Task.detached { LibraryRecords.creationDate(in: records) }.value
         let recorded = await library.deviceNudge()
         guard session === library else { return }
+        created = made
         nudge = recorded
         nudgeLoaded = true
     }

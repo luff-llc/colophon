@@ -75,7 +75,6 @@ import Observation
     /// Moves settled records into a few pack files (`FolderMedium.pack`) and compacts the saved state when the engine asks:
     /// on coming to the foreground (never per write: it lists the folder), within the scheduler's budget.
     @ObservationIgnored let packJob = JobID("storage.pack")
-    nonisolated static let packDelay: Duration = .seconds(30)
     /// Loads the records behind the first rows (`SessionWorker.finishDeferredLoad`): an open answers from the folds it
     /// saved, then this job loads the rest. Fired once the library is open; anything that needs records loads sooner.
     @ObservationIgnored let loadJob = JobID("library.load")
@@ -193,11 +192,11 @@ import Observation
             // The first rows answer from the saved folds off the engine's queue (`querySavedEarly`); the rest loads now.
             if await worker.hasDeferredLoad { let loadJob = loadJob; schedule { await $0.fire(loadJob, .foreground) } }
             // The scheduler starts in the foreground and fires its foreground jobs only on a change of mode: a cold
-            // launch would never pack, and 40,000 loose records stay loose (each launch lists them). Once per open, a
-            // while after it: never beside the deferred load (two whole-library passes at once doubled the peak memory)
-            // nor under the first writes.
-            let packJob = packJob
-            schedule { await $0.wake(packJob, after: Self.packDelay) }
+            // launch would never pack, and 40,000 loose records stay loose (each launch lists them several times). Once
+            // per open, and never beside the deferred load (two whole-library passes at once doubled the peak memory):
+            // after it (`deferredLoadFinished`), or now when nothing was deferred. Not a timed run: the budget would
+            // defer it behind the load and the sync for as long as the app is open.
+            if await !worker.hasDeferredLoad { let packJob = packJob; schedule { await $0.fire(packJob, .foreground) } }
         }
         restoreTask = task
         await task.value
@@ -952,6 +951,8 @@ import Observation
 
     private func deferredLoadFinished(_ loaded: Bool) async {
         if loaded { await refresh() }
+        let packJob = packJob
+        schedule { await $0.fire(packJob, .foreground) }
     }
 
     /// Seals the saved state so the next open shows its first rows from it: when the app leaves the foreground.
