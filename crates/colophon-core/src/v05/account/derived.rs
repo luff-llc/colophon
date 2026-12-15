@@ -713,8 +713,11 @@ impl Derived {
                 });
                 // The snapshot is taken, not copied: it is the state the replay goes on from,
                 // and the snapshots after it are gone with the operations they covered.
-                let (state, from) = match f.fold.checkpoints.pop() {
-                    Some(s) => (s.state, s.position),
+                let snap = f.fold.checkpoints.pop().and_then(|s| {
+                    Some((s.restore(&ns, self.auth.kinds(&ns), self.auth.modules())?, s.position))
+                });
+                let (state, from) = match snap {
+                    Some(found) => found,
                     None => (
                         crate::domain::State::new(&ns, self.auth.kinds(&ns), self.auth.modules()),
                         0,
@@ -1168,8 +1171,9 @@ impl Derived {
             .iter()
             .rev()
             .find(|s| s.position <= p && base.fold.hashes.get(s.position) == Some(&s.digest));
-        let (mut state, from) = match snap {
-            Some(s) => (s.state.clone(), s.position),
+        let restored = snap.and_then(|s| Some((s.restore(ns, self.auth.kinds(ns), self.auth.modules())?, s.position)));
+        let (mut state, from) = match restored {
+            Some(found) => found,
             None if p == base.keys.len() => (base.fold.state.clone(), p),
             None => (
                 crate::domain::State::new(ns, self.auth.kinds(ns), self.auth.modules()),
@@ -1306,7 +1310,7 @@ impl Derived {
             // A fold taken from before (a checkpoint's or the last derivation's) is a place to
             // rewind to as well.
             if start > 0 && fold.checkpoints.last().is_none_or(|s| s.position != start) {
-                fold.checkpoints.push(fold.snapshot());
+                fold.checkpoints.extend(fold.snapshot());
                 if fold.checkpoints.len() > SNAPSHOTS_KEPT {
                     fold.checkpoints.remove(0);
                 }
@@ -1322,7 +1326,7 @@ impl Derived {
                 self.fold_applied += 1;
                 let n = i + 1;
                 if n % every == 0 && n >= keep_from && n < ops.len() + 1 {
-                    fold.checkpoints.push(fold.snapshot());
+                    fold.checkpoints.extend(fold.snapshot());
                     if fold.checkpoints.len() > SNAPSHOTS_KEPT {
                         fold.checkpoints.remove(0);
                     }

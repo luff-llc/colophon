@@ -498,6 +498,17 @@ struct FoldPart {
     fold: crate::v05::account::FoldSnapshot,
     prefix: String,
 }
+/// The state's bytes inside a [`FoldPart`], unparsed.
+#[derive(serde::Deserialize)]
+struct PartState<'a> {
+    #[serde(borrow)]
+    fold: PartFoldState<'a>,
+}
+#[derive(serde::Deserialize)]
+struct PartFoldState<'a> {
+    #[serde(borrow)]
+    state: &'a serde_json::value::RawValue,
+}
 
 impl<S: RecordSource> std::fmt::Debug for Engine<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -669,7 +680,16 @@ impl<S: RecordSource> Engine<S> {
                                     },
                                 );
                             }
-                            folds.push(part.fold);
+                            // The state's own bytes in the part are where a late record rewinds to: copied as
+                            // they are, never serialized again.
+                            let Some(state) = serde_json::from_slice::<PartState>(&plain)
+                                .ok()
+                                .map(|p| std::sync::Arc::<[u8]>::from(p.fold.state.get().as_bytes()))
+                            else {
+                                bad_parts.push(name.clone());
+                                continue;
+                            };
+                            folds.push((part.fold, state));
                         }
                     }
                 }
@@ -679,7 +699,7 @@ impl<S: RecordSource> Engine<S> {
             // and the part is as long as the fold was: otherwise the folder holds what it never folded.
             let listed = op_digests(kinds.iter().filter(|(_, k)| matches!(k, Kind::Op { .. })).map(|(p, _)| p));
             for (ns, cover) in &b.covered {
-                if listed.get(ns) == Some(&cover.ops)
+                if listed.get(ns).cloned().unwrap_or_else(no_ops_digest) == cover.ops
                     && fold_parts.get(ns).is_some_and(|f| f.len == cover.fold_len)
                 {
                     early.insert(ns.clone());
@@ -843,6 +863,7 @@ impl<S: RecordSource> Engine<S> {
             c?
         };
         self.ready = true;
+        self.account.drop_fold_seed();
         if let Some(was) = self.restored_revisions.take() {
             // A resume must agree with a cold open: when the records read are exactly the
             // ones the checkpoint covered, the revisions it recorded are the ones derived now.
@@ -2108,11 +2129,15 @@ impl<S: RecordSource> Engine<S> {
                 || self.account.has_waiting())
             .then(|| self.account.objects().pending.len()),
             covered: {
+                // Every folded namespace, one with no operations too (its fold answers "nothing" before the load).
                 let lengths = self.account.fold_lengths();
-                op_digests(self.ix.have.keys().chain(self.ix.unread.iter()))
-                    .into_iter()
-                    .map(|(ns, ops)| {
-                        let fold_len = lengths.get(&ns).copied().unwrap_or(0);
+                let mut ops = op_digests(self.ix.have.keys().chain(self.ix.unread.iter()));
+                lengths
+                    .iter()
+                    .map(|(ns, len)| (ns.clone(), *len))
+                    .chain(ops.keys().filter(|ns| !lengths.contains_key(*ns)).map(|ns| (ns.clone(), 0)).collect::<Vec<_>>())
+                    .map(|(ns, fold_len)| {
+                        let ops = ops.remove(&ns).unwrap_or_else(no_ops_digest);
                         (ns, checkpoint::Cover { ops, fold_len })
                     })
                     .collect()
@@ -2362,6 +2387,10 @@ fn op_digests<'a>(list: impl Iterator<Item = &'a String>) -> BTreeMap<String, St
             (ns, hex(&h.finalize()))
         })
         .collect()
+}
+/// [`op_digests`] of a namespace the listing holds no operation of.
+fn no_ops_digest() -> String {
+    hex(&Sha256::digest(b""))
 }
 fn unhex32(s: &str) -> Option<[u8; 32]> {
     if s.len() != 64 || !crate::v05::encoding::is_lower_hex(s, 64) {

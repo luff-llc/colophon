@@ -17,6 +17,30 @@ const NOW: i64 = T0 + 3 * HOUR;
 const NS: &str = "notes";
 
 /// The resident set of this process in MiB, from `ps` (portable to macOS and Linux).
+/// Counts the bytes live on the heap, so one engine's memory can be read as a difference (RSS never shrinks).
+struct Counting;
+static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// SAFETY: forwards every call to the system allocator unchanged and only counts sizes.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        LIVE.fetch_add(l.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        LIVE.fetch_sub(l.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        LIVE.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        LIVE.fetch_sub(l.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.realloc(p, l, n) }
+    }
+}
+#[global_allocator]
+static ALLOC: Counting = Counting;
+fn live_mib() -> f64 {
+    LIVE.load(std::sync::atomic::Ordering::Relaxed) as f64 / (1024.0 * 1024.0)
+}
 fn rss_mib() -> f64 {
     std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
@@ -83,6 +107,12 @@ fn run(n: usize) {
     );
     drop(cold);
     // Resumed open, nothing new.
+    let memory = std::env::var("COST_MEMORY").is_ok();
+    let mut e = Some(e);
+    if memory {
+        e = None;
+    }
+    let live_before = live_mib();
     let t = Instant::now();
     let mut r = Engine::open(
         src.clone(),
@@ -112,6 +142,17 @@ fn run(n: usize) {
         (t_first - t_keys).as_secs_f64() * 1000.0,
         (t.elapsed() - t_first).as_secs_f64() * 1000.0,
     );
+    if memory {
+        // Only the resumed engine is new since `rss_before` (the writer's engine was dropped before it opened).
+        println!(
+            "  one resumed, loaded engine holds about {:.1} MiB ({:.1} KiB per record)",
+            live_mib() - live_before,
+            (live_mib() - live_before) * 1024.0 / n as f64
+        );
+        return;
+    }
+    let mut e = e.expect("the writer's engine");
+    let _ = &mut e;
     row(
         "resumed open (nothing new)",
         &EngineStats::default(),

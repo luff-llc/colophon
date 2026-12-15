@@ -1497,6 +1497,11 @@ impl Account {
         self.d.folded.get(namespace)?.fold.hashes.get(n).copied()
     }
     /// The print of the verified standing the folds were made under, hex.
+    /// Lets go of the folds a saved state restored, once the records are loaded: the derived folds have taken over
+    /// from them (a whole second copy of each namespace's state otherwise).
+    pub(crate) fn drop_fold_seed(&mut self) {
+        self.fold_seed.clear();
+    }
     /// The fold a saved state restored for `namespace`, when it was made under the standing held now.
     pub(crate) fn saved_fold(&self, namespace: &str) -> Option<&crate::engine::Namespace> {
         let print = crate::v05::engine::hex(&self.d.print);
@@ -2018,8 +2023,10 @@ impl Account {
     /// Take namespace folds back from a checkpoint whose seal verified. They are used only
     /// when the verified standing they were made under (the print) and the operations folded
     /// are exactly those the judgement now yields, as a prefix.
-    pub(crate) fn import_folds(&mut self, snaps: Vec<FoldSnapshot>) {
-        for s in snaps {
+    /// Takes back the folds of a saved state. `saved` is the state's JSON as the part held it: kept as the fold's
+    /// snapshot at its length, so a late record rewinds there and resuming serializes nothing.
+    pub(crate) fn import_folds(&mut self, snaps: Vec<(FoldSnapshot, std::sync::Arc<[u8]>)>) {
+        for (s, saved) in snaps {
             let Ok(state) = crate::domain::State::restore(
                 &s.namespace,
                 self.d.auth.kinds(&s.namespace),
@@ -2029,12 +2036,17 @@ impl Account {
                 continue;
             };
             let hashes = crate::engine::prefix_hashes(&s.order);
+            let at = crate::engine::Snapshot {
+                position: s.order.len(),
+                digest: hashes.last().copied().unwrap_or([0; 32]),
+                state: saved,
+            };
             let fold = crate::engine::Namespace {
                 state,
                 order: s.order,
                 hashes,
                 clock: s.clock,
-                checkpoints: Vec::new(),
+                checkpoints: vec![at],
                 applied: s.applied,
             };
             self.fold_seed.insert(
