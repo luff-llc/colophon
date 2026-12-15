@@ -998,6 +998,65 @@ import ColophonKeys
         await session.lock()
     }
 
+    /// A launch minutes after this device last finished a sync opens from its copy at once, with no Not syncing notice,
+    /// even when the home now holds the request and never answers; the pass runs behind the open library.
+    @Test func aLaunchMinutesAfterASyncOpensWithoutWaitingForTheHome() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        try await fixture.createHostedLibrary(in: app)
+        let first = fixture.flow(app, named: "First")
+        await first.start()
+        #expect(first.state == .open(.returning))
+        let account = try #require(first.session?.libraryID)
+        // The launch's own pass may still be running behind the open library: a finished pass is what counts.
+        #expect(await first.session?.syncNow() == true)
+        #expect(first.recentlySynced(account), "a finished pass is kept")
+        await first.lockAsideReaders()
+        await first.session?.lock()
+
+        var silentApp = app
+        let transport = SilentHome(answering: fixture.home)
+        silentApp.homeTransport = transport
+        let flow = fixture.flow(silentApp, named: "First")
+        let started = ContinuousClock.now
+        await flow.start()
+        #expect(ContinuousClock.now - started < .seconds(1), "no wait for the home")
+        #expect(flow.state == .open(.returning))
+        #expect(flow.notice == nil)
+        await flow.session?.lock()
+    }
+
+    /// The window is minutes: past it, or after a bring-in (which forgets the sync), the launch waits for the home again.
+    @Test func aSyncOlderThanTheWindowOrForgottenMakesTheLaunchWait() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("First")
+        try await fixture.createHostedLibrary(in: app)
+        let first = fixture.flow(app, named: "First")
+        await first.start()
+        let account = try #require(first.session?.libraryID)
+        #expect(await first.session?.syncNow() == true)
+        #expect(first.recentlySynced(account))
+        await first.session?.lock()
+
+        let later = Date().addingTimeInterval(DeviceLibraryFlow.recentSyncWindow + 60)
+        app.now = { later }
+        #expect(!fixture.flow(app, named: "First").recentlySynced(account))
+        #expect(!first.recentlySynced("another library"))
+        first.forgetSynced()
+        #expect(!first.recentlySynced(account))
+
+        // With no recent sync, a home that never answers says Not syncing over the open library (waited for briefly,
+        // or, when the library opens from its saved copy without loading, at once with the pass behind it).
+        var silentApp = app
+        silentApp.now = { Date() }
+        silentApp.homeTransport = SilentHome(answering: fixture.home)
+        let flow = fixture.flow(silentApp, named: "First")
+        await flow.start()
+        #expect(flow.state == .open(.returning))
+        #expect(flow.notice?.kind == .notSyncing)
+        await flow.session?.lock()
+    }
+
     /// The same home, with the app sent to the background and not locked (the gate's default now): nothing is asked of
     /// the session, the pass keeps waiting, and it holds no record file: a write here finishes at once. (Every `flock`
     /// in FolderMedium is taken and released inside one synchronous read or write, so none can span a network wait.)

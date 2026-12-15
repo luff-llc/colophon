@@ -1000,6 +1000,8 @@ import Observation
 
     /// Runs after an attempted exchange has settled, including any refresh it owed.
     @ObservationIgnored package var onPass: (@MainActor () -> Void)?
+    /// A pass finished with every home (it sets `lastSynced`). The device flow keeps the time for the next launch.
+    @ObservationIgnored package var onSynced: (@MainActor () -> Void)?
 
     /// Shortens the successful-pass interval while a home has no live stream.
     package var livePollCeiling: Duration? = nil {
@@ -1071,7 +1073,7 @@ import Observation
                 syncState = .idle
                 // A home that refused this device's changes did not sync them: the last sync stays when it was.
                 let refused = result.issues.contains { if case .remoteCallRefused(_, nil) = $0.problem { true } else { false } }
-                if !refused { lastSynced = .now }
+                if !refused { lastSynced = .now; onSynced?() }
             }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
             if phase != .ready { await refresh() }

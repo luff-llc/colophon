@@ -1,5 +1,6 @@
 import ColophonKit
 import ColophonKeys
+import ColophonKitStorage
 import Foundation
 import Observation
 import os
@@ -16,6 +17,9 @@ import os
         didSet {
             oldValue?.onVerifiedRemoval = nil
             session?.onVerifiedRemoval = { [weak self] in self?.memberWasRemoved() }
+            // Every finished pass of the app's library, at launch, behind it or later, counts as this device's last sync.
+            oldValue?.onSynced = nil
+            session?.onSynced = { [weak self, weak session] in if let self, let session { self.noteSynced(session) } }
             if oldValue !== session { watchKeys(); observedRevision = nil; observeOpenLibrary() }
             // Once the app works on the kept library, its session is what a preview reads: the kept reader goes. (The
             // earlier library's reader stays: it opens every collection, which the app's own session doesn't.)
@@ -1377,6 +1381,7 @@ import os
         record.working = .kept
         record.bringing = false
         record.broughtIn = true
+        forgetSynced()
         record.closed = head
         await keepDecisions(record, for: pair)
         pendingClose = nil
@@ -1680,6 +1685,7 @@ import os
         switched.working = .kept
         switched.bringing = false
         switched.broughtIn = true
+        forgetSynced()
         var recorded = false
         do {
             if kept.homesConfigured, await !kept.syncNow() { throw SessionError.syncRequired }
@@ -2141,7 +2147,7 @@ import os
             if let note = try? app.keychain.account(), note.account == library, let address = note.home {
                 home = libraryHome(address, account: library, label: note.homeLabel)
             }
-            if let session { testLibraryEnds = await session.testLibraryEnd() }
+            if let session { await readTestLibraryEnd(session) }
             if let session { await loadNudge(from: session) }
             // The machine names the open library again on later steps (the launch's sync ending): the arrival the
             // screens already took stays taken.
@@ -2342,7 +2348,23 @@ import os
             pendingCandidate = candidate
             openedNow = true
             var sync = DeviceMachine.SyncResult()
-            if let syncBrieflyMs {
+            // The library opens from this device's saved copy without loading it (`hasDeferredLoad`), and the pass
+            // would load it first: waiting for it is waiting for the load. It runs behind the open library instead.
+            let deferred = await candidate.worker.hasDeferredLoad
+            if syncBrieflyMs != nil, recentlySynced(library) || deferred {
+                let waited = ContinuousClock.now
+                let pass = Task { await candidate.syncNow() }
+                if recentlySynced(library) {
+                    // This device finished a sync of this library minutes ago: its copy is what the home had. A removal
+                    // or a refusal still shows when the pass ends (launchSyncFinished), with no notice meanwhile.
+                    sync.finished = true
+                    OpenTiming.note("launch.syncWait", since: waited, detail: "skipped: synced recently")
+                } else {
+                    sync.behind = true
+                    OpenTiming.note("launch.syncWait", since: waited, detail: "behind: load deferred")
+                }
+                finishLaunchSync(pass, for: candidate)
+            } else if let syncBrieflyMs {
                 let waited = ContinuousClock.now
                 let pass = Task { await candidate.syncNow() }
                 let inTime = await Self.finishes(pass, within: .milliseconds(syncBrieflyMs))
@@ -2368,7 +2390,8 @@ import os
                 for space in app.namespaces where declared.contains(space) { _ = try await candidate.view(namespace: space) }
             }
             let firstOpenHere = !(launchRecords?.hasRecords ?? false) && !note.apps.contains(settings.appName)
-            let ends = await candidate.testLibraryEnd()
+            // A test library's end is read from the loaded library: with the load deferred, after it (`open`).
+            let ends = deferred ? nil : await candidate.testLibraryEnd()
             return .opened(DeviceMachine.Opened(
                 library: candidate.libraryID ?? "", member: candidate.memberID, usable: usable,
                 phase: Self.openPhase(candidate.phase, usable: usable), removed: removed,
@@ -2379,6 +2402,46 @@ import os
                 otherApps: note.apps.filter { $0 != settings.appName }, firstOpenHere: firstOpenHere))
         }
     }
+
+    /// A test library's end. With the load deferred it is read once the library loads, and the first screen doesn't
+    /// wait for it; an end already past then relaunches, which shows it.
+    private func readTestLibraryEnd(_ session: ColophonSession) async {
+        guard await session.worker.hasDeferredLoad else {
+            testLibraryEnds = await session.testLibraryEnd()
+            return
+        }
+        Task { [weak self] in
+            let ends = await session.testLibraryEnd()
+            guard let self, self.session === session else { return }
+            self.testLibraryEnds = ends
+            if let ends, ends <= self.settings.now(), !self.isWorking { await self.performLaunch(quietPasskey: false) }
+        }
+    }
+
+    // MARK: A recent sync
+
+    /// How long after this device's last finished sync a launch opens without waiting for the home.
+    nonisolated static let recentSyncWindow: TimeInterval = 300
+    private struct SyncedRecord: Codable { var account: String; var at: Date }
+    private var syncedFile: URL { originalApp.privateContainer.appendingPathComponent("library-synced.json") }
+
+    /// This device finished a sync of `account` within `recentSyncWindow`, by the record a pass kept.
+    func recentlySynced(_ account: String) -> Bool {
+        guard let bytes = try? AtomicFile.read(syncedFile, maximumBytes: 1024),
+              let record = try? JSONDecoder().decode(SyncedRecord.self, from: bytes), record.account == account else { return false }
+        let age = settings.now().timeIntervalSince(record.at)
+        return age >= 0 && age < Self.recentSyncWindow
+    }
+
+    /// Keeps when `session` last finished a sync, so the next launch knows. Its own clock says how long ago that was.
+    func noteSynced(_ session: ColophonSession) {
+        guard let account = session.libraryID, let last = session.lastSynced else { return }
+        let at = settings.now().addingTimeInterval(min(0, last.timeIntervalSinceNow))
+        try? AtomicFile.write(JSONEncoder().encode(SyncedRecord(account: account, at: at)), to: syncedFile)
+    }
+
+    /// After a bring-in the next launch waits for the home again: what the device holds just changed.
+    func forgetSynced() { try? FileManager.default.removeItem(at: syncedFile) }
 
     /// The launch pass that outlasted its allowance: when it ends, the machine hears how it went.
     private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession) {
