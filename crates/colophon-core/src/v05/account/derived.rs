@@ -219,7 +219,7 @@ impl WriteIndex {
     /// header, and a header by an author the history does not know, name no tip (§11.2).
     fn of(j: &Judgement, auth: &RecordAuthority) -> Self {
         let mut w = Self::default();
-        w.add(j.records.iter(), auth);
+        w.add(j.records.iter().map(|r| &**r), auth);
         w
     }
 
@@ -641,7 +641,7 @@ impl Derived {
         // The write index, from the new judgements.
         let news: Vec<&crate::v05::records::Judged> = new_at
             .iter()
-            .filter_map(|at| self.judgement.records.get(*at))
+            .filter_map(|at| self.judgement.records.get(*at).map(|r| &**r))
             .collect();
         // What the live judgement reads of the durable records, and the live slots a new one
         // can change: each of those is judged again, no other.
@@ -1641,8 +1641,17 @@ pub(crate) fn wipe_value(v: &mut Value) {
 impl Derived {
     /// Overwrite the opened plaintext this derivation (and its cache) holds, before it is freed.
     pub(super) fn wipe_plaintext(&mut self) {
+        // The cache first: it lets go of its copies (the last walk shares each judged record and its plaintext), so the
+        // judgement holds the only one of each and can overwrite it.
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wipe_plaintext();
         for j in &mut self.judgement.records {
-            if let Some(p) = j.plaintext.as_mut().and_then(std::sync::Arc::get_mut) {
+            if let Some(p) = std::sync::Arc::get_mut(j)
+                .and_then(|j| j.plaintext.as_mut())
+                .and_then(std::sync::Arc::get_mut)
+            {
                 wipe_value(p);
             }
         }
@@ -1658,11 +1667,6 @@ impl Derived {
         for h in &mut self.live.heads {
             wipe_value(&mut h.plaintext);
         }
-        let mut c = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        c.wipe_plaintext();
     }
 }
 

@@ -1037,7 +1037,7 @@ impl Account {
             .records
             .binary_search_by(|r| (r.path.as_str(), r.bytes.as_slice()).cmp(&(path, bytes)))
             .ok()?;
-        self.d.judgement.records.get(i)
+        self.d.judgement.records.get(i).map(|r| &**r)
     }
 
     /// What changed when `before` (namespace revisions) became what the derivation holds, the

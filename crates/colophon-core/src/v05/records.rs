@@ -1469,7 +1469,7 @@ pub struct HeldResolution {
 #[derive(Clone, Debug)]
 pub struct Judgement {
     /// One entry per held record, in the order given.
-    pub records: Vec<Judged>,
+    pub records: Vec<Arc<Judged>>,
     /// Proposals and their standing, by `(namespace, id)`.
     pub proposals: Vec<ProposalStatus>,
     /// Resolutions held for a proposal the reader lacks.
@@ -1959,7 +1959,7 @@ struct Last {
     print: [u8; 32],
     keys: Vec<(String, u64)>,
     kept: BTreeMap<String, KeptSet>,
-    by_digest: BTreeMap<String, Judged>,
+    by_digest: BTreeMap<String, Arc<Judged>>,
     state: WalkState,
     last_key: Option<FoldKey>,
     /// The last fold key walked in each namespace.
@@ -2081,7 +2081,7 @@ impl JudgeCache {
         self.imported_floor = 0;
         if let Some(last) = self.last.as_mut() {
             for j in last.by_digest.values_mut() {
-                if let Some(p) = j.plaintext.as_mut().and_then(std::sync::Arc::get_mut) {
+                if let Some(p) = Arc::get_mut(j).and_then(|j| j.plaintext.as_mut()).and_then(std::sync::Arc::get_mut) {
                     crate::v05::account::wipe_value(p);
                 }
             }
@@ -2278,7 +2278,7 @@ fn judge_with_prepared(
         c.account = Some(account.as_str().to_string());
     }
     // Stage one.
-    let mut records: Vec<Option<Judged>> = vec![None; held.len()];
+    let mut records: Vec<Option<Arc<Judged>>> = vec![None; held.len()];
     // `(held index, candidate, unknown author)`, one per distinct body.
     let mut cands: Vec<(usize, Arc<Cand>, bool)> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -2361,7 +2361,7 @@ fn judge_with_prepared(
         }
         let (c, unknown) = match stage {
             Stage::Bad(j) => {
-                records[idx] = Some(*j);
+                records[idx] = Some(Arc::new(*j));
                 continue;
             }
             Stage::Unknown(c) => (c, true),
@@ -2390,7 +2390,7 @@ fn judge_with_prepared(
     // Can the previous walk be resumed? Only when everything it read is as it was, every body
     // it judged is still held, and every new body sorts after the last one it judged.
     let mut resume: Option<Resume> = None;
-    let mut by_digest: BTreeMap<String, Judged> = BTreeMap::new();
+    let mut by_digest: BTreeMap<String, Arc<Judged>> = BTreeMap::new();
     if let Some((c, print)) = cache.as_mut() {
         if let Some(last) = c.last.take() {
             let old_held =
@@ -2443,18 +2443,19 @@ fn judge_with_prepared(
         state.note(&key, &c.header.namespace, &j);
         last_key = Some(key.clone());
         ns_last.insert(c.header.namespace.clone(), key);
-        by_digest.insert(c.digest.clone(), j);
+        by_digest.insert(c.digest.clone(), Arc::new(j));
     }
     for (ci, (idx, c, _)) in cands.iter().enumerate() {
         let _ = ci;
         records[*idx] = by_digest.get(&c.digest).cloned();
     }
     for (idx, digest) in aliases {
-        let mut j = by_digest.get(&digest).cloned();
-        if let Some(j) = j.as_mut() {
+        // An alias is the same body at another path: its own judgement, with its own path.
+        records[idx] = by_digest.get(&digest).map(|j| {
+            let mut j = Judged::clone(j);
             j.path = held[idx].path.clone();
-        }
-        records[idx] = j;
+            Arc::new(j)
+        });
     }
     if let Some((c, print)) = cache {
         for (k, e) in fresh_stage {
@@ -2505,10 +2506,10 @@ fn judge_with_prepared(
             c.stage.retain(|k, _| held_keys.contains(k));
         }
     }
-    let records: Vec<Judged> = records
+    let records: Vec<Arc<Judged>> = records
         .into_iter()
         .enumerate()
-        .map(|(i, j)| j.unwrap_or_else(|| Judged::invalid(&held[i].path, malformed("not judged"))))
+        .map(|(i, j)| j.unwrap_or_else(|| Arc::new(Judged::invalid(&held[i].path, malformed("not judged")))))
         .collect();
     let (proposals, held_resolutions) = fold_proposals(auth, &records);
     Judgement {
@@ -2727,7 +2728,7 @@ pub(crate) fn judge_extend(
         account,
         kept: &kept,
     };
-    let mut judged_new: Vec<(usize, Judged)> = Vec::with_capacity(fresh.len());
+    let mut judged_new: Vec<(usize, Arc<Judged>)> = Vec::with_capacity(fresh.len());
     for &ci in &order {
         let (at, c, early) = &cands[ci];
         run.walked += 1;
@@ -2773,13 +2774,14 @@ pub(crate) fn judge_extend(
         if !late {
             last.ns_last.insert(ns.clone(), key);
         }
+        let jd = Arc::new(jd);
         last.by_digest.insert(c.digest.clone(), jd.clone());
         judged_new.push((*at, jd));
     }
     for (at, digest) in aliases {
-        let mut jd = last.by_digest.get(&digest).cloned()?;
+        let mut jd = Judged::clone(last.by_digest.get(&digest)?);
         jd.path = fresh.iter().find(|(a, _)| *a == at)?.1.path.clone();
-        judged_new.push((at, jd));
+        judged_new.push((at, Arc::new(jd)));
     }
     judged_new.sort_by_key(|(at, _)| *at);
     let proposals_refolded = judged_new.iter().any(|(_, jd)| {
@@ -2800,7 +2802,7 @@ pub(crate) fn judge_extend(
         }
     } else {
         let old = std::mem::take(&mut j.records);
-        let mut merged: Vec<Judged> = Vec::with_capacity(total);
+        let mut merged: Vec<Arc<Judged>> = Vec::with_capacity(total);
         let mut old_it = old.into_iter();
         let mut new_it = judged_new.into_iter().peekable();
         for pos in 0..total {
@@ -2842,10 +2844,11 @@ pub(crate) fn judge_extend(
 /// The §11.6 fold over the admitted, authenticated records.
 fn fold_proposals(
     auth: &RecordAuthority,
-    records: &[Judged],
+    records: &[Arc<Judged>],
 ) -> (Vec<ProposalStatus>, Vec<HeldResolution>) {
     let mut live: Vec<&Judged> = records
         .iter()
+        .map(|r| &**r)
         .filter(|r| r.outcome == Outcome::Admitted && r.plaintext.is_some() && r.folded)
         .collect();
     live.sort_by(|a, b| {
