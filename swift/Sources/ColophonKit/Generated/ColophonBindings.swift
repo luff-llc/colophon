@@ -1839,6 +1839,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func save(nonceSeed: Data) throws  -> SavedState
     
     /**
+     * [`save`](Self::save), sealing every fold that is behind, so the next open shows its first rows from the saved
+     * folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
+     */
+    func saveForNextOpen(nonceSeed: Data) throws  -> SavedState
+    
+    /**
      * The slots of the current vault.
      */
     func slots() throws  -> [SlotInfo]
@@ -3676,6 +3682,20 @@ open func save(nonceSeed: Data)throws  -> SavedState  {
     return try  FfiConverterTypeSavedState_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_save(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(nonceSeed),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`save`](Self::save), sealing every fold that is behind, so the next open shows its first rows from the saved
+     * folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
+     */
+open func saveForNextOpen(nonceSeed: Data)throws  -> SavedState  {
+    return try  FfiConverterTypeSavedState_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_save_for_next_open(
             self.uniffiCloneHandle(),
         FfiConverterData.lower(nonceSeed),uniffiCallStatus
     )
@@ -23675,6 +23695,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_save() != 36982) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_save_for_next_open() != 52725) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_slots() != 4053) {

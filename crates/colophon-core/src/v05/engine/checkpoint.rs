@@ -49,4 +49,17 @@ pub struct Body {
     /// The value counts the pending envelopes held at this checkpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_pending_count: Option<usize>,
+    /// Per namespace, what its saved fold stands for: the operation paths held and the fold's length. A fold part
+    /// answers before the load only when the listing names exactly these paths and the part is that long.
+    #[serde(default)]
+    pub covered: BTreeMap<String, Cover>,
+}
+
+/// What a namespace's saved fold was made over.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cover {
+    /// SHA-256 (hex) over the namespace's operation paths held, in order, each followed by a newline.
+    pub ops: String,
+    /// The fold's length (operations folded) when it was saved.
+    pub fold_len: usize,
 }

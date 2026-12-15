@@ -435,6 +435,8 @@ pub struct Engine<S: RecordSource> {
     fold_parts: BTreeMap<String, SavedFold>,
     /// Record memo chunks whose seals opened, decoded at `load` (the first rows need only the folds).
     memo_pending: Vec<PendingChunk>,
+    /// Namespaces whose saved fold stands for exactly what the listing holds (see `checkpoint::Cover`).
+    early: BTreeSet<String>,
     /// The keys are open and the load waits ([`Engine::unlock_epochs_before_load`]): the first call that needs the
     /// records runs it ([`Engine::ensure_loaded`]).
     load_deferred: bool,
@@ -592,6 +594,7 @@ impl<S: RecordSource> Engine<S> {
         let chunks: BTreeMap<String, Vec<SavedChunk>> = BTreeMap::new();
         let mut fold_parts: BTreeMap<String, SavedFold> = BTreeMap::new();
         let mut memo_pending: Vec<PendingChunk> = Vec::new();
+        let mut early: BTreeSet<String> = BTreeSet::new();
         if let Some(b) = body {
             intake_dependencies_changed = b
                 .intake_pending_count
@@ -648,6 +651,16 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
             account.import_folds(folds);
+            // A saved fold answers before the load only when the listing holds exactly the operations it stood for
+            // and the part is as long as the fold was: otherwise the folder holds what it never folded.
+            let listed = op_digests(kinds.iter().filter(|(_, k)| matches!(k, Kind::Op { .. })).map(|(p, _)| p));
+            for (ns, cover) in &b.covered {
+                if listed.get(ns) == Some(&cover.ops)
+                    && fold_parts.get(ns).is_some_and(|f| f.len == cover.fold_len)
+                {
+                    early.insert(ns.clone());
+                }
+            }
             restored_revisions = Some(b.revisions);
             live_witness = b.live_witness;
             saved_exchange = b.exchange;
@@ -691,6 +704,7 @@ impl<S: RecordSource> Engine<S> {
             chunks,
             fold_parts,
             memo_pending,
+            early,
             load_deferred: false,
             load_changes: None,
         };
@@ -1443,6 +1457,11 @@ impl<S: RecordSource> Engine<S> {
         if self.ready {
             return self.account.query(namespace, name, args);
         }
+        if !self.early.contains(namespace) {
+            return Err(Failure::Unavailable(
+                "the folder holds operations the saved fold did not fold: call load".into(),
+            ));
+        }
         self.account.query_saved(namespace, name, args)?.ok_or_else(|| {
             Failure::Unavailable("no saved fold for this namespace under the standing held now: call load".into())
         })
@@ -1999,10 +2018,10 @@ impl<S: RecordSource> Engine<S> {
     /// The sealed state to store atomically: the account's verifier state and the engine's
     /// checkpoint, both caches under the device-held key. `nonce_seed` is fresh host entropy.
     pub fn save(&mut self, nonce_seed: [u8; 32]) -> Result<Saved> {
-        self.save_with(nonce_seed, false)
+        self.save_with(nonce_seed, false, false)
     }
 
-    fn save_with(&mut self, nonce_seed: [u8; 32], compact: bool) -> Result<Saved> {
+    fn save_with(&mut self, nonce_seed: [u8; 32], compact: bool, folds: bool) -> Result<Saved> {
         self.check_ready()?;
         require(
             !self.locked,
@@ -2047,6 +2066,16 @@ impl<S: RecordSource> Engine<S> {
             intake_pending_count: (self.exchange.has_skipped_intake()
                 || self.account.has_waiting())
             .then(|| self.account.objects().pending.len()),
+            covered: {
+                let lengths = self.account.fold_lengths();
+                op_digests(self.ix.have.keys().chain(self.ix.unread.iter()))
+                    .into_iter()
+                    .map(|(ns, ops)| {
+                        let fold_len = lengths.get(&ns).copied().unwrap_or(0);
+                        (ns, checkpoint::Cover { ops, fold_len })
+                    })
+                    .collect()
+            },
         };
         let plain = serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?;
         let mut h = Sha256::new();
@@ -2152,7 +2181,7 @@ impl<S: RecordSource> Engine<S> {
                 }
             };
             let behind = self.fold_parts.get(ns).is_none_or(|f| f.len != *len);
-            if !(stale || (compact && behind)) {
+            if !(stale || ((compact || folds) && behind)) {
                 continue;
             }
             let Some(fold) = self.account.export_fold(ns) else { continue };
@@ -2183,7 +2212,13 @@ impl<S: RecordSource> Engine<S> {
     /// [`Engine::save`], folding the memo chunks into one per namespace and sealing every fold at where it stands:
     /// what a background job runs when [`Engine::wants_compaction`] says so. A save after it seals only the tail.
     pub fn compact(&mut self, nonce_seed: [u8; 32]) -> Result<Saved> {
-        self.save_with(nonce_seed, true)
+        self.save_with(nonce_seed, true, false)
+    }
+    /// [`Engine::save`], sealing every fold that is behind where it stands, so the next open answers its first rows
+    /// from the saved folds ([`Engine::query_saved`]). The host runs it when the app leaves the foreground or locks:
+    /// it costs one fold part per namespace that changed, not the history.
+    pub fn save_for_next_open(&mut self, nonce_seed: [u8; 32]) -> Result<Saved> {
+        self.save_with(nonce_seed, false, true)
     }
 
     /// Whether the saved state has grown a tail worth folding: a namespace with more than one memo chunk, or a fold
@@ -2266,6 +2301,26 @@ impl<S: RecordSource> Engine<S> {
 /// Whether a path's bytes can be replaced (live slots and head marks): the only paths whose provider version matters.
 pub fn is_replaceable(path: &str) -> bool {
     path.starts_with("state/") || path.starts_with("heads/")
+}
+/// Per namespace, SHA-256 (hex) over its operation paths in order, each followed by a newline.
+fn op_digests<'a>(list: impl Iterator<Item = &'a String>) -> BTreeMap<String, String> {
+    let mut by_ns: BTreeMap<String, BTreeSet<&'a String>> = BTreeMap::new();
+    for p in list {
+        if let Some(Kind::Op { namespace, .. }) = paths::classify(p) {
+            by_ns.entry(namespace).or_default().insert(p);
+        }
+    }
+    by_ns
+        .into_iter()
+        .map(|(ns, set)| {
+            let mut h = Sha256::new();
+            for p in set {
+                h.update(p.as_bytes());
+                h.update(b"\n");
+            }
+            (ns, hex(&h.finalize()))
+        })
+        .collect()
 }
 fn unhex32(s: &str) -> Option<[u8; 32]> {
     if s.len() != 64 || !crate::v05::encoding::is_lower_hex(s, 64) {

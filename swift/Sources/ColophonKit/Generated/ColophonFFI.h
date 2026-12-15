@@ -1025,6 +1025,11 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_revisions(uint64_t ptr, R
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_save(uint64_t ptr, RustBuffer nonce_seed, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_SAVE_FOR_NEXT_OPEN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_SAVE_FOR_NEXT_OPEN
+RustBuffer uniffi_colophon_ffi_fn_method_accountengine_save_for_next_open(uint64_t ptr, RustBuffer nonce_seed, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_SLOTS
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_SLOTS
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_slots(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -3469,6 +3474,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_revisions(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_SAVE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_SAVE
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_save(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_SAVE_FOR_NEXT_OPEN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_SAVE_FOR_NEXT_OPEN
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_save_for_next_open(void
     
 );
 #endif
