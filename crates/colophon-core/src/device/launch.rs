@@ -72,7 +72,7 @@ pub enum PairChoice {
 }
 
 /// The device-scoped decision records for one pair, from the library. Never an app file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Decisions {
     /// The person's choice, once made.
@@ -83,6 +83,9 @@ pub struct Decisions {
     pub brought_in: bool,
     /// Which library the app works on (Keep Them Separate takes a side); none: the default for the step.
     pub working: Option<LibrarySide>,
+    /// The verified head of the earlier library's close, written once the close reached where its other devices read
+    /// it. A frozen earlier library without it has a close left to publish.
+    pub closed: Option<String>,
 }
 
 /// One library of a pair.

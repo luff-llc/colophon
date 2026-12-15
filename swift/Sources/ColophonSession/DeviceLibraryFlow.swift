@@ -451,7 +451,7 @@ import os
             if frozen {
                 asideLibraries = nil
                 // The earlier library's history says it closed into the kept one: only its publication can be left.
-                if await !closePublished(source, records: records, pair: pair) { pendingClose = (pair, head) }
+                if !closePublished(pair: pair, head: head) { pendingClose = (pair, head) }
                 return true
             }
         }
@@ -472,22 +472,10 @@ import os
         return true
     }
 
-    /// Whether the earlier library's close reached where its other devices read it: its home has everything (nothing
-    /// left to send), or, without a home, the device's copy of its history is published again here (never signed anew).
-    private func closePublished(_ source: ColophonSession, records: LibraryRecords, pair: LibraryPair) async -> Bool {
-        // With a home, published means the home took everything this copy holds, the freeze included: one clean
-        // exchange says so (item counts can't: they are unknown for any hosted library with items).
-        // A closed library refuses an ordinary sync (its phase is denied), so ask with the exchange that publishes a close.
-        if source.hasConfiguredHomes {
-            guard let result = try? await source.worker.exchange() else { return false }
-            return result.passes > 0 && result.clean && !result.deferred
-        }
-        do {
-            try await source.worker.publishClosedSource(account: pair.source, to: originalApp.keychain)
-            return true
-        } catch {
-            return false
-        }
+    /// Whether the earlier library's close reached where its other devices read it. Only the mark that publishing wrote
+    /// says so: a check never publishes (a freeze can reach disk before its publication, and the person finishes it).
+    private func closePublished(pair: LibraryPair, head: String) -> Bool {
+        decisions(pair)?.closed == head
     }
 
     private func openAsideSource(_ id: String, localOnly: Bool = false) async throws -> ColophonSession {
@@ -1368,6 +1356,7 @@ import os
         record.working = .kept
         record.bringing = false
         record.broughtIn = true
+        record.closed = head
         await keepDecisions(record, for: pair)
         pendingClose = nil
         asideLibraries = nil

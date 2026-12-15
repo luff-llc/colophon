@@ -85,6 +85,9 @@ pub fn pair_write(member: &str, earlier: &str, decisions: &Decisions) -> DeviceW
     if let Some(choice) = decisions.choice {
         fields["choice"] = json!(choice_text(choice));
     }
+    if let Some(closed) = &decisions.closed {
+        fields["closed"] = json!(closed);
+    }
     DeviceWrite { kind: "pair".into(), id: pair_id(member, earlier), fields }
 }
 
@@ -117,6 +120,7 @@ pub fn decisions(records: &[DeviceRecord], member: &str, earlier: &str) -> Decis
             Some("kept") => Some(LibrarySide::Kept),
             _ => None,
         },
+        closed: f["closed"].as_str().map(str::to_owned),
     }
 }
 

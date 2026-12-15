@@ -16,6 +16,9 @@ struct PairDecisions: Codable, Equatable, Sendable {
     /// The library the app works on. Nil when the record doesn't say (the pair kind has no `working` field yet, asked of
     /// the core): then it follows the choice.
     var working: LibrarySide?
+    /// The verified head of the earlier library's close, written once that close reached where the earlier library's
+    /// other devices read it. A frozen earlier library without it has only its publication left.
+    var closed: String?
 
     init(choice: Choice? = nil, working: LibrarySide? = nil) {
         self.choice = choice
