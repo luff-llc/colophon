@@ -2445,6 +2445,9 @@ import os
     /// After a bring-in the next launch waits for the home again: what the device holds just changed.
     func forgetSynced() { try? FileManager.default.removeItem(at: syncedFile) }
 
+    /// How many times a passkey sign-in signs its grant when the library keeps moving under it (`signInWithPasskey`).
+    nonisolated static let passkeyAdmissionAttempts = 3
+
     /// The launch pass that outlasted its allowance: when it ends, the machine hears how it went.
     private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession) {
         let member = launchMember
@@ -3060,48 +3063,70 @@ import os
         guard configuration.isAllowed else { throw SessionError.insecureHome }
 
         // A cancelled or refused ceremony must leave the app’s previous records and note alone.
-        var staging = app
-        staging.records = .memory(MemoryMedium())
-        staging.privateContainer = app.privateContainer.appendingPathComponent("Passkey sign-in " + UUID().uuidString)
-        let join = ColophonJoin.recovery(configuration: staging.configuration(home: configuration), account: account, home: address)
-        let history = try await join.readHistoryWithPasskey(passkeys, first: discovery)
-        guard history.signerController.roles.contains(.control), history.signerController.ownSlot else {
-            throw SessionError.ownerRequired
-        }
-
-        let descriptor = try KeyDescriptor(passkey: history.signer)
-        let owner = PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
-        let member = try await join.memberID()
-        let admissionSession = ColophonSession(configuration: staging.configuration(home: configuration, owner: owner),
-                                               expectedAccount: account)
-        defer { try? FileManager.default.removeItem(at: staging.privateContainer) }
-        let accepted: AdmittedHistory
-        do {
-            switch try await join.fetchDeviceHistory() {
-            case .notAdmitted:
-                accepted = try await join.approveOwnJoinWithPasskey(history: history) { _ in admissionSession }.history
-            case .admitted(let existing):
-                try await ColophonJoin.store(existing.files, request: existing.request, member: member,
-                                             medium: staging.records.resolve())
-                await admissionSession.restore()
-                // This device's key is already let in: by the passkey in an earlier attempt, or by the device itself
-                // before it left. The history was verified with the passkey; a removed device stays removed.
-                guard admissionSession.members.contains(where: { $0.id == member && $0.revokedAt == nil }) else {
-                    throw SessionError.ownerRequired
-                }
-                accepted = existing
-            }
-        } catch {
-            await admissionSession.lock()
-            throw error
-        }
-        // A device that was in this library before may still hold a key the library lets change its keys. That key
-        // stays in charge here, as it was; the passkey is not asked for again on this device.
+        // The admission runs in memory. Another device can write between the history read and the grant (its everyday
+        // use, a key change), so the grant lands on a head the home has moved past and the home calls it a fork. Then,
+        // and only then, the refused grant is thrown away with its staging and the admission starts again on the new head:
+        // at most `passkeyAdmissionAttempts` in all. Each new try asks for the passkey again (each history page and the grant).
         let deviceOwner = try app.keychain.hasOwnerKey() ? try await KeyCustody.keyID(of: app.keychain.ownerKeys) : nil
-        let deviceOwns = admissionSession.libraryKeys.contains {
-            $0.id == deviceOwner && $0.roles.contains(.control) && $0.hasSlot && !$0.suspended && !$0.provisional
+        var attempt = 0
+        var admitted: (history: PasskeyHistory, descriptor: KeyDescriptor, owner: PasskeyProvider, member: String,
+                       accepted: AdmittedHistory, deviceOwns: Bool)?
+        while admitted == nil {
+            attempt += 1
+            var staging = app
+            staging.records = .memory(MemoryMedium())
+            staging.privateContainer = app.privateContainer.appendingPathComponent("Passkey sign-in " + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: staging.privateContainer) }
+            let join = ColophonJoin.recovery(configuration: staging.configuration(home: configuration), account: account, home: address)
+            let history = try await join.readHistoryWithPasskey(passkeys, first: discovery)
+            guard history.signerController.roles.contains(.control), history.signerController.ownSlot else {
+                throw SessionError.ownerRequired
+            }
+
+            let descriptor = try KeyDescriptor(passkey: history.signer)
+            let owner = PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
+            let member = try await join.memberID()
+            let admissionSession = ColophonSession(configuration: staging.configuration(home: configuration, owner: owner),
+                                                   expectedAccount: account)
+            let accepted: AdmittedHistory
+            do {
+                switch try await join.fetchDeviceHistory() {
+                case .notAdmitted:
+                    accepted = try await join.approveOwnJoinWithPasskey(history: history) { _ in admissionSession }.history
+                case .admitted(let existing):
+                    try await ColophonJoin.store(existing.files, request: existing.request, member: member,
+                                                 medium: staging.records.resolve())
+                    await admissionSession.restore()
+                    // This device's key is already let in: by the passkey in an earlier attempt, or by the device itself
+                    // before it left. The history was verified with the passkey; a removed device stays removed.
+                    guard admissionSession.members.contains(where: { $0.id == member && $0.revokedAt == nil }) else {
+                        throw SessionError.ownerRequired
+                    }
+                    accepted = existing
+                }
+            } catch JoinError.rejected(code: "unavailable", detail: let detail) where attempt < Self.passkeyAdmissionAttempts {
+                let forked = admissionSession.homeFaults.contains { $0.fault.kind == .fork }
+                await admissionSession.lock()
+                // The one home here refused the grant as a fork and does not hold it, and the grant was kept only in this staging's
+                // memory: nothing else holds it, so it is safe to drop and sign again.
+                guard forked, case .notAdmitted = try await join.fetchDeviceHistory() else {
+                    throw JoinError.rejected(code: "unavailable", detail: detail)
+                }
+                Self.log.notice("passkey sign-in: the library moved under the grant; reading it again (attempt \(attempt + 1, privacy: .public))")
+                continue
+            } catch {
+                await admissionSession.lock()
+                throw error
+            }
+            // A device that was in this library before may still hold a key the library lets change its keys. That key
+            // stays in charge here, as it was; the passkey is not asked for again on this device.
+            let deviceOwns = admissionSession.libraryKeys.contains {
+                $0.id == deviceOwner && $0.roles.contains(.control) && $0.hasSlot && !$0.suspended && !$0.provisional
+            }
+            await admissionSession.lock()
+            admitted = (history, descriptor, owner, member, accepted, deviceOwns)
         }
-        await admissionSession.lock()
+        guard let (_, descriptor, owner, member, accepted, deviceOwns) = admitted else { throw SessionError.notReady }
         try Task.checkCancellation()
 
         if let replacing, let old = replacing.libraryID {
