@@ -29,7 +29,7 @@ pub struct DeviceNote {
 }
 
 /// What the host gathers before a launch. No network, no engine: keychain and a file listing.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DeviceFacts {
     /// The app's records.
@@ -48,6 +48,29 @@ pub struct DeviceFacts {
     /// Other LUFF apps on this device and the libraries they are in, where each app holds its own
     /// key (Android). Empty where the apps share the device's key (Apple).
     pub other_apps: OtherApps,
+    /// The platform can look for the person's passkey without showing a sheet (Apple). Without
+    /// it (Android) a first open asks rather than risk splitting someone's library (Mike, 5 Dec).
+    #[serde(default = "yes")]
+    pub quiet_passkey_check: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for DeviceFacts {
+    fn default() -> Self {
+        Self {
+            records: RecordsOnDevice::default(),
+            note: None,
+            member_key: None,
+            has_owner_key: false,
+            test_library: false,
+            unfinished_library: false,
+            other_apps: OtherApps::default(),
+            quiet_passkey_check: true,
+        }
+    }
 }
 
 /// Other apps on this device, where each app has its own member key.
@@ -82,11 +105,14 @@ impl DeviceFacts {
     }
 
     /// Where this app goes when it has no note of its own and other apps here are in libraries:
-    /// one library needs this app's passkey, several are a choice, unanswered apps wait.
+    /// one library needs this app's passkey, several are a choice, unanswered apps wait. Without a
+    /// quiet passkey check, a first open with nothing here asks.
     fn elsewhere(&self) -> Option<DeviceState> {
         let libs = &self.other_apps.in_libraries;
         match libs.as_slice() {
-            [] if self.other_apps.not_answering.is_empty() => None,
+            [] if self.other_apps.not_answering.is_empty() => {
+                (!self.quiet_passkey_check).then_some(DeviceState::FirstOpen)
+            }
             [] => Some(DeviceState::AppsNotAnswering {
                 apps: self.other_apps.not_answering.clone(),
             }),
@@ -391,6 +417,9 @@ pub enum DeviceState {
         /// What it held can still be read.
         can_still_read: bool,
     },
+    /// Nothing is on the device and the platform can't look for a passkey quietly: the person
+    /// starts a new library, signs in with a passkey or asks a device.
+    FirstOpen,
     /// Other apps here are in `library` and this app isn't yet: its passkey lets it in (or a
     /// device lets it in, or the person starts a separate library).
     #[serde(rename_all = "camelCase")]
@@ -599,7 +628,8 @@ impl Device {
             DeviceEvent::StartSeparate => {
                 if matches!(
                     self.state,
-                    DeviceState::NeedsPasskey { .. }
+                    DeviceState::FirstOpen
+                        | DeviceState::NeedsPasskey { .. }
                         | DeviceState::ChooseLibrary { .. }
                         | DeviceState::AppsNotAnswering { .. }
                 ) {
@@ -700,7 +730,7 @@ impl Device {
                     self.state = waiting.clone();
                     self.before = None;
                     effects.push(Effect::Wake { trigger: Trigger::Foreground });
-                } else if !self.quiet_passkey_tried && !facts.test_library {
+                } else if !self.quiet_passkey_tried && !facts.test_library && facts.quiet_passkey_check {
                     self.quiet_passkey_tried = true;
                     self.state = DeviceState::SigningIn;
                     effects.push(Effect::TryQuietPasskey);
