@@ -1235,9 +1235,17 @@ import os
             let (source, kept) = try await openedPair(pair)
             var record = decisions(pair) ?? PairDecisions(working: .earlier)
             try await withImportReader(pair, source: source, kept: kept) { current, importer, spaces in
-                guard current == plan, plan.canBringIn || record.canFinish(plan) else {
+                // The person reviewed what comes in. A library's history moving for something else meanwhile (a key's
+                // catalog step at open) changes the review's digest, not what was shown: go on with the fresh plan.
+                let sameShown = current.countsByCollection == plan.countsByCollection
+                    && current.itemsThatCannotBeCarried == plan.itemsThatCannotBeCarried
+                    && current.alreadyImported == plan.alreadyImported && current.canBringIn == plan.canBringIn
+                guard current == plan || sameShown else {
+                    Self.trace("bring-in: the plan changed since the review")
                     throw SessionError.destinationChanged
                 }
+                let plan = current
+                guard plan.canBringIn || record.canFinish(plan) else { throw SessionError.destinationChanged }
                 try await checkAside(pair)
                 // Record the confirmed bring-in before the first write: an interrupted copy resumes on launch,
                 // on the library the app was using.
