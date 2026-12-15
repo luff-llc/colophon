@@ -981,3 +981,45 @@ fn the_first_rows_come_from_the_saved_fold_and_the_load_runs_when_needed() {
     assert_eq!(r.query("notes", "notebooks", json!({})).unwrap(), want);
     assert_eq!(r.stats().signatures_verified, 0);
 }
+
+fn open_before_load(w: &World, saved: &Saved) -> Engine<MemSource> {
+    let mut r = Engine::open(
+        w.src.clone(),
+        w.src.listing(),
+        Identity::Member(w.member.clone()),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
+        Some(saved),
+        w.f.account.now_ms(),
+    )
+    .unwrap();
+    let steps = r.begin_unlock_epochs();
+    r.unlock_epochs_before_load(w.f.host.answer_epochs(&w.member, steps))
+        .unwrap();
+    r
+}
+
+/// The saved fold answers only for exactly what it folded: a record another device put in the folder since, or a
+/// fold part left behind by an ordinary save, sends the query to the load. A save for the next open seals the fold
+/// where it stands, and the first rows come from it again.
+#[test]
+fn the_saved_fold_does_not_answer_for_records_it_never_folded() {
+    let mut w = world(6);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let saved = e.save([6; 32]).unwrap();
+    write_one(&mut w, "late", "Late");
+    let mut r = open_before_load(&w, &saved);
+    assert!(
+        r.query_saved("notes", "notebooks", json!({})).is_err(),
+        "the folder holds a record the saved fold never folded"
+    );
+    r.ensure_loaded().unwrap();
+    let want = r.query("notes", "notebooks", json!({})).unwrap();
+    // An ordinary save after the new record leaves the fold part behind (it is sealed again only past a tail).
+    let behind = r.save([7; 32]).unwrap();
+    let b = open_before_load(&w, &behind);
+    assert!(b.query_saved("notes", "notebooks", json!({})).is_err(), "the part is behind the fold");
+    let fresh = r.save_for_next_open([8; 32]).unwrap();
+    let f = open_before_load(&w, &fresh);
+    assert_eq!(f.query_saved("notes", "notebooks", json!({})).unwrap(), want);
+}

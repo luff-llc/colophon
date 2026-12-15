@@ -140,6 +140,7 @@ AccountEngine.restore_tool_ledger
 AccountEngine.revision
 AccountEngine.revisions
 AccountEngine.save
+AccountEngine.save_for_next_open
 AccountEngine.session_account
 AccountEngine.set_read_scope
 AccountEngine.slots

@@ -343,11 +343,17 @@ pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account:
 }
 #[cfg(feature = "native05")]
 impl AccountEngine {
-    fn save_with(&self, nonce_seed: Vec<u8>, compact: bool) -> Result<SavedState, AccountError> {
+    fn save_with(&self, nonce_seed: Vec<u8>, compact: bool, folds: bool) -> Result<SavedState, AccountError> {
         let mut nonce_seed = nonce_seed;
         let r = self.run(|e| {
             let n = fixed::<32>(&nonce_seed, "the nonce seed")?;
-            let s = if compact { e.compact(n)? } else { e.save(n)? };
+            let s = if compact {
+                e.compact(n)?
+            } else if folds {
+                e.save_for_next_open(n)?
+            } else {
+                e.save(n)?
+            };
             Ok(SavedState {
                 verifier: s.verifier,
                 checkpoint: s.checkpoint,
@@ -1711,12 +1717,17 @@ impl AccountEngine {
     /// The sealed state to store atomically (caches sealed under the key given at open).
     /// `nonce_seed` is 32 fresh bytes, wiped.
     pub fn save(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {
-        self.save_with(nonce_seed, false)
+        self.save_with(nonce_seed, false, false)
     }
     /// [`save`](Self::save), with the record memo rewritten as one chunk per kind and every fold sealed where it
     /// stands: a background job, run when [`wants_compaction`](Self::wants_compaction) says so.
     pub fn compact(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {
-        self.save_with(nonce_seed, true)
+        self.save_with(nonce_seed, true, false)
+    }
+    /// [`save`](Self::save), sealing every fold that is behind, so the next open shows its first rows from the saved
+    /// folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
+    pub fn save_for_next_open(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {
+        self.save_with(nonce_seed, false, true)
     }
     /// Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
     pub fn wants_compaction(&self) -> Result<bool, AccountError> {

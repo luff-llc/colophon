@@ -1121,6 +1121,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_save(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_save_for_next_open(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_slots(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_stale_live(
@@ -1787,6 +1789,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_revisions(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_save(`ptr`: Long,`nonceSeed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_save_for_next_open(`ptr`: Long,`nonceSeed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_slots(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2895,6 +2899,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_save() and 0xFFFF) != 36982) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_save_for_next_open() and 0xFFFF) != 52725) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_slots() and 0xFFFF) != 4053) {
@@ -5624,6 +5631,12 @@ public interface AccountEngineInterface {
     fun `save`(`nonceSeed`: kotlin.ByteArray): SavedState
     
     /**
+     * [`save`](Self::save), sealing every fold that is behind, so the next open shows its first rows from the saved
+     * folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
+     */
+    fun `saveForNextOpen`(`nonceSeed`: kotlin.ByteArray): SavedState
+    
+    /**
      * The slots of the current vault.
      */
     fun `slots`(): List<SlotInfo>
@@ -8028,6 +8041,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_save(
+        it,
+        
+        FfiConverterByteArray.lower(`nonceSeed`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * [`save`](Self::save), sealing every fold that is behind, so the next open shows its first rows from the saved
+     * folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
+     */
+    @Throws(AccountException::class)override fun `saveForNextOpen`(`nonceSeed`: kotlin.ByteArray): SavedState {
+            return FfiConverterTypeSavedState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_save_for_next_open(
         it,
         
         FfiConverterByteArray.lower(`nonceSeed`),_status)
