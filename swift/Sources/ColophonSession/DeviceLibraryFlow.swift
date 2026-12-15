@@ -3469,11 +3469,24 @@ import os
             if let removed {
                 await removalLock?.value
                 let records = try await LibraryRecords.inspect(app.records, now: settings.now())
-                guard records.account == account,
-                      try keychain.selectionRevision(for: account, member: removed.member) == removed.revision
-                else { throw SessionError.destinationChanged }
+                guard records.account == account else {
+                    Self.trace("leave: the records here are \(records.account?.prefix(8) ?? "none"), not \(account.prefix(8))")
+                    throw SessionError.destinationChanged
+                }
+                let revision: UUID
+                do { revision = try keychain.selectionRevision(for: account, member: removed.member) } catch {
+                    Self.trace("leave: the note no longer selects \(account.prefix(8)) for this device")
+                    throw error
+                }
+                guard revision == removed.revision else {
+                    Self.trace("leave: the note changed since the removal showed")
+                    throw SessionError.destinationChanged
+                }
             } else {
-                guard try keychain.account()?.account == account else { throw SessionError.destinationChanged }
+                guard try keychain.account()?.account == account else {
+                    Self.trace("leave: another library is selected")
+                    throw SessionError.destinationChanged
+                }
             }
             await leaving?.lock()
             // A library this device selected but never received holds nothing to keep aside.
