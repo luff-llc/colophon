@@ -1899,6 +1899,8 @@ import ColophonKeys
 
         let reopened = DeviceLibraryFlow(app: app, settings: settings)
         await reopened.start()
+        // The nudge's record may be read behind the open library (the load is deferred).
+        await reopened.nudgeSettled()
         #expect(!reopened.passkeyNudgeDue)
         for _ in 0..<2 {
             clock.advance(32 * 86_400_000)

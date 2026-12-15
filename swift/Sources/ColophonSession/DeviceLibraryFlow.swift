@@ -2757,11 +2757,15 @@ import os
         // With the load deferred, the device records aren't in a saved fold: reading them waits for the load, and the
         // first screen doesn't. The nudge shows only once its record is read.
         if await library.worker.hasDeferredLoad {
-            Task { [weak self] in await self?.readNudge(from: library) }
+            nudgeRead = Task { [weak self] in await self?.readNudge(from: library) }
         } else {
             await readNudge(from: library)
         }
     }
+
+    @ObservationIgnored private var nudgeRead: Task<Void, Never>?
+    /// Waits until the nudge's record, read behind the open library, is read.
+    package func nudgeSettled() async { await nudgeRead?.value }
 
     private func readNudge(from library: ColophonSession) async {
         let recorded = await library.deviceNudge()
