@@ -341,16 +341,22 @@ actor SessionWorker {
     // MARK: Storage
 
     /// Packs settled records when the folder holds enough loose ones (`FolderMedium.pack`; cheap when it doesn't). Between
-    /// the worker's other steps; a failure leaves every record where it was and is tried on the next trigger.
+    /// the worker's other steps, never inside them; a failure leaves every record where it was and is tried on the next trigger.
     func packRecords() async {
-        // In short batches, each its own step: a 40,000-record folder held the lock for 15 s in one run, and every
-        // reader in that time (this app's other libraries, a sibling) waited past its deadline and saw `busy`.
-        for _ in 0..<256 {
-            let moved = (try? await gated { () throws -> Int in
-                guard let folder = try storage() as? FolderMedium else { return 0 }
-                return try folder.pack()
-            }) ?? 0
-            guard moved > 0, !Task.isCancelled else { break }
+        // In short batches, off the worker: packing never changes what the engine reads (a record keeps its bytes; only
+        // its version token moves), so it needs the folder's own lock, not this worker's gate. Run through the gate, the
+        // batches held every worker step behind them (a load waited 4.9 s at 40,000). Each batch holds the folder's lock
+        // briefly; a busy folder (another process writing) is tried again a few times before the job gives up.
+        guard let folder = try? storage() as? FolderMedium else { return }
+        var busy = 0
+        for _ in 0..<1_024 {
+            guard !Task.isCancelled else { break }
+            let moved: Int
+            do { moved = try await Task.detached(priority: .background) { try folder.pack(maximumMoved: 250) }.value }
+            catch StorageError.busy where busy < 5 { busy += 1; await Task.yield(); continue }
+            catch { break }
+            busy = 0
+            guard moved > 0 else { break }
             await Task.yield()
         }
         await compactIfWanted()
