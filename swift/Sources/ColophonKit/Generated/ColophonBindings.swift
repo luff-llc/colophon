@@ -1638,6 +1638,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func identity() throws  -> AccountIdentity
     
     /**
+     * Whether the load waits (after `unlock_epochs_before_load`, before anything needed the records).
+     */
+    func isLoadDeferred() throws  -> Bool
+    
+    /**
      * Whether the vault seed is held.
      */
     func isUnlocked() throws  -> Bool
@@ -1691,6 +1696,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * Read every listed record not yet read and judge them (the unlock calls do this too).
+     * Read the records. After `unlock_epochs_before_load` this runs the deferred load (or answers what a call that
+     * needed the records already loaded, once).
      */
     func load() throws  -> Changes
     
@@ -3177,6 +3184,18 @@ open func identity()throws  -> AccountIdentity  {
 }
     
     /**
+     * Whether the load waits (after `unlock_epochs_before_load`, before anything needed the records).
+     */
+open func isLoadDeferred()throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_is_load_deferred(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Whether the vault seed is held.
      */
 open func isUnlocked()throws  -> Bool  {
@@ -3306,6 +3325,8 @@ open func liveVerdicts()throws  -> [LiveVerdict]  {
     
     /**
      * Read every listed record not yet read and judge them (the unlock calls do this too).
+     * Read the records. After `unlock_epochs_before_load` this runs the deferred load (or answers what a call that
+     * needed the records already loaded, once).
      */
 open func load()throws  -> Changes  {
     return try  FfiConverterTypeChanges_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -23542,6 +23563,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_identity() != 32999) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_is_load_deferred() != 5376) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked() != 9517) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23572,7 +23596,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_live_verdicts() != 34126) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_load() != 38612) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_load() != 36821) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_me() != 55437) {

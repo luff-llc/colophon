@@ -386,7 +386,17 @@ impl AccountEngine {
     /// Run a call over the locked engine. A host callback that failed during the call and left
     /// the call unable to finish is reported as `Host` with the host's message; an engine that
     /// has become unusable is reported as `Integrity`.
+    /// Runs `f` on the engine, after the load a fast open deferred (`unlock_epochs_before_load`): every call that
+    /// may need the records sees them loaded.
     pub(crate) fn run<T>(&self, f: impl FnOnce(&mut Engine<Source>) -> R<T>) -> R<T> {
+        self.run_with(true, f)
+    }
+    /// [`run`](Self::run) without forcing a deferred load: only for reads that are answered from the authority side
+    /// or the saved state (the first screen while the records load).
+    pub(crate) fn run_early<T>(&self, f: impl FnOnce(&mut Engine<Source>) -> R<T>) -> R<T> {
+        self.run_with(false, f)
+    }
+    fn run_with<T>(&self, load: bool, f: impl FnOnce(&mut Engine<Source>) -> R<T>) -> R<T> {
         guard(|| {
             if let Ok(mut h) = self.fault.lock() {
                 *h = None;
@@ -401,7 +411,10 @@ impl AccountEngine {
                     poisoned.detail()
                 )));
             }
-            let r = f(&mut g);
+            let r = match if load { g.ensure_loaded().map_err(AccountError::from) } else { Ok(()) } {
+                Ok(()) => f(&mut g),
+                Err(e) => Err(e),
+            };
             // A new authority head or key set becomes visible to session endpoints here, while
             // this call still holds the engine: the call returns only once it is installed.
             self.gate.publish(g.account(), g.is_locked());
@@ -480,7 +493,8 @@ impl AccountEngine {
     }
 
     pub(crate) fn acct<T>(&self, f: impl FnOnce(&Account) -> R<T>) -> R<T> {
-        self.run(|e| f(e.account()))
+        // Account reads come from the authority side, which `open` reads whole: they need no deferred load.
+        self.run_early(|e| f(e.account()))
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_inner(
@@ -1281,7 +1295,8 @@ impl AccountEngine {
     }
     /// Open proposals of a namespace (JSON array).
     pub fn proposals_json(&self, namespace: String) -> Result<String, AccountError> {
-        self.acct(|a| write_json!(a.proposals(&namespace)))
+        // Proposals are judged from the records.
+        self.run(|e| write_json!(e.account().proposals(&namespace)))
     }
     /// The tools this session can call (JSON array).
     pub fn tools_json(&self) -> Result<String, AccountError> {
@@ -1396,8 +1411,23 @@ impl AccountEngine {
         })
     }
     /// Read every listed record not yet read and judge them (the unlock calls do this too).
+    /// Read the records. After `unlock_epochs_before_load` this runs the deferred load (or answers what a call that
+    /// needed the records already loaded, once).
     pub fn load(&self) -> Result<Changes, AccountError> {
-        self.run(|e| Ok(cv::changes(&e.load()?)))
+        self.run_early(|e| {
+            if e.is_load_deferred() {
+                e.ensure_loaded()?;
+            } else if let Some(c) = e.take_load_changes() {
+                return Ok(cv::changes(&c));
+            } else {
+                return Ok(cv::changes(&e.load()?));
+            }
+            Ok(cv::changes(&e.take_load_changes().unwrap_or_default()))
+        })
+    }
+    /// Whether the load waits (after `unlock_epochs_before_load`, before anything needed the records).
+    pub fn is_load_deferred(&self) -> Result<bool, AccountError> {
+        self.run_early(|e| Ok(e.is_load_deferred()))
     }
     /// Take a fresh listing and read what is new.
     pub fn refresh(&self, listing: Vec<ListedPath>) -> Result<Changes, AccountError> {
@@ -1511,7 +1541,7 @@ impl AccountEngine {
     }
     /// Why `namespace` is not readable now, or none.
     pub fn access(&self, namespace: String) -> Result<Option<AccountDenial>, AccountError> {
-        self.run(|e| Ok(e.access(&namespace)?.as_ref().map(cv::denial)))
+        self.run_early(|e| Ok(e.access(&namespace)?.as_ref().map(cv::denial)))
     }
     /// The revision of a namespace's fold.
     pub fn revision(&self, namespace: String) -> Result<u64, AccountError> {
@@ -1519,7 +1549,8 @@ impl AccountEngine {
     }
     /// Every namespace's revision.
     pub fn revisions(&self) -> Result<Vec<NamespaceRevision>, AccountError> {
-        self.run(|e| {
+        // Before a deferred load: the revisions the saved state recorded.
+        self.run_early(|e| {
             Ok(e.revisions()
                 .into_iter()
                 .map(|(namespace, revision)| NamespaceRevision {
@@ -1531,11 +1562,11 @@ impl AccountEngine {
     }
     /// What this session is in the verified history.
     pub fn me(&self) -> Result<Standing, AccountError> {
-        self.run(|e| Ok(cv::standing(&e.me())))
+        self.run_early(|e| Ok(cv::standing(&e.me())))
     }
     /// Members with their terms and standing.
     pub fn members(&self) -> Result<Vec<AccountMember>, AccountError> {
-        self.run(|e| Ok(e.members().iter().map(cv::member).collect()))
+        self.run_early(|e| Ok(e.members().iter().map(cv::member).collect()))
     }
     /// The ledger (JSON array, the 0.4 ledger shape).
     pub fn ledger_json(&self) -> Result<String, AccountError> {
@@ -1555,7 +1586,7 @@ impl AccountEngine {
     }
     /// The law in force: `{"law", "text"}`, the rules as data and in words.
     pub fn law_show_json(&self) -> Result<String, AccountError> {
-        self.run(|e| law_view(e.account().law_show()))
+        self.run_early(|e| law_view(e.account().law_show()))
     }
     /// The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
     pub fn law_graph_json(&self) -> Result<String, AccountError> {
@@ -1603,7 +1634,7 @@ impl AccountEngine {
         args_json: String,
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
-        self.run(|e| outcome_json!(e.query_saved(&namespace, &name, a)?))
+        self.run_early(|e| outcome_json!(e.query_saved(&namespace, &name, a)?))
     }
     /// One page (1 to 200) of admitted operations in fold order, as a JSON outcome whose value
     /// is `{"items":[..],"nextOffset":n|null}`.
@@ -1881,7 +1912,7 @@ impl AccountEngine {
     }
     /// Homes whose verified receipt of `object` the account holds.
     pub fn receipted_by(&self, object: String) -> Result<Vec<String>, AccountError> {
-        self.run(|e| Ok(e.receipted_by(&object)))
+        self.run_early(|e| Ok(e.receipted_by(&object)))
     }
 }
 

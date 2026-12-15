@@ -435,6 +435,11 @@ pub struct Engine<S: RecordSource> {
     fold_parts: BTreeMap<String, SavedFold>,
     /// Record memo chunks whose seals opened, decoded at `load` (the first rows need only the folds).
     memo_pending: Vec<PendingChunk>,
+    /// The keys are open and the load waits ([`Engine::unlock_epochs_before_load`]): the first call that needs the
+    /// records runs it ([`Engine::ensure_loaded`]).
+    load_deferred: bool,
+    /// What a load run on demand changed, for the host to take ([`Engine::take_load_changes`]).
+    load_changes: Option<Changes>,
 }
 
 /// One sealed memo chunk the saved state holds.
@@ -686,6 +691,8 @@ impl<S: RecordSource> Engine<S> {
             chunks,
             fold_parts,
             memo_pending,
+            load_deferred: false,
+            load_changes: None,
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
@@ -1242,7 +1249,32 @@ impl<S: RecordSource> Engine<S> {
     ) -> Result<Changes> {
         self.check_usable()?;
         require(!self.locked, "the engine is locked: open a new one")?;
-        self.account.finish_unlock_epochs(results)
+        let c = self.account.finish_unlock_epochs(results)?;
+        self.load_deferred = !self.ready;
+        Ok(c)
+    }
+
+    /// Runs the load [`Engine::unlock_epochs_before_load`] deferred, once, keeping what it changed for
+    /// [`Engine::take_load_changes`]. Nothing to do otherwise.
+    pub fn ensure_loaded(&mut self) -> Result<()> {
+        if !self.load_deferred || self.ready {
+            return Ok(());
+        }
+        self.load_deferred = false;
+        let c = self.load()?;
+        match &mut self.load_changes {
+            Some(into) => absorb(into, c),
+            None => self.load_changes = Some(c),
+        }
+        Ok(())
+    }
+    /// Whether the load waits ([`Engine::unlock_epochs_before_load`] and nothing has needed the records yet).
+    pub fn is_load_deferred(&self) -> bool {
+        self.load_deferred && !self.ready
+    }
+    /// What a load run on demand changed, once.
+    pub fn take_load_changes(&mut self) -> Option<Changes> {
+        self.load_changes.take()
     }
     /// A member opens its shares, then the records are read once.
     pub fn finish_unlock_epochs(
@@ -1373,6 +1405,12 @@ impl<S: RecordSource> Engine<S> {
     }
     /// Every declared namespace's revision.
     pub fn revisions(&self) -> BTreeMap<String, u64> {
+        // Before a deferred load, the revisions the saved state recorded (the folds `query_saved` answers from).
+        if self.is_load_deferred() {
+            if let Some(saved) = &self.restored_revisions {
+                return saved.clone();
+            }
+        }
         self.account
             .record_authority()
             .namespaces()

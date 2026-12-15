@@ -835,6 +835,11 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_id(uint64_t ptr, RustCall
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_identity(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_IS_LOAD_DEFERRED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_IS_LOAD_DEFERRED
+int8_t uniffi_colophon_ffi_fn_method_accountengine_is_load_deferred(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_IS_UNLOCKED
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_IS_UNLOCKED
 int8_t uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -3236,6 +3241,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_id(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_IDENTITY
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_IDENTITY
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_identity(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_IS_LOAD_DEFERRED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_IS_LOAD_DEFERRED
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_is_load_deferred(void
     
 );
 #endif

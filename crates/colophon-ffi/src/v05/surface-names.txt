@@ -73,6 +73,7 @@ AccountEngine.combine_import_scope
 AccountEngine.combine_new_plan_json
 AccountEngine.combine_plan_json
 AccountEngine.combine_run
+AccountEngine.compact
 AccountEngine.controllers
 AccountEngine.copy_plan_json
 AccountEngine.copy_run
@@ -96,6 +97,7 @@ AccountEngine.history_json
 AccountEngine.homes
 AccountEngine.id
 AccountEngine.identity
+AccountEngine.is_load_deferred
 AccountEngine.is_locked
 AccountEngine.is_unlocked
 AccountEngine.latest_epoch
@@ -125,6 +127,7 @@ AccountEngine.policy
 AccountEngine.proposals_json
 AccountEngine.provide_prf
 AccountEngine.query_json
+AccountEngine.query_saved_json
 AccountEngine.read_blob
 AccountEngine.receipted_by
 AccountEngine.record_due
@@ -153,10 +156,12 @@ AccountEngine.test_copy_law_json
 AccountEngine.tool_ledger
 AccountEngine.tools_json
 AccountEngine.transfer_seed
+AccountEngine.unlock_epochs_before_load
 AccountEngine.verdict_of
 AccountEngine.verify_batch
 AccountEngine.version_paths
 AccountEngine.view_json
+AccountEngine.wants_compaction
 AccountEngine.write_denial
 AccountHistoryRead.finish
 AccountHistoryRead.prepare
