@@ -77,7 +77,7 @@ import os
         // The nudge says the library lives on this device only and nothing was sent anywhere: true only without a home,
         // and only where this device can add the passkey.
         guard let session, session.hasUsableContent, protection == .thisDeviceOnly, home == nil, homes.isEmpty, canChangeKeys,
-              nudge.count < 3 else { return false }
+              nudgeLoaded, nudge.count < 3 else { return false }
         let now = settings.now()
         if let last = nudge.last {
             var calendar = Calendar(identifier: .gregorian)
@@ -195,6 +195,8 @@ import os
     private var created: Date?
     /// The passkey nudge as recorded in the open library (`library.devices`); held here when it can't be kept there.
     private var nudge = DeviceNudge()
+    /// The nudge's record was read from the open library: until then it isn't due (a count of 0 is only a default).
+    private var nudgeLoaded = false
     /// What this device decided for each pair of libraries this run, read from and kept in the libraries
     /// (`library.devices`). A choice the libraries can't keep yet (the namespace isn't declared, or the device wasn't
     /// let in with it) stays here only: after a relaunch it counts as not chosen. Never a file.
@@ -2446,7 +2448,7 @@ import os
     /// The launch pass that outlasted its allowance: when it ends, the machine hears how it went.
     private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession) {
         let member = launchMember
-        Task { [weak self] in
+        launchSyncReport = Task { [weak self] in
             let passed = await pass.value
             guard let self, self.session === candidate || self.pendingCandidate === candidate else { return }
             var removed: DeviceMachine.Removal?
@@ -2456,6 +2458,10 @@ import os
             await self.drive(.launchSyncFinished(Self.syncResult(of: candidate, passed: passed), removed: removed))
         }
     }
+
+    @ObservationIgnored private var launchSyncReport: Task<Void, Never>?
+    /// Waits until the launch's pass that runs behind the open library has ended and the machine heard how it went.
+    package func launchSyncSettled() async { await launchSyncReport?.value }
 
     /// How a finished sync pass went, in the machine's words.
     private static func syncResult(of session: ColophonSession, passed: Bool) -> DeviceMachine.SyncResult {
@@ -2747,8 +2753,21 @@ import os
     private func loadNudge(from library: ColophonSession) async {
         created = LibraryRecords.creationDate(in: app.records)
         nudge = DeviceNudge()
+        nudgeLoaded = false
+        // With the load deferred, the device records aren't in a saved fold: reading them waits for the load, and the
+        // first screen doesn't. The nudge shows only once its record is read.
+        if await library.worker.hasDeferredLoad {
+            Task { [weak self] in await self?.readNudge(from: library) }
+        } else {
+            await readNudge(from: library)
+        }
+    }
+
+    private func readNudge(from library: ColophonSession) async {
         let recorded = await library.deviceNudge()
-        if session === library { nudge = recorded }
+        guard session === library else { return }
+        nudge = recorded
+        nudgeLoaded = true
     }
 
     /// Records that the nudge was shown. Held here at once; the record is signed into the library before this returns,

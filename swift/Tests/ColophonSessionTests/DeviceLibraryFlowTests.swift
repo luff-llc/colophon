@@ -958,6 +958,8 @@ import ColophonKeys
         let flow = fixture.flow(offlineApp, named: "First")
         await flow.start()
         #expect(flow.state == .open(.returning))
+        // The launch's pass may run behind the open library (its load is deferred): it has ended once this returns.
+        await flow.launchSyncSettled()
         #expect(flow.isOffline)
         #expect(flow.notice?.kind == .notSyncing)
         #expect(await transport.requests > 0)
@@ -979,11 +981,10 @@ import ColophonKeys
         #expect(ContinuousClock.now - started < .seconds(5))
         #expect(flow.state == .open(.returning))
         #expect(flow.notice?.kind == .notSyncing)
+        // The app goes to the background while the pass still waits on the home: locking ends the pass, not waits.
+        await transport.untilWaiting()
         #expect(await transport.requests > 0)
         let session = try #require(flow.session)
-
-        // The app goes to the background while the pass still waits on the home: locking ends the pass, not waits.
-        try #require(await transport.waiting > 0)
         let locking = ContinuousClock.now
         await session.lock()
         #expect(ContinuousClock.now - locking < .seconds(2))
@@ -1002,7 +1003,7 @@ import ColophonKeys
     /// even when the home now holds the request and never answers; the pass runs behind the open library.
     @Test func aLaunchMinutesAfterASyncOpensWithoutWaitingForTheHome() async throws {
         let fixture = try Fixture()
-        let app = fixture.app("First")
+        let app = fixture.app("First", transport: fixture.home)
         try await fixture.createHostedLibrary(in: app)
         let first = fixture.flow(app, named: "First")
         await first.start()
@@ -1028,7 +1029,7 @@ import ColophonKeys
     /// The window is minutes: past it, or after a bring-in (which forgets the sync), the launch waits for the home again.
     @Test func aSyncOlderThanTheWindowOrForgottenMakesTheLaunchWait() async throws {
         let fixture = try Fixture()
-        var app = fixture.app("First")
+        var app = fixture.app("First", transport: fixture.home)
         try await fixture.createHostedLibrary(in: app)
         let first = fixture.flow(app, named: "First")
         await first.start()
@@ -1070,7 +1071,7 @@ import ColophonKeys
         await flow.start()
         let session = try #require(flow.session)
         defer { session.stopSync() }
-        try #require(await transport.waiting > 0)
+        await transport.untilWaiting()
         let started = ContinuousClock.now
         _ = try await session.perform(.saveLink(url: try #require(URL(string: "https://example.org/background")), title: "Background"),
                                       observed: session.observedRevision)
@@ -3610,12 +3611,21 @@ import ColophonKeys
         private var answering = false
         init(answering home: any HomeTransport) { self.home = home }
 
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
         func answer() { answering = true }
+        /// Returns once a request is waiting on this home (the launch's pass may start after the open library shows).
+        func untilWaiting() async {
+            if waiting > 0 { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
             requests += 1
             if answering { return try await home.send(request) }
             waiting += 1
             defer { waiting -= 1 }
+            for waiter in waiters { waiter.resume() }
+            waiters = []
             try await Task.sleep(for: .seconds(3_600))
             throw CancellationError()
         }
