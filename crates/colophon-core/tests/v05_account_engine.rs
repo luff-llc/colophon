@@ -1027,3 +1027,17 @@ fn the_saved_fold_does_not_answer_for_records_it_never_folded() {
     let f = open_before_load(&w, &fresh);
     assert_eq!(f.query_saved("notes", "notebooks", json!({})).unwrap(), want);
 }
+
+/// A namespace that holds no operation yet (a library with no pair has no `library.devices` record) answers from its
+/// saved fold too: "nothing" before the load, never a wait behind it.
+#[test]
+fn an_empty_namespace_answers_from_its_saved_fold() {
+    let w = world(0);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let want = e.query("notes", "notebooks", json!({})).unwrap();
+    let saved = e.save([9; 32]).unwrap();
+    let r = open_before_load(&w, &saved);
+    assert!(r.is_load_deferred());
+    assert_eq!(r.query_saved("notes", "notebooks", json!({})).unwrap(), want);
+    assert!(r.saved_reader().is_some_and(|s| s.namespaces().iter().any(|n| n == "notes")));
+}
