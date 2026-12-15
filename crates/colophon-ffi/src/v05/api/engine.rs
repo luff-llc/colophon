@@ -1671,7 +1671,8 @@ impl AccountEngine {
     }
     /// Live candidates refused for being below their witness.
     pub fn stale_live(&self) -> Result<Vec<StaleLive>, AccountError> {
-        self.run(|e| {
+        // What the last read found stale: never forces a deferred load.
+        self.run_early(|e| {
             Ok(e.stale_live()
                 .iter()
                 .map(|(p, g)| StaleLive {
