@@ -126,7 +126,9 @@ import Observation
         let pack: @Sendable () async -> JobNext = { await worker.packRecords(); return .idle }
         let load: @Sendable () async -> JobNext = { [weak self] in
             let loaded = await worker.finishDeferredLoad()
+            let finished = ContinuousClock.now
             await self?.deferredLoadFinished(loaded)
+            OpenTiming.note("library.load.after", since: finished)
             return .idle
         }
         let reseal: @Sendable () async -> JobNext = { await worker.saveForNextOpen(); return .idle }

@@ -460,7 +460,10 @@ actor SessionWorker {
     /// if a call that needed the records already loaded them, the core answers those changes here once. True when it
     /// loaded (the session's state may have moved).
     func finishDeferredLoad() async -> Bool {
-        (try? await gated { () async throws -> Bool in
+        let asked = ContinuousClock.now
+        return (try? await gated { () async throws -> Bool in
+            // How long the job waited for the worker's other steps (a catalog declaration, a sync) before it loaded.
+            OpenTiming.note("engine.load.wait", since: asked)
             guard loadDeferred, let engine else { return false }
             try await OpenTiming.measure("engine.load", detail: "deferred") { try await load(engine) }
             return true

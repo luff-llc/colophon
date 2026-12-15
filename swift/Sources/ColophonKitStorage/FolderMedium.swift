@@ -60,6 +60,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     /// Pack indexes by pack name, for the process: a pack is named by the digest of its bytes, so a name's index never
     /// changes, and every `FolderMedium` over the folder (a launch resolves several) reads each header once.
     private static let packIndexCache = PackIndexCache()
+    private static let packing = FolderClaims()
     static let journalName = ".colophon.nosync"
     static let packsName = "packs"
 
@@ -338,6 +339,10 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     /// while it moves something.
     @discardableResult
     public func pack(minimumLoose: Int = 256, maximumPacks: Int = 8, maximumMoved: Int = 1_000) throws -> Int {
+        // One pack of a folder at a time in this process: several sessions over one folder (an app's library and the
+        // readers a bring-in opens) each ran their own, three at once, every batch listing and reading the same files.
+        guard Self.packing.claim(folder.path) else { return 0 }
+        defer { Self.packing.release(folder.path) }
         defer { signal() }
         return try downloadAfterUnlock {
             try coordinate {
@@ -782,4 +787,12 @@ private final class PackIndexCache: @unchecked Sendable {
         get { lock.withLock { indexes[name] } }
         set { lock.withLock { indexes[name] = newValue } }
     }
+}
+
+/// The folders a pack is running in, in this process.
+private final class FolderClaims: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: Set<String> = []
+    func claim(_ path: String) -> Bool { lock.withLock { held.insert(path).inserted } }
+    func release(_ path: String) { lock.withLock { _ = held.remove(path) } }
 }
