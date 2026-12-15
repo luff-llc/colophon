@@ -3442,6 +3442,11 @@ import os
             if let seq = revokedAt { since = await Self.entryDates(of: current)[seq] }
             await current.lock()
             guard let self, case .removed = self.state, self.removedSelection?.member == member else { return }
+            // The drained session may have written the note itself (its history copy, after the revocation it saved):
+            // that is this device's own step, not another selection. Leave compares against the note as it is now.
+            if let revision = try? self.app.keychain.selectionRevision(for: account, member: member) {
+                self.removedSelection = (account, member, revision)
+            }
             self.state = .removed(RemovedDevice(since: since, canStillRead: false, canUsePasskey: await self.libraryHasPasskey()))
         }
         do {
