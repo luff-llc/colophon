@@ -1464,8 +1464,20 @@ actor SessionWorker {
     }
 
     func publishCombine(as owner: CombineSigningSession) async throws {
-        let result = try await exchange(signingAs: owner)
-        try Self.checkCombineExchange(result)
+        try Self.checkCombineExchange(try await settledExchange { try await exchange(signingAs: owner) })
+    }
+
+    /// Exchanges until a pass ends without stopping short: a large library takes more than one pass, and one cut off
+    /// at its step limit or with the home holding more changes (`.more`) moved forward. Any other outcome is returned
+    /// as it is. Never more than `HomeLimits.combinePasses` passes.
+    private func settledExchange(_ pass: () async throws -> ExchangeResult) async throws -> ExchangeResult {
+        var result = try await pass()
+        var passes = 1
+        while passes < HomeLimits.combinePasses, result.stoppedShort {
+            passes += 1
+            result = try await pass()
+        }
+        return result
     }
 
     private static func checkCombineExchange(_ result: ExchangeResult) throws {
@@ -1698,7 +1710,7 @@ actor SessionWorker {
             let sealed = try await sealCombineBlobs(in: batch.json, space: batch.space, from: source)
             try await writeCombineBatch(sealed, space: batch.space)
         }
-        try Self.checkCombineExchange(try await exchange())
+        try Self.checkCombineExchange(try await settledExchange { try await exchange() })
     }
 
     func bringInBatches(_ json: String, from source: ColophonSession) async throws {
@@ -3440,6 +3452,11 @@ actor SessionWorker {
         /// A folder hint arrived during the exchange and was left to the refresh after it (`refreshIfStale`): the caller
         /// refreshes even when nothing changed.
         var owesRefresh = false
+        /// The pass moved forward but stopped before the end: only `.more` faults and step-limit issues.
+        var stoppedShort: Bool {
+            guard !faults.isEmpty || !issues.isEmpty, !unauthorized, !stopped else { return false }
+            return faults.allSatisfy { $0.fault.kind == .more } && issues.allSatisfy { $0.problem.isPassLimit }
+        }
     }
     /// One pass with every home. The network calls run outside the gate; each engine step and the
     /// persistence of its stores run inside it, so an unpersisted answer is never visible to a refresh.

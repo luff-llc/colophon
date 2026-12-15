@@ -37,6 +37,9 @@ public enum HomeLimits {
     /// Steps (requests and calls) in one pass with one home, and passes in one exchange.
     public static let stepsPerPass = 20_000
     public static let passes = 4
+    /// Passes a combine's sync or publication may take when each stops short (step limit, or the home has more):
+    /// 40,000 records took four on the Mac mini.
+    public static let combinePasses = 12
     /// The longest one exchange with one home may take.
     public static let exchangeTime: Duration = .seconds(180)
 

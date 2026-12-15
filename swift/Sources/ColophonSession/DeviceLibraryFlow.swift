@@ -533,8 +533,6 @@ import os
     /// The earlier library's home didn't answer while it was read for a bring-in (not the kept library's home).
     struct EarlierHomeUnreachable: Error {}
 
-    /// Passes a combine's sync may take: 40,000 records took four on the Mac mini.
-    static let combineSyncPasses = 12
     private static func passStoppedShort(_ library: ColophonSession) -> Bool {
         let faults = library.homeFaults, issues = library.homeIssues
         guard !faults.isEmpty || !issues.isEmpty else { return false }
@@ -547,7 +545,7 @@ import os
             // saying it has more to send (`.more`), moved forward, so the next one carries on. The home is unreachable
             // only when a pass fails for another reason.
             var passes = 1
-            while passes < Self.combineSyncPasses, Self.passStoppedShort(library) {
+            while passes < HomeLimits.combinePasses, Self.passStoppedShort(library) {
                 passes += 1
                 synced = await OpenTiming.measure("preview.sync") { await library.syncNow() }
             }
