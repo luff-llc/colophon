@@ -1279,8 +1279,28 @@ import os
                 setJourney(pair, working: record.side, step: .bringing)
                 confirmedRemoval = nil
                 if plan.canBringIn {
-                    try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces,
-                                                     reviewed: plan, importer: importer)
+                    // Records still arriving in the earlier library (it stays in use until the switch) can move the plan
+                    // between this check and the copy. What the person was warned about can't change unseen; more
+                    // records to bring in is what they asked for, and the catch-up below takes any that come later.
+                    var copying = plan
+                    var moved = 0
+                    while true {
+                        do {
+                            try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces,
+                                                             reviewed: copying, importer: importer)
+                            break
+                        } catch SessionError.destinationChanged where moved < 2 {
+                            moved += 1
+                            let fresh = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
+                            guard fresh.itemsThatCannotBeCarried == plan.itemsThatCannotBeCarried else {
+                                Self.trace("bring-in: what can't be carried changed during the copy")
+                                throw SessionError.destinationChanged
+                            }
+                            Self.trace("bring-in: the plan moved during the copy (\(moved)); copying the fresh plan")
+                            guard fresh.canBringIn else { break }
+                            copying = fresh
+                        }
+                    }
                 }
                 // Catch-up right before the switch: the app stops writing to its earlier library, and whatever it
                 // wrote during the copy comes in too. Copying is by operation, so only new ones are added.
@@ -2446,8 +2466,11 @@ import os
     }
 
     /// Keeps when `session` last finished a sync, so the next launch knows. Its own clock says how long ago that was.
+    /// Only the app's own library, while it is the open one: a rehearsal leaves no device file, and a pass that ends after
+    /// a leave must not write the device's state back.
     func noteSynced(_ session: ColophonSession) {
-        guard let account = session.libraryID, let last = session.lastSynced else { return }
+        guard allowsDeviceLibraryActions, self.session === session,
+              let account = session.libraryID, let last = session.lastSynced else { return }
         let at = settings.now().addingTimeInterval(min(0, last.timeIntervalSinceNow))
         try? AtomicFile.write(JSONEncoder().encode(SyncedRecord(account: account, at: at)), to: syncedFile)
     }
