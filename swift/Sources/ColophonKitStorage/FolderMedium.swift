@@ -338,7 +338,18 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     /// records, so the folder's lock is held for a short batch (readers wait at most a second for it): call it again
     /// while it moves something.
     @discardableResult
-    public func pack(minimumLoose: Int = 256, maximumPacks: Int = 8, maximumMoved: Int = 1_000) throws -> Int {
+    /// The loose records a pack would move, in path order: one walk of the folder, for a caller packing in several runs.
+    public func packablePaths() throws -> [String] {
+        guard let root = try DirectoryHandle.open(folder.path) else { return [] }
+        var listed: [MediumEntry] = []
+        try list(root, prefix: "", into: &listed)
+        return listed.map(\.path).filter(Self.isPackable).sorted()
+    }
+
+    /// `candidates`: the loose paths from one earlier walk (`packablePaths`); a path gone since is skipped. Nil walks
+    /// the folder now.
+    public func pack(minimumLoose: Int = 256, maximumPacks: Int = 8, maximumMoved: Int = 1_000,
+                     candidates: ArraySlice<String>? = nil) throws -> Int {
         // One pack of a folder at a time in this process: several sessions over one folder (an app's library and the
         // readers a bring-in opens) each ran their own, three at once, every batch listing and reading the same files.
         guard Self.packing.claim(folder.path) else { return 0 }
@@ -350,13 +361,16 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 let journal = try openJournal(root)
                 // The folder is listed before the lock: at 40,000 loose records the walk alone took most of a second, which
                 // every reader would wait out. Under the lock a record listed here and gone since is skipped (`readFile`).
-                var listed: [MediumEntry] = []
-                try list(root, prefix: "", into: &listed)
-                let packable = listed.map(\.path).filter(Self.isPackable)
+                let packable: [String]
+                if let candidates { packable = Array(candidates) } else {
+                    var listed: [MediumEntry] = []
+                    try list(root, prefix: "", into: &listed)
+                    packable = listed.map(\.path).filter(Self.isPackable).sorted()
+                }
                 let exclusive = try FolderFiles.Lock(journal, exclusive: true)
                 return try withExtendedLifetime(exclusive) { () throws -> Int in
                     try recover(root, journal)
-                    let loose = Array(packable.sorted().prefix(maximumMoved))
+                    let loose = Array(packable.prefix(maximumMoved))
                     let existing = try packs(root)
                     let small = existing.filter { $0.index.size < PackFile.targetBytes / 2 }
                     let merge = small.count > maximumPacks
