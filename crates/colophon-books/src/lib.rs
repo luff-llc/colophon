@@ -763,7 +763,7 @@ impl ModuleState for BooksState {
         self.identity_exists(category, id)
     }
 
-    fn checkpoint(&self) -> colophon_core::Result<Value> {
-        Ok(serde_json::to_value(self)?)
+    fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {
+        Ok(serde_json::value::to_raw_value(self)?)
     }
 }

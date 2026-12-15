@@ -327,6 +327,17 @@ pub struct Work {
     pub fold_applied: u64,
 }
 
+/// A [`FoldSnapshot`] as a save writes it: the state as JSON text written straight from the fold, the order borrowed.
+#[derive(Serialize)]
+pub(crate) struct FoldOut<'a> {
+    pub namespace: &'a str,
+    pub print: String,
+    pub state: Box<serde_json::value::RawValue>,
+    pub order: &'a [String],
+    pub clock: u64,
+    pub applied: u64,
+}
+
 /// One namespace's fold, as a sealed checkpoint carries it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FoldSnapshot {
@@ -1434,7 +1445,7 @@ impl Account {
                 .checkpoint()
                 .map_err(|e| crate::v05::malformed(e.0))?;
             require(
-                state == overlay_state && admitted == serde_json::to_string(&all).unwrap_or_default(),
+                state.get() == overlay_state.get() && admitted == serde_json::to_string(&all).unwrap_or_default(),
                 "the live overlay differs from a fold of the merged order",
             )?;
         }
@@ -2008,16 +2019,15 @@ impl Account {
     }
     /// The namespace folds, for the engine's sealed checkpoint: what a resumed open reuses
     /// instead of folding every operation again. Crate-private (it holds plaintext state).
-    pub(crate) fn export_fold(&self, namespace: &str) -> Option<FoldSnapshot> {
+    pub(crate) fn export_fold<'a>(&'a self, namespace: &'a str) -> Option<FoldOut<'a>> {
         let f = self.d.folded.get(namespace)?;
-        Some(FoldSnapshot {
-            namespace: namespace.to_string(),
-            print: crate::v05::engine::hex(&self.d.print),
+        Some(FoldOut {
+            namespace,
+            print: crate::v05::encoding::hex(&self.d.print),
             state: f.fold.state.checkpoint().ok()?,
-            order: f.fold.order.clone(),
+            order: &f.fold.order,
             clock: f.fold.clock,
             applied: f.fold.applied,
-            admitted: Vec::new(),
         })
     }
     /// Take namespace folds back from a checkpoint whose seal verified. They are used only

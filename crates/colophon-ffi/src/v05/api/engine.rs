@@ -344,7 +344,6 @@ pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account:
         AccountIdentityKind::Member => Identity::Member(i.id.clone()),
     })
 }
-#[cfg(feature = "native05")]
 impl AccountEngine {
     fn save_with(&self, nonce_seed: Vec<u8>, compact: bool, folds: bool) -> Result<SavedState, AccountError> {
         let mut nonce_seed = nonce_seed;

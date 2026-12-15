@@ -1559,7 +1559,7 @@ fn stage_one(
         return Stage::Unknown(Arc::new(c));
     };
     let already =
-        known.is_some_and(|k| k.contains(&verified_key(&h.bytes, &member.request.signing)));
+        known.is_some_and(|k| k.contains(&verified_key(&bytes_digest(&h.bytes), &member.request.signing)));
     if !skip_signature && !already {
         *sigs += 1;
         let sig =
@@ -2042,12 +2042,20 @@ pub struct HeaderMemo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing: Option<String>,
 }
-pub(crate) fn verified_key(bytes: &[u8], signing: &[u8]) -> [u8; 32] {
+/// What names "these exact bytes verified under this signing key": the bytes' SHA-256 digest and the key, hashed
+/// together. Taking the digest, which every caller already has, keeps a record's bytes hashed once.
+pub(crate) fn verified_key(digest: &[u8; 32], signing: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    h.update(bytes);
+    h.update(b"colophon/verified-key\0");
+    h.update(digest);
     h.update(signing);
     h.finalize().into()
+}
+/// The SHA-256 digest of a held record's bytes.
+pub(crate) fn bytes_digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
 }
 fn hex32(b: &[u8; 32]) -> String {
     crate::v05::encoding::hex(b)
@@ -2117,7 +2125,7 @@ impl JudgeCache {
                 let entry = self.stage.get(&(h.path.clone(), d));
                 let (verified, body, plaintext, header) = match entry.map(|e| (&e.stage, &e.signing)) {
                     Some((Stage::Ready(c), Some(sk))) => {
-                        let vk = verified_key(&h.bytes, sk);
+                        let vk = verified_key(&d, sk);
                         let verified = self.verified.contains(&vk);
                         let plaintext = self.opened.get(&c.digest).cloned().flatten();
                         // Stage one is kept only for a record whose signature verified and whose payload opened:
@@ -2348,7 +2356,7 @@ fn judge_with_prepared(
                     ),
                 };
                 if let (Stage::Ready(_), Some(sk)) = (&stage, &signing) {
-                    fresh_verified.push(verified_key(&h.bytes, sk));
+                    fresh_verified.push(verified_key(&k.1, sk));
                 }
                 fresh_stage.push((
                     k,
@@ -2620,7 +2628,7 @@ pub(crate) fn judge_extend(
                     ),
                 };
                 if let (Stage::Ready(_), Some(sk)) = (&stage, &signing) {
-                    fresh_verified.push(verified_key(&h.bytes, sk));
+                    fresh_verified.push(verified_key(&k.1, sk));
                 }
                 fresh_stage.push((
                     k,
