@@ -422,7 +422,8 @@ import os
     /// open it, and finish what the switch left: a close to publish, or a return to the earlier library the person
     /// started (the kept library's own record then says earlier, written before its take-back).
     private func reopenKept(_ pair: LibraryPair) async throws -> Bool {
-        guard let decided = decisions(pair), decided.broughtIn, decided.side == .kept else { return false }
+        // Brought in: on the kept library, or returning from it (a return keeps `broughtIn` until the take-back is done).
+        guard let decided = decisions(pair), decided.broughtIn else { return false }
         try await showKept(pair.kept)
         // The kept library's own record is the newer side: a return the person started is written there first.
         await loadDecisions(pair, from: session)
@@ -455,18 +456,14 @@ import os
             }
         }
         if returning {
-            // The take-back is done or never wrote: the earlier library opens again, as the record says.
-            do {
-                try await openEarlier(pair)
-                setJourney(pair, working: .earlier, step: .notNow)
-                return true
-            } catch {
-                recordFailure(error)
-                setJourney(pair, working: .kept, step: .broughtIn)
-                journey?.returnPending = true
-                journey?.failure = .earlierUnreadable
-                return true
-            }
+            // A return started and not finished (its last step writes `broughtIn` false): the app stays on the kept
+            // library and the screen offers to finish it, whether or not the take-back reached the home.
+            try await checkAside(pair)
+            importedReview = try? await session?.worker.importedReview(from: pair.source)
+            combineState = .done(successor: nil)
+            setJourney(pair, working: .kept, step: .broughtIn)
+            journey?.returnPending = true
+            return true
         }
         try await checkAside(pair)
         importedReview = try? await session?.worker.importedReview(from: pair.source)
@@ -1275,6 +1272,7 @@ import os
             try await switchToKept(pair, kept: kept)
             combineState = .done(successor: nil)
         } catch {
+            Self.trace("bring-in \(pair.source.prefix(8))->\(pair.kept.prefix(8)) failed: \(Self.kind(of: error))")
             combineState = .failed(message: CombineFailure.message(for: error))
             journey?.failure = journeyFailed(error)
         }
@@ -1411,7 +1409,10 @@ import os
             else { throw SessionError.destinationChanged }
             // The return is a choice of this device: signed into the kept library before its first take-back, so a
             // stop anywhere after relaunches onto the earlier library, which finishes the return.
-            await keepDecisions(PairDecisions(choice: .notNow, working: .earlier), for: pair)
+            // Still brought in until the take-back is done: a launch opens the kept library and finishes the return.
+            var returning = PairDecisions(choice: .notNow, working: .earlier)
+            returning.broughtIn = true
+            await keepDecisions(returning, for: pair)
             do {
                 try await kept.worker.takeBack(pair.source, reviewed: review)
             } catch {
@@ -1430,6 +1431,8 @@ import os
         try await checkAside(pair)
         importedReview = nil
         combineState = .idle
+        // The return is done: the kept library's record no longer says brought in, so a launch stays on the earlier one.
+        await keepDecisions(PairDecisions(choice: .notNow, working: .earlier), for: pair)
         do {
             try await openEarlier(pair)
             setJourney(pair, working: .earlier, step: .notNow)
@@ -2073,6 +2076,12 @@ import os
                 if let answer = await perform(effect) { answers.append(answer) }
             }
             if !showsFirst { await show(step) }
+            // The quiet passkey opened the library itself: the machine waits in starting for that open, which no effect
+            // asks for, so it is told now.
+            if answers.contains(where: { if case .passkeyDone(.opened) = $0 { true } else { false } }), let opened = pendingOpened {
+                pendingOpened = nil
+                answers.append(.opened(opened))
+            }
             events = answers + events
         }
     }
