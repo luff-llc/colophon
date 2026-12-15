@@ -45,9 +45,61 @@ pub struct DeviceFacts {
     /// The records are a library this device's own keys made, with no note yet: a first open that
     /// stopped between writing the records and the note.
     pub unfinished_library: bool,
+    /// Other LUFF apps on this device and the libraries they are in, where each app holds its own
+    /// key (Android). Empty where the apps share the device's key (Apple).
+    pub other_apps: OtherApps,
+}
+
+/// Other apps on this device, where each app has its own member key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OtherApps {
+    /// The libraries other apps here are in, one entry per library.
+    pub in_libraries: Vec<AppsInLibrary>,
+    /// Apps installed here that didn't answer, so the device can't tell which library they use.
+    pub not_answering: Vec<String>,
+}
+
+/// One library other apps on this device are in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppsInLibrary {
+    /// The library.
+    pub library: String,
+    /// The apps in it.
+    pub apps: Vec<String>,
 }
 
 impl DeviceFacts {
+    /// The note is another app's here: it names a library other apps are in, not a stale key.
+    fn note_is_other_apps(&self) -> bool {
+        self.note.as_ref().is_some_and(|n| {
+            self.other_apps
+                .in_libraries
+                .iter()
+                .any(|l| l.library == n.library)
+        })
+    }
+
+    /// Where this app goes when it has no note of its own and other apps here are in libraries:
+    /// one library needs this app's passkey, several are a choice, unanswered apps wait.
+    fn elsewhere(&self) -> Option<DeviceState> {
+        let libs = &self.other_apps.in_libraries;
+        match libs.as_slice() {
+            [] if self.other_apps.not_answering.is_empty() => None,
+            [] => Some(DeviceState::AppsNotAnswering {
+                apps: self.other_apps.not_answering.clone(),
+            }),
+            [one] => Some(DeviceState::NeedsPasskey {
+                library: one.library.clone(),
+                apps: one.apps.clone(),
+            }),
+            many => Some(DeviceState::ChooseLibrary {
+                choices: many.to_vec(),
+            }),
+        }
+    }
+
     /// The note names this device's current member key (or no key at all).
     fn current_note(&self) -> Option<&DeviceNote> {
         let note = self.note.as_ref()?;
@@ -339,6 +391,27 @@ pub enum DeviceState {
         /// What it held can still be read.
         can_still_read: bool,
     },
+    /// Other apps here are in `library` and this app isn't yet: its passkey lets it in (or a
+    /// device lets it in, or the person starts a separate library).
+    #[serde(rename_all = "camelCase")]
+    NeedsPasskey {
+        /// The library.
+        library: String,
+        /// The apps here that are in it.
+        apps: Vec<String>,
+    },
+    /// Other apps here are in different libraries: the person picks one, or starts a separate one.
+    #[serde(rename_all = "camelCase")]
+    ChooseLibrary {
+        /// The libraries and their apps.
+        choices: Vec<AppsInLibrary>,
+    },
+    /// Apps here didn't answer, so nothing is made yet; the person can start a separate library.
+    #[serde(rename_all = "camelCase")]
+    AppsNotAnswering {
+        /// Those apps.
+        apps: Vec<String>,
+    },
     /// The library can't open: the reason says why and the way on.
     #[serde(rename_all = "camelCase")]
     CannotOpen {
@@ -402,6 +475,14 @@ pub enum DeviceEvent {
     Wake,
     /// The app came to the foreground.
     Foreground,
+    /// The person chose one of [`DeviceState::ChooseLibrary`]'s libraries.
+    #[serde(rename_all = "camelCase")]
+    ChoseLibrary {
+        /// The library.
+        library: String,
+    },
+    /// The person chose a separate library of this app's own.
+    StartSeparate,
 }
 
 /// One answer: the machine to keep, what to show, and what to do.
@@ -504,6 +585,29 @@ impl Device {
                     self.relaunch(&mut effects);
                 }
             }
+            DeviceEvent::ChoseLibrary { library } => {
+                if let DeviceState::ChooseLibrary { choices } = &self.state {
+                    if let Some(c) = choices.iter().find(|c| c.library == library) {
+                        self.notice = None;
+                        self.state = DeviceState::NeedsPasskey {
+                            library: c.library.clone(),
+                            apps: c.apps.clone(),
+                        };
+                    }
+                }
+            }
+            DeviceEvent::StartSeparate => {
+                if matches!(
+                    self.state,
+                    DeviceState::NeedsPasskey { .. }
+                        | DeviceState::ChooseLibrary { .. }
+                        | DeviceState::AppsNotAnswering { .. }
+                ) {
+                    self.notice = None;
+                    self.state = DeviceState::Starting;
+                    effects.push(Effect::MakeLibrary { with_home: false });
+                }
+            }
             DeviceEvent::Foreground => {
                 // Coming back tries again where something outside the app may have changed: the
                 // network, a lock, free space.
@@ -516,7 +620,7 @@ impl Device {
                             | Reason::DeviceFull
                             | Reason::StorageUnavailable
                     ),
-                    DeviceState::WaitingForDevice { .. } => true,
+                    DeviceState::WaitingForDevice { .. } | DeviceState::AppsNotAnswering { .. } => true,
                     _ => false,
                 };
                 if again {
@@ -585,14 +689,24 @@ impl Device {
 
         match &current {
             None => {
-                // A stale note names a key the device no longer holds; the records stay.
-                if facts.note.is_some() {
+                // A stale note names a key the device no longer holds; the records stay. A note
+                // another app here wrote for its own key isn't stale.
+                if facts.note.is_some() && !facts.note_is_other_apps() {
                     effects.push(Effect::DiscardStaleNote);
                 }
-                if !self.quiet_passkey_tried && !facts.test_library {
+                let elsewhere = facts.elsewhere();
+                if let Some(waiting @ DeviceState::AppsNotAnswering { .. }) = &elsewhere {
+                    // Never a second library behind the person's back while another app may hold one.
+                    self.state = waiting.clone();
+                    self.before = None;
+                    effects.push(Effect::Wake { trigger: Trigger::Foreground });
+                } else if !self.quiet_passkey_tried && !facts.test_library {
                     self.quiet_passkey_tried = true;
                     self.state = DeviceState::SigningIn;
                     effects.push(Effect::TryQuietPasskey);
+                } else if let Some(state) = elsewhere.filter(|_| !facts.test_library) {
+                    self.state = state;
+                    self.before = None;
                 } else {
                     effects.push(Effect::MakeLibrary {
                         with_home: facts.test_library,
@@ -606,6 +720,8 @@ impl Device {
 
     fn passkey_done(&mut self, outcome: PasskeyOutcome, effects: &mut Vec<Effect>) {
         let with_home = self.facts.as_ref().is_some_and(|f| f.test_library);
+        // A sheet closed or never offered needs no words over a screen that already asks.
+        let quiet_outcome = matches!(outcome, PasskeyOutcome::NoPasskey | PasskeyOutcome::Cancelled);
         let notice = match outcome {
             PasskeyOutcome::Opened => {
                 self.by_passkey = true;
@@ -618,8 +734,21 @@ impl Device {
             PasskeyOutcome::NotForLibrary => Some(Reason::PasskeyNotForLibrary),
             PasskeyOutcome::ForAnotherLibrary => Some(Reason::PasskeyForAnotherLibrary),
         };
-        // The first open always ends in an open library: whatever happened after the sheet, the
-        // app makes its own and says why.
+        // Where other apps here are in a library, the person decides: the passkey's outcome is a
+        // notice over that choice, never a second library made quietly.
+        if let Some(state) = self
+            .facts
+            .as_ref()
+            .filter(|f| !f.test_library)
+            .and_then(DeviceFacts::elsewhere)
+        {
+            self.state = state;
+            self.notice = notice.filter(|_| !quiet_outcome);
+            self.before = None;
+            return;
+        }
+        // Otherwise the first open always ends in an open library: whatever happened after the
+        // sheet, the app makes its own and says why.
         self.state = DeviceState::Starting;
         self.notice = notice;
         effects.push(Effect::MakeLibrary { with_home });

@@ -25,6 +25,7 @@ fn facts(records: Option<&str>, note: Option<DeviceNote>) -> DeviceFacts {
         has_owner_key: true,
         test_library: false,
         unfinished_library: false,
+        other_apps: OtherApps::default(),
     }
 }
 
@@ -550,4 +551,85 @@ fn an_unfinished_first_open_finishes_its_note() {
     f.unfinished_library = true;
     let s = launch(&mut m, f);
     assert_eq!(s.effects, vec![Effect::FinishNote { library: "L".into() }]);
+}
+
+fn in_library(library: &str, apps: &[&str]) -> AppsInLibrary {
+    AppsInLibrary {
+        library: library.into(),
+        apps: apps.iter().map(|a| a.to_string()).collect(),
+    }
+}
+
+#[test]
+fn another_apps_note_is_not_stale_and_this_app_needs_its_passkey() {
+    // Android: Taupe's note names Taupe's own key; Sepia holds a different key.
+    let mut f = facts(None, Some(note("lib-a", true)));
+    f.member_key = Some("sepia-key".into());
+    f.other_apps.in_libraries = vec![in_library("lib-a", &["Taupe"])];
+    let mut m = Device::default();
+    let s = launch(&mut m, f);
+    assert!(!s.effects.contains(&Effect::DiscardStaleNote), "{:?}", s.effects);
+    assert_eq!(s.effects, vec![Effect::TryQuietPasskey]);
+    // No passkey here: the person decides, nothing is made behind their back.
+    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NoPasskey }, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::NeedsPasskey { library: "lib-a".into(), apps: vec!["Taupe".into()] }
+    );
+    assert!(s.effects.is_empty());
+    assert_eq!(s.notice, None);
+    // A cancelled sheet keeps the choice; a passkey for another library says so over it.
+    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::Cancelled }, NOW);
+    assert!(matches!(s.state, DeviceState::NeedsPasskey { .. }));
+    assert_eq!(s.notice, None);
+    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::ForAnotherLibrary }, NOW);
+    assert!(matches!(s.state, DeviceState::NeedsPasskey { .. }));
+    assert_eq!(s.notice, Some(Reason::PasskeyForAnotherLibrary));
+    // A separate library is the person's choice.
+    let s = m.step(DeviceEvent::StartSeparate, NOW);
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+}
+
+#[test]
+fn different_libraries_are_a_choice_that_leads_to_a_passkey() {
+    let mut f = facts(None, None);
+    f.other_apps.in_libraries = vec![in_library("lib-a", &["Taupe"]), in_library("lib-b", &["Tawny"])];
+    let mut m = Device::default();
+    launch(&mut m, f);
+    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NoPasskey }, NOW);
+    let DeviceState::ChooseLibrary { choices } = &s.state else { panic!("{:?}", s.state) };
+    assert_eq!(choices.len(), 2);
+    let s = m.step(DeviceEvent::ChoseLibrary { library: "lib-b".into() }, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::NeedsPasskey { library: "lib-b".into(), apps: vec!["Tawny".into()] }
+    );
+    // A library that wasn't offered changes nothing.
+    let s = m.step(DeviceEvent::ChoseLibrary { library: "lib-z".into() }, NOW);
+    assert!(matches!(s.state, DeviceState::NeedsPasskey { .. }));
+}
+
+#[test]
+fn apps_not_answering_wait_and_look_again_on_return() {
+    let mut f = facts(None, None);
+    f.other_apps.not_answering = vec!["Fawn".into()];
+    let mut m = Device::default();
+    let s = launch(&mut m, f);
+    assert_eq!(s.state, DeviceState::AppsNotAnswering { apps: vec!["Fawn".into()] });
+    assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::Foreground }]);
+    let s = m.step(DeviceEvent::Foreground, NOW);
+    assert_eq!(s.effects, vec![Effect::GatherFacts]);
+    let s = m.step(DeviceEvent::StartSeparate, NOW);
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+}
+
+#[test]
+fn with_no_other_apps_the_first_open_is_silent_on_every_platform() {
+    let mut m = Device::default();
+    launch(&mut m, facts(None, None));
+    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NoPasskey }, NOW);
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+    // Separate and choice events do nothing outside their states.
+    let s = m.step(DeviceEvent::StartSeparate, NOW);
+    assert!(s.effects.is_empty());
 }
