@@ -12,6 +12,9 @@ import Observation
     public private(set) var phase: SessionPhase = .opening
     public private(set) var revision: UInt64 = 0
     public private(set) var namespaceRevisions: [String: UInt64] = [:]
+    /// Device records (pair decisions, the passkey nudge) shaped before `library.devices` was declared here, by record
+    /// id, the latest last. Written once the declaration lands (`apply`), so a choice made early isn't only in memory.
+    @ObservationIgnored var pendingDeviceRecords: [String: String] = [:]
     public private(set) var libraryID: String?
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
@@ -1284,7 +1287,10 @@ import Observation
         if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync() }
         let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
         let lost = !snapshot.usable
+        let gainedDeviceRecords = namespaceRevisions[Self.deviceNamespace] == nil
+            && snapshot.namespaceRevisions[Self.deviceNamespace] != nil
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions
+        if gainedDeviceRecords, !pendingDeviceRecords.isEmpty { Task { await self.writePendingDeviceRecords() } }
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
         combinedInto = snapshot.combinedInto

@@ -705,8 +705,14 @@ import os
     }
 
     public func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan {
+        try await previewCombineAside(pair, insideWork: false)
+    }
+
+    /// `insideWork`: called by a step that already holds `isWorking` (an arrival during an adoption), which this
+    /// preview neither waits for nor releases.
+    private func previewCombineAside(_ pair: LibraryPair, insideWork: Bool) async throws -> CombinePlan {
         do {
-            let plan = try await preview(pair)
+            let plan = try await preview(pair, insideWork: insideWork)
             if !plan.canBringIn || !plan.canCloseSource {
                 Self.trace("plan \(pair.source.prefix(8))->\(pair.kept.prefix(8)): canBringIn \(plan.canBringIn); review \(plan.review == nil ? "nil" : "set"), blockers \(plan.blockers), operations blocked \(plan.operationsBlocked), counts \(plan.countsByCollection), already \(plan.alreadyImported), import access \(plan.importAccessNamespaces), canClose \(plan.canCloseSource)")
             }
@@ -760,10 +766,12 @@ import os
         return mark == last.mark && lastJourneyRead?.pair == pair && journey?.step == step
     }
 
-    private func preview(_ pair: LibraryPair) async throws -> CombinePlan {
-        guard !isWorking else { throw SessionError.notReady }
-        isWorking = true
-        defer { isWorking = false }
+    private func preview(_ pair: LibraryPair, insideWork: Bool = false) async throws -> CombinePlan {
+        if !insideWork {
+            guard !isWorking else { throw SessionError.notReady }
+            isWorking = true
+        }
+        defer { if !insideWork { isWorking = false } }
         reviewedAside = nil
         let (source, kept) = try await openedPair(pair)
         let facts = await OpenTiming.measure("preview.keptFacts") { await keptFacts(kept) }
@@ -1719,6 +1727,8 @@ import os
     }
 
     private func arrive(at pair: LibraryPair, records: LibraryRecords) async throws {
+        // An adoption arrives while it holds `isWorking`: the quiet check below runs inside that step, not after it.
+        let insideWork = isWorking
         asideLibraries = pair
         // What this device decided is in the libraries: first the earlier one's local copy, the device's own records,
         // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
@@ -1734,8 +1744,8 @@ import os
         // Found only when the earlier library holds something the kept one lacks. With nothing to bring (an empty
         // earlier library, or everything already in), the kept library opens quietly, the earlier one stays aside and
         // the question isn't asked (Wave 4d: Sepia showed Found with nothing in it after a join).
-        if let plan = try? await previewCombineAside(pair), !Self.hasSomethingToBring(plan) {
-            await choose(.separate, working: .kept)
+        if let plan = try? await previewCombineAside(pair, insideWork: insideWork), !Self.hasSomethingToBring(plan) {
+            await choose(.separate, working: .kept, insideWork: insideWork)
         }
     }
 
@@ -1777,12 +1787,12 @@ import os
 
     /// Not Now (state 3) or Keep Them Separate (state 4): the app opens `side` on this device and the question is not
     /// asked again on launch. Only this device's own record of the choice is written (`library.devices`).
-    private func choose(_ choice: PairDecisions.Choice, working side: LibrarySide) async {
-        guard !isWorking, let pair = asideLibraries else { return }
+    private func choose(_ choice: PairDecisions.Choice, working side: LibrarySide, insideWork: Bool = false) async {
+        guard insideWork || !isWorking, let pair = asideLibraries else { return }
         if case .otherLibrary = state {} else if journey?.pair != pair { return }
-        isWorking = true
+        if !insideWork { isWorking = true }
         notice = nil
-        defer { isWorking = false }
+        defer { if !insideWork { isWorking = false } }
         do {
             try await checkAside(pair)
             var record = decisions(pair) ?? PairDecisions(choice: choice, working: side)

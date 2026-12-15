@@ -73,16 +73,18 @@ extension ColophonSession {
     @discardableResult
     func keepPairDecisions(_ decisions: PairDecisions, earlier: String, declaring: Bool) async -> Bool {
         if declaring { await declareDeviceRecordsIfMissing() }
-        guard keepsDeviceRecords else {
-            DeviceLibraryFlow.trace("pair decisions not kept in \(libraryID ?? "-"): no device records here (revisions \(namespaceRevisions.keys.sorted()))")
-            return false
-        }
         guard let member = memberID,
               let encoded = try? JSONEncoder().encode(decisions),
               let decisionsJSON = try? JSONSerialization.jsonObject(with: encoded),
               let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": earlier, "decisions": decisionsJSON]),
               let output = try? devicePairWrite(inputJson: String(decoding: input, as: UTF8.self))
         else { return false }
+        guard keepsDeviceRecords else {
+            pendingDeviceRecords["pair:\(member):\(earlier)"] = output
+            DeviceLibraryFlow.trace("pair decisions in \(libraryID ?? "-") wait for device records (declaring \(declaring), revisions \(namespaceRevisions.keys.sorted()))")
+            return false
+        }
+        pendingDeviceRecords["pair:\(member):\(earlier)"] = nil
         return await writeDeviceRecord(output)
     }
 
@@ -99,15 +101,19 @@ extension ColophonSession {
     @discardableResult
     func keepDeviceNudge(_ nudge: DeviceNudge, declaring: Bool) async -> Bool {
         if declaring { await declareDeviceRecordsIfMissing() }
-        guard keepsDeviceRecords, let member = memberID else {
-            DeviceLibraryFlow.trace("nudge not kept in \(libraryID ?? "-"): no device records here (revisions \(namespaceRevisions.keys.sorted()))")
-            return false
-        }
+        guard let member = memberID else { return false }
         var fields: [String: Any] = ["count": nudge.count]
         if let last = nudge.last { fields["lastMs"] = Int64(last.timeIntervalSince1970 * 1000) }
         let write: [String: Any] = ["kind": "nudge", "id": "nudge:\(member)", "fields": fields]
         guard let data = try? JSONSerialization.data(withJSONObject: write) else { return false }
-        return await writeDeviceRecord(String(decoding: data, as: UTF8.self))
+        let output = String(decoding: data, as: UTF8.self)
+        guard keepsDeviceRecords else {
+            pendingDeviceRecords["nudge:\(member)"] = output
+            DeviceLibraryFlow.trace("nudge in \(libraryID ?? "-") waits for device records (revisions \(namespaceRevisions.keys.sorted()))")
+            return false
+        }
+        pendingDeviceRecords["nudge:\(member)"] = nil
+        return await writeDeviceRecord(output)
     }
 
     /// A key of this library declares the catalog in the background at open; a decision made before that finished
@@ -139,6 +145,18 @@ extension ColophonSession {
             return nil
         }
         return ["id": id, "author": author, "fields": value]
+    }
+
+    /// Writes the device records shaped before `library.devices` was declared here, now that it is.
+    func writePendingDeviceRecords() async {
+        guard keepsDeviceRecords, phase != .locked else { return }
+        let pending = pendingDeviceRecords
+        for (id, output) in pending.sorted(by: { $0.key < $1.key }) {
+            // A newer decision for the same record may have been written meanwhile: only the one still pending goes.
+            guard pendingDeviceRecords[id] == output else { continue }
+            pendingDeviceRecords[id] = nil
+            if await writeDeviceRecord(output) { DeviceLibraryFlow.trace("device record \(id) kept once device records landed") }
+        }
     }
 
     /// Writes a `{kind, id, fields}` record the core shaped. Over whatever the library holds now: a device's own

@@ -40,7 +40,7 @@ extension DeviceLibraryFlow {
     /// Called from the key watch, so it runs at open, after a join or a bring-in, and when this device becomes a key.
     func keepEverydayUse(_ session: ColophonSession) async {
         guard allowsDeviceLibraryActions, let library = session.libraryID, let member = session.memberID,
-              session.hasUsableContent, !session.staysOpen, canChangeKeys else { return }
+              session.phase != .locked, session.hasUsableContent, !session.staysOpen, canChangeKeys else { return }
         // The device's own decisions (`library.devices`) aren't the app's data: a device let in before the catalog had
         // them keeps them in memory, and that never holds back the app's everyday use.
         let namespaces = session.worker.configuration.namespaces.filter { $0 != ColophonSession.deviceNamespace }

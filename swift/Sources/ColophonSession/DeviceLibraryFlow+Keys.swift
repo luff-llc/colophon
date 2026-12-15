@@ -139,6 +139,8 @@ extension DeviceLibraryFlow {
             _ = await self?.thisDeviceKeyID()
             while !Task.isCancelled {
                 guard let self, let session = self.session, session === watched else { return }
+                // A locked library answers nothing: its watch ends, and the next open starts a new one.
+                guard session.phase != .locked else { return }
                 await self.refreshDates(session)
                 await self.adoptDeviceKey(session)
                 await self.keepEverydayUse(session)
