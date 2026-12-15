@@ -52,7 +52,9 @@ final class MediumSource: HostSource, @unchecked Sendable {
         let next = Array(paths[start..<min(paths.count, start + Self.aheadCount)])
         guard var read = try? medium.read(next) else { return nil }
         let bytes = read.removeValue(forKey: path)
-        lock.withLock { if bulk > 0 { ahead = read } }
+        // Kept beside what other directories read ahead: the core reads in fold order (clock, author), not path order,
+        // so a library written by several devices moves between directories; each entry goes once taken.
+        lock.withLock { if bulk > 0 { ahead.merge(read) { _, new in new } } }
         return bytes
     }
 }
@@ -135,7 +137,14 @@ actor SessionWorker {
     let configuration: SessionConfiguration
     private var memberKeys: any AsyncKeyProvider
     private var medium: (any RecordMedium)?
-    private var engine: ColophonEngine? { didSet { if engine == nil { memberOpened = false; loadDeferred = false } } }
+    private var engine: ColophonEngine? { didSet { if engine == nil { memberOpened = false; loadDeferred = false; endDeferredBulk(); engineSource = nil } } }
+    /// The record source the open engine reads through. Kept in its whole-library mode (`beginBulk`) while a load is
+    /// deferred: the load reads every record later, and one at a time each costs a lock and checks (10 s at 40,000).
+    private var engineSource: MediumSource?
+    private var deferredBulk = false
+    private func endDeferredBulk() {
+        if deferredBulk { engineSource?.endBulk(); deferredBulk = false }
+    }
     private var memberCustody: KeyCustody?
     /// The listing the engine last took (see `take(_:into:)`). Nil means the next reconcile refreshes in full.
     /// How many reconciles handed the engine the whole listing, and how many only what changed (tests read these).
@@ -436,11 +445,14 @@ actor SessionWorker {
     }
 
     private func load(_ engine: ColophonEngine) async throws {
+        let source = self.engine === engine ? engineSource : nil
+        source?.beginBulk()
+        defer { source?.endBulk() }
         let changes = try await trackInterruptedAuthorityChange(in: engine) {
             try await engine.run { try $0.load() }
         }
         engine.endEarlyReads()
-        if self.engine === engine { loadDeferred = false }
+        if self.engine === engine { loadDeferred = false; endDeferredBulk() }
         observeAuthorityChanges(changes, from: engine)
     }
 
@@ -666,6 +678,8 @@ actor SessionWorker {
         let source = MediumSource(try storage())
         source.beginBulk()
         defer { source.endBulk() }
+        endDeferredBulk()
+        engineSource = source
         let opened = try await OpenTiming.measure("engine.open", detail: "\(saved == nil ? "cold" : "resumed") files \(entries.count) scope \(configuration.openedNamespaces.isEmpty ? "all" : String(configuration.openedNamespaces.count))") {
             try await ColophonEngine.open(source: source, listing: listed(entries),
                 identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.openedNamespaces,
@@ -759,7 +773,10 @@ actor SessionWorker {
             early ? try await engine.unlockEpochsBeforeLoad(answers: answers)
                   : try await engine.finishUnlockEpochs(answers: answers)
         } }
-        if early { loadDeferred = true }
+        if early {
+            loadDeferred = true
+            if !deferredBulk { engineSource?.beginBulk(); deferredBulk = true }
+        }
         observeAuthorityChanges(changes, from: engine)
         memberOpened = true
     }
