@@ -1274,9 +1274,11 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
     assert!(eb.set_read_scope(vec!["notes".into()]).is_ok());
     assert_eq!(notes(&eb).len(), 2, "still readable in scope");
     assert!(eb.source_faults().unwrap().is_empty());
+    // Only live slots and head marks are compared by version; immutable records by their bytes.
     let want = eb.version_paths(vec!["ops/x".into()]).unwrap();
     assert!(
-        want.contains(&"ops/x".to_string()) && want.iter().any(|p| p.starts_with("authority/"))
+        want.iter().all(|p| p.starts_with("state/") || p.starts_with("heads/")),
+        "{want:?}"
     );
     let aborted = eb.exchange_abort(home_id.clone()).unwrap();
     assert!(aborted.faults.is_empty());

@@ -94,9 +94,24 @@ fn run(n: usize) {
         NOW,
     )
     .unwrap();
+    let t_open = t.elapsed();
     let steps = r.begin_unlock_epochs();
-    r.finish_unlock_epochs(host.answer_epochs(&writer, steps))
+    r.unlock_epochs_before_load(host.answer_epochs(&writer, steps))
         .unwrap();
+    let t_keys = t.elapsed();
+    let early = r.query_saved(NS, "notebooks", json!({})).unwrap();
+    let t_first = t.elapsed();
+    r.load().unwrap();
+    let after = r.query(NS, "notebooks", json!({})).unwrap();
+    assert_eq!(early, after, "the first rows from the saved fold are the rows after the load");
+    println!(
+        "  first rows before the load           {:>7.1} ms  (open {:.1} ms + keys {:.1} ms + query {:.1} ms; load after {:.1} ms)",
+        t_first.as_secs_f64() * 1000.0,
+        t_open.as_secs_f64() * 1000.0,
+        (t_keys - t_open).as_secs_f64() * 1000.0,
+        (t_first - t_keys).as_secs_f64() * 1000.0,
+        (t.elapsed() - t_first).as_secs_f64() * 1000.0,
+    );
     row(
         "resumed open (nothing new)",
         &EngineStats::default(),

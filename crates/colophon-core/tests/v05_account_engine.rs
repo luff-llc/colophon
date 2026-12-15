@@ -947,3 +947,37 @@ fn a_resumed_open_with_nothing_new_does_no_signature_check_decryption_or_fold() 
     assert_eq!(c.stats().folds_applied_last, 40);
     assert_eq!(view(&c), want);
 }
+
+/// A fast open: the keys open, the first rows come from the saved fold, and the records load when something needs
+/// them. The rows before the load are the rows after it; writes and record reads wait for the load.
+#[test]
+fn the_first_rows_come_from_the_saved_fold_and_the_load_runs_when_needed() {
+    let w = world(12);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let want = e.query("notes", "notebooks", json!({})).unwrap();
+    let saved = e.save([5; 32]).unwrap();
+    let mut r = Engine::open(
+        w.src.clone(),
+        w.src.listing(),
+        Identity::Member(w.member.clone()),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
+        Some(&saved),
+        w.f.account.now_ms(),
+    )
+    .unwrap();
+    let steps = r.begin_unlock_epochs();
+    r.unlock_epochs_before_load(w.f.host.answer_epochs(&w.member, steps))
+        .unwrap();
+    assert!(r.is_load_deferred());
+    assert!(r.query("notes", "notebooks", json!({})).is_err(), "records not loaded yet");
+    let early = r.query_saved("notes", "notebooks", json!({})).unwrap();
+    assert_eq!(early, want);
+    assert_eq!(r.revisions(), e.revisions(), "the revisions the saved state recorded");
+    r.ensure_loaded().unwrap();
+    assert!(!r.is_load_deferred());
+    assert!(r.take_load_changes().is_some());
+    assert!(r.take_load_changes().is_none(), "taken once");
+    assert_eq!(r.query("notes", "notebooks", json!({})).unwrap(), want);
+    assert_eq!(r.stats().signatures_verified, 0);
+}

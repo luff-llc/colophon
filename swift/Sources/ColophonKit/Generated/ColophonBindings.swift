@@ -1638,6 +1638,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func identity() throws  -> AccountIdentity
     
     /**
+     * Whether the load waits (after `unlock_epochs_before_load`, before anything needed the records).
+     */
+    func isLoadDeferred() throws  -> Bool
+    
+    /**
      * Whether the vault seed is held.
      */
     func isUnlocked() throws  -> Bool
@@ -1691,6 +1696,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * Read every listed record not yet read and judge them (the unlock calls do this too).
+     * Read the records. After `unlock_epochs_before_load` this runs the deferred load (or answers what a call that
+     * needed the records already loaded, once).
      */
     func load() throws  -> Changes
     
@@ -1770,6 +1777,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * A named domain query; `args_json` is JSON (or empty). Result as `view_json`.
      */
     func queryJson(namespace: String, name: String, argsJson: String) throws  -> String
+    
+    /**
+     * [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+     * records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+     */
+    func querySavedJson(namespace: String, name: String, argsJson: String) throws  -> String
     
     /**
      * The whole blob's authenticated plaintext.
@@ -1869,6 +1882,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * The tools this session can call (JSON array).
      */
     func toolsJson() throws  -> String
+    
+    /**
+     * [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+     * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+     */
+    func unlockEpochsBeforeLoad(answers: [EpochAnswer]) throws  -> Changes
     
     /**
      * The verdict the engine would give `bytes` at `path`, without holding them.
@@ -3165,6 +3184,18 @@ open func identity()throws  -> AccountIdentity  {
 }
     
     /**
+     * Whether the load waits (after `unlock_epochs_before_load`, before anything needed the records).
+     */
+open func isLoadDeferred()throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_is_load_deferred(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Whether the vault seed is held.
      */
 open func isUnlocked()throws  -> Bool  {
@@ -3294,6 +3325,8 @@ open func liveVerdicts()throws  -> [LiveVerdict]  {
     
     /**
      * Read every listed record not yet read and judge them (the unlock calls do this too).
+     * Read the records. After `unlock_epochs_before_load` this runs the deferred load (or answers what a call that
+     * needed the records already loaded, once).
      */
 open func load()throws  -> Changes  {
     return try  FfiConverterTypeChanges_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -3493,6 +3526,22 @@ open func queryJson(namespace: String, name: String, argsJson: String)throws  ->
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_query_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(argsJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+     * records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+     */
+open func querySavedJson(namespace: String, name: String, argsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_query_saved_json(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(namespace),
         FfiConverterString.lower(name),
@@ -3741,6 +3790,20 @@ open func toolsJson()throws  -> String  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_tools_json(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+     * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+     */
+open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
+    return try  FfiConverterTypeChanges_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeEpochAnswer.lower(answers),uniffiCallStatus
     )
 })
 }
@@ -23559,6 +23622,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_identity() != 32999) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_is_load_deferred() != 5376) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked() != 9517) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23589,7 +23655,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_live_verdicts() != 34126) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_load() != 38612) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_load() != 36821) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_me() != 55437) {
@@ -23635,6 +23701,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_query_json() != 13438) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json() != 42594) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_read_blob() != 64929) {
@@ -23692,6 +23761,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_tools_json() != 21819) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() != 13329) {
