@@ -78,6 +78,10 @@ import Observation
     /// Loads the records behind the first rows (`SessionWorker.finishDeferredLoad`): an open answers from the folds it
     /// saved, then this job loads the rest. Fired once the library is open; anything that needs records loads sooner.
     @ObservationIgnored let loadJob = JobID("library.load")
+    /// Reseals the saved folds that fell behind (`saveForNextOpen`), so the next open answers its first rows without
+    /// loading: about 2 s after the last change, a write or a sync pass that landed records, within the budget.
+    @ObservationIgnored let resealJob = JobID("library.reseal")
+    nonisolated static let resealDelay: Duration = .seconds(2)
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
@@ -115,7 +119,7 @@ import Observation
     init(configuration: SessionConfiguration, expectedAccount: String?, deviceKeychain: DeviceKeychain? = nil) {
         worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount, deviceKeychain: deviceKeychain); homesConfigured = !configuration.homes.isEmpty
         if homesConfigured { syncState = .idle }
-        let syncJob = syncJob, dueJob = dueJob, packJob = packJob, loadJob = loadJob
+        let syncJob = syncJob, dueJob = dueJob, packJob = packJob, loadJob = loadJob, resealJob = resealJob
         let sync: @Sendable () async -> JobNext = { [weak self] in await self?.syncPass() ?? .idle }
         let due: @Sendable () async -> JobNext = { [weak self] in await self?.duePass() ?? .idle }
         let worker = worker
@@ -125,16 +129,18 @@ import Observation
             await self?.deferredLoadFinished(loaded)
             return .idle
         }
+        let reseal: @Sendable () async -> JobNext = { await worker.saveForNextOpen(); return .idle }
         schedule { scheduler in
             await scheduler.register(syncJob, on: [.foreground, .homeEvent, .networkChange], paused: true, run: sync)
             await scheduler.register(dueJob, on: [.foreground], paused: true, run: due)
             await scheduler.register(packJob, on: [.foreground], run: pack)
             await scheduler.register(loadJob, on: [.foreground], run: load)
+            await scheduler.register(resealJob, on: [], run: reseal)
         }
     }
     deinit {
         checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel()
-        let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob, packJob, loadJob], previous = schedulerChain
+        let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob, packJob, loadJob, resealJob], previous = schedulerChain
         Task { await previous?.value; for job in jobs { await scheduler.remove(job) } }
     }
 
@@ -1289,6 +1295,7 @@ import Observation
         if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync() }
         let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
         let lost = !snapshot.usable
+        let revisionBefore = revision
         let gainedDeviceRecords = namespaceRevisions[Self.deviceNamespace] == nil
             && snapshot.namespaceRevisions[Self.deviceNamespace] != nil
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions
@@ -1302,6 +1309,10 @@ import Observation
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
         usable = !lost
         if !lost { scheduleCheckpoint() }
+        if !lost, snapshot.revision != revisionBefore {
+            let resealJob = resealJob
+            schedule { await $0.wake(resealJob, after: Self.resealDelay) }
+        }
         for invalidate in caches.values { invalidate(changed, lost) }
         lastError = nil
         if dueOn, soonestDue != plannedDue {

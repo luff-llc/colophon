@@ -767,7 +767,8 @@ actor SessionWorker {
     }
     /// Inside the gate.
     private func storeForNextOpen() async throws {
-        guard let engine, let account = accountID, phaseIsReady else { return }
+        // Still deferred, nothing was loaded or written since the saved folds: they are what the next open needs.
+        guard let engine, let account = accountID, phaseIsReady, !loadDeferred else { return }
         let state = try await engine.run { engine in try withEntropy(32) { try engine.saveForNextOpen(nonceSeed: $0) } }
         try await cache.save(SavedFile.stored(state), libraryID: account)
         lastSavedMark = nil
