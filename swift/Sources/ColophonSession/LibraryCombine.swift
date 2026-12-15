@@ -85,7 +85,8 @@ struct CombineSigningSession: Sendable {
         let json = try await withReaders(source: source, kept: importer ?? kept.worker) { from, into in
             let current = try from.bringInPlanJson(into: into, spaces: spaces)
             let plan = try JSONDecoder().decode(CombinePlan.self, from: Data(current.utf8))
-            guard reviewed.review != nil, plan.review == reviewed.review else { throw SessionError.destinationChanged }
+            guard reviewed.review != nil, plan.review == reviewed.review || plan.showsTheSame(as: reviewed)
+            else { throw SessionError.destinationChanged }
             guard plan.canBringIn else {
                 throw plan.blockers.isEmpty ? CombineFailure.itemsUnavailable : CombineFailure.importAccessRequired
             }

@@ -95,6 +95,14 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
         let reasons: [String]?
     }
 
+    /// What the person reviewed is still what this plan would do: the same counts, the same items left behind, the
+    /// same already there and the same answer to "can bring in". The review digest also covers both heads, which move
+    /// for things the person never saw (a device's own decision record, a key's catalog step at open).
+    func showsTheSame(as reviewed: CombinePlan) -> Bool {
+        countsByCollection == reviewed.countsByCollection && itemsThatCannotBeCarried == reviewed.itemsThatCannotBeCarried
+            && alreadyImported == reviewed.alreadyImported && canBringIn == reviewed.canBringIn
+    }
+
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         closingLibraryName = try values.decodeIfPresent(String.self, forKey: .closingLibraryName) ?? "Library"
