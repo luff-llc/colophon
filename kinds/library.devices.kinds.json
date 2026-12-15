@@ -21,6 +21,10 @@
       "working": {
         "type": "string",
         "max": 8
+      },
+      "closed": {
+        "type": "string",
+        "max": 128
       }
     },
     "required": [
