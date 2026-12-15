@@ -758,6 +758,7 @@ record:EngineStats.held_paths
 record:EngineStats.ignored_paths
 record:EngineStats.payloads_decrypted
 record:EngineStats.records_read
+record:EngineStats.refused_parts
 record:EngineStats.signatures_verified
 record:EngineStats.skipped_reads
 record:EngineStats.unread_paths

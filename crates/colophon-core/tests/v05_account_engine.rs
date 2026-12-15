@@ -1041,3 +1041,34 @@ fn an_empty_namespace_answers_from_its_saved_fold() {
     assert_eq!(r.query_saved("notes", "notebooks", json!({})).unwrap(), want);
     assert!(r.saved_reader().is_some_and(|s| s.namespaces().iter().any(|n| n == "notes")));
 }
+
+/// A part is named by what it holds and everything it is sealed under: the same fold saved by an open that reads one
+/// namespace and by one that reads more is two names, so a host that writes only names it lacks never keeps a part a
+/// later open cannot unseal (found on a device: the first rows waited for the load, silently).
+#[test]
+fn a_part_sealed_under_another_scope_is_another_name() {
+    let w = world(4);
+    let opened = |namespaces: Vec<String>, saved: Option<&Saved>| {
+        let mut o = EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry());
+        o.namespaces = namespaces;
+        let mut e = Engine::open(w.src.clone(), w.src.listing(), Identity::Member(w.member.clone()), o, saved,
+            w.f.account.now_ms()).unwrap();
+        let steps = e.begin_unlock_epochs();
+        e.finish_unlock_epochs(w.f.host.answer_epochs(&w.member, steps)).unwrap();
+        e
+    };
+    let mut narrow = opened(vec!["notes".into()], None);
+    let a = narrow.save_for_next_open([1; 32]).unwrap();
+    let mut wide = opened(vec!["notes".into(), "library.devices".into()], None);
+    let b = wide.save_for_next_open([2; 32]).unwrap();
+    let names = |s: &Saved| s.parts.keys().cloned().collect::<std::collections::BTreeSet<_>>();
+    assert!(names(&a).is_disjoint(&names(&b)), "{:?} / {:?}", names(&a), names(&b));
+    // What a host that keeps every name it was given holds: the wide open refuses only the narrow scope's parts.
+    let mut held = b.clone();
+    held.parts.extend(a.parts.clone());
+    let reopened = opened(vec!["notes".into(), "library.devices".into()], Some(&held));
+    assert_eq!(reopened.stats().refused_parts, a.parts.len() as u64);
+    let clean = opened(vec!["notes".into(), "library.devices".into()], Some(&b));
+    assert_eq!(clean.stats().refused_parts, 0);
+}

@@ -1424,6 +1424,7 @@ impl AccountEngine {
                 ignored_paths: s.ignored_paths,
                 held_paths: s.held_paths as u64,
                 unread_paths: s.unread_paths as u64,
+                refused_parts: s.refused_parts,
             })
         })
     }

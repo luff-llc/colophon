@@ -38,6 +38,11 @@ fn header(account: &str, me: &Identity, scope: &[String]) -> Result<Vec<u8>> {
     }))
 }
 
+/// What a seal for `account`, `me` and `scope` binds (its header), for naming what it seals.
+pub fn binding(account: &str, me: &Identity, scope: &[String]) -> Result<Vec<u8>> {
+    header(account, me, scope)
+}
+
 /// Seal `plain` for `account`, `me` and the namespace `scope`.
 pub fn seal(
     plain: &[u8],

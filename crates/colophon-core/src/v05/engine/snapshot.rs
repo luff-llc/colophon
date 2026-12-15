@@ -30,8 +30,8 @@ pub fn memo_part(namespace: &str, id: &str) -> String {
     format!("{namespace}/memo/{id}")
 }
 /// What a part name names: `(namespace, true)` for a memo chunk, `(namespace, false)` for a fold. Every name ends in
-/// an ID made from the part's content ([`chunk_id`]), so a host that keeps parts as files writes only the names it does
-/// not hold yet.
+/// an ID made from the part's content and everything it is sealed under ([`chunk_id`]), so a host that keeps parts as
+/// files writes only the names it does not hold yet, and a part sealed differently is always another name.
 pub fn parse_part(name: &str) -> Option<(&str, bool)> {
     if let Some((ns, _)) = name.split_once("/memo/") {
         return Some((ns, true));
@@ -325,9 +325,19 @@ fn entry(r: &mut R<'_>, keys: &[String]) -> Option<RecordMemo> {
 }
 
 /// A chunk's ID: the first 16 hex of the SHA-256 of its plaintext, so equal chunks have equal names.
-pub fn chunk_id(plain: &[u8]) -> String {
+/// Keyed by the device's checkpoint key, so a name says nothing about what the part holds, and bound to the seal's
+/// account, member and scope: the same content sealed under another scope (an open that reads more namespaces) or
+/// another key is another name, never a held file the host keeps instead.
+/// `binding` is [`super::seal::binding`] of the seal.
+pub fn chunk_id(key: &[u8; 32], binding: &[u8], plain: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    crate::v05::engine::hex(&Sha256::digest(plain)[..8])
+    let mut h = Sha256::new();
+    h.update(b"colophon/saved-part-id\0");
+    h.update(key);
+    h.update((binding.len() as u64).to_be_bytes());
+    h.update(binding);
+    h.update(plain);
+    crate::v05::engine::hex(&h.finalize()[..8])
 }
 
 #[cfg(test)]
