@@ -333,24 +333,29 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     /// when there are more than `maximumPacks` of them. Each pack is published through the journal (all or none, for
     /// every process); only then are the loose copies and the packs it replaces removed. A loose record whose packed
     /// copy holds other bytes stays loose (only a writer outside this protocol makes one). Returns the records moved.
-    /// A background job runs it; it never changes what a listing or a read answers.
+    /// A background job runs it; it never changes what a listing or a read answers. One run moves at most `maximumMoved`
+    /// records, so the folder's lock is held for a short batch (readers wait at most a second for it): call it again
+    /// while it moves something.
     @discardableResult
-    public func pack(minimumLoose: Int = 256, maximumPacks: Int = 8) throws -> Int {
+    public func pack(minimumLoose: Int = 256, maximumPacks: Int = 8, maximumMoved: Int = 1_000) throws -> Int {
         defer { signal() }
         return try downloadAfterUnlock {
             try coordinate {
                 guard let root = try DirectoryHandle.open(folder.path) else { return 0 }
                 let journal = try openJournal(root)
+                // The folder is listed before the lock: at 40,000 loose records the walk alone took most of a second, which
+                // every reader would wait out. Under the lock a record listed here and gone since is skipped (`readFile`).
+                var listed: [MediumEntry] = []
+                try list(root, prefix: "", into: &listed)
+                let packable = listed.map(\.path).filter(Self.isPackable)
                 let exclusive = try FolderFiles.Lock(journal, exclusive: true)
                 return try withExtendedLifetime(exclusive) { () throws -> Int in
                     try recover(root, journal)
-                    var listed: [MediumEntry] = []
-                    try list(root, prefix: "", into: &listed)
-                    let loose = listed.map(\.path).filter(Self.isPackable)
+                    let loose = Array(packable.sorted().prefix(maximumMoved))
                     let existing = try packs(root)
                     let small = existing.filter { $0.index.size < PackFile.targetBytes / 2 }
                     let merge = small.count > maximumPacks
-                    guard loose.count >= minimumLoose || merge else { return 0 }
+                    guard packable.count >= minimumLoose || merge else { return 0 }
                     var records: [String: Data] = merge ? try readPacked(root, small.flatMap(\.index.paths), packs: small) : [:]
                     let held = try readPacked(root, loose, packs: existing)
                     var stale: [String] = [] // loose copies to remove once their packs are in place

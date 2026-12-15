@@ -334,9 +334,15 @@ actor SessionWorker {
     /// Packs settled records when the folder holds enough loose ones (`FolderMedium.pack`; cheap when it doesn't). Between
     /// the worker's other steps; a failure leaves every record where it was and is tried on the next trigger.
     func packRecords() async {
-        _ = try? await gated {
-            guard let folder = try storage() as? FolderMedium else { return 0 }
-            return try folder.pack()
+        // In short batches, each its own step: a 40,000-record folder held the lock for 15 s in one run, and every
+        // reader in that time (this app's other libraries, a sibling) waited past its deadline and saw `busy`.
+        for _ in 0..<256 {
+            let moved = (try? await gated { () throws -> Int in
+                guard let folder = try storage() as? FolderMedium else { return 0 }
+                return try folder.pack()
+            }) ?? 0
+            guard moved > 0, !Task.isCancelled else { break }
+            await Task.yield()
         }
         await compactIfWanted()
     }
