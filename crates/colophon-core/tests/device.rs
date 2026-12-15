@@ -26,6 +26,7 @@ fn facts(records: Option<&str>, note: Option<DeviceNote>) -> DeviceFacts {
         test_library: false,
         unfinished_library: false,
         other_apps: OtherApps::default(),
+        quiet_passkey_check: true,
     }
 }
 
@@ -632,4 +633,27 @@ fn with_no_other_apps_the_first_open_is_silent_on_every_platform() {
     // Separate and choice events do nothing outside their states.
     let s = m.step(DeviceEvent::StartSeparate, NOW);
     assert!(s.effects.is_empty());
+}
+
+#[test]
+fn without_a_quiet_passkey_check_a_first_open_asks() {
+    let mut f = facts(None, None);
+    f.quiet_passkey_check = false;
+    let mut m = Device::default();
+    let s = launch(&mut m, f.clone());
+    assert_eq!(s.state, DeviceState::FirstOpen);
+    assert!(s.effects.is_empty(), "{:?}", s.effects);
+    // A passkey the person chose that isn't a library's keeps the question, with its words.
+    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NotForLibrary }, NOW);
+    assert_eq!(s.state, DeviceState::FirstOpen);
+    assert_eq!(s.notice, Some(Reason::PasskeyNotForLibrary));
+    let s = m.step(DeviceEvent::StartSeparate, NOW);
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+    // A test library is still made at once.
+    f.test_library = true;
+    let s = launch(&mut Device::default(), f);
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: true }]);
+    // Facts from a host that doesn't send the field read as Apple's.
+    let json: DeviceFacts = serde_json::from_str("{}").unwrap();
+    assert!(json.quiet_passkey_check);
 }
