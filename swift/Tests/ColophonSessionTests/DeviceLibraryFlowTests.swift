@@ -1011,7 +1011,6 @@ import ColophonKeys
         // The launch's own pass may still be running behind the open library: a finished pass is what counts.
         #expect(await first.session?.syncNow() == true)
         #expect(first.recentlySynced(account), "a finished pass is kept")
-        await first.lockAsideReaders()
         await first.session?.lock()
 
         var silentApp = app
