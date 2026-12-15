@@ -191,6 +191,10 @@ import Observation
             startSyncLoop(); startDueLoop()
             // The first rows answer from the saved folds off the engine's queue (`querySavedEarly`); the rest loads now.
             if await worker.hasDeferredLoad { let loadJob = loadJob; schedule { await $0.fire(loadJob, .foreground) } }
+            // The scheduler starts in the foreground and fires its foreground jobs only on a change of mode: a cold
+            // launch would never pack, and 40,000 loose records stay loose (each launch lists them). Once per open.
+            let packJob = packJob
+            schedule { await $0.fire(packJob, .foreground) }
         }
         restoreTask = task
         await task.value
