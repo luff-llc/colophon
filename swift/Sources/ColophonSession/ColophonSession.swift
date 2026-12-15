@@ -75,6 +75,9 @@ import Observation
     /// Loads the records behind the first rows (`SessionWorker.finishDeferredLoad`): an open answers from the folds it
     /// saved, then this job loads the rest. Fired once the library is open; anything that needs records loads sooner.
     @ObservationIgnored let loadJob = JobID("library.load")
+    /// The restore deferred the load: the sync and due loops start after it, and the first query (or a second's wait)
+    /// starts it, so the first rows never wait behind the load.
+    @ObservationIgnored private var loadPending = false
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
@@ -118,7 +121,8 @@ import Observation
         let worker = worker
         let pack: @Sendable () async -> JobNext = { await worker.packRecords(); return .idle }
         let load: @Sendable () async -> JobNext = { [weak self] in
-            if await worker.finishDeferredLoad() { await self?.refresh() }
+            let loaded = await worker.finishDeferredLoad()
+            await self?.deferredLoadFinished(loaded)
             return .idle
         }
         schedule { scheduler in
@@ -178,9 +182,15 @@ import Observation
                 guard canPublish(lease, generation), !Task.isCancelled else { return }
                 apply(snapshot)
             } catch { if canPublish(lease, generation) { fail(error) } }
-            startSyncLoop(); startDueLoop()
-            let loadJob = loadJob
-            schedule { await $0.fire(loadJob, .foreground) }
+            if await worker.hasDeferredLoad {
+                // The first rows answer from the saved folds; the load (and the sync that would force it) waits for the
+                // first query, or a second at most.
+                loadPending = true
+                let loadJob = loadJob
+                schedule { await $0.wake(loadJob, after: .seconds(1), inBackground: true) }
+            } else {
+                startSyncLoop(); startDueLoop()
+            }
         }
         restoreTask = task
         await task.value
@@ -673,6 +683,7 @@ import Observation
         let observed = namespaceRevisions[namespace, default: 0]
         do {
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+            if loadPending { let loadJob = loadJob; schedule { await $0.fire(loadJob, .foreground) } }
             guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
@@ -691,6 +702,7 @@ import Observation
         let observed = observedRevision
         do {
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+            if loadPending { let loadJob = loadJob; schedule { await $0.fire(loadJob, .foreground) } }
             guard context == lease, hasUsableContent else { throw SessionError.staleRevision }
             return (bytes, observed)
         } catch {
@@ -932,6 +944,16 @@ import Observation
     }
 
     // MARK: Lock
+
+    private func deferredLoadFinished(_ loaded: Bool) async {
+        guard loadPending else { return }
+        loadPending = false
+        if !suspended { startSyncLoop(); startDueLoop() }
+        if loaded { await refresh() }
+    }
+
+    /// Seals the saved state so the next open shows its first rows from it: when the app leaves the foreground.
+    public func saveForNextOpen() async { await worker.saveForNextOpen() }
 
     /// Hides the content and drops every secret the engine holds: call it when the app enters the background.
     /// `unlock()` opens it again (`LibraryGate` calls it on foreground entry); `restore()` and `refresh()` leave a locked session locked.

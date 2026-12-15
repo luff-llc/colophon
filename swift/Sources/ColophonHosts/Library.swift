@@ -244,9 +244,11 @@ private actor Opener {
     private func background() {
         inForeground = false
         let mode = currentMode
+        let session = flow.session
         Task { [scheduler, flow] in
             await scheduler.setMode(mode)
             await flow.enteredBackground()
+            await session?.saveForNextOpen()
         }
     }
 

@@ -473,6 +473,7 @@ actor SessionWorker {
                 finalExchange = .invalidated
                 await owner.lock()
             }
+            try? await storeForNextOpen()
             await engine?.lock(); engine = nil; memberOpened = false
             await dropCombineReader()
             return snapshot(phase: .locked, members: [], requests: [], notices: .empty)
@@ -754,6 +755,21 @@ actor SessionWorker {
     private func loadSaved(_ account: String, part: String? = nil) async throws -> SavedState? {
         guard let stored = try? await cache.load(libraryID: account, part: part) else { return nil }
         return SavedFile.state(stored)
+    }
+    /// An early unlock left the records to load (`finishDeferredLoad`).
+    var hasDeferredLoad: Bool { loadDeferred }
+
+    /// Reseals every fold the saved state left behind (an ordinary save reseals one only past a tail), so the next open
+    /// answers its first rows from saved folds. When the app leaves the foreground, and before a lock.
+    func saveForNextOpen() async {
+        _ = try? await gated { try await storeForNextOpen() }
+    }
+    /// Inside the gate.
+    private func storeForNextOpen() async throws {
+        guard let engine, let account = accountID, phaseIsReady else { return }
+        let state = try await engine.run { engine in try withEntropy(32) { try engine.saveForNextOpen(nonceSeed: $0) } }
+        try await cache.save(SavedFile.stored(state), libraryID: account)
+        lastSavedMark = nil
     }
     func saveCheckpoint() async throws {
         try await gated {
@@ -3187,9 +3203,11 @@ actor SessionWorker {
         let args = String(decoding: arguments, as: UTF8.self)
         // Before the deferred load, a query answers from the folds this device saved (the first rows); `null` when no
         // saved fold fits, then the full query loads the records first.
-        if loadDeferred {
-            let early = try await engine.run { try $0.querySavedJson(namespace: namespace, name: name, argsJson: args) }
-            if early != "null" { return Self.queryResult(early) }
+        // A saved fold answers only when the listing names exactly the operations it folded; otherwise it declines
+        // (`unavailable`) and the full query answers.
+        if loadDeferred, let early = try? await engine.run({ try $0.querySavedJson(namespace: namespace, name: name, argsJson: args) }),
+           early != "null" {
+            return Self.queryResult(early)
         }
         let text = try await engine.run { try $0.queryJson(namespace: namespace, name: name, argsJson: args) }
         return Self.queryResult(text)
