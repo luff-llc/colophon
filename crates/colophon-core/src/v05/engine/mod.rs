@@ -461,6 +461,30 @@ struct SavedFold {
     len: usize,
     prefix: [u8; 32],
 }
+/// The saved folds a fast open may answer from, apart from the engine: a host keeps it outside the engine's lock so
+/// the first screen never waits on a load or an exchange, and drops it once the engine has loaded. It answers the
+/// same as [`Engine::query_saved`] for the namespaces it holds, at the moment it was made.
+pub struct SavedReader {
+    folds: BTreeMap<String, crate::engine::Namespace>,
+}
+impl SavedReader {
+    /// A domain query over the saved fold of `namespace`, or `None` when this reader does not hold it.
+    pub fn query(&self, namespace: &str, name: &str, args: &Value) -> Option<Result<Outcome<Value>>> {
+        let fold = self.folds.get(namespace)?;
+        if !args.is_object() {
+            return Some(Err(malformed("query arguments must be an object")));
+        }
+        Some(match fold.query(name, args) {
+            Ok(v) => Ok(Outcome::success(v)),
+            Err(e) => Err(malformed(e.to_string())),
+        })
+    }
+    /// The namespaces it answers for.
+    pub fn namespaces(&self) -> Vec<String> {
+        self.folds.keys().cloned().collect()
+    }
+}
+
 /// A record memo chunk whose seal opened at `open`, decoded at `load`.
 struct PendingChunk {
     namespace: String,
@@ -779,6 +803,10 @@ impl<S: RecordSource> Engine<S> {
         self.stats.unread_paths = self.ix.unread.len();
     }
 
+    /// False once the engine refused for good (an inconsistent source or home): it answers nothing more.
+    pub fn is_usable(&self) -> bool {
+        self.failure.is_none()
+    }
     pub(crate) fn check_usable(&self) -> Result<()> {
         match &self.failure {
             Some(f) => Err(f.clone()),
@@ -1281,6 +1309,19 @@ impl<S: RecordSource> Engine<S> {
             None => self.load_changes = Some(c),
         }
         Ok(())
+    }
+    /// The saved folds that answer before the load (the readable namespaces whose fold stands for exactly what the
+    /// listing holds), as a reader apart from the engine; `None` once loaded or when none does.
+    pub fn saved_reader(&self) -> Option<SavedReader> {
+        if !self.is_load_deferred() {
+            return None;
+        }
+        let folds: BTreeMap<String, crate::engine::Namespace> = self
+            .early
+            .iter()
+            .filter_map(|ns| Some((ns.clone(), self.account.readable_saved_fold(ns)?.clone())))
+            .collect();
+        (!folds.is_empty()).then_some(SavedReader { folds })
     }
     /// Whether the load waits ([`Engine::unlock_epochs_before_load`] and nothing has needed the records yet).
     pub fn is_load_deferred(&self) -> bool {
