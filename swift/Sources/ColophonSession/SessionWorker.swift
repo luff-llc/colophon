@@ -835,9 +835,11 @@ actor SessionWorker {
         let previous = lastSavedMark.flatMap { $0.engine == ObjectIdentifier(engine) && $0.account == account ? $0.mark : nil }
         let mark: String
         do {
-            // The rolling integrity audit runs on every request, whether or not the state is sealed again.
+            // The rolling integrity audit runs on every request, whether or not the state is sealed again, except while
+            // this folder is being packed: then each of its reads waits on the pack's lock, so it waits for the next save.
+            let auditing = !(medium?.isPacking ?? false)
             let (saved, current): (SavedState?, String) = try await engine.run { engine in
-                _ = try engine.verifyBatch(limit: 128)
+                if auditing { _ = try engine.verifyBatch(limit: 128) }
                 let stats = try engine.stats()
                 let revisions = try engine.revisions().map { "\($0.namespace)=\($0.revision)" }.sorted().joined(separator: ",")
                 let current = "\(try engine.headSeq()) \(try engine.headDigest()) \(stats.heldPaths) \(stats.unreadPaths) \(revisions)"

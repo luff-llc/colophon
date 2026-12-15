@@ -62,6 +62,8 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     private static let packIndexCache = PackIndexCache()
     private static let packing = FolderClaims()
     static let journalName = ".colophon.nosync"
+    /// Whether a pack of this folder is running in this process.
+    public var isPacking: Bool { Self.packing.isHeld(folder.path) }
     static let packsName = "packs"
 
     public init(folder: URL) {
@@ -809,4 +811,5 @@ private final class FolderClaims: @unchecked Sendable {
     private var held: Set<String> = []
     func claim(_ path: String) -> Bool { lock.withLock { held.insert(path).inserted } }
     func release(_ path: String) { lock.withLock { _ = held.remove(path) } }
+    func isHeld(_ path: String) -> Bool { lock.withLock { held.contains(path) } }
 }

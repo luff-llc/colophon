@@ -60,9 +60,13 @@ public protocol RecordMedium: Sendable {
     /// Wake-up hints when something changes (including this process's own writes). A hint carries
     /// nothing: the consumer lists again.
     func changes() -> AsyncStream<Void>
+    /// Whether this process is packing the medium's records now. While it is, a single read can wait on the pack's
+    /// lock, so optional reads (the rolling audit) wait for their next turn.
+    var isPacking: Bool { get }
 }
 
 public extension RecordMedium {
+    var isPacking: Bool { false }
     func listing(prefix: String) throws -> [MediumEntry] {
         try listing().filter { $0.path.hasPrefix(prefix) }
     }
