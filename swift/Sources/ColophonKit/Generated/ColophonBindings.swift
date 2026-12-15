@@ -1912,7 +1912,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func viewJson(namespace: String) throws  -> String
     
     /**
-     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays. Never
+     * forces a deferred load (before it, no: nothing is folded past the saved state).
      */
     func wantsCompaction() throws  -> Bool
     
@@ -3870,7 +3871,8 @@ open func viewJson(namespace: String)throws  -> String  {
 }
     
     /**
-     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays. Never
+     * forces a deferred load (before it, no: nothing is folded past the saved state).
      */
 open func wantsCompaction()throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -23749,7 +23751,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_view_json() != 37856) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_wants_compaction() != 38552) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_wants_compaction() != 27277) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_write_denial() != 3368) {

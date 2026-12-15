@@ -2299,7 +2299,8 @@ impl<S: RecordSource> Engine<S> {
         // Tiers are normal; a compaction pays only near the chunk bound or with a long fold tail to replay at open.
         self.chunks.values().any(|cs| cs.len() + 1 >= snapshot::MAX_CHUNKS)
             || lengths.iter().any(|(ns, len)| {
-                self.fold_parts.get(ns).is_none_or(|f| len.saturating_sub(f.len) > 1024)
+                // No part yet is not a tail: the next save writes it.
+                self.fold_parts.get(ns).is_some_and(|f| len.saturating_sub(f.len) > 1024)
             })
     }
 
