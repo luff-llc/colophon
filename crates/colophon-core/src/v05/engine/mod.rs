@@ -158,6 +158,8 @@ pub struct EngineStats {
     pub held_paths: usize,
     /// Listed paths not yet read.
     pub unread_paths: usize,
+    /// Saved parts the open refused (failed their seal or did not parse): what they covered opens cold.
+    pub refused_parts: u64,
 }
 
 /// A fault of the record source the host must show: a source gave other bytes at an immutable
@@ -709,6 +711,7 @@ impl<S: RecordSource> Engine<S> {
             live_witness = b.live_witness;
             saved_exchange = b.exchange;
         }
+        stats.refused_parts = bad_parts.len() as u64;
         if !bad_parts.is_empty() {
             mode = OpenMode::Invalidated(format!(
                 "saved part(s) failed their seal and open cold: {}",
@@ -2157,6 +2160,8 @@ impl<S: RecordSource> Engine<S> {
             &key.0,
             seed2,
         )?;
+        let binding = seal::binding(&self.options.account, &self.me, &scope)?;
+        let part_id = |plain: &[u8]| snapshot::chunk_id(&key.0, &binding, plain);
         let seal_part = |name: &str, plain: &[u8]| -> Result<Vec<u8>> {
             let mut hh = Sha256::new();
             hh.update(seed2);
@@ -2222,7 +2227,7 @@ impl<S: RecordSource> Engine<S> {
             }
             let memo = self.account.export_judge_memo_where(|r| want.contains_key(&r.path));
             let plain = snapshot::encode_memo(&memo);
-            let name = snapshot::memo_part(ns, &snapshot::chunk_id(&plain));
+            let name = snapshot::memo_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
             let chunk = SavedChunk { name, sealed, covers: want };
             let list = self.chunks.entry(ns.clone()).or_default();
@@ -2254,7 +2259,7 @@ impl<S: RecordSource> Engine<S> {
             let Some(prefix) = self.account.fold_prefix(ns, *len) else { continue };
             let part = FoldPart { fold, prefix: hex(&prefix) };
             let plain = serde_json::to_vec(&part).map_err(|e| malformed(e.to_string()))?;
-            let name = snapshot::fold_part(ns, &snapshot::chunk_id(&plain));
+            let name = snapshot::fold_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
             self.fold_parts.insert(ns.clone(), SavedFold { name, sealed, print: print.clone(), len: *len, prefix });
         }

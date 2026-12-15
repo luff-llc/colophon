@@ -16532,6 +16532,11 @@ data class EngineStats (
     val `heldPaths`: kotlin.ULong
     , 
     val `unreadPaths`: kotlin.ULong
+    , 
+    /**
+     * Saved parts the open refused (failed their seal or did not parse): log it, what they covered opened cold.
+     */
+    val `refusedParts`: kotlin.ULong
     
 ){
     
@@ -16557,6 +16562,7 @@ public object FfiConverterTypeEngineStats: FfiConverterRustBuffer<EngineStats> {
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
         )
     }
 
@@ -16569,7 +16575,8 @@ public object FfiConverterTypeEngineStats: FfiConverterRustBuffer<EngineStats> {
             FfiConverterULong.allocationSize(value.`foldsAppliedLast`) +
             FfiConverterULong.allocationSize(value.`ignoredPaths`) +
             FfiConverterULong.allocationSize(value.`heldPaths`) +
-            FfiConverterULong.allocationSize(value.`unreadPaths`)
+            FfiConverterULong.allocationSize(value.`unreadPaths`) +
+            FfiConverterULong.allocationSize(value.`refusedParts`)
     )
 
     override fun write(value: EngineStats, buf: ByteBuffer) {
@@ -16582,6 +16589,7 @@ public object FfiConverterTypeEngineStats: FfiConverterRustBuffer<EngineStats> {
             FfiConverterULong.write(value.`ignoredPaths`, buf)
             FfiConverterULong.write(value.`heldPaths`, buf)
             FfiConverterULong.write(value.`unreadPaths`, buf)
+            FfiConverterULong.write(value.`refusedParts`, buf)
     }
 }
 

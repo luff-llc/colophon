@@ -9849,10 +9849,17 @@ public struct EngineStats: Equatable, Hashable {
     public let ignoredPaths: UInt64
     public let heldPaths: UInt64
     public let unreadPaths: UInt64
+    /**
+     * Saved parts the open refused (failed their seal or did not parse): log it, what they covered opened cold.
+     */
+    public let refusedParts: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(recordsRead: UInt64, skippedReads: UInt64, signaturesVerified: UInt64, payloadsDecrypted: UInt64, walkedLast: UInt64, foldsAppliedLast: UInt64, ignoredPaths: UInt64, heldPaths: UInt64, unreadPaths: UInt64) {
+    public init(recordsRead: UInt64, skippedReads: UInt64, signaturesVerified: UInt64, payloadsDecrypted: UInt64, walkedLast: UInt64, foldsAppliedLast: UInt64, ignoredPaths: UInt64, heldPaths: UInt64, unreadPaths: UInt64, 
+        /**
+         * Saved parts the open refused (failed their seal or did not parse): log it, what they covered opened cold.
+         */refusedParts: UInt64) {
         self.recordsRead = recordsRead
         self.skippedReads = skippedReads
         self.signaturesVerified = signaturesVerified
@@ -9862,6 +9869,7 @@ public struct EngineStats: Equatable, Hashable {
         self.ignoredPaths = ignoredPaths
         self.heldPaths = heldPaths
         self.unreadPaths = unreadPaths
+        self.refusedParts = refusedParts
     }
 
     
@@ -9888,7 +9896,8 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
                 foldsAppliedLast: FfiConverterUInt64.read(from: &buf), 
                 ignoredPaths: FfiConverterUInt64.read(from: &buf), 
                 heldPaths: FfiConverterUInt64.read(from: &buf), 
-                unreadPaths: FfiConverterUInt64.read(from: &buf)
+                unreadPaths: FfiConverterUInt64.read(from: &buf), 
+                refusedParts: FfiConverterUInt64.read(from: &buf)
         )
     }
 
@@ -9902,6 +9911,7 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.ignoredPaths, into: &buf)
         FfiConverterUInt64.write(value.heldPaths, into: &buf)
         FfiConverterUInt64.write(value.unreadPaths, into: &buf)
+        FfiConverterUInt64.write(value.refusedParts, into: &buf)
     }
 }
 

@@ -613,6 +613,8 @@ record! {
         pub ignored_paths: u64,
         pub held_paths: u64,
         pub unread_paths: u64,
+        /// Saved parts the open refused (failed their seal or did not parse): log it, what they covered opened cold.
+        pub refused_parts: u64,
     }
 }
 record! {
