@@ -672,8 +672,9 @@ actor SessionWorker {
         let before = try? await opened.run({ try $0.stats() })
         let unlockStart = ContinuousClock.now
         try await unlockIfPossible()
-        // What the unlock had to do: records the checkpoint didn't cover are verified, decrypted and folded here.
-        let after = try? await opened.run({ try $0.stats() })
+        // What the unlock had to do: records the checkpoint didn't cover are verified, decrypted and folded here. An early
+        // unlock did none of it, and asking would load the records it left for later.
+        let after = loadDeferred ? nil : try? await opened.run({ try $0.stats() })
         let work = if let before, let after {
             "verified \(after.signaturesVerified &- before.signaturesVerified) decrypted \(after.payloadsDecrypted &- before.payloadsDecrypted) folded \(after.foldsAppliedLast)"
         } else { "" }
