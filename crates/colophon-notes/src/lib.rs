@@ -123,10 +123,7 @@ impl Default for NotesData {
 /// The `notes` domain; preview names remain explicit markdown-cell aliases.
 pub struct Notes;
 fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    colophon_core::v05::encoding::hex(&Sha256::digest(bytes))
 }
 fn string<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")

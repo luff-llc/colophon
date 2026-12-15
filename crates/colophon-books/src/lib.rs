@@ -37,10 +37,7 @@ fn order(op: &AdmittedOperation, id: &str) -> Order {
 fn hash(value: &impl Serialize) -> String {
     // All values here are finite JSON / serializable domain structs.
     let bytes = serde_json::to_vec(value).unwrap_or_default();
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    colophon_core::v05::encoding::hex(&Sha256::digest(bytes))
 }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
