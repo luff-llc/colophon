@@ -1072,3 +1072,21 @@ fn a_part_sealed_under_another_scope_is_another_name() {
     let clean = opened(vec!["notes".into(), "library.devices".into()], Some(&b));
     assert_eq!(clean.stats().refused_parts, 0);
 }
+
+/// Saving, sealing for the next open and compacting change what is stored, never what the library is: the revisions a
+/// caller observed stay current across them (a write fenced on them is not stale). A library with nothing saved yet
+/// does not want a compaction.
+#[test]
+fn saving_and_compacting_never_move_the_revisions() {
+    let w = world(6);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    assert!(!e.wants_compaction(), "nothing saved yet is no tail");
+    let seen = e.revisions();
+    let _ = e.save([3; 32]).unwrap();
+    let _ = e.save_for_next_open([4; 32]).unwrap();
+    let saved = e.compact([5; 32]).unwrap();
+    assert_eq!(e.revisions(), seen);
+    assert!(!e.wants_compaction());
+    let r = open_before_load(&w, &saved);
+    assert_eq!(r.revisions(), seen, "the saved revisions are the ones the load derives");
+}

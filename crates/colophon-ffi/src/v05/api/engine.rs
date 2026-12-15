@@ -1756,9 +1756,10 @@ impl AccountEngine {
     pub fn save_for_next_open(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {
         self.save_with(nonce_seed, false, true)
     }
-    /// Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+    /// Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays. Never
+    /// forces a deferred load (before it, no: nothing is folded past the saved state).
     pub fn wants_compaction(&self) -> Result<bool, AccountError> {
-        self.run(|e| Ok(e.wants_compaction()))
+        self.run_early(|e| Ok(e.wants_compaction()))
     }
     /// Recheck up to `limit` held paths against the source; a change is a sticky integrity
     /// failure (`Integrity` from then on).

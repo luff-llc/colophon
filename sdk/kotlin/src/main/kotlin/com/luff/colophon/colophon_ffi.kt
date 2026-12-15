@@ -2943,7 +2943,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_view_json() and 0xFFFF) != 37856) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_wants_compaction() and 0xFFFF) != 38552) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_wants_compaction() and 0xFFFF) != 27277) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_write_denial() and 0xFFFF) != 3368) {
@@ -5704,7 +5704,8 @@ public interface AccountEngineInterface {
     fun `viewJson`(`namespace`: kotlin.String): kotlin.String
     
     /**
-     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays. Never
+     * forces a deferred load (before it, no: nothing is folded past the saved state).
      */
     fun `wantsCompaction`(): kotlin.Boolean
     
@@ -8303,7 +8304,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays.
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays. Never
+     * forces a deferred load (before it, no: nothing is folded past the saved state).
      */
     @Throws(AccountException::class)override fun `wantsCompaction`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
