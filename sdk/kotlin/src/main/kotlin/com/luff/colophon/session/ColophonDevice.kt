@@ -98,6 +98,9 @@ class DeviceApp(
 ) {
     val memberLabel: String get() = "$appName on $deviceLabel"
 
+    /** This app's member key's ID: what the library knows this app by. */
+    internal suspend fun memberKeyId(): String = KeyCustody.keyId(memberKeys)
+
     internal fun configuration(note: DeviceNote?, owner: AsyncKeyProvider, home: HomeConfiguration? = note?.home?.let {
         HomeConfiguration(it, note.homeLabel, transport = homeTransport) }, recoveryKeys: AsyncKeyProvider? = null,
                                additional: List<AdditionalController> = listOf()) =
@@ -107,25 +110,20 @@ class DeviceApp(
             additionalControllers = additional, deviceSecrets = deviceSecrets, now = now)
 }
 
-sealed class DeviceOpening {
-    class Opened(val session: ColophonSession) : DeviceOpening()
-    /** The app has another library's records in its local storage. */
-    class OtherLibrary(val sourceLibrary: String, val kept: DeviceNote) : DeviceOpening()
-    /**
-     * The device's library is known (from this app or another LUFF app on the device) but this app is not in it yet: ask
-     * the passkey once ([ColophonDevice.letIn]), or let it in from another device.
-     */
-    class NeedsPasskey(val note: DeviceNote) : DeviceOpening()
-    /** No LUFF app on this device is in a library, and every one installed answered: create or join. */
-    data object NoLibrary : DeviceOpening()
-    /** Other LUFF apps on this device name different libraries: the person chooses which one this app opens. */
-    class DifferentLibraries(val choices: List<LibraryChoice>) : DeviceOpening()
-    /**
-     * A LUFF app installed here did not answer, so whether this device already has a library is not known. Nothing is
-     * created: a second library on one device would split it. [apps] names them (empty when the list itself failed).
-     */
-    class AppsNotAnswering(val apps: List<String>) : DeviceOpening()
+/** What [ColophonDevice.openOwn] found: this app's library open, or this app not let in yet. */
+internal sealed class OwnOpening {
+    class Opened(val session: ColophonSession) : OwnOpening()
+    data object NotLetIn : OwnOpening()
 }
+
+/**
+ * What the device holds before a launch, for the core's device machine, and the notes behind the other apps' libraries
+ * (what this app adopts when it is let in to one of them).
+ */
+internal class LaunchFacts(val facts: DeviceMachine.Facts, val choices: List<LibraryChoice>)
+
+/** A placeholder in [DeviceMachine.Facts.notAnswering] when the list of LUFF apps itself failed: which app is not known. */
+internal const val UNKNOWN_APP = ""
 
 /** One library the apps on this device are in, and the apps ([DeviceSibling.label]) that are in it. */
 class LibraryChoice(val note: DeviceNote, val apps: List<String>)
@@ -140,37 +138,47 @@ class AppsNotAnsweringException(val apps: List<String>) : Exception("a LUFF app 
  */
 object ColophonDevice {
     /**
-     * Opens this app's library, or finds the device's. [owner] is the controller for owner steps: the passkey this app
-     * stored when it was let in ([OwnerPasskey.registrationDescriptor]), or a provider that refuses when it has none.
+     * What this app and the LUFF apps installed here hold, for a launch: no network, no engine. Android apps each hold
+     * their own key, so another app's library is one this app still has to be let in to.
      */
-    suspend fun open(app: DeviceApp, owner: AsyncKeyProvider): DeviceOpening {
+    internal suspend fun launchFacts(app: DeviceApp, testLibrary: Boolean): LaunchFacts {
         val saved = app.notes.read()
         val answers = answers(app)
-        val siblings = answers.siblings
-        val known = saved ?: run {
-            val libraries = answers.libraries()
-            when {
-                libraries.size > 1 -> return DeviceOpening.DifferentLibraries(libraries)
-                libraries.size == 1 -> agreedNote(answers.notes.map { it.second })
-                !answers.complete -> return DeviceOpening.AppsNotAnswering(answers.silent)
-                else -> return DeviceOpening.NoLibrary
-            }
-        }
+        val choices = answers.libraries()
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
-        if (local != null && local != known.account) return DeviceOpening.OtherLibrary(local, known)
-        if (saved == null) app.notes.write(known)
+        val member = attempt { app.memberKeyId() }
+        return LaunchFacts(DeviceMachine.Facts(
+            recordsPresent = hasAuthority(app.medium),
+            recordsLibrary = local,
+            note = saved?.let { DeviceMachine.Facts.Note(it.account, member = null, hasHome = it.home != null,
+                joiningKeptFrom = null, ownerPasskey = it.passkey != null) },
+            memberKey = member,
+            // Each app's own owner key made its library; an app let in by the passkey signs owner steps with it.
+            hasOwnerKey = saved?.passkey == null,
+            testLibrary = testLibrary,
+            inLibraries = choices.map { it.note.account to it.apps },
+            notAnswering = if (answers.complete) listOf() else answers.silent.ifEmpty { listOf(UNKNOWN_APP) },
+            quietPasskeyCheck = false,
+        ), choices)
+    }
+
+    /**
+     * Opens the library this app's note names. [owner] is the controller for owner steps: the passkey this app stored
+     * when it was let in ([OwnerPasskey.registrationDescriptor]), or a provider that refuses when it has none.
+     */
+    internal suspend fun openOwn(app: DeviceApp, owner: AsyncKeyProvider): OwnOpening {
+        val known = app.notes.read() ?: throw SessionError.DestinationChanged()
+        val siblings = answers(app).siblings
         val note = caughtUp(app, known, siblings)
-        if (local == null) {
+        if (DeviceAuthority.localLibrary(app.medium, app.now()) == null) {
             val home = note.home ?: run {
-                val files = siblings.firstNotNullOfOrNull { s -> attempt { s.authority(note.account) }?.takeIf { it.isNotEmpty() } }
-                    ?: return DeviceOpening.NeedsPasskey(note)
-                DeviceAuthority.import(files, app.medium, note.account, app.now())
-                return DeviceOpening.NeedsPasskey(note)
+                adoptAuthority(app, note, siblings)
+                return OwnOpening.NotLetIn
             }
             // Let in from another device meanwhile: the home serves this app's own key the history.
             val join = ColophonJoin.recovery(app.configuration(note, owner), note.account, home)
             when (val history = join.fetchDeviceHistory()) {
-                is JoinHistory.NotAdmitted -> return DeviceOpening.NeedsPasskey(note)
+                is JoinHistory.NotAdmitted -> return OwnOpening.NotLetIn
                 is JoinHistory.Admitted -> join.store(history.files, history.request, join.memberId())
             }
         } else if (note.home == null) {
@@ -182,8 +190,26 @@ object ColophonDevice {
             }
         }
         val session = restore(app, app.configuration(note, owner), note)
-        if (session.phase == SessionPhase.WaitingForApproval) { session.shutdown(); return DeviceOpening.NeedsPasskey(note) }
-        return DeviceOpening.Opened(session)
+        if (session.phase == SessionPhase.WaitingForApproval) { session.shutdown(); return OwnOpening.NotLetIn }
+        return OwnOpening.Opened(session)
+    }
+
+    /** The first verified history another app holds for a library without a home, stored here; false when none has one. */
+    private suspend fun adoptAuthority(app: DeviceApp, note: DeviceNote, siblings: List<DeviceSibling>): Boolean {
+        val files = siblings.firstNotNullOfOrNull { s -> attempt { s.authority(note.account) }?.takeIf { it.isNotEmpty() } }
+            ?: return false
+        DeviceAuthority.import(files, app.medium, note.account, app.now())
+        return true
+    }
+
+    /**
+     * Before [letIn] to [choice], a library other apps here are in: this app takes their note and, for a library without
+     * a home, its verified history from them.
+     */
+    internal suspend fun adopt(app: DeviceApp, choice: LibraryChoice) {
+        if (app.notes.read() != null || hasAuthority(app.medium)) throw SessionError.DestinationChanged()
+        app.notes.write(choice.note)
+        if (choice.note.home == null) adoptAuthority(app, choice.note, answers(app).siblings)
     }
 
     /**

@@ -45,6 +45,33 @@ class DeviceAppsTest {
         suspend fun close() { sessions.forEach { it.shutdown() }; dir.deleteRecursively() }
     }
 
+    /** What a launch finds, without the flow's screens: the core's machine over this app's facts. */
+    private sealed class Launch {
+        data object FirstOpen : Launch()
+        class NeedsPasskey(val choice: LibraryChoice) : Launch() { val note get() = choice.note }
+        class Choose(val choices: List<LibraryChoice>) : Launch()
+        class Opened(val session: ColophonSession) : Launch()
+        data object NotLetIn : Launch()
+        class Other(val state: DeviceMachine.State) : Launch()
+    }
+
+    private suspend fun launched(app: DeviceApp, owner: AsyncKeyProvider): Launch {
+        val facts = ColophonDevice.launchFacts(app, testLibrary = false)
+        val step = DeviceMachine().step(DeviceMachine.Events.launch(facts.facts), System.currentTimeMillis())
+        if (step.effects.any { it is DeviceMachine.Effect.OpenLibrary }) {
+            return when (val opening = ColophonDevice.openOwn(app, owner)) {
+                is OwnOpening.Opened -> Launch.Opened(opening.session)
+                OwnOpening.NotLetIn -> Launch.NotLetIn
+            }
+        }
+        return when (val state = step.state) {
+            DeviceMachine.State.FirstOpen -> Launch.FirstOpen
+            is DeviceMachine.State.NeedsPasskey -> Launch.NeedsPasskey(facts.choices.single { it.note.account == state.library })
+            is DeviceMachine.State.ChooseLibrary -> Launch.Choose(facts.choices)
+            else -> Launch.Other(state)
+        }
+    }
+
     private suspend fun write(session: ColophonSession, namespace: String, id: String) =
         session.perform(DomainCommand(namespace, "note.put", Json.write(mapOf("id" to id, "text" to id))), session.observedRevision)
 
@@ -55,7 +82,7 @@ class DeviceAppsTest {
         try {
             val passkey = TestPasskey()
             val taupe = App("Taupe", "notes", apps, relay).also { apps.add(it) }
-            assertIs<DeviceOpening.NoLibrary>(ColophonDevice.open(taupe.device, passkey))
+            assertIs<Launch.FirstOpen>(launched(taupe.device, passkey))
             val home = HomeConfiguration("$base/", "Test home", request = { a -> relay.start(a); relay.memberRequest(a) }, transport = relay.transport())
             val first = taupe.keep(ColophonDevice.create(taupe.device, home, passkey))
             val account = first.libraryId!!
@@ -64,11 +91,12 @@ class DeviceAppsTest {
 
             // A second app: it finds the library through Taupe, asks the passkey once, and is in.
             val tawny = App("Tawny", "notes", apps, relay).also { apps.add(it) }
-            val found = ColophonDevice.open(tawny.device, passkey)
-            assertIs<DeviceOpening.NeedsPasskey>(found)
+            val found = launched(tawny.device, passkey)
+            assertIs<Launch.NeedsPasskey>(found)
             assertEquals(account, found.note.account)
             assertEquals("$base/", found.note.home)
             val before = passkey.assertCount
+            ColophonDevice.adopt(tawny.device, found.choice)
             val second = tawny.keep(ColophonDevice.letIn(tawny.device, passkey.authenticator()) { passkey })
             assertTrue(second.phase == SessionPhase.Ready || second.phase == SessionPhase.Refreshing, "${second.phase} ${second.lastError}")
             assertTrue(passkey.assertCount - before <= 4, "passkey gets: ${passkey.assertCount - before}")
@@ -83,12 +111,12 @@ class DeviceAppsTest {
 
             // A third app, then a relaunch of the second: it opens with no prompt.
             val sepia = App("Sepia", "notes", apps, relay).also { apps.add(it) }
-            assertIs<DeviceOpening.NeedsPasskey>(ColophonDevice.open(sepia.device, passkey))
+            ColophonDevice.adopt(sepia.device, assertIs<Launch.NeedsPasskey>(launched(sepia.device, passkey)).choice)
             sepia.keep(ColophonDevice.letIn(sepia.device, passkey.authenticator()) { passkey })
             second.shutdown()
             val prompts = passkey.assertCount
-            val reopened = ColophonDevice.open(tawny.device, passkey)
-            assertIs<DeviceOpening.Opened>(reopened)
+            val reopened = launched(tawny.device, passkey)
+            assertIs<Launch.Opened>(reopened)
             tawny.keep(reopened.session)
             assertEquals(prompts, passkey.assertCount, "an app already in opens without the passkey")
         } finally {
@@ -109,7 +137,7 @@ class DeviceAppsTest {
 
             // The history comes from Taupe, verified; the passkey approves the second app's own request on this device.
             val tawny = App("Tawny", "notes", apps).also { apps.add(it) }
-            assertIs<DeviceOpening.NeedsPasskey>(ColophonDevice.open(tawny.device, passkey))
+            ColophonDevice.adopt(tawny.device, assertIs<Launch.NeedsPasskey>(launched(tawny.device, passkey)).choice)
             assertTrue(ColophonDevice.hasAuthority(tawny.medium), "the history was taken from the other app")
             val second = tawny.keep(ColophonDevice.letIn(tawny.device, passkey.authenticator()) { passkey })
             assertTrue(second.phase == SessionPhase.Ready || second.phase == SessionPhase.Refreshing, "${second.phase} ${second.lastError}")
@@ -118,8 +146,8 @@ class DeviceAppsTest {
 
             // Taupe, opened again, takes Tawny's admission from Tawny and lists it.
             first.shutdown()
-            val reopened = ColophonDevice.open(taupe.device, passkey)
-            assertIs<DeviceOpening.Opened>(reopened)
+            val reopened = launched(taupe.device, passkey)
+            assertIs<Launch.Opened>(reopened)
             taupe.keep(reopened.session)
             assertEquals(setOf("Taupe on Test phone", "Tawny on Test phone"), reopened.session.state.value.members.map { it.label }.toSet())
 
@@ -137,7 +165,7 @@ class DeviceAppsTest {
                 // Two apps in different libraries: a new app is never put in either silently; the person chooses.
                 apps.add(stranger)
                 val sepia = App("Sepia", "notes", apps).also { apps.add(it) }
-                val choices = assertIs<DeviceOpening.DifferentLibraries>(ColophonDevice.open(sepia.device, passkey)).choices
+                val choices = assertIs<Launch.Choose>(launched(sepia.device, passkey)).choices
                 assertEquals(setOf(account, other.libraryId), choices.map { it.note.account }.toSet())
                 assertEquals(null, sepia.notes.read())
             } finally { if (stranger !in apps) stranger.close() }
@@ -290,8 +318,8 @@ class DeviceAppsTest {
             val choices = assertIs<LibraryFlowState.ChooseLibrary>(flow.state.value).choices
             assertEquals(setOf(listOf("Taupe"), listOf("Sepia")), choices.map { it.apps }.toSet())
             flow.choose(taupeLibrary!!)
-            assertIs<LibraryFlowState.NeedsPasskey>(flow.state.value)
-            assertEquals(taupeLibrary, fawn.notes.read()?.account)
+            assertEquals(taupeLibrary, assertIs<LibraryFlowState.NeedsPasskey>(flow.state.value).note.account)
+            assertEquals(null, fawn.notes.read(), "the note is written once this app is let in")
 
             // A phone with no library and every app answering waits for the person: nothing is made until they choose.
             val alone = App("Alone", "notes", mutableListOf()).also { made.add(it) }

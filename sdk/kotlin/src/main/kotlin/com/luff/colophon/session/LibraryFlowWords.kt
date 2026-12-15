@@ -62,6 +62,9 @@ class LibraryFlowWords(
         LibraryFlowState.FirstOpen -> Screen("Your library", listOf(
             "Already have a library on another device? Use it here with your passkey, or ask that device to let $thisDevice in.",
             "New to LUFF? Start a library on $thisDevice. Nothing is sent anywhere until you add a passkey."))
+        is LibraryFlowState.FoundRecords -> Screen("This is your library from another device", listOf(
+            "Use your passkey to open it here, or ask a device that has it to let $thisDevice in.",
+            "Leaving it starts fresh. Nothing on $thisDevice is deleted until you choose."))
         is LibraryFlowState.NeedsPasskey -> Screen("Your library is on $thisDevice",
             if (state.note.passkey == null && state.note.home == null) listOf(
                 "${names(state.apps).capitalized()} has your library but no passkey yet. Open ${names(state.apps)}, add a passkey in Library, then come back here.")
