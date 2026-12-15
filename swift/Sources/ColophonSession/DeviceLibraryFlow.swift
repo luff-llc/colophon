@@ -475,7 +475,9 @@ import os
     /// Whether the earlier library's close reached where its other devices read it: its home has everything (nothing
     /// left to send), or, without a home, the device's copy of its history is published again here (never signed anew).
     private func closePublished(_ source: ColophonSession, records: LibraryRecords, pair: LibraryPair) async -> Bool {
-        if source.hasConfiguredHomes { return records.unsentItemsKnown && records.unsentItems == 0 }
+        // With a home, published means the home took everything this copy holds, the freeze included: one clean
+        // sync says so (item counts can't: they are unknown for any hosted library with items).
+        if source.hasConfiguredHomes { return (try? await Self.syncForCombine(source)) != nil }
         do {
             try await source.worker.publishClosedSource(account: pair.source, to: originalApp.keychain)
             return true
@@ -1230,7 +1232,10 @@ import os
         defer { isWorking = false }
         combineState = .running(progress: nil)
         do {
-            guard let plan = reviewedAside, asideLibraries == pair else { throw SessionError.destinationChanged }
+            guard let plan = reviewedAside, asideLibraries == pair else {
+                Self.trace("bring-in: no review (\(reviewedAside == nil)) or another pair (\(asideLibraries != pair))")
+                throw SessionError.destinationChanged
+            }
             reviewedAside = nil
             let (source, kept) = try await openedPair(pair)
             var record = decisions(pair) ?? PairDecisions(working: .earlier)
@@ -1245,7 +1250,10 @@ import os
                     throw SessionError.destinationChanged
                 }
                 let plan = current
-                guard plan.canBringIn || record.canFinish(plan) else { throw SessionError.destinationChanged }
+                guard plan.canBringIn || record.canFinish(plan) else {
+                    Self.trace("bring-in: nothing to bring and the record can't finish")
+                    throw SessionError.destinationChanged
+                }
                 try await checkAside(pair)
                 // Record the confirmed bring-in before the first write: an interrupted copy resumes on launch,
                 // on the library the app was using.
