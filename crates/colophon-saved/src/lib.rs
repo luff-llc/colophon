@@ -42,7 +42,8 @@ macro_rules! saved_state {
                 let rows = colophon_core::verification::parallel_map(&ids, |id| {
                     ((*id).clone(), state.row(id).expect("retained item"))
                 });
-                state.rows = rows.into_iter().collect();
+                let cell = state.shelf.0.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+                Arc::make_mut(&mut cell.0).rows = rows.into_iter().collect();
                 Ok(state)
             }
         }
@@ -83,12 +84,47 @@ saved_state! {
     item_sources: BTreeMap<String, BTreeSet<String>>,
     item_annotations: BTreeMap<String, BTreeSet<String>>,
     note_counts: BTreeMap<String, usize>,
+    shelf: ShelfCell,
+}
+
+/// The shelf: a row per item and the sort and count indexes the shelf queries page through. All of it is derived from
+/// the projection. An apply only marks the items it touched; the shelf is brought up to date when it is next read
+/// ([`SavedState::shelf`]), once per item however many operations touched it, and never for a projection nobody
+/// reads (a bring-in's preview replays every incoming record into a copy of the kept library's state).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Shelf {
     #[serde(skip)]
-    rows: BTreeMap<String, Value>,
+    pub(crate) rows: BTreeMap<String, Value>,
     #[serde(with = "order_index")]
-    item_order: order_index::Index,
-    counts: BTreeMap<String, i64>,
-    bucket_counts: BTreeMap<String, BTreeMap<String, i64>>,
+    pub(crate) item_order: order_index::Index,
+    pub(crate) counts: BTreeMap<String, i64>,
+    pub(crate) bucket_counts: BTreeMap<String, BTreeMap<String, i64>>,
+}
+
+/// The shelf as it was last brought up to date, shared until it changes, and the items touched since.
+#[derive(Default)]
+struct ShelfCell(std::sync::Mutex<(Arc<Shelf>, BTreeSet<String>)>);
+impl ShelfCell {
+    fn inner(&self) -> std::sync::MutexGuard<'_, (Arc<Shelf>, BTreeSet<String>)> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+impl Clone for ShelfCell {
+    fn clone(&self) -> Self {
+        let inner = self.inner();
+        Self(std::sync::Mutex::new((inner.0.clone(), inner.1.clone())))
+    }
+}
+// Stored up to date: `ModuleState::checkpoint` brings the shelf up to date first.
+impl Serialize for ShelfCell {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        self.inner().0.serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for ShelfCell {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        Ok(Self(std::sync::Mutex::new((Arc::new(Shelf::deserialize(deserializer)?), BTreeSet::new()))))
+    }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Item {
@@ -1505,15 +1541,35 @@ impl SavedState {
             json!({"id":id,"title":v["title"],"creator":v["creator"],"url":v["url"],"kind":self.item_kind(id),"occurrenceKind":if v.get("url").is_some(){"link"}else{"native"},"consumption":v["consumption"],"retention":v["retention"],"added":v["added"],"sequence":i.added,"sortAdded":fold_sort(&i.creation_order),"sortTouched":fold_sort(&(v["clock"].as_u64().unwrap_or(0),strv(v,"author").into(),strv(v,"revision").into())),"sourceStatus":self.source_status(id),"noteCount":notes,"conflictCount":self.conflict_index.get(id).map(Vec::len).unwrap_or(0),"revision":v["revision"],"deleted":v["deleted"]==true,"touched":v["clock"],"tags":v["tags"],"collection":v["collection"]}),
         )
     }
+    /// Marks an item's shelf row to be brought up to date when the shelf is next read.
     fn refresh_row(&mut self, id: &str) {
-        if let Some(old) = self.rows.remove(id) {
-            self.index_row(id, &old, false);
-        }
-        if let Some(row) = self.row(id) {
-            self.index_row(id, &row, true);
-            self.rows.insert(id.into(), row);
-        }
+        self.shelf
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+            .insert(id.into());
     }
+    /// The shelf, brought up to date for every item touched since it was last read.
+    pub(crate) fn shelf(&self) -> Arc<Shelf> {
+        let mut cell = self.shelf.inner();
+        if !cell.1.is_empty() {
+            let touched = std::mem::take(&mut cell.1);
+            let shelf = Arc::make_mut(&mut cell.0);
+            for id in touched {
+                if let Some(old) = shelf.rows.remove(&id) {
+                    shelf.index_row(&id, &old, false);
+                }
+                if let Some(row) = self.row(&id) {
+                    shelf.index_row(&id, &row, true);
+                    shelf.rows.insert(id, row);
+                }
+            }
+        }
+        cell.0.clone()
+    }
+}
+impl Shelf {
     fn index_row(&mut self, id: &str, row: &Value, add: bool) {
         let delta = if add { 1 } else { -1 };
         let keys = [
@@ -1729,7 +1785,13 @@ impl ModuleState for SavedState {
         self.identity_exists(category, id)
     }
 
+    fn conflict_count(&self) -> usize {
+        self.conflicts.len()
+    }
+
     fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {
+        // Stored with the shelf up to date: a restore rebuilds the rows from it and the projection.
+        self.shelf();
         Ok(serde_json::value::to_raw_value(self)?)
     }
 

@@ -367,6 +367,12 @@ pub trait ModuleState: Send + Sync {
     /// Whether the projection already holds this identity, including tombstones.
     fn identity_exists(&self, category: &str, id: &str) -> bool;
 
+    /// How many conflicts the projection holds: what a bring-in's preview compares before and after it replays the
+    /// incoming records. Counts the `read` query's `conflicts` unless the module knows it without building its read.
+    fn conflict_count(&self) -> usize {
+        conflicts_in(&self.query("read", &Value::Object(Default::default())).unwrap_or(Value::Null))
+    }
+
     /// Encode the projection for a device-local checkpoint, as JSON text written straight from the state.
     fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>>;
 
@@ -444,6 +450,14 @@ impl ProjectionState {
         }
     }
 
+    /// How many conflicts the projection holds (see [`ModuleState::conflict_count`]).
+    pub fn conflict_count(&self) -> usize {
+        match self {
+            Self::Module(state) => state.conflict_count(),
+            _ => conflicts_in(&self.query("read", &Value::Object(Default::default())).unwrap_or(Value::Null)),
+        }
+    }
+
     pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
         match self {
             Self::Module(state) => state.query(name, args),
@@ -459,6 +473,15 @@ impl ProjectionState {
             Self::Kinds { state, .. } => state.query(name, args),
             Self::Unknown => Ok(json!({})),
         }
+    }
+}
+
+/// The conflicts a projection's `read` answer lists: one array, or arrays grouped by object.
+pub fn conflicts_in(read: &Value) -> usize {
+    match &read["conflicts"] {
+        Value::Array(rows) => rows.len(),
+        Value::Object(groups) => groups.values().filter_map(Value::as_array).map(Vec::len).sum(),
+        _ => 0,
     }
 }
 

@@ -1041,6 +1041,10 @@ impl ModuleState for NotesState {
         self.identity_exists(category, id)
     }
 
+    fn conflict_count(&self) -> usize {
+        self.conflicts.len()
+    }
+
     fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {
         Ok(serde_json::value::to_raw_value(self)?)
     }

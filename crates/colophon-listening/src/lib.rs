@@ -1373,6 +1373,10 @@ impl ModuleState for PodcastsState {
         self.identity_exists(category, id)
     }
 
+    fn conflict_count(&self) -> usize {
+        self.conflicts.values().map(Vec::len).sum()
+    }
+
     fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {
         Ok(serde_json::value::to_raw_value(self)?)
     }

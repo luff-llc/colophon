@@ -2344,14 +2344,5 @@ impl Account {
 }
 
 fn conflicts(projection: &crate::domain::ProjectionState) -> usize {
-    let read = projection.query("read", &json!({})).unwrap_or(Value::Null);
-    match &read["conflicts"] {
-        Value::Array(rows) => rows.len(),
-        Value::Object(groups) => groups
-            .values()
-            .filter_map(Value::as_array)
-            .map(Vec::len)
-            .sum(),
-        _ => 0,
-    }
+    projection.conflict_count()
 }
