@@ -221,7 +221,7 @@
   summary: On the device a library is a sealed snapshot per kind plus an append-only tail. Open reads the snapshot (MACed
     with the device secret) and replays the tail; signatures are checked once on arrival, never at open. Compaction is a scheduler
     job. Operation files remain the unit of exchange with homes and other apps; locally they are packed. Proposed 14 Dec 2026
-    ("A sturdier Colophon foundation"). Partial: sealed header plus per-kind parts, saves write only new parts, packs; resumed open 211 ms at 4,000 and 2.6 s at 40,000 (core, x86), not yet flat.
+    ("A sturdier Colophon foundation"). Partial: sealed header plus per-kind parts, saves write only new parts, packs; first rows from the saved fold in 474-498 ms at 40,000 and listing 25 ms once packed (Mac mini); checkpoint FORMAT 5 names every part by digest, unchanged parts are kept by the host, not held in memory (memory after load at 4,000 about 50 MiB). First row under 1 s met; warm open 300 ms not yet.
   surfaces:
   - library
   interactions:
