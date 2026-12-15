@@ -3504,11 +3504,12 @@ import os
             if stuck != nil {
                 nothingHere = (try? await LibraryRecords.inspect(app.records, now: settings.now()).hasRecords) != true
             }
+            let removedRevision = removed?.revision
             do {
                 if nothingHere { try keychain.deselect(account) }
                 else {
                     try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
-                        try keychain.deselect(account, revision: removed?.revision)
+                        try keychain.deselect(account, revision: removedRevision)
                     }
                 }
             } catch {
