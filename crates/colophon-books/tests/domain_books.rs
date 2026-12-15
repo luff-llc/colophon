@@ -1260,6 +1260,10 @@ fn keep_this_plan_names_exactly_the_alternatives_shown() {
     apply(&mut s, 7, "resolvePlan",
         json!({"id":"b","status":"reading","expect":"op-00006","resolves":[]}));
     assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 1);
+    // A bring-in's preview counts without building the read view: the same number.
+    let listed = colophon_core::domain::conflicts_in(&q(&s, "read", json!({})));
+    assert_eq!(colophon_core::domain::ModuleState::conflict_count(&s), listed);
+    assert!(listed > 0);
     assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":null,"resolves":[]})));
     assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":"x","resolves":["b","a"]})));
 }
