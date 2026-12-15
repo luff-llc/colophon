@@ -284,6 +284,7 @@ impl SavedState {
             verifier: STANDARD.decode(&self.verifier).ok()?,
             checkpoint: STANDARD.decode(&self.checkpoint).ok()?,
             parts,
+            kept: Default::default(),
         })
     }
 }
@@ -383,6 +384,7 @@ mod tests {
             verifier: vec![1, 2],
             checkpoint: vec![3],
             parts: [("notes".to_string(), vec![4])].into_iter().collect(),
+            kept: Default::default(),
         }));
         commit(&d, &s).unwrap();
         let back = load(&d).unwrap();

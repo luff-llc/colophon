@@ -264,6 +264,11 @@ impl Session {
     pub fn persist(&mut self) -> CliResult<()> {
         self.seal_nonce = fresh()?;
         let saved = self.engine.save(self.seal_nonce)?;
+        // One state file holds every part: the parts this save keeps come from the one before it.
+        let saved = match self.state.saved.as_ref().and_then(SavedState::to_saved) {
+            Some(previous) => saved.over(&previous),
+            None => saved,
+        };
         self.state.saved = Some(SavedState::of(&saved));
         let keep_ms = i64::from(receipt_days()) * 86_400_000;
         let now = self.engine.account().now_ms();

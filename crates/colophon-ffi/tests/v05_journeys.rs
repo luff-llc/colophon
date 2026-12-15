@@ -77,6 +77,7 @@ fn open_engine(src: &MemSource, identity: &str, account: &str) -> Arc<AccountEng
             verifier: vec![],
             checkpoint: vec![],
             parts: vec![],
+            kept: vec![],
         },
         DEVICE_KEY.to_vec(),
         NOW,
@@ -1486,7 +1487,7 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
             SavedState {
                 verifier: vec![],
                 checkpoint: vec![],
-                parts: vec![]
+                parts: vec![], kept: vec![]
             },
             DEVICE_KEY.to_vec(),
             NOW
@@ -1553,7 +1554,7 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             SavedState {
                 verifier: vec![],
                 checkpoint: vec![],
-                parts: vec![],
+                parts: vec![], kept: vec![],
             },
             DEVICE_KEY.to_vec(),
             NOW,
@@ -1579,6 +1580,7 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
         verifier: vec![],
         checkpoint: vec![],
         parts: vec![],
+        kept: vec![],
     };
     let bad = |key: Vec<u8>, listing: Vec<ListedPath>| {
         AccountEngine::open(
@@ -1591,7 +1593,7 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             SavedState {
                 verifier: vec![],
                 checkpoint: vec![],
-                parts: vec![],
+                parts: vec![], kept: vec![],
             },
             key,
             NOW,
@@ -1656,6 +1658,7 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             verifier: vec![],
             checkpoint: vec![],
             parts: vec![],
+            kept: vec![],
         },
         DEVICE_KEY.to_vec(),
         NOW,

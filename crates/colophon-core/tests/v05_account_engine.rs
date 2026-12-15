@@ -687,6 +687,8 @@ fn a_resume_from_any_point_of_a_shuffled_arrival_equals_a_cold_open() {
         let mut e = open(&w, &src, src.listing(), None);
         let order = shuffled(&records, seed);
         let mut i = 0;
+        // What the device keeps: each save's new parts over the ones it names from before.
+        let mut held: Option<Saved> = None;
         while i < order.len() {
             let end = (i + 5).min(order.len());
             for (p, b) in &order[i..end] {
@@ -695,7 +697,12 @@ fn a_resume_from_any_point_of_a_shuffled_arrival_equals_a_cold_open() {
             e.refresh(src.listing()).unwrap();
             // Restart from the sealed state, as a device would, and compare with a cold open
             // of exactly what the source holds now.
-            let saved = e.save([seed as u8; 32]).unwrap();
+            let new = e.save([seed as u8; 32]).unwrap();
+            let saved = match &held {
+                Some(previous) => new.over(previous),
+                None => new,
+            };
+            held = Some(saved.clone());
             let resumed = open(&w, &src, src.listing(), Some(&saved));
             let cold_now = open(&w, &src, src.listing(), None);
             assert_eq!(*resumed.open_mode(), OpenMode::Resumed);
@@ -1064,13 +1071,57 @@ fn a_part_sealed_under_another_scope_is_another_name() {
     let b = wide.save_for_next_open([2; 32]).unwrap();
     let names = |s: &Saved| s.parts.keys().cloned().collect::<std::collections::BTreeSet<_>>();
     assert!(names(&a).is_disjoint(&names(&b)), "{:?} / {:?}", names(&a), names(&b));
-    // What a host that keeps every name it was given holds: the wide open refuses only the narrow scope's parts.
+    // A host that kept the narrow scope's files too: the header names only its own parts, so the others are not read.
     let mut held = b.clone();
     held.parts.extend(a.parts.clone());
     let reopened = opened(vec!["notes".into(), "library.devices".into()], Some(&held));
-    assert_eq!(reopened.stats().refused_parts, a.parts.len() as u64);
-    let clean = opened(vec!["notes".into(), "library.devices".into()], Some(&b));
-    assert_eq!(clean.stats().refused_parts, 0);
+    assert_eq!(reopened.stats().refused_parts, 0);
+    assert_eq!(*reopened.open_mode(), OpenMode::Resumed);
+}
+
+/// A save hands back only the parts it made and names the ones it keeps; the header names every part with the
+/// digest of its sealed bytes. A kept part that is missing or changed between saves is never trusted: what it
+/// covered opens cold once, and the next save writes it again.
+#[test]
+fn a_kept_part_that_is_missing_or_changed_opens_cold_once_and_is_written_again() {
+    let mut w = world(8);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let first = e.save_for_next_open([1; 32]).unwrap();
+    assert!(first.kept.is_empty(), "nothing before it");
+    write_one(&mut w, "late", "Late");
+    e.refresh(w.src.listing()).unwrap();
+    let second = e.save([2; 32]).unwrap();
+    assert!(!second.kept.is_empty(), "the parts from before stay where the host keeps them");
+    assert!(second.kept.iter().all(|n| first.parts.contains_key(n)));
+    let held = second.clone().over(&first);
+    let want = open(&w, &w.src, w.src.listing(), Some(&held));
+    assert_eq!(*want.open_mode(), OpenMode::Resumed);
+    assert_eq!(want.stats().refused_parts, 0);
+    let rows = view(&want);
+    for damage in ["missing", "changed"] {
+        let mut bad = held.clone();
+        let victim = second.kept.iter().next().cloned().expect("a kept part");
+        match damage {
+            "missing" => {
+                bad.parts.remove(&victim);
+            }
+            _ => {
+                let bytes = bad.parts.get_mut(&victim).unwrap();
+                let n = bytes.len() - 1;
+                bytes[n] ^= 1;
+            }
+        }
+        let mut r = open(&w, &w.src, w.src.listing(), Some(&bad));
+        assert_eq!(r.stats().refused_parts, 1, "{damage}");
+        assert!(matches!(r.open_mode(), OpenMode::Invalidated(_)), "{damage}");
+        assert_eq!(view(&r), rows, "{damage}: opened cold, the same rows");
+        let healed = r.save([3; 32]).unwrap();
+        assert!(healed.parts.keys().any(|n| n.split_once('/').map(|x| x.0) == victim.split_once('/').map(|x| x.0)),
+            "{damage}: a part for that namespace is written again");
+        let again = open(&w, &w.src, w.src.listing(), Some(&healed.over(&bad)));
+        assert_eq!(again.stats().refused_parts, 0, "{damage}");
+        assert_eq!(*again.open_mode(), OpenMode::Resumed, "{damage}");
+    }
 }
 
 /// Saving, sealing for the next open and compacting change what is stored, never what the library is: the revisions a

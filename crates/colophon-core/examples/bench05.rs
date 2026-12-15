@@ -147,6 +147,7 @@ fn read_saved(p: &Path) -> Saved {
         verifier,
         checkpoint,
         parts,
+        kept: Default::default(),
     }
 }
 fn open(

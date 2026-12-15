@@ -213,8 +213,23 @@ pub struct Saved {
     pub verifier: Vec<u8>,
     /// The engine's checkpoint.
     pub checkpoint: Vec<u8>,
-    /// One sealed part per namespace.
+    /// The sealed parts: on a save, only the ones it made; on an open, every part the host holds.
     pub parts: BTreeMap<String, Vec<u8>>,
+    /// On a save, the parts from before that this saved state still names: the host keeps those files as they are.
+    /// It writes `parts`, then the checkpoint, and only then deletes the files named in neither. Empty on an open.
+    pub kept: BTreeSet<String>,
+}
+impl Saved {
+    /// What a host that keeps parts holds after storing `self` over `previous`: the parts `self` keeps, from
+    /// `previous`, and the ones it made.
+    pub fn over(mut self, previous: &Saved) -> Saved {
+        for name in std::mem::take(&mut self.kept) {
+            if let Some(bytes) = previous.parts.get(&name) {
+                self.parts.entry(name).or_insert_with(|| bytes.clone());
+            }
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -450,7 +465,8 @@ pub struct Engine<S: RecordSource> {
 #[derive(Clone)]
 struct SavedChunk {
     name: String,
-    sealed: Vec<u8>,
+    /// SHA-256 of the sealed bytes the host keeps (the engine does not hold them).
+    digest: [u8; 32],
     covers: BTreeMap<String, [u8; 32]>,
 }
 /// One sealed fold the saved state holds: the print it was made under, how many operations it folded and the
@@ -458,7 +474,8 @@ struct SavedChunk {
 #[derive(Clone)]
 struct SavedFold {
     name: String,
-    sealed: Vec<u8>,
+    /// SHA-256 of the sealed bytes the host keeps.
+    digest: [u8; 32],
     print: String,
     len: usize,
     prefix: [u8; 32],
@@ -491,7 +508,7 @@ impl SavedReader {
 struct PendingChunk {
     namespace: String,
     name: String,
-    sealed: Vec<u8>,
+    digest: [u8; 32],
     plain: Vec<u8>,
 }
 /// A fold part: the fold and the prefix hash of the operations it folded.
@@ -641,7 +658,18 @@ impl<S: RecordSource> Engine<S> {
             let mut folds = Vec::new();
             restored = b.index.into_iter().map(|i| (i.path.clone(), i)).collect();
             if let Some(sv) = saved {
+                // Only the parts the header names, each exactly as it was sealed: a file missing, changed or left
+                // over from another saved state opens what it covered cold, once (the next save writes it again).
+                for name in b.parts.keys().filter(|n| !sv.parts.contains_key(*n)) {
+                    bad_parts.push(name.clone());
+                }
                 for (name, bytes) in &sv.parts {
+                    let Some(want) = b.parts.get(name) else { continue };
+                    let digest: [u8; 32] = Sha256::digest(bytes).into();
+                    if hex(&digest) != *want {
+                        bad_parts.push(name.clone());
+                        continue;
+                    }
                     let Some((ns, chunk)) = snapshot::parse_part(name) else {
                         bad_parts.push(name.clone());
                         continue;
@@ -658,7 +686,7 @@ impl<S: RecordSource> Engine<S> {
                             memo_pending.push(PendingChunk {
                                 namespace: ns.to_string(),
                                 name: name.clone(),
-                                sealed: bytes.clone(),
+                                digest,
                                 plain,
                             });
                         }
@@ -675,7 +703,7 @@ impl<S: RecordSource> Engine<S> {
                                     ns.to_string(),
                                     SavedFold {
                                         name: name.clone(),
-                                        sealed: bytes.clone(),
+                                        digest,
                                         print: part.fold.print.clone(),
                                         len: part.fold.order.len(),
                                         prefix,
@@ -1291,7 +1319,7 @@ impl<S: RecordSource> Engine<S> {
             self.account.import_judge_memo(memo);
             self.chunks.entry(chunk.namespace).or_default().push(SavedChunk {
                 name: chunk.name,
-                sealed: chunk.sealed,
+                digest: chunk.digest,
                 covers,
             });
         }
@@ -2121,7 +2149,7 @@ impl<S: RecordSource> Engine<S> {
             })
             .collect();
         index.sort_by(|a, b| a.path.cmp(&b.path));
-        let body = checkpoint::Body {
+        let mut body = checkpoint::Body {
             format: checkpoint::FORMAT,
             head: self.account.head(),
             index,
@@ -2145,21 +2173,15 @@ impl<S: RecordSource> Engine<S> {
                     })
                     .collect()
             },
+            parts: BTreeMap::new(),
         };
-        let plain = serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?;
         let mut h = Sha256::new();
         h.update(nonce_seed);
         h.update(b"colophon/engine-checkpoint-nonce");
         let seed2: [u8; 32] = h.finalize().into();
         let scope = self.scope();
-        let checkpoint = seal::seal(
-            &plain,
-            &self.options.account,
-            &self.me,
-            &scope,
-            &key.0,
-            seed2,
-        )?;
+        // The parts sealed by this save; the ones before it stay where the host keeps them (named in `kept`).
+        let mut new_parts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let binding = seal::binding(&self.options.account, &self.me, &scope)?;
         let part_id = |plain: &[u8]| snapshot::chunk_id(&key.0, &binding, plain);
         let seal_part = |name: &str, plain: &[u8]| -> Result<Vec<u8>> {
@@ -2229,7 +2251,8 @@ impl<S: RecordSource> Engine<S> {
             let plain = snapshot::encode_memo(&memo);
             let name = snapshot::memo_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
-            let chunk = SavedChunk { name, sealed, covers: want };
+            let chunk = SavedChunk { name: name.clone(), digest: Sha256::digest(&sealed).into(), covers: want };
+            new_parts.insert(name, sealed);
             let list = self.chunks.entry(ns.clone()).or_default();
             if whole {
                 list.clear();
@@ -2261,22 +2284,28 @@ impl<S: RecordSource> Engine<S> {
             let plain = serde_json::to_vec(&part).map_err(|e| malformed(e.to_string()))?;
             let name = snapshot::fold_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
-            self.fold_parts.insert(ns.clone(), SavedFold { name, sealed, print: print.clone(), len: *len, prefix });
+            let digest = Sha256::digest(&sealed).into();
+            new_parts.insert(name.clone(), sealed);
+            self.fold_parts.insert(ns.clone(), SavedFold { name, digest, print: print.clone(), len: *len, prefix });
         }
 
-        let mut parts = BTreeMap::new();
-        for cs in self.chunks.values() {
-            for c in cs {
-                parts.insert(c.name.clone(), c.sealed.clone());
-            }
-        }
-        for f in self.fold_parts.values() {
-            parts.insert(f.name.clone(), f.sealed.clone());
-        }
+        // The header names every part of this saved state with the digest of its sealed bytes: a part the host kept
+        // from before is used only if it is exactly the one named (never an older one put in its place).
+        body.parts = self
+            .chunks
+            .values()
+            .flatten()
+            .map(|c| (c.name.clone(), hex(&c.digest)))
+            .chain(self.fold_parts.values().map(|f| (f.name.clone(), hex(&f.digest))))
+            .collect();
+        let kept = body.parts.keys().filter(|n| !new_parts.contains_key(*n)).cloned().collect();
+        let plain = serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?;
+        let checkpoint = seal::seal(&plain, &self.options.account, &self.me, &scope, &key.0, seed2)?;
         Ok(Saved {
             verifier,
             checkpoint,
-            parts,
+            parts: new_parts,
+            kept,
         })
     }
 

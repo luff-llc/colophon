@@ -19675,7 +19675,16 @@ data class SavedState (
     , 
     val `checkpoint`: kotlin.ByteArray
     , 
+    /**
+     * From a save: only the parts it made. To an open: every part the host holds.
+     */
     val `parts`: List<SavedPart>
+    , 
+    /**
+     * From a save: the parts from before that it still names. Keep those files; write `parts`, then the
+     * checkpoint, and only then delete the part files named in neither. Ignored on an open.
+     */
+    val `kept`: List<kotlin.String>
     
 ){
     
@@ -19695,19 +19704,22 @@ public object FfiConverterTypeSavedState: FfiConverterRustBuffer<SavedState> {
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterSequenceTypeSavedPart.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
     override fun allocationSize(value: SavedState) = (
             FfiConverterByteArray.allocationSize(value.`verifier`) +
             FfiConverterByteArray.allocationSize(value.`checkpoint`) +
-            FfiConverterSequenceTypeSavedPart.allocationSize(value.`parts`)
+            FfiConverterSequenceTypeSavedPart.allocationSize(value.`parts`) +
+            FfiConverterSequenceString.allocationSize(value.`kept`)
     )
 
     override fun write(value: SavedState, buf: ByteBuffer) {
             FfiConverterByteArray.write(value.`verifier`, buf)
             FfiConverterByteArray.write(value.`checkpoint`, buf)
             FfiConverterSequenceTypeSavedPart.write(value.`parts`, buf)
+            FfiConverterSequenceString.write(value.`kept`, buf)
     }
 }
 

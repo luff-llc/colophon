@@ -172,7 +172,7 @@ fn empty() -> SavedState {
     SavedState {
         verifier: vec![],
         checkpoint: vec![],
-        parts: vec![],
+        parts: vec![], kept: vec![],
     }
 }
 fn open(src: &MemSource, account: &str, identity: &str) -> Arc<AccountEngine> {

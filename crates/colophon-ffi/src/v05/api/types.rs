@@ -631,7 +631,11 @@ record! {
     pub struct SavedState {
         pub verifier: Vec<u8>,
         pub checkpoint: Vec<u8>,
+        /// From a save: only the parts it made. To an open: every part the host holds.
         pub parts: Vec<SavedPart>,
+        /// From a save: the parts from before that it still names. Keep those files; write `parts`, then the
+        /// checkpoint, and only then delete the part files named in neither. Ignored on an open.
+        pub kept: Vec<String>,
     }
 }
 record! {
