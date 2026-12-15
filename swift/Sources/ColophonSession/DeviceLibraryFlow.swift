@@ -535,14 +535,19 @@ import os
 
     /// Passes a combine's sync may take: 40,000 records took four on the Mac mini.
     static let combineSyncPasses = 12
+    private static func passStoppedShort(_ library: ColophonSession) -> Bool {
+        let faults = library.homeFaults, issues = library.homeIssues
+        guard !faults.isEmpty || !issues.isEmpty else { return false }
+        return faults.allSatisfy { $0.fault.kind == .more } && issues.allSatisfy { $0.problem.isPassLimit }
+    }
     private static func syncForCombine(_ library: ColophonSession) async throws {
         if library.hasConfiguredHomes {
             var synced = await OpenTiming.measure("preview.sync") { await library.syncNow() }
-            // A large library doesn't fit in one pass: a pass that stopped only at its own step limit moved forward, so
-            // the next one carries on. The home is unreachable only when a pass fails for another reason.
+            // A large library doesn't fit in one pass: a pass that stopped only at its own step limit, or with the home
+            // saying it has more to send (`.more`), moved forward, so the next one carries on. The home is unreachable
+            // only when a pass fails for another reason.
             var passes = 1
-            while !synced, passes < Self.combineSyncPasses, library.homeFaults.isEmpty, !library.homeIssues.isEmpty,
-                  library.homeIssues.allSatisfy({ $0.problem.isPassLimit }) {
+            while passes < Self.combineSyncPasses, Self.passStoppedShort(library) {
                 passes += 1
                 synced = await OpenTiming.measure("preview.sync") { await library.syncNow() }
             }
