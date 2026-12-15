@@ -973,10 +973,13 @@ fn the_first_rows_come_from_the_saved_fold_and_the_load_runs_when_needed() {
     assert!(r.query("notes", "notebooks", json!({})).is_err(), "records not loaded yet");
     let early = r.query_saved("notes", "notebooks", json!({})).unwrap();
     assert_eq!(early, want);
+    let reader = r.saved_reader().expect("a reader apart from the engine");
+    assert_eq!(reader.query("notes", "notebooks", &json!({})).unwrap().unwrap(), want);
     assert_eq!(r.revisions(), e.revisions(), "the revisions the saved state recorded");
     r.ensure_loaded().unwrap();
     assert!(!r.is_load_deferred());
     assert!(r.take_load_changes().is_some());
+    assert!(r.saved_reader().is_none(), "loaded: no saved reader");
     assert!(r.take_load_changes().is_none(), "taken once");
     assert_eq!(r.query("notes", "notebooks", json!({})).unwrap(), want);
     assert_eq!(r.stats().signatures_verified, 0);
@@ -1013,6 +1016,7 @@ fn the_saved_fold_does_not_answer_for_records_it_never_folded() {
         r.query_saved("notes", "notebooks", json!({})).is_err(),
         "the folder holds a record the saved fold never folded"
     );
+    assert!(r.saved_reader().is_none());
     r.ensure_loaded().unwrap();
     let want = r.query("notes", "notebooks", json!({})).unwrap();
     // An ordinary save after the new record leaves the fold part behind (it is sealed again only past a tail).

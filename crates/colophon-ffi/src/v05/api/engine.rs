@@ -50,6 +50,9 @@ pub struct AccountEngine {
     pub(crate) gate: super::sessions::SessionGate,
     versions: Versions,
     fault: HostFault,
+    /// The saved folds a fast open answers from, outside the engine's lock: set when the keys open before the load,
+    /// dropped by the first call that finds the engine loaded. Taken alone, never while waiting on the engine.
+    saved: Mutex<Option<Arc<colophon_core::v05::engine::SavedReader>>>,
 }
 
 /// The 32-byte seeds cut from a call's entropy: held in one exact-size heap block that is
@@ -421,6 +424,12 @@ impl AccountEngine {
                 Ok(()) => f(&mut g),
                 Err(e) => Err(e),
             };
+            // Loaded, locked or unusable: the saved reader answers no more.
+            if !g.is_load_deferred() || g.is_locked() || !g.is_usable() {
+                if let Ok(mut saved) = self.saved.lock() {
+                    *saved = None;
+                }
+            }
             // A new authority head or key set becomes visible to session endpoints here, while
             // this call still holds the engine: the call returns only once it is installed.
             self.gate.publish(g.account(), g.is_locked());
@@ -586,6 +595,7 @@ impl AccountEngine {
                 gate,
                 versions,
                 fault,
+                saved: Mutex::new(None),
             })
         });
         wipe(&mut key);
@@ -1527,7 +1537,12 @@ impl AccountEngine {
         let r = self.run(|e| {
             let want = e.begin_unlock_epochs();
             let s = cv::epoch_secrets(want, &mut answers)?;
-            Ok(cv::changes(&e.unlock_epochs_before_load(s)?))
+            let c = cv::changes(&e.unlock_epochs_before_load(s)?);
+            let reader = e.saved_reader().map(Arc::new);
+            if let Ok(mut g) = self.saved.lock() {
+                *g = reader;
+            }
+            Ok(c)
         });
         for a in &mut answers {
             wipe(&mut a.shared);
@@ -1641,6 +1656,17 @@ impl AccountEngine {
         args_json: String,
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
+        // From the saved reader without the engine's lock: never behind a load or an exchange.
+        let reader = self.saved.lock().ok().and_then(|g| g.clone());
+        if let Some(r) = reader {
+            let early = guard(|| match r.query(&namespace, &name, &a) {
+                Some(answer) => Ok(Some(outcome_json!(answer?)?)),
+                None => Ok(None),
+            })?;
+            if let Some(out) = early {
+                return Ok(out);
+            }
+        }
         self.run_early(|e| outcome_json!(e.query_saved(&namespace, &name, a)?))
     }
     /// One page (1 to 200) of admitted operations in fold order, as a JSON outcome whose value

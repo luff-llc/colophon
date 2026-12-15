@@ -1204,6 +1204,14 @@ impl Account {
         Ok(Outcome::success(view))
     }
 
+    /// The saved fold of `namespace` when this member may read it now: the checks [`Account::query`] makes.
+    pub(crate) fn readable_saved_fold(&self, namespace: &str) -> Option<&crate::engine::Namespace> {
+        if self.authorize(namespace, Access::Read).is_some() || self.notreadable(namespace).is_some() {
+            return None;
+        }
+        self.saved_fold(namespace)
+    }
+
     /// [`Account::query`] over the fold a saved state restored, before the records are loaded: the same access
     /// checks, answered from what this device folded when it saved. `None` when no saved fold was made under the
     /// standing the account holds now (then only a load answers).
