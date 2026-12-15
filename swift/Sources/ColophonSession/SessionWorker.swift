@@ -433,6 +433,7 @@ actor SessionWorker {
         let changes = try await trackInterruptedAuthorityChange(in: engine) {
             try await engine.run { try $0.load() }
         }
+        engine.endEarlyReads()
         if self.engine === engine { loadDeferred = false }
         observeAuthorityChanges(changes, from: engine)
     }
@@ -3205,7 +3206,7 @@ actor SessionWorker {
         // saved fold fits, then the full query loads the records first.
         // A saved fold answers only when the listing names exactly the operations it folded; otherwise it declines
         // (`unavailable`) and the full query answers.
-        if loadDeferred, let early = try? await engine.run({ try $0.querySavedJson(namespace: namespace, name: name, argsJson: args) }),
+        if loadDeferred, let early = try? engine.querySavedEarly(namespace: namespace, name: name, argsJson: args),
            early != "null" {
             return Self.queryResult(early)
         }
