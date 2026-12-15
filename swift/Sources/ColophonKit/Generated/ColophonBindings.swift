@@ -11162,6 +11162,64 @@ public func FfiConverterTypeHome_lower(_ value: Home) -> RustBuffer {
 
 
 /**
+ * One path's answer to `HostSource::read_many`: its bytes, or why it cannot be read now (it reaches the caller as
+ * `Host`). `bytes` is empty when `error` is set.
+ */
+public struct HostRead: Equatable, Hashable {
+    public let bytes: Data
+    public let error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(bytes: Data, error: String?) {
+        self.bytes = bytes
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HostRead: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHostRead: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HostRead {
+        return
+            try HostRead(
+                bytes: FfiConverterData.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HostRead, into buf: inout [UInt8]) {
+        FfiConverterData.write(value.bytes, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHostRead_lift(_ buf: RustBuffer) throws -> HostRead {
+    return try FfiConverterTypeHostRead.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHostRead_lower(_ value: HostRead) -> RustBuffer {
+    return FfiConverterTypeHostRead.lower(value)
+}
+
+
+/**
  * What the host got back.
  */
 public struct HttpAnswer: Equatable, Hashable {
@@ -20634,6 +20692,14 @@ public protocol HostSource: AnyObject, Sendable {
     func read(path: String) throws  -> Data
     
     /**
+     * The exact stored bytes at each of `paths`, one answer per path in the same order: the engine names every path
+     * it reads next (an open's records, a refresh's new ones, an audit's batch) so the host can read them under one
+     * lock and one look at its storage. A path that cannot be read now answers with its `error`; an error for the
+     * whole call fails every path.
+     */
+    func readMany(paths: [String]) throws  -> [HostRead]
+    
+    /**
      * A blob chunk's stored bytes: an empty vector means not held here (missing); an error
      * means inaccessible.
      */
@@ -20682,6 +20748,31 @@ fileprivate struct UniffiCallbackInterfaceHostSource {
 
             
             let writeReturn = { uniffiOutReturn.pointee = FfiConverterData.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        readMany: { (
+            uniffiHandle: UInt64,
+            paths: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> [HostRead] in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceHostSource.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.readMany(
+                     paths: try FfiConverterSequenceString.lift(paths)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterSequenceTypeHostRead.lower($0) }
             uniffiTraitInterfaceCallWithError(
                 callStatus: uniffiCallStatus,
                 makeCall: makeCall,
@@ -21914,6 +22005,31 @@ fileprivate struct FfiConverterSequenceTypeHome: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeHome.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHostRead: FfiConverterRustBuffer {
+    typealias SwiftType = [HostRead]
+
+    public static func write(_ value: [HostRead], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHostRead.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HostRead] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HostRead]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHostRead.read(from: &buf))
         }
         return seq
     }
@@ -24323,7 +24439,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_hostsource_read() != 18026) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_hostsource_read_blob() != 9297) {
+    if (uniffi_colophon_ffi_checksum_method_hostsource_read_many() != 11497) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_hostsource_read_blob() != 4082) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_sign() != 28498) {

@@ -1621,6 +1621,15 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
     }
     use std::sync::Mutex;
     impl HostSource for Reenter {
+        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                })
+                .collect())
+        }
         fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
             if let Some(e) = self.engine.lock().unwrap().as_ref() {
                 if let Err(err) = e.status() {
@@ -1635,6 +1644,15 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
     }
     struct Shared(Arc<Reenter>);
     impl HostSource for Shared {
+        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                })
+                .collect())
+        }
         fn read(&self, p: String) -> Result<Vec<u8>, AccountError> {
             self.0.read(p)
         }

@@ -230,7 +230,7 @@ pub fn scan(feature: &str, glue: Option<&Path>) -> BTreeSet<String> {
                 }
             }
         }
-        for m in ["read", "read_blob"] {
+        for m in ["read", "read_many", "read_blob"] {
             out.insert(format!("callback:HostSource.{m}"));
         }
     } else if let Some(g) = glue {
@@ -248,6 +248,8 @@ pub fn scan(feature: &str, glue: Option<&Path>) -> BTreeSet<String> {
         for (decl, name) in [
             ("fn call_read(", "callback:HostSource.read"),
             ("fn call_read_blob(", "callback:HostSource.read_blob"),
+            // A JS source answers `read_many` through `callRead`, one path at a time.
+            ("fn read_many(&self, paths: Vec<String>)", "callback:HostSource.read_many"),
         ] {
             if text.contains(decl) {
                 out.insert(name.to_string());

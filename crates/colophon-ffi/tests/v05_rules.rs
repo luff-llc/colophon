@@ -136,6 +136,15 @@ fn a_callback_that_waits_on_a_thread_that_calls_the_engine_is_refused_not_deadlo
     }
     struct Shared(Arc<Waits>);
     impl HostSource for Shared {
+        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                })
+                .collect())
+        }
         fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
             let first = std::mem::replace(&mut *self.0.armed.lock().unwrap(), false);
             if first {
@@ -182,6 +191,15 @@ fn an_honest_slow_source_never_fails_a_waiting_thread_only_one_callback_past_the
     // waiter's clock is the CURRENT callback's, so it is never refused.
     struct Slow(MemSource);
     impl HostSource for Slow {
+        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                })
+                .collect())
+        }
         fn read(&self, p: String) -> Result<Vec<u8>, AccountError> {
             std::thread::sleep(std::time::Duration::from_millis(100));
             self.0.read(p)

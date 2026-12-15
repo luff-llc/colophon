@@ -622,6 +622,14 @@ record! {
     pub struct OpenInfo { pub mode: OpenMode, pub reason: Option<String> }
 }
 record! {
+    /// One path's answer to `HostSource::read_many`: its bytes, or why it cannot be read now (it reaches the caller as
+    /// `Host`). `bytes` is empty when `error` is set.
+    pub struct HostRead {
+        pub bytes: Vec<u8>,
+        pub error: Option<String>,
+    }
+}
+record! {
     /// One sealed part of saved state.
     pub struct SavedPart { pub namespace: String, pub bytes: Vec<u8> }
 }

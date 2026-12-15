@@ -79,6 +79,16 @@ impl HostSource for JsHost {
     fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
         call_read(&self.0, &path).map_err(thrown)
     }
+    /// A JS source reads one path per call (`callRead`): each path's error is its own answer.
+    fn read_many(&self, paths: Vec<String>) -> Result<Vec<HostRead>, AccountError> {
+        Ok(paths
+            .into_iter()
+            .map(|p| match call_read(&self.0, &p) {
+                Ok(bytes) => HostRead { bytes, error: None },
+                Err(e) => HostRead { bytes: Vec::new(), error: Some(message_of(&e)) },
+            })
+            .collect())
+    }
     fn read_blob(&self, path: String) -> Result<Vec<u8>, AccountError> {
         call_read_blob(&self.0, &path).map_err(thrown)
     }

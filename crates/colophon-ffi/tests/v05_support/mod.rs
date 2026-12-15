@@ -56,6 +56,15 @@ impl MemSource {
     }
 }
 impl HostSource for MemSource {
+    fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+        Ok(paths
+            .into_iter()
+            .map(|p| match self.read(p) {
+                Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+            })
+            .collect())
+    }
     fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
         *self.reads.lock().unwrap() += 1;
         match *self.mode.lock().unwrap() {

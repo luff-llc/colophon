@@ -313,6 +313,7 @@ callback:CombineSessionHost.sign
 callback:CombineSessionHost.sign_law
 callback:CombineSessionHost.store
 callback:HostSource.read
+callback:HostSource.read_many
 callback:HostSource.read_blob
 enum:AccessKind.Read
 enum:AccessKind.Write
@@ -852,6 +853,9 @@ record:Home.label
 record:Home.primary
 record:Home.status
 record:Home.status_raw
+record:HostRead
+record:HostRead.bytes
+record:HostRead.error
 record:HttpAnswer
 record:HttpRequest
 record:HttpRequest.body

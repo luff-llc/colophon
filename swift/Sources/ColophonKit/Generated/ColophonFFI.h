@@ -257,6 +257,13 @@ typedef void (*UniffiCallbackInterfaceHostSourceMethod1)(uint64_t, RustBuffer, R
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_SOURCE_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_SOURCE_METHOD2
+typedef void (*UniffiCallbackInterfaceHostSourceMethod2)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CLOSE_ASIDE_SESSION_HOST_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CLOSE_ASIDE_SESSION_HOST_METHOD0
 typedef void (*UniffiCallbackInterfaceCloseAsideSessionHostMethod0)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
@@ -326,7 +333,8 @@ typedef struct UniffiVTableCallbackInterfaceHostSource {
     UniffiCallbackInterfaceFree _Nonnull uniffiFree;
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceHostSourceMethod0 _Nonnull read;
-    UniffiCallbackInterfaceHostSourceMethod1 _Nonnull readBlob;
+    UniffiCallbackInterfaceHostSourceMethod1 _Nonnull readMany;
+    UniffiCallbackInterfaceHostSourceMethod2 _Nonnull readBlob;
 } UniffiVTableCallbackInterfaceHostSource;
 
 #endif
@@ -4592,6 +4600,12 @@ uint16_t uniffi_colophon_ffi_checksum_constructor_websocketclient_new(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_HOSTSOURCE_READ
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_HOSTSOURCE_READ
 uint16_t uniffi_colophon_ffi_checksum_method_hostsource_read(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_HOSTSOURCE_READ_MANY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_HOSTSOURCE_READ_MANY
+uint16_t uniffi_colophon_ffi_checksum_method_hostsource_read_many(void
     
 );
 #endif

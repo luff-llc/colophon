@@ -12,6 +12,12 @@ use std::sync::Arc;
 pub trait RecordSource {
     /// Fetch the exact stored envelope, including its original body bytes.
     fn read(&self, path: &str) -> Result<Vec<u8>>;
+    /// Fetch several paths at once, one answer per path in order: the engine names every path it will read next (an
+    /// open's records, a refresh's new ones, an audit's batch), so a host can read them under one lock and one look at
+    /// its storage. Reads one at a time unless the host does better.
+    fn read_many(&self, paths: &[String]) -> Vec<Result<Vec<u8>>> {
+        paths.iter().map(|p| self.read(p)).collect()
+    }
     /// Provider content-version token (etag, inode/mtime version, etc.). A changed token
     /// invalidates cached verification even when bytes happen to be identical. None means
     /// the provider has no version contract; hosts must audit immutable records explicitly.
@@ -45,6 +51,9 @@ impl<T: RecordSource + ?Sized> RecordSource for Arc<T> {
     }
     fn read(&self, path: &str) -> Result<Vec<u8>> {
         (**self).read(path)
+    }
+    fn read_many(&self, paths: &[String]) -> Vec<Result<Vec<u8>>> {
+        (**self).read_many(paths)
     }
 }
 
