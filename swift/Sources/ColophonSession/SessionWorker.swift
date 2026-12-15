@@ -672,6 +672,11 @@ actor SessionWorker {
         if try await opened.run({ try $0.me() }).kind != .member { try await load(opened) }
         if journal.account == nil { journal.account = account; try saveJournal() }
         let before = try? await opened.run({ try $0.stats() })
+        // A saved part the open couldn't use (sealed for another scope or device) costs a cold open: never silent.
+        if let refused = before?.refusedParts, refused > 0 {
+            Self.storageLog.notice("saved state: \(refused, privacy: .public) parts refused at open")
+            OpenTiming.note("engine.refusedParts", since: ContinuousClock.now, detail: "\(refused)")
+        }
         let unlockStart = ContinuousClock.now
         try await unlockIfPossible()
         // What the unlock had to do: records the checkpoint didn't cover are verified, decrypted and folded here. An early
