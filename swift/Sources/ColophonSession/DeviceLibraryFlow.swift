@@ -1288,9 +1288,19 @@ import os
                 await earlier?.lock()
                 do {
                     await source.refresh()
-                    let rest = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
-                    if rest.canBringIn {
-                        try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces, reviewed: rest, importer: importer)
+                    // Nobody reviews the catch-up: when either library moves between its plan and its copy (the kept
+                    // library syncing an approval, a catalog step), plan it again rather than fail the bring-in.
+                    var moved = 0
+                    while true {
+                        let rest = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
+                        guard rest.canBringIn else { break }
+                        do {
+                            try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces, reviewed: rest, importer: importer)
+                            break
+                        } catch SessionError.destinationChanged where moved < 2 {
+                            moved += 1
+                            Self.trace("bring-in: the catch-up plan moved (\(moved)); planning again")
+                        }
                     }
                     // Explicit completion: everything the earlier library holds in these collections is in the kept
                     // one. Anything still blocked keeps the app on its earlier library, writable.
