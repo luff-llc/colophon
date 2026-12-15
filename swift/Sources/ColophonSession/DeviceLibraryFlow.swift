@@ -2089,12 +2089,15 @@ import os
             case .open, .waitingForDevice: true
             default: false
             }
-            if showsFirst { await show(step) }
+            if showsFirst { await OpenTiming.measure("flow.show", detail: Self.label(step.state)) { await show(step) } }
             var answers: [DeviceMachine.Event] = []
             for effect in step.effects {
-                if let answer = await perform(effect) { answers.append(answer) }
+                // Each effect is a stage of the launch's timing, so a slow one is named.
+                if let answer = await OpenTiming.measure("flow.effect", detail: Self.label(effect), { await perform(effect) }) {
+                    answers.append(answer)
+                }
             }
-            if !showsFirst { await show(step) }
+            if !showsFirst { await OpenTiming.measure("flow.show", detail: Self.label(step.state)) { await show(step) } }
             // The quiet passkey opened the library itself: the machine waits in starting for that open, which no effect
             // asks for, so it is told now.
             if answers.contains(where: { if case .passkeyDone(.opened) = $0 { true } else { false } }), let opened = pendingOpened {
@@ -2103,6 +2106,12 @@ import os
             }
             events = answers + events
         }
+    }
+
+    /// A state's or an effect's case name, for the timing lines (no library IDs).
+    private static func label(_ value: Any) -> String {
+        let text = String(describing: value)
+        return String(text.prefix { $0 != "(" })
     }
 
     /// What the machine decided, on screen.

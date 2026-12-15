@@ -2233,6 +2233,8 @@ actor SessionWorker {
     /// key that signs without asking (a device key): a passkey owner is never prompted for this, and nothing is done. Nil
     /// when nothing was needed or possible; otherwise the snapshot after both entries.
     func ensureCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
+        let started = ContinuousClock.now
+        defer { OpenTiming.note("catalog.ensure", since: started) }
         guard ownerController.form == .raw, !catalog.isEmpty else { return nil }
         // Every open asks; almost every open finds nothing to do and costs one local read.
         guard try await gated({ () -> Bool in _ = try await reconcile(); return try await catalogPlan(catalog) != nil }) else { return nil }
