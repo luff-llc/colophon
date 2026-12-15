@@ -135,7 +135,7 @@ actor SessionWorker {
     let configuration: SessionConfiguration
     private var memberKeys: any AsyncKeyProvider
     private var medium: (any RecordMedium)?
-    private var engine: ColophonEngine? { didSet { if engine == nil { memberOpened = false } } }
+    private var engine: ColophonEngine? { didSet { if engine == nil { memberOpened = false; loadDeferred = false } } }
     private var memberCustody: KeyCustody?
     /// The listing the engine last took (see `take(_:into:)`). Nil means the next reconcile refreshes in full.
     /// How many reconciles handed the engine the whole listing, and how many only what changed (tests read these).
@@ -158,6 +158,11 @@ actor SessionWorker {
     /// True once this member opened its epoch shares (the engine then holds loaded records). Until then a
     /// refresh reopens the engine: a member that was not yet approved has nothing to refresh.
     private var memberOpened = false
+    /// The engine opened from a saved state and unlocked before its load (`unlockEpochsBeforeLoad`): reads answer from
+    /// the saved folds until `finishDeferredLoad` (or any call that needs the records) loads them.
+    private var loadDeferred = false
+    /// The open being made restores a saved state: its first unlock may defer the load.
+    private var openingSaved = false
     private var phaseIsReady: Bool { lastPhase == .ready }
     private var occupied = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -428,7 +433,19 @@ actor SessionWorker {
         let changes = try await trackInterruptedAuthorityChange(in: engine) {
             try await engine.run { try $0.load() }
         }
+        if self.engine === engine { loadDeferred = false }
         observeAuthorityChanges(changes, from: engine)
+    }
+
+    /// Loads the records an early unlock left for later (`unlockEpochsBeforeLoad`), and takes what the load changed;
+    /// if a call that needed the records already loaded them, the core answers those changes here once. True when it
+    /// loaded (the session's state may have moved).
+    func finishDeferredLoad() async -> Bool {
+        (try? await gated { () async throws -> Bool in
+            guard loadDeferred, let engine else { return false }
+            try await OpenTiming.measure("engine.load", detail: "deferred") { try await load(engine) }
+            return true
+        }) ?? false
     }
 
     private func persistDueWrites(_ engine: ColophonEngine) async throws {
@@ -635,6 +652,8 @@ actor SessionWorker {
         memberID = keyID
         memberCustody = try await KeyCustody([memberKeys])
         let saved = try await loadSaved(account)
+        openingSaved = saved != nil
+        defer { openingSaved = false }
         let key = try configuration.deviceSecrets.key(for: account)
         let source = MediumSource(try storage())
         source.beginBulk()
@@ -719,9 +738,14 @@ actor SessionWorker {
             return
         }
         let answers = try await OpenTiming.measure("unlock.answer", detail: "epochs \(agreements.count)") { try await custody.answer(epochs: agreements) }
-        let changes = try await OpenTiming.measure("unlock.finish") { try await trackInterruptedAuthorityChange(in: engine) {
-            try await engine.finishUnlockEpochs(answers: answers)
+        // The first unlock of a saved state opens the keys only: the first rows come from the saved folds, the records
+        // load after (`finishDeferredLoad`).
+        let early = !memberOpened && openingSaved
+        let changes = try await OpenTiming.measure(early ? "unlock.early" : "unlock.finish") { try await trackInterruptedAuthorityChange(in: engine) {
+            early ? try await engine.unlockEpochsBeforeLoad(answers: answers)
+                  : try await engine.finishUnlockEpochs(answers: answers)
         } }
+        if early { loadDeferred = true }
         observeAuthorityChanges(changes, from: engine)
         memberOpened = true
     }
@@ -3160,6 +3184,12 @@ actor SessionWorker {
     func query(namespace: String, name: String, arguments: Data) async throws -> Data {
         guard let engine else { throw SessionError.notReady }
         let args = String(decoding: arguments, as: UTF8.self)
+        // Before the deferred load, a query answers from the folds this device saved (the first rows); `null` when no
+        // saved fold fits, then the full query loads the records first.
+        if loadDeferred {
+            let early = try await engine.run { try $0.querySavedJson(namespace: namespace, name: name, argsJson: args) }
+            if early != "null" { return Self.queryResult(early) }
+        }
         let text = try await engine.run { try $0.queryJson(namespace: namespace, name: name, argsJson: args) }
         return Self.queryResult(text)
     }

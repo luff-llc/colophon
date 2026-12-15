@@ -72,6 +72,9 @@ import Observation
     /// Moves settled records into a few pack files (`FolderMedium.pack`) and compacts the saved state when the engine asks:
     /// on coming to the foreground (never per write: it lists the folder), within the scheduler's budget.
     @ObservationIgnored let packJob = JobID("storage.pack")
+    /// Loads the records behind the first rows (`SessionWorker.finishDeferredLoad`): an open answers from the folds it
+    /// saved, then this job loads the rest. Fired once the library is open; anything that needs records loads sooner.
+    @ObservationIgnored let loadJob = JobID("library.load")
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
@@ -109,20 +112,25 @@ import Observation
     init(configuration: SessionConfiguration, expectedAccount: String?, deviceKeychain: DeviceKeychain? = nil) {
         worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount, deviceKeychain: deviceKeychain); homesConfigured = !configuration.homes.isEmpty
         if homesConfigured { syncState = .idle }
-        let syncJob = syncJob, dueJob = dueJob, packJob = packJob
+        let syncJob = syncJob, dueJob = dueJob, packJob = packJob, loadJob = loadJob
         let sync: @Sendable () async -> JobNext = { [weak self] in await self?.syncPass() ?? .idle }
         let due: @Sendable () async -> JobNext = { [weak self] in await self?.duePass() ?? .idle }
         let worker = worker
         let pack: @Sendable () async -> JobNext = { await worker.packRecords(); return .idle }
+        let load: @Sendable () async -> JobNext = { [weak self] in
+            if await worker.finishDeferredLoad() { await self?.refresh() }
+            return .idle
+        }
         schedule { scheduler in
             await scheduler.register(syncJob, on: [.foreground, .homeEvent, .networkChange], paused: true, run: sync)
             await scheduler.register(dueJob, on: [.foreground], paused: true, run: due)
             await scheduler.register(packJob, on: [.foreground], run: pack)
+            await scheduler.register(loadJob, on: [.foreground], run: load)
         }
     }
     deinit {
         checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel()
-        let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob, packJob], previous = schedulerChain
+        let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob, packJob, loadJob], previous = schedulerChain
         Task { await previous?.value; for job in jobs { await scheduler.remove(job) } }
     }
 
@@ -171,6 +179,8 @@ import Observation
                 apply(snapshot)
             } catch { if canPublish(lease, generation) { fail(error) } }
             startSyncLoop(); startDueLoop()
+            let loadJob = loadJob
+            schedule { await $0.fire(loadJob, .foreground) }
         }
         restoreTask = task
         await task.value

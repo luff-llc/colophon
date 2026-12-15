@@ -100,6 +100,10 @@ public actor ColophonEngine {
     public func finishUnlockEpochs(answers: [HostEpochAnswer]) throws -> Changes {
         try run { engine in try answers.withRecords { try engine.finishUnlockEpochs(answers: $0) } }
     }
+    /// `finishUnlockEpochs` without the load: reads answer from the saved folds (`querySavedJson`) and the host loads next.
+    public func unlockEpochsBeforeLoad(answers: [HostEpochAnswer]) throws -> Changes {
+        try run { engine in try answers.withRecords { try engine.unlockEpochsBeforeLoad(answers: $0) } }
+    }
 
     /// Drops the engine after the call that ended in `.integrity` (it is unusable; do not call `lock`).
     public func discard() { box.engine = nil }
