@@ -4,59 +4,28 @@ import os
 
 /// The record source the engine reads through: the medium, nothing else. It never calls the engine.
 ///
-/// While an open reads the whole library (`beginBulk()` to `endBulk()`), an operation file is read with the ones after
-/// it in its directory, up to `aheadCount`, under one lock of the medium: the engine reads every unread path in order,
-/// and one lock, one availability check and one journal check per file cost far more than the file. Operation files
-/// never change (different bytes at one are equivocation), so one read a moment early is the same read. Outside an
-/// open's whole-library read every path is read alone, so a refresh reads only what is new.
+/// The core asks for every list of paths it knows at once (`readMany`: an open's authority, each record chunk of an
+/// open, refresh or load, the rolling audit), and the medium reads that list under one lock and one check of the folder.
 final class MediumSource: HostSource, @unchecked Sendable {
     let medium: any RecordMedium
-    static let aheadCount = 256
-    private let lock = NSLock()
-    private var bulk = 0
-    private var directories: [String: [String]] = [:]
-    private var ahead: [String: Data] = [:]
     init(_ medium: any RecordMedium) { self.medium = medium }
 
-    func beginBulk() { lock.withLock { bulk += 1 } }
-    func endBulk() {
-        lock.withLock {
-            bulk -= 1
-            if bulk == 0 { directories = [:]; ahead = [:] }
-        }
-    }
-
     // Drain Foundation's autoreleased file reads between callbacks in a long engine job.
-    func read(path: String) throws -> Data {
-        try autoreleasepool {
-            if let bytes = readAhead(path) { return bytes }
-            return try medium.read(path)
-        }
-    }
-    func readBlob(path: String) throws -> Data { try autoreleasepool { try medium.readBlob(path) } }
+    func read(path: String) throws -> Data { try autoreleasepool { try medium.read(path) } }
 
-    /// The bytes at an operation path from the read ahead, reading the next files of its directory when they aren't
-    /// there yet. Nil outside a whole-library read, for any other path, or when the batch didn't give it: the caller
-    /// reads it alone, so its own error is the one thrown.
-    private func readAhead(_ path: String) -> Data? {
-        guard path.hasPrefix("ops/"), let slash = path.lastIndex(of: "/") else { return nil }
-        let directory = String(path[...slash])
-        let (active, hit, listed): (Bool, Data?, [String]?) = lock.withLock {
-            (bulk > 0, ahead.removeValue(forKey: path), directories[directory])
+    /// One answer per path, in order. A path the batch left out is read alone, so its own error is the one given.
+    func readMany(paths: [String]) throws -> [HostRead] {
+        try autoreleasepool {
+            let found = try medium.read(paths)
+            return paths.map { path in
+                if let bytes = found[path] { return HostRead(bytes: bytes, error: nil) }
+                do { return HostRead(bytes: try medium.read(path), error: nil) }
+                catch { return HostRead(bytes: Data(), error: String(describing: error)) }
+            }
         }
-        guard active else { return nil }
-        if let hit { return hit }
-        let paths = listed ?? ((try? medium.listing(prefix: directory).map(\.path)) ?? [])
-        if listed == nil { lock.withLock { directories[directory] = paths } }
-        guard let start = paths.firstIndex(of: path) else { return nil }
-        let next = Array(paths[start..<min(paths.count, start + Self.aheadCount)])
-        guard var read = try? medium.read(next) else { return nil }
-        let bytes = read.removeValue(forKey: path)
-        // Kept beside what other directories read ahead: the core reads in fold order (clock, author), not path order,
-        // so a library written by several devices moves between directories; each entry goes once taken.
-        lock.withLock { if bulk > 0 { ahead.merge(read) { _, new in new } } }
-        return bytes
     }
+
+    func readBlob(path: String) throws -> Data { try autoreleasepool { try medium.readBlob(path) } }
 }
 
 struct SessionSnapshot: Sendable {
@@ -137,14 +106,7 @@ actor SessionWorker {
     let configuration: SessionConfiguration
     private var memberKeys: any AsyncKeyProvider
     private var medium: (any RecordMedium)?
-    private var engine: ColophonEngine? { didSet { if engine == nil { memberOpened = false; loadDeferred = false; endDeferredBulk(); engineSource = nil } } }
-    /// The record source the open engine reads through. Kept in its whole-library mode (`beginBulk`) while a load is
-    /// deferred: the load reads every record later, and one at a time each costs a lock and checks (10 s at 40,000).
-    private var engineSource: MediumSource?
-    private var deferredBulk = false
-    private func endDeferredBulk() {
-        if deferredBulk { engineSource?.endBulk(); deferredBulk = false }
-    }
+    private var engine: ColophonEngine? { didSet { if engine == nil { memberOpened = false; loadDeferred = false } } }
     private var memberCustody: KeyCustody?
     /// The listing the engine last took (see `take(_:into:)`). Nil means the next reconcile refreshes in full.
     /// How many reconciles handed the engine the whole listing, and how many only what changed (tests read these).
@@ -457,14 +419,11 @@ actor SessionWorker {
     }
 
     private func load(_ engine: ColophonEngine) async throws {
-        let source = self.engine === engine ? engineSource : nil
-        source?.beginBulk()
-        defer { source?.endBulk() }
         let changes = try await trackInterruptedAuthorityChange(in: engine) {
             try await engine.run { try $0.load() }
         }
         engine.endEarlyReads()
-        if self.engine === engine { loadDeferred = false; endDeferredBulk() }
+        if self.engine === engine { loadDeferred = false }
         observeAuthorityChanges(changes, from: engine)
     }
 
@@ -691,10 +650,6 @@ actor SessionWorker {
         defer { openingSaved = false }
         let key = try configuration.deviceSecrets.key(for: account)
         let source = MediumSource(try storage())
-        source.beginBulk()
-        defer { source.endBulk() }
-        endDeferredBulk()
-        engineSource = source
         let opened = try await OpenTiming.measure("engine.open", detail: "\(saved == nil ? "cold" : "resumed") files \(entries.count) scope \(configuration.openedNamespaces.isEmpty ? "all" : String(configuration.openedNamespaces.count))") {
             try await ColophonEngine.open(source: source, listing: listed(entries),
                 identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.openedNamespaces,
@@ -788,10 +743,7 @@ actor SessionWorker {
             early ? try await engine.unlockEpochsBeforeLoad(answers: answers)
                   : try await engine.finishUnlockEpochs(answers: answers)
         } }
-        if early {
-            loadDeferred = true
-            if !deferredBulk { engineSource?.beginBulk(); deferredBulk = true }
-        }
+        if early { loadDeferred = true }
         observeAuthorityChanges(changes, from: engine)
         memberOpened = true
     }
@@ -1441,8 +1393,6 @@ actor SessionWorker {
             let part = configuration.openedNamespaces.isEmpty ? nil : CheckpointCache.readerPart
             let saved = try await loadSaved(member.account, part: part)
             let source = MediumSource(try storage())
-            source.beginBulk()
-            defer { source.endBulk() }
             let snapshot = try await ColophonEngine.open(label: "org.luff.colophon.combine.reader", source: source,
                 listing: listed(try storage().listing()), identity: member.identity, account: member.account,
                 saved: saved, deviceKey: try configuration.deviceSecrets.key(for: member.account), nowMs: nowMs)
@@ -1451,8 +1401,12 @@ actor SessionWorker {
                 let agreements = try await snapshot.run { try $0.beginUnlockEpochs() }
                 if agreements.isEmpty { try await load(snapshot) }
                 else {
-                    let answers = try await custody.answer(epochs: agreements)
-                    _ = try await snapshot.finishUnlockEpochs(answers: answers)
+                    let answers = try await OpenTiming.measure("engine.combineReader.custody") {
+                        try await custody.answer(epochs: agreements)
+                    }
+                    _ = try await OpenTiming.measure("engine.combineReader.finishUnlock") {
+                        try await snapshot.finishUnlockEpochs(answers: answers)
+                    }
                 }
                 // Saved for the next reader of a narrower worker (the worker saves its own whole-library state), when
                 // this one verified anything the checkpoint didn't cover.

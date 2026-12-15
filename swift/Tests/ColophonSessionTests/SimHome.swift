@@ -262,5 +262,11 @@ private final class HeldSource: HostSource, @unchecked Sendable {
         guard let bytes = files[path] else { throw StorageError.unavailable("Missing record: " + path) }
         return bytes
     }
+    func readMany(paths: [String]) throws -> [HostRead] {
+        paths.map { path in
+            do { return HostRead(bytes: try read(path: path), error: nil) }
+            catch { return HostRead(bytes: Data(), error: String(describing: error)) }
+        }
+    }
     func readBlob(path: String) throws -> Data { Data() }
 }

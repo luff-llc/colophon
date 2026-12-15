@@ -53,6 +53,12 @@ private final class Files: HostSource, @unchecked Sendable {
         default: return try lock.withLock { guard let bytes = map[path] else { throw ColophonTestFailure.missing(path) }; return bytes }
         }
     }
+    func readMany(paths: [String]) throws -> [HostRead] {
+        paths.map { path in
+            do { return HostRead(bytes: try read(path: path), error: nil) }
+            catch { return HostRead(bytes: Data(), error: String(describing: error)) }
+        }
+    }
     func readBlob(path: String) throws -> Data { lock.withLock { map[path] ?? Data() } }
 }
 private enum ColophonTestFailure: Error { case disk, missing(String) }
