@@ -29,7 +29,7 @@ private final class Account: @unchecked Sendable {
     }
     func openRaw(source: (any HostSource)? = nil, key: Data = Data(repeating: 9, count: 32)) throws -> AccountEngine {
         try AccountEngine.open(source: source ?? files, listing: files.listing(), identity: AccountIdentity(kind: .controller, id: id), account: accountID,
-                               namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: []), key: key, nowMs: now)
+                               namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: [], kept: []), key: key, nowMs: now)
     }
     func unlock(_ engine: AccountEngine) throws {
         let slot = try engine.slots()[0]

@@ -46,8 +46,10 @@ public actor CheckpointCache {
         public var verifier: Data
         public var checkpoint: Data
         public var parts: [String: Data]
-        public init(verifier: Data, checkpoint: Data, parts: [String: Data]) {
-            self.verifier = verifier; self.checkpoint = checkpoint; self.parts = parts
+        /// From a save: the parts held from before that the state still names (kept on disk). Empty from a load.
+        public var kept: [String]
+        public init(verifier: Data, checkpoint: Data, parts: [String: Data], kept: [String] = []) {
+            self.verifier = verifier; self.checkpoint = checkpoint; self.parts = parts; self.kept = kept
         }
     }
     static let maximumBytes = 256 * 1024 * 1024
@@ -79,13 +81,16 @@ public actor CheckpointCache {
         var mutable = dir
         try? mutable.setResourceValues(values)
         let held = Set(((try? FileManager.default.contentsOfDirectory(atPath: partsDir.path)) ?? []).filter { !$0.hasPrefix(".") })
-        let wanted = Dictionary(uniqueKeysWithValues: stored.parts.map { (Self.fileName($0.key), $0.value) })
-        for (file, bytes) in wanted where !held.contains(file) {
+        // (1) The parts this save made, every one (a held file of that name may be one the open refused as changed),
+        // (2) the header, durably, (3) only then the files the state names in neither: a cut at any step still opens.
+        let made = Dictionary(uniqueKeysWithValues: stored.parts.map { (Self.fileName($0.key), $0.value) })
+        for (file, bytes) in made {
             try AtomicFile.write(bytes, to: partsDir.appendingPathComponent(file))
         }
         try AtomicFile.write(stored.verifier, to: dir.appendingPathComponent("verifier"))
         try AtomicFile.write(stored.checkpoint, to: dir.appendingPathComponent("checkpoint"))
-        for file in held where wanted[file] == nil {
+        let named = Set(made.keys).union(stored.kept.map(Self.fileName))
+        for file in held where !named.contains(file) {
             try? FileManager.default.removeItem(at: partsDir.appendingPathComponent(file))
         }
     }

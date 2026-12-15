@@ -3946,10 +3946,11 @@ actor SessionWorker {
 enum SavedFile {
     static func stored(_ state: SavedState) -> CheckpointCache.Stored {
         CheckpointCache.Stored(verifier: state.verifier, checkpoint: state.checkpoint,
-                               parts: Dictionary(state.parts.map { ($0.namespace, $0.bytes) }, uniquingKeysWith: { _, last in last }))
+                               parts: Dictionary(state.parts.map { ($0.namespace, $0.bytes) }, uniquingKeysWith: { _, last in last }),
+                               kept: state.kept)
     }
     static func state(_ stored: CheckpointCache.Stored) -> SavedState {
         SavedState(verifier: stored.verifier, checkpoint: stored.checkpoint,
-                   parts: stored.parts.sorted { $0.key < $1.key }.map { SavedPart(namespace: $0.key, bytes: $0.value) })
+                   parts: stored.parts.sorted { $0.key < $1.key }.map { SavedPart(namespace: $0.key, bytes: $0.value) }, kept: [])
     }
 }

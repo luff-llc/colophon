@@ -59,7 +59,7 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
             withContext(e.lane) {
                 e.engine = deviceKey.lend { key ->
                     AccountEngine.open(source, listing, identity, account, namespaces, batch,
-                        saved ?: SavedState(ByteArray(0), ByteArray(0), listOf()), key, nowMs)
+                        saved ?: SavedState(ByteArray(0), ByteArray(0), listOf(), listOf()), key, nowMs)
                 }
             }
             return e

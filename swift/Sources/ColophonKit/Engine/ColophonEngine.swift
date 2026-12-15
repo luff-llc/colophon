@@ -71,7 +71,7 @@ public actor ColophonEngine {
             let identity = identity, account = account
             box.engine = try deviceKey.withUnsafeData { key in
                 try AccountEngine.open(source: source, listing: listing, identity: identity, account: account,
-                    namespaces: namespaces, batch: batch, saved: saved ?? SavedState(verifier: Data(), checkpoint: Data(), parts: []),
+                    namespaces: namespaces, batch: batch, saved: saved ?? SavedState(verifier: Data(), checkpoint: Data(), parts: [], kept: []),
                     key: key, nowMs: nowMs)
             }
         } catch { throw ColophonError.wrap(error) }

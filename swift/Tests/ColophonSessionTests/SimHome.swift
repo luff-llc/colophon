@@ -234,7 +234,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         let listing = held.keys.sorted().map { ListedPath(path: $0, version: nil) }
         guard let engine = try? withEntropy(32, { key in
             try AccountEngine.open(source: source, listing: listing, identity: AccountIdentity(kind: .member, id: id), account: account,
-                                   namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: []), key: key, nowMs: now())
+                                   namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: [], kept: []), key: key, nowMs: now())
         }), let list = try? engine.members() else { return [:] }
         let result = Dictionary(list.map { ($0.id, $0.revokedAt == nil) }, uniquingKeysWith: { $1 })
         membersCache = (entries.count, result)
