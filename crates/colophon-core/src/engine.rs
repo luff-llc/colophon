@@ -134,12 +134,11 @@ impl Namespace {
     }
     /// A snapshot of the state where the fold stands; `None` when the state does not checkpoint.
     pub fn snapshot(&self) -> Option<Snapshot> {
-        let value = self.state.checkpoint().ok()?;
-        let bytes = serde_json::to_vec(&value).ok()?;
+        let raw = self.state.checkpoint().ok()?;
         Some(Snapshot {
             position: self.order.len(),
             digest: self.hashes.last().copied().unwrap_or([0; 32]),
-            state: bytes.into(),
+            state: raw.get().as_bytes().into(),
         })
     }
     pub fn query(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value> {

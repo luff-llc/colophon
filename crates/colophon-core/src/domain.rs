@@ -367,8 +367,8 @@ pub trait ModuleState: Send + Sync {
     /// Whether the projection already holds this identity, including tombstones.
     fn identity_exists(&self, category: &str, id: &str) -> bool;
 
-    /// Encode the projection for a device-local checkpoint.
-    fn checkpoint(&self) -> crate::Result<Value>;
+    /// Encode the projection for a device-local checkpoint, as JSON text written straight from the state.
+    fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>>;
 
     /// Check a write against the current state before signing.
     fn check_write(&self, _kind: &str, _payload: &Value) -> crate::Result<()> {
@@ -397,7 +397,7 @@ pub(crate) enum ProjectionState {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 enum ProjectionCheckpoint<'a> {
     Module {
         namespace: String,
@@ -406,6 +406,20 @@ enum ProjectionCheckpoint<'a> {
     Kinds {
         state: Cow<'a, KindState>,
         invalid_operations: Cow<'a, [Value]>,
+    },
+    Unknown,
+}
+
+/// [`ProjectionCheckpoint`] as a checkpoint writes it: a module's state is its own JSON text.
+#[derive(Serialize)]
+enum ProjectionOut<'a> {
+    Module {
+        namespace: &'a str,
+        state: Box<serde_json::value::RawValue>,
+    },
+    Kinds {
+        state: &'a KindState,
+        invalid_operations: &'a [Value],
     },
     Unknown,
 }
@@ -479,10 +493,17 @@ pub(crate) fn role_allows(
     !module.is_some_and(|m| m.role_fenced(kind))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct StateCheckpoint<'a> {
     projection: ProjectionCheckpoint<'a>,
     sidecar: Cow<'a, crate::imports::ImportState>,
+}
+
+/// [`StateCheckpoint`] as a checkpoint writes it.
+#[derive(Serialize)]
+struct StateOut<'a> {
+    projection: ProjectionOut<'a>,
+    sidecar: &'a crate::imports::ImportState,
 }
 
 #[derive(Clone)]
@@ -536,29 +557,33 @@ impl State {
         }
     }
 
-    pub fn checkpoint(&self) -> crate::Result<Value> {
+    /// The state as JSON text, written straight from it: no value tree is built (what saves and rewind points keep).
+    pub fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>> {
+        Ok(serde_json::value::to_raw_value(&self.checkpoint_view()?)?)
+    }
+
+    fn checkpoint_view(&self) -> crate::Result<StateOut<'_>> {
         let projection = match &self.projection {
-            ProjectionState::Module(state) => ProjectionCheckpoint::Module {
+            ProjectionState::Module(state) => ProjectionOut::Module {
                 namespace: self
                     .module
                     .expect("module projection has a module")
-                    .namespace()
-                    .into(),
+                    .namespace(),
                 state: state.checkpoint()?,
             },
             ProjectionState::Kinds {
                 state,
                 invalid_operations,
-            } => ProjectionCheckpoint::Kinds {
-                state: Cow::Borrowed(state),
-                invalid_operations: Cow::Borrowed(invalid_operations),
+            } => ProjectionOut::Kinds {
+                state,
+                invalid_operations,
             },
-            ProjectionState::Unknown => ProjectionCheckpoint::Unknown,
+            ProjectionState::Unknown => ProjectionOut::Unknown,
         };
-        Ok(serde_json::to_value(StateCheckpoint {
+        Ok(StateOut {
             projection,
-            sidecar: Cow::Borrowed(&self.sidecar),
-        })?)
+            sidecar: &self.sidecar,
+        })
     }
 
     pub fn restore(
@@ -706,8 +731,8 @@ mod checkpoint_tests {
         fn identity_exists(&self, _: &str, _: &str) -> bool {
             false
         }
-        fn checkpoint(&self) -> crate::Result<Value> {
-            Ok(Value::Null)
+        fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>> {
+            Ok(serde_json::value::to_raw_value(&Value::Null)?)
         }
     }
 
@@ -720,10 +745,11 @@ mod checkpoint_tests {
             .with(&Example("example.second"));
         let empty = ModuleRegistry::default();
         let checkpoint = State::new(ns, None, &modules).checkpoint()?;
+        let checkpoint: Value = serde_json::from_str(checkpoint.get())?;
         assert!(State::restore(ns, None, &modules, checkpoint.clone()).is_ok());
         assert!(State::restore(other, None, &modules, checkpoint.clone()).is_err());
         assert!(State::restore(ns, None, &empty, checkpoint).is_err());
-        let unknown = State::new(ns, None, &empty).checkpoint()?;
+        let unknown: Value = serde_json::from_str(State::new(ns, None, &empty).checkpoint()?.get())?;
         assert!(State::restore(ns, None, &modules, unknown).is_err());
         Ok(())
     }

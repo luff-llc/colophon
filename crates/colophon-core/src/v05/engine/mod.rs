@@ -512,9 +512,15 @@ struct PendingChunk {
     plain: Vec<u8>,
 }
 /// A fold part: the fold and the prefix hash of the operations it folded.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct FoldPart {
     fold: crate::v05::account::FoldSnapshot,
+    prefix: String,
+}
+/// A [`FoldPart`] as a save writes it.
+#[derive(Serialize)]
+struct FoldPartOut<'a> {
+    fold: crate::v05::account::FoldOut<'a>,
     prefix: String,
 }
 /// The state's bytes inside a [`FoldPart`], unparsed.
@@ -2282,7 +2288,7 @@ impl<S: RecordSource> Engine<S> {
             }
             let Some(fold) = self.account.export_fold(ns) else { continue };
             let Some(prefix) = self.account.fold_prefix(ns, *len) else { continue };
-            let part = FoldPart { fold, prefix: hex(&prefix) };
+            let part = FoldPartOut { fold, prefix: hex(&prefix) };
             let plain = serde_json::to_vec(&part).map_err(|e| malformed(e.to_string()))?;
             let name = snapshot::fold_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
