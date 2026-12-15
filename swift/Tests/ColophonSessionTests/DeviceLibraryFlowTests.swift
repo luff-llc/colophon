@@ -1305,6 +1305,8 @@ import ColophonKeys
         await flow.start()
         let session = try #require(flow.session)
         try await session.ensureCatalog() // the open declares the catalog in the background: let it land first
+        // So does the app's everyday use (an authority act): wait for it too, or it moves the head under the check.
+        await flow.keepEverydayUse(session)
         let before = try app.keychain.account()
         let head = try await session.acceptedAuthorityHead()
 
