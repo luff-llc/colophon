@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.HostRead
 import com.luff.colophon.HostSource
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -72,6 +73,14 @@ object RecordPaths {
 /** The record source the engine reads through: the medium, nothing else. It never calls the engine. */
 class MediumSource(private val medium: RecordMedium) : HostSource {
     override fun read(path: String): ByteArray = medium.read(path)
+    /** One answer per path, in order: a path that can't be read now answers with its error. */
+    override fun readMany(paths: List<String>): List<HostRead> = paths.map { path ->
+        try {
+            HostRead(medium.read(path), null)
+        } catch (e: StorageException) {
+            HostRead(ByteArray(0), e.message ?: e.toString())
+        }
+    }
     override fun readBlob(path: String): ByteArray = medium.readBlob(path)
 }
 

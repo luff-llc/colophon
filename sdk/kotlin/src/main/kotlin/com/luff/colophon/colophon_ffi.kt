@@ -654,6 +654,9 @@ internal interface UniffiCallbackInterfaceHostSourceMethod0 : com.sun.jna.Callba
     fun callback(`uniffiHandle`: Long,`path`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostSourceMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`paths`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHostSourceMethod2 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`path`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceCloseAsideSessionHostMethod0 : com.sun.jna.Callback {
@@ -683,24 +686,27 @@ internal interface UniffiCallbackInterfaceCombineSessionHostMethod3 : com.sun.jn
 internal interface UniffiCallbackInterfaceCombineSessionHostMethod4 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`kept`: Byte,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "read", "readBlob")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "read", "readMany", "readBlob")
 internal open class UniffiVTableCallbackInterfaceHostSource(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
     @JvmField internal var `read`: UniffiCallbackInterfaceHostSourceMethod0? = null,
-    @JvmField internal var `readBlob`: UniffiCallbackInterfaceHostSourceMethod1? = null,
+    @JvmField internal var `readMany`: UniffiCallbackInterfaceHostSourceMethod1? = null,
+    @JvmField internal var `readBlob`: UniffiCallbackInterfaceHostSourceMethod2? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
         `uniffiClone`: UniffiCallbackInterfaceClone? = null,
         `read`: UniffiCallbackInterfaceHostSourceMethod0? = null,
-        `readBlob`: UniffiCallbackInterfaceHostSourceMethod1? = null,
-    ): UniffiVTableCallbackInterfaceHostSource(`uniffiFree`,`uniffiClone`,`read`,`readBlob`,), Structure.ByValue
+        `readMany`: UniffiCallbackInterfaceHostSourceMethod1? = null,
+        `readBlob`: UniffiCallbackInterfaceHostSourceMethod2? = null,
+    ): UniffiVTableCallbackInterfaceHostSource(`uniffiFree`,`uniffiClone`,`read`,`readMany`,`readBlob`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceHostSource) {
         `uniffiFree` = other.`uniffiFree`
         `uniffiClone` = other.`uniffiClone`
         `read` = other.`read`
+        `readMany` = other.`readMany`
         `readBlob` = other.`readBlob`
     }
 
@@ -1470,6 +1476,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_constructor_websocketclient_new(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_hostsource_read(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_hostsource_read_many(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_hostsource_read_blob(
     ): Int
@@ -3410,7 +3418,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read() and 0xFFFF) != 18026) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read_blob() and 0xFFFF) != 9297) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read_many() and 0xFFFF) != 11497) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read_blob() and 0xFFFF) != 4082) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_closeasidesessionhost_sign() and 0xFFFF) != 28498) {
@@ -17585,6 +17596,48 @@ public object FfiConverterTypeHome: FfiConverterRustBuffer<Home> {
 
 
 /**
+ * One path's answer to `HostSource::read_many`: its bytes, or why it cannot be read now (it reaches the caller as
+ * `Host`). `bytes` is empty when `error` is set.
+ */
+data class HostRead (
+    val `bytes`: kotlin.ByteArray
+    , 
+    val `error`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHostRead: FfiConverterRustBuffer<HostRead> {
+    override fun read(buf: ByteBuffer): HostRead {
+        return HostRead(
+            FfiConverterByteArray.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: HostRead) = (
+            FfiConverterByteArray.allocationSize(value.`bytes`) +
+            FfiConverterOptionalString.allocationSize(value.`error`)
+    )
+
+    override fun write(value: HostRead, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`bytes`, buf)
+            FfiConverterOptionalString.write(value.`error`, buf)
+    }
+}
+
+
+
+/**
  * What the host got back.
  */
 data class HttpAnswer (
@@ -23868,6 +23921,14 @@ public interface HostSource {
     fun `read`(`path`: kotlin.String): kotlin.ByteArray
     
     /**
+     * The exact stored bytes at each of `paths`, one answer per path in the same order: the engine names every path
+     * it reads next (an open's records, a refresh's new ones, an audit's batch) so the host can read them under one
+     * lock and one look at its storage. A path that cannot be read now answers with its `error`; an error for the
+     * whole call fails every path.
+     */
+    fun `readMany`(`paths`: List<kotlin.String>): List<HostRead>
+    
+    /**
      * A blob chunk's stored bytes: an empty vector means not held here (missing); an error
      * means inaccessible.
      */
@@ -23897,7 +23958,24 @@ internal object uniffiCallbackInterfaceHostSource {
             )
         }
     }
-    internal object `readBlob`: UniffiCallbackInterfaceHostSourceMethod1 {
+    internal object `readMany`: UniffiCallbackInterfaceHostSourceMethod1 {
+        override fun callback(`uniffiHandle`: Long,`paths`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHostSource.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`readMany`(
+                    FfiConverterSequenceString.lift(`paths`),
+                )
+            }
+            val writeReturn = { value: List<HostRead> -> uniffiOutReturn.setValue(FfiConverterSequenceTypeHostRead.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: AccountException -> FfiConverterTypeAccountError.lower(e) }
+            )
+        }
+    }
+    internal object `readBlob`: UniffiCallbackInterfaceHostSourceMethod2 {
         override fun callback(`uniffiHandle`: Long,`path`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostSource.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -23931,6 +24009,7 @@ internal object uniffiCallbackInterfaceHostSource {
         uniffiFree,
         uniffiClone,
         `read`,
+        `readMany`,
         `readBlob`,
     )
 
@@ -25328,6 +25407,34 @@ public object FfiConverterSequenceTypeHome: FfiConverterRustBuffer<List<Home>> {
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeHome.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeHostRead: FfiConverterRustBuffer<List<HostRead>> {
+    override fun read(buf: ByteBuffer): List<HostRead> {
+        val len = buf.getInt()
+        return List<HostRead>(len) {
+            FfiConverterTypeHostRead.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<HostRead>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeHostRead.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<HostRead>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeHostRead.write(it, buf)
         }
     }
 }

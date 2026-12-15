@@ -41,7 +41,7 @@ field; `u64` and `i64` are `bigint`; `optional<T>` is `undefined`.
 | `AccountPairing`, `PairingFailureLimiter`, `PairingTransferKey` | The pairing ceremony (§7.3). A confirmed `AccountPairing` is also what approving a member spends (§9.1): see "Approving a member" below. |
 | `AccountBlobWriter`, `AccountLiveWrite` | A streaming blob upload; a prepared live write. |
 | free `account_*` | The standalone verifiers and helpers. |
-| `HostSource` | The host callback: `read(path)`, `read_blob(path)`. |
+| `HostSource` | The host callback: `read(path)`, `read_many(paths)` (one `HostRead` per path, in order: the engine names every path it reads next, so a host reads them under one lock; a JS source answers it through `read`), `read_blob(path)`. |
 | `AccountError` | The error of every call. |
 
 ### Prepare, sign, finish
@@ -290,7 +290,7 @@ protocol results.
 
 ## 3a. Threads and callbacks
 
-**The rule.** A host callback (`HostSource.read`, `HostSource.read_blob`) is
+**The rule.** A host callback (`HostSource.read`, `HostSource.read_many`, `HostSource.read_blob`) is
 synchronous. It must not call into the engine (or any object) that is calling it, and it must not block on
 anything that does. A callback may do its own I/O, and it may be slow.
 

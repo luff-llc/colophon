@@ -330,6 +330,35 @@ fn read_source<S: RecordSource>(
         .inspect_err(|_| stats.skipped_reads += 1)
 }
 
+/// [`read_source`] for several paths in one call to the host, one answer per path in order.
+fn read_sources<S: RecordSource>(
+    source: &S,
+    stats: &mut EngineStats,
+    paths: &[String],
+    cap: usize,
+) -> Vec<Result<Vec<u8>>> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let mut got = source.read_many(paths);
+    // A host that answers fewer paths than asked failed to read the rest.
+    got.resize_with(paths.len(), || Err(crate::Error("the host did not answer this path".into())));
+    got.truncate(paths.len());
+    paths
+        .iter()
+        .zip(got)
+        .map(|(path, r)| {
+            stats.records_read += 1;
+            r.map_err(|e| unavailable(path, &e.0))
+                .and_then(|bytes| {
+                    require(bytes.len() <= cap, "an object exceeds its bound")?;
+                    Ok(bytes)
+                })
+                .inspect_err(|_| stats.skipped_reads += 1)
+        })
+        .collect()
+}
+
 fn in_scope(options: &EngineOptions, ns: &str) -> bool {
     options.namespaces.is_empty() || options.namespaces.iter().any(|n| n == ns)
 }
@@ -583,8 +612,11 @@ impl<S: RecordSource> Engine<S> {
         let mut stats = EngineStats::default();
         let kinds = classify_listing(&options, &mut ix, &mut stats.ignored_paths, listing)?;
         let mut objects = Objects::default();
-        for (p, k) in kinds.iter().filter(|(_, k)| is_authority_side(k)) {
-            let Ok(bytes) = read_source(&source, &mut stats, p, MAX_OBJECT) else {
+        let authority: Vec<_> = kinds.iter().filter(|(_, k)| is_authority_side(k)).collect();
+        let wanted: Vec<String> = authority.iter().map(|(p, _)| (*p).clone()).collect();
+        let read = read_sources(&source, &mut stats, &wanted, MAX_OBJECT);
+        for ((p, k), bytes) in authority.into_iter().zip(read) {
+            let Ok(bytes) = bytes else {
                 // Unreadable now; `refresh` tries again.
                 continue;
             };
@@ -1152,9 +1184,10 @@ impl<S: RecordSource> Engine<S> {
             };
             let chunk = chunks.next();
             if let Some(chunk) = chunk {
-                for (_, p) in chunk {
-                    let Ok(bytes) = read_source(&self.source, &mut self.stats, p, MAX_RECORD)
-                    else {
+                let wanted: Vec<String> = chunk.iter().map(|(_, p)| p.clone()).collect();
+                let read = read_sources(&self.source, &mut self.stats, &wanted, MAX_RECORD);
+                for ((_, p), bytes) in chunk.iter().zip(read) {
+                    let Ok(bytes) = bytes else {
                         continue;
                     };
                     let version = self.version_of(p);
@@ -2347,20 +2380,28 @@ impl<S: RecordSource> Engine<S> {
     /// integrity error (0.3 §7.1): queries and writes fail until the host opens a fresh engine.
     pub fn verify_batch(&mut self, limit: usize) -> Result<VerificationProgress> {
         self.check_ready()?;
-        let all: Vec<String> = self.ix.have.keys().cloned().collect();
-        if self.verify_cursor >= all.len() {
+        let total = self.ix.have.len();
+        if self.verify_cursor >= total {
             self.verify_cursor = 0;
         }
         let start = self.verify_cursor;
-        let end = start.saturating_add(limit).min(all.len());
-        for p in &all[start..end] {
+        let end = start.saturating_add(limit).min(total);
+        let batch: Vec<String> = self.ix.have.keys().skip(start).take(end - start).cloned().collect();
+        let read = self.source.read_many(&batch);
+        let mut read = read.into_iter();
+        for p in &batch {
             let want = self.ix.have[p].sha;
-            let bytes = match self.source.read(p) {
-                Ok(b) => b,
-                Err(e) => {
+            let bytes = match read.next() {
+                Some(Ok(b)) => b,
+                Some(Err(e)) => {
                     return Err(self.poison(Failure::Unavailable(format!(
                         "integrity: {p} is no longer readable: {}",
                         e.0
+                    ))))
+                }
+                None => {
+                    return Err(self.poison(Failure::Unavailable(format!(
+                        "integrity: {p} was not answered by the host"
                     ))))
                 }
             };
@@ -2375,7 +2416,7 @@ impl<S: RecordSource> Engine<S> {
         self.verify_cursor = end;
         Ok(VerificationProgress {
             checked: end - start,
-            remaining: all.len() - end,
+            remaining: total - end,
         })
     }
 
