@@ -1572,10 +1572,11 @@ import os
         // When this app has no copy of it yet (another app on the device joined it), it is fetched from its home.
         var openedKept: ColophonSession?
         if !libraries.contains(where: { $0.libraryID == pair.kept }) {
-            var kept = try? await openAsideKept(pair.kept, localOnly: true)
+            // A reader of its own, never one another step holds: it is locked again after the write.
+            var kept = try? await openAsideKeptAnew(pair.kept, localOnly: true)
             if kept == nil {
                 Self.trace("pair decisions: no local copy of the kept library; opening it from its home")
-                kept = try? await openAsideKept(pair.kept)
+                kept = try? await openAsideKeptAnew(pair.kept, localOnly: false)
             }
             if let kept {
                 libraries.append(kept)
@@ -1590,12 +1591,44 @@ import os
                 written = true
             }
         }
-        if !written { Self.trace("pair decisions held in memory only: no library of the pair keeps device records") }
+        if written { forgetUnkeptDecisions(pair) }
+        else {
+            Self.trace("pair decisions wait on this device: no library of the pair keeps device records now")
+            keepUnkeptDecisions(decided, for: pair)
+        }
         if let openedKept {
-            asideReaders.removeValue(forKey: pair.kept)
+            if !openedKept.isSyncPaused { _ = await openedKept.syncNow() }
             openedKept.stopSync()
             await openedKept.lock()
         }
+    }
+
+    /// A choice made while no library of the pair could keep it: on this device only until one does, then deleted. It is
+    /// the outbox of one record, never a second place a decision lives: a library's record always wins over it.
+    private struct UnkeptDecisions: Codable { var pair: String; var decisions: PairDecisions }
+    private var unkeptFile: URL { originalApp.privateContainer.appendingPathComponent("pair-decisions-unkept.json") }
+
+    private func unkeptDecisions(_ pair: LibraryPair) -> PairDecisions? {
+        guard let bytes = try? AtomicFile.read(unkeptFile, maximumBytes: 64 * 1024),
+              let held = try? JSONDecoder().decode([UnkeptDecisions].self, from: bytes) else { return nil }
+        return held.first { $0.pair == Self.pairKey(pair) }?.decisions
+    }
+
+    private func keepUnkeptDecisions(_ decided: PairDecisions, for pair: LibraryPair) {
+        var held = (try? AtomicFile.read(unkeptFile, maximumBytes: 64 * 1024))
+            .flatMap { try? JSONDecoder().decode([UnkeptDecisions].self, from: $0) } ?? []
+        held.removeAll { $0.pair == Self.pairKey(pair) }
+        held.append(UnkeptDecisions(pair: Self.pairKey(pair), decisions: decided))
+        do { try AtomicFile.write(JSONEncoder().encode(held), to: unkeptFile) }
+        catch { Self.trace("pair decisions: the waiting choice was not kept: \(Self.kind(of: error))") }
+    }
+
+    private func forgetUnkeptDecisions(_ pair: LibraryPair) {
+        guard var held = (try? AtomicFile.read(unkeptFile, maximumBytes: 64 * 1024))
+            .flatMap({ try? JSONDecoder().decode([UnkeptDecisions].self, from: $0) }) else { return }
+        held.removeAll { $0.pair == Self.pairKey(pair) }
+        if held.isEmpty { try? FileManager.default.removeItem(at: unkeptFile) }
+        else { try? AtomicFile.write(JSONEncoder().encode(held), to: unkeptFile) }
     }
 
     #if DEBUG
@@ -1801,6 +1834,12 @@ import os
         if let kept = await keptCopyDecisions(pair) { heldDecisions[Self.pairKey(pair)] = kept }
         if decisions(pair) == nil {
             await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
+        }
+        // A choice no library could keep yet (the kept one's home away) waits on this device until one does.
+        if decisions(pair) == nil, let waiting = unkeptDecisions(pair) {
+            Self.trace("pair decisions: a choice waits on this device for a library to keep it")
+            heldDecisions[Self.pairKey(pair)] = waiting
+            Task { [weak self] in await self?.keepDecisions(waiting, for: pair) }
         }
         if try await reopenKept(pair) { return }
         if try await resumeJourney(pair) { return }
