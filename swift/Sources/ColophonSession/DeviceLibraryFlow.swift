@@ -2679,7 +2679,7 @@ import os
     }
 
     /// Whether `pass` ends within `limit`.
-    private static func finishes(_ pass: Task<Bool, Never>, within limit: Duration) async -> Bool {
+    private static func finishes<T: Sendable>(_ pass: Task<T, Never>, within limit: Duration) async -> Bool {
         let (finished, signal) = AsyncStream.makeStream(of: Bool.self)
         let watcher = Task { _ = await pass.value; signal.yield(true); signal.finish() }
         let timer = Task { try? await Task.sleep(for: limit); signal.yield(false); signal.finish() }
