@@ -465,6 +465,8 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
         "Assistant",
         "--ask",
         "reading.books:write",
+        "--ask",
+        "reading.saved:read",
         "--as",
         "helper",
     ];
@@ -499,6 +501,8 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
         &request,
         "--write",
         "reading.books",
+        "--read",
+        "reading.saved",
         "--expires",
         "3d",
         "--yes",
@@ -624,6 +628,38 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     assert_eq!(rig.home_ops(), resolved);
     let books = rig.owner_ok(&["query", "reading.books__books"]);
     assert!(books.to_string().contains("Ulysses"), "{books}");
+
+    // 6. The first agent's signed term expires. Renewal must retain the later library limit.
+    let helper = approved["approved"].as_str().unwrap();
+    let limit = rig.owner_ok(&["access", helper, "--propose", "reading.books", "--yes"]);
+    assert_eq!(limit["narrowed"], true);
+    rig.clock.set(agent["expires_ms"].as_i64().unwrap() + SEC);
+    let current = || {
+        let rows = rig.owner_ok(&["members"]);
+        rows["members"].as_array().unwrap().iter()
+            .find(|m| m["member"]["id"] == helper).unwrap().clone()
+    };
+    let expired = current();
+    assert_eq!(expired["readable"], json!([]));
+    rig.diag.borrow_mut().clear();
+    let dry = rig.owner_ok(&["access", helper, "--until", "30d", "--dry-run"]);
+    let preview = rig.diag.borrow().join("\n");
+    assert!(preview.contains("suggest changes to books and read saved articles"), "{preview}");
+    assert!(preview.contains("addBook"), "{preview}");
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(current(), expired);
+    assert!(rig.owner(&["access", helper, "--until", "30d", "--read", "reading.books", "--yes"]).is_err());
+    assert_eq!(current(), expired);
+    let renewed = rig.owner_ok(&["access", helper, "--until", "30d", "--yes"]);
+    assert_eq!(renewed["access"], json!([
+        {"namespace":"reading.books", "access":"propose"},
+        {"namespace":"reading.saved", "access":"read"}
+    ]));
+    let restored = current();
+    assert_eq!(restored["proposal_only"], json!(["reading.books"]));
+    assert_eq!(restored["readable"], json!(["reading.books", "reading.saved"]));
+    assert_eq!(restored["writable"], json!([]));
+    assert_eq!(renewed["expires"], format_date(restored["expires_ms"].as_i64().unwrap()));
 }
 
 #[test]

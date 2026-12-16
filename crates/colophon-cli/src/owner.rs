@@ -3561,7 +3561,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     }
     let (owner, device) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
-    s.sync(env)?;
+    s.sync_required(env)?;
     let m = member_with_access(&s, target)?;
     let id = m.member.id.clone();
     let label = m.member.label.clone();
@@ -3594,7 +3594,37 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             return Err(usage(format!("`{ns}` is named twice: give it one level")));
         }
     }
+    // The empty current view after expiry is not the scope that renewal restores.
+    // A separate edit could fail or wait for another key after the renewal has landed.
+    let law_end = account.member_law_end_ms(&id);
+    let restoring = if m.expires_ms.is_some_and(|at| at < now) {
+        if end_ms.is_none() || !named.is_empty() || !none.is_empty() {
+            return Err(usage("access ended. Review renewal with --until alone. To grant a different scope instead, review a new request."));
+        }
+        if law_end.zip(end_ms).is_some_and(|(limit, end)| end > limit) {
+            return Err(usage("choose an end within the library's current time limit"));
+        }
+        Some(account.renewal_scope(&id).ok_or_else(|| {
+            usage("this key cannot be renewed here. Check its current membership first")
+        })?)
+    } else {
+        None
+    };
     let mut want = have.clone();
+    if let Some(scope) = &restoring {
+        use colophon_core::v05::terms::Access;
+        for entry in scope.records().unwrap_or_default() {
+            let rank = match entry.access {
+                Access::Read => 0,
+                Access::Propose => 1,
+                Access::Write => 2,
+            };
+            want.insert(entry.namespace.clone(), rank);
+        }
+        if want.is_empty() && scope.services().unwrap_or_default().is_empty() {
+            return Err(usage("the current library rules leave no access to restore"));
+        }
+    }
     want.extend(named.clone());
     for ns in &none {
         want.remove(ns);
@@ -3610,7 +3640,6 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         .law(&me_lib)
         .and_then(|l| colophon_law::modules::grants::member_grant(l, &id))
         .is_some_and(colophon_law::modules::grants::limited);
-    let law_end = account.member_law_end_ms(&id);
     let current_end = match (m.expires_ms, law_end) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -3618,7 +3647,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let earlier = end_ms.filter(|at| current_end.is_none_or(|c| *at < c));
     let lift_law_end = end_ms.is_some_and(|at| law_end.is_some_and(|l| at > l));
     let lower = have.iter().any(|(ns, r)| want.get(ns).is_none_or(|w| w < r));
-    let limit = lower || earlier.is_some() || lift_law_end || (held && want != have);
+    let limit = lower || earlier.is_some() || lift_law_end || (held && restoring.is_none() && want != have);
     if limit && want.is_empty() {
         return Err(usage(format!(
             "that leaves \"{label}\" nothing: end its access with `colophon revoke {target}` instead"
@@ -3648,13 +3677,37 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     };
     let mut lost_reading: Vec<&String> = have.keys().filter(|ns| !want.contains_key(*ns)).collect();
     lost_reading.sort();
+    let before = if let Some(at) = m.expires_ms.filter(|at| *at < now) {
+        format!("lost access on {}", crate::words::when(at))
+    } else {
+        format!("may now {}, {}", scope_words(&have), end_text(current_end))
+    };
+    let after = if want.is_empty() && restoring.is_some() {
+        "use the listed services".to_string()
+    } else {
+        scope_words(&want)
+    };
     env.say(&format!(
-        "\"{label}\" ({id}) may now {}, {}.\nFrom then on: {}, {}.",
-        scope_words(&have),
-        end_text(current_end),
-        scope_words(&want),
+        "\"{label}\" ({id}) {before}.\nFrom then on: {after}, {}.",
         end_text(after_end)
     ));
+    if let Some(scope) = &restoring {
+        env.say("Renewal keeps the current library limits and shares missing history in the permitted collections.");
+        for entry in scope.records().unwrap_or_default() {
+            if entry.access != colophon_core::v05::terms::Access::Read {
+                let kinds = entry.kinds.as_ref().map_or_else(|| "all operations".into(), |k| k.join(", "));
+                env.say(&format!("  {} operations — {kinds}", entry.namespace));
+            }
+        }
+        for service in scope.services().unwrap_or_default() {
+            let purposes = service.purposes.as_ref().map_or_else(|| "all purposes".into(), |p| p.join(", "));
+            env.say(&format!("  Service {} — {purposes}", service.audience));
+        }
+        if let Some(budget) = scope.writes() {
+            let left = budget.saturating_sub(m.member.writes);
+            env.say(&format!("  {left} of {budget} changes left. Renewal does not reset this limit."));
+        }
+    }
     if !lost_reading.is_empty() {
         env.say(&format!(
             "It stops reading {}: what is written there next has a new key it doesn't get.",
@@ -3689,11 +3742,28 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             proposals.push(p);
         }
     }
-    s.sync(env)?;
+    if let Some(reviewed) = &restoring {
+        let unconfirmed = || CliError::refused("unavailable",
+            "the renewal was signed, but the reviewed access could not be confirmed. Sync and check members before trying again");
+        s.sync_required(env).map_err(|_| unconfirmed())?;
+        let mut current = member_with_access(&s, &id).map_err(|_| unconfirmed())?;
+        let confirmed = s.engine.account().renewal_scope(&id).ok_or_else(unconfirmed)?;
+        crate::host::apply_law_end(s.engine.account(), &mut current);
+        if current.member.id != id
+            || effective_scope(&current) != want
+            || current.expires_ms != after_end.filter(|at| *at != LAST_MS)
+            || confirmed.records() != reviewed.records()
+            || confirmed.services() != reviewed.services()
+        {
+            return Err(unconfirmed());
+        }
+    } else {
+        s.sync(env)?;
+    }
     let value = json!({"ok": true, "member": id, "label": label, "changed": true,
         "access": want.iter().map(|(ns, r)| json!({"namespace": ns, "access": level_name(*r)})).collect::<Vec<_>>(),
         "expires": after_end.filter(|at| *at != LAST_MS).map(format_date), "narrowed": limit});
-    let what = format!("\"{label}\" may {}, {}", scope_words(&want), end_text(after_end));
+    let what = format!("\"{label}\" may {after}, {}", end_text(after_end));
     if let Some(p) = proposals.last() {
         return Ok(self::held(&s, value, &what, p));
     }

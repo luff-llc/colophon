@@ -700,6 +700,43 @@ impl Account {
         })
     }
 
+    /// Highest record level allowed by the signed grant and current library rules.
+    /// The caller separately decides whether the member's term is active.
+    fn record_level(&self, id: &str, entry: &RecordsEntry) -> Option<Access> {
+        [Access::Write, Access::Propose, Access::Read]
+            .into_iter()
+            .find(|level| self.record_allowed(id, entry, *level))
+    }
+
+    /// Preview a date-only renewal. Keep the signed restrictions, including kind lists,
+    /// but show only declared records allowed by the current law. The old expiry is
+    /// unchanged. This is never a check of current access.
+    pub fn renewal_scope(&self, id: &str) -> Option<crate::v05::terms::Terms> {
+        let st = self.d.auth.state();
+        let m = st.members().iter().rev().find(|m| m.request.member_id() == id)?;
+        if m.revoked_seq.is_some()
+            || m.provisional.is_some()
+            || m.terms.import()
+            || !st.member_granted_at(id, false, self.now_ms)
+        {
+            return None;
+        }
+        let mut scope = m.terms.clone();
+        if let Some(records) = m.terms.records() {
+            let declared = self.d.auth.namespaces();
+            let allowed = records
+                .iter()
+                .filter(|e| declared.contains(&e.namespace))
+                .filter_map(|entry| {
+                    let access = self.record_level(id, entry)?;
+                    Some(RecordsEntry { access, ..entry.clone() })
+                })
+                .collect();
+            scope.replace_records(allowed);
+        }
+        Some(scope)
+    }
+
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.
     pub fn members(&self) -> Vec<MemberInfo> {
         let st = self.d.auth.state();
@@ -731,10 +768,10 @@ impl Account {
                     if self.record_allowed(&id, entry, Access::Read) {
                         readable.push(entry.namespace.clone());
                     }
-                    if self.record_allowed(&id, entry, Access::Write) {
-                        writable.push(entry.namespace.clone());
-                    } else if self.record_allowed(&id, entry, Access::Propose) {
-                        proposal_only.push(entry.namespace.clone());
+                    match self.record_level(&id, entry) {
+                        Some(Access::Write) => writable.push(entry.namespace.clone()),
+                        Some(Access::Propose) => proposal_only.push(entry.namespace.clone()),
+                        _ => {}
                     }
                 }
                 declared_writable.sort_unstable();

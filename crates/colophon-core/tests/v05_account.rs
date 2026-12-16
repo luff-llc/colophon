@@ -2128,6 +2128,12 @@ fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
     run(&mut f.account, &f.host, limit);
     // After expiry the new epochs are not sealed to this member.
     f.account.advance(T0 + 3 * HOUR).unwrap();
+    let preview = f.account.renewal_scope(&agent).unwrap();
+    let records = preview.records().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].namespace, "notes");
+    assert_eq!(records[0].access, colophon_core::v05::terms::Access::Write);
+    assert!(f.account.members()[0].readable.is_empty());
     let seed = f.host.fresh();
     let action = f
         .account
