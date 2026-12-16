@@ -271,13 +271,23 @@ describe('stores are all or none', () => {
     expect(() => medium.listing()).toThrow(/in use by another process/);
     expect(new TextDecoder().decode(readFileSync(lock))).toBe(`${process.pid}:another-live-holder`);
     rmSync(lock);
-    // A fresh lock that names no process is waited for (its holder may still be writing); an old one is taken over.
+    // An empty lock becomes stale after five seconds. Drive its age explicitly:
+    // on a slow disk the real retries alone can take longer than that.
     writeFileSync(lock, '');
-    expect(() => medium.listing()).toThrow(/in use by another process/);
+    const created = Math.floor(Date.now() / 1000) * 1000;
+    utimesSync(lock, new Date(created), new Date(created));
+    const now = Date.now;
+    try {
+      Date.now = () => created + 4_000;
+      expect(() => medium.listing()).toThrow(/in use by another process/);
+      expect(existsSync(lock)).toBe(true);
+      Date.now = () => created + 6_000;
+      expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
+      expect(existsSync(lock)).toBe(false);
+    } finally {
+      Date.now = now;
+    }
     const old = new Date(Date.now() - 60_000);
-    utimesSync(lock, old, old);
-    expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
-    expect(existsSync(lock)).toBe(false);
     writeFileSync(lock, 'garbled');
     utimesSync(lock, old, old);
     await medium.write([{ path: 'ops/c.json', bytes: bytes('c') }]);

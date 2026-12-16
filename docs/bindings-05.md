@@ -152,7 +152,9 @@ head_digest controllers homes policy pending owed_shares notices(shown_seq, show
 slots is_unlocked begin_unlock_slot(index) begin_unlock_epochs fork_candidates suggest_signers(available, need)
 latest_epoch write_denial record_verdict verdict_of (each `optional<RecordVerdict>`) live_heads open_info stats access revision revisions removal_follow_up me
 members`, and JSON: `proposals_json tools_json ledger_json view_json query_json history_json
-operation_at_json blob_manifest_json`. Progress: `load refresh(listing) apply_paths(list<ListedPath>) advance
+operation_at_json blob_manifest_json renewal_scope_json(member)`. The last shows what a renewal
+would restore under current library rules and which operations a level change can preserve.
+An expired member has no current access from this preview. Progress: `load refresh(listing) apply_paths(list<ListedPath>) advance
 finish_unlock_slot(index, list<UnlockSecret>) finish_unlock_epochs(list<EpochAnswer>) apply_live stale_live
 live_verdicts missing_covered budget_scope_unavailable rejudged save(nonce_seed) verify_batch(limit)`. Blobs:
 `begin_blob open_blob_chunk blob_chunk read_blob blob_availability required_blob_fetches`. Live: `begin_live_write
@@ -183,7 +185,8 @@ still read with its own key at a home it is behind (an approval it has not fetch
 Standalone: `account_verify_history`, `account_webauthn_check(KeyDescriptorView, body, der_signature,
 authenticator_data, client_data, WebauthnMode)`, `account_key_id`,
 `account_webauthn_prf_input`, `account_vault_public`, `account_format_date`, `account_request_info`,
-`account_default_policy`.
+`account_default_policy` and `account_agent_default_kinds(namespace, access)`. For write or proposal access
+an empty list means no operations are offered by default.
 
 Joining at an invite's head (0.5.2): `account_history_page_path(after)`, `account_history_page(body)` (one page of
 `GET {base}/authority`), `account_verify_at_head(account, seq, head, member, request, base, signed_head, entries, now_ms)` (accept
