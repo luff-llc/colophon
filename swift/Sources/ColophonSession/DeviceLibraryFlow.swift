@@ -3666,7 +3666,7 @@ import os
         NSLog("LibraryFlow: %@", text())
         #else
         // Release builds keep the step for TestFlight and sysdiagnose, with every id (a run of hex) cut out.
-        let line = text().replacing(/[0-9a-fA-F]{6,}/, with: "#")
+        let line = text().replacing(#/[0-9a-fA-F]{6,}/#, with: "#")
         log.info("\(line, privacy: .public)")
         #endif
     }
