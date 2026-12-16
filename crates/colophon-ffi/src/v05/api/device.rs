@@ -55,3 +55,11 @@ free_fn! {
         })
     }
 }
+
+free_fn! {
+    /// A home's refusal code (`refused:historyQuota`) to the refusal every platform shows: `"full"`,
+    /// `"accessEnded"`, `"needsAccess"`, or `null` when the code isn't a refusal of the device's changes.
+    pub fn device_home_refusal(code: String) -> String {
+        colophon_core::device::home_refusal_json(&code)
+    }
+}

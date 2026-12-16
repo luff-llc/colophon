@@ -657,3 +657,15 @@ fn without_a_quiet_passkey_check_a_first_open_asks() {
     let json: DeviceFacts = serde_json::from_str("{}").unwrap();
     assert!(json.quiet_passkey_check);
 }
+
+#[test]
+fn a_full_home_is_one_refusal_on_every_platform() {
+    for code in ["refused:historyQuota", "overQuota"] {
+        assert_eq!(HomeRefusal::from_code(code), Some(HomeRefusal::Full), "{code}");
+    }
+    assert_eq!(HomeRefusal::from_code("refused:lapsed"), Some(HomeRefusal::AccessEnded));
+    assert_eq!(HomeRefusal::from_code("refused:conflict"), None);
+    assert_eq!(home_refusal_json("refused:historyQuota"), "\"full\"");
+    let info = Reason::HomeRefusedChanges { refusal: HomeRefusal::Full }.info();
+    assert!(!info.quiet);
+}
