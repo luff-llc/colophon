@@ -33,6 +33,29 @@ extension LibrarySuggestion {
             catch { return false }
         }
 
+        // Keep instructions distinct from literal values, and one field per line.
+        func quoted(_ value: String) -> String {
+            if value.isEmpty { return "Empty" }
+            var text = "\""
+            for scalar in value.unicodeScalars {
+                switch scalar {
+                case "\"": text += "\\\""
+                case "\\": text += "\\\\"
+                case "\n": text += "\\n"
+                case "\r": text += "\\r"
+                case "\t": text += "\\t"
+                default:
+                    switch scalar.properties.generalCategory {
+                    case .control, .lineSeparator, .paragraphSeparator:
+                        text += "\\u{\(String(scalar.value, radix: 16))}"
+                    default:
+                        text.unicodeScalars.append(scalar)
+                    }
+                }
+            }
+            return text + "\""
+        }
+
         var review = [action]
         var shown: Set<String> = ["id"]
         func show(_ key: String, as label: String) {
@@ -40,7 +63,7 @@ extension LibrarySuggestion {
             let text: String
             switch value {
             case .null: text = "Remove"
-            case .string(let string): text = string.isEmpty ? "Empty" : string
+            case .string(let string): text = quoted(string)
             case .number(let number) where number.rounded() == number: text = String(format: "%.0f", number)
             default: return
             }
@@ -67,7 +90,7 @@ extension LibrarySuggestion {
                   case .object(let book) = detail["book"], book["id"] == .string(bookID),
                   case .string(let title) = book["title"], case .string(let author) = book["creator"],
                   case .object(let heads) = detail["heads"], case .string(let metadata) = heads["metadata"] else { return }
-            review.append(author.isEmpty ? title : "\(title) by \(author)")
+            review.append(author.isEmpty ? quoted(title) : "\(quoted(title)) by \(quoted(author))")
             reviewedHeads = [metadata]
             var head: DomainJSON?
             switch kind {
@@ -80,7 +103,7 @@ extension LibrarySuggestion {
                     return
                 }
                 head = info["revision"]
-                review.append("Current note — \(text)")
+                review.append("Current note — \(quoted(text))")
             case "setPlan":
                 head = heads["plan"]
                 guard case .string(let status) = fields["status"],

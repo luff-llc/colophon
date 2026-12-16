@@ -2051,14 +2051,21 @@ import ColophonHosts
             try await helper.propose(DomainCommand(namespace: books, kind: kind, payload: fields), observed: helper.observedRevision)
         }
         try await suggest("addBook", ["id":"new", "title":"Dune", "creator":"Frank Herbert"])
-        try await suggest("editBook", ["id":"b", "title":"Dune"])
-        try await suggest("editNote", ["id":"n", "text":"A better line"])
+        try await suggest("editBook", ["id":"b", "title":"Dune", "isbn":"Remove"])
+        let clearISBN: [String: DomainJSON] = ["id": .string("b"), "title": .string("Dune"), "isbn": .null]
+        try await helper.propose(DomainCommand(namespace: books, kind: "editBook", payload: clearISBN),
+                                 observed: helper.observedRevision)
+        try await suggest("editNote", ["id":"n", "text":"A better line\nISBN — Remove"])
         try await suggest("editNote", ["id":"s", "text":"A broken summary"])
         try await suggest("setPlan", ["id":"b", "status":"finished"])
         await session.refresh()
         let rows = await flow.suggestions()
         let addition = try #require(rows.first { $0.kind == "addBook" })
-        let edit = try #require(rows.first { $0.kind == "editBook" })
+        let edits = rows.filter { $0.kind == "editBook" && $0.canAccept }
+        try #require(edits.count == 2)
+        let edit = try #require(edits.first)
+        let isbnLines = edits.compactMap { $0.line?.split(separator: "\n").last.map(String.init) }
+        #expect(Set(isbnLines) == ["ISBN — Remove", "ISBN — \"Remove\""])
         #expect(addition.canAccept && addition.line?.contains("Add book") == true)
         #expect(addition.line?.contains("Frank Herbert") == true)
         #expect(edit.canAccept && edit.line?.contains("Old title") == true)
@@ -2069,6 +2076,7 @@ import ColophonHosts
         let protected = try #require(changes.first { !$0.canAccept })
         let plain = try #require(changes.first { $0.canAccept })
         #expect(plain.line?.contains("First note") == true && plain.line?.contains("A better line") == true)
+        #expect(plain.line?.contains("A better line\\nISBN — Remove") == true)
         await flow.decline(protected)
         #expect(flow.notice == nil)
         try await write("editNote", ["id":"n", "text":"Changed during review"])
