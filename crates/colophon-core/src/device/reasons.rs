@@ -57,6 +57,20 @@ pub enum HomeRefusal {
     Unnamed,
 }
 
+impl HomeRefusal {
+    /// The one table from a home's refusal code (`refused:overQuota`, with or without the prefix)
+    /// to what the person is told. `None`: not a refusal of the device's changes (a retry, a
+    /// conflict, a code the engine handles itself). A full home is terminal: never retried quietly.
+    pub fn from_code(code: &str) -> Option<HomeRefusal> {
+        Some(match code.trim_start_matches("refused:") {
+            "overQuota" | "historyQuota" => HomeRefusal::Full,
+            "lapsed" | "notSubscribed" | "noEntitlement" | "closed" => HomeRefusal::AccessEnded,
+            "notProvisioned" | "boundElsewhere" | "notGranted" | "outOfScope" => HomeRefusal::NeedsAccess,
+            _ => return None,
+        })
+    }
+}
+
 /// Every reason the library flow reports. Closed: a new reason is a new case here, with its
 /// Concordance entry, and every platform's words for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

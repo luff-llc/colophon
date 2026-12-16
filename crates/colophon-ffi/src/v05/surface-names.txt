@@ -593,6 +593,7 @@ fn:books_import_writes_files
 fn:books_lookup_rank
 fn:books_lookup_requests
 fn:device_decisions
+fn:device_home_refusal
 fn:device_pair_write
 fn:device_reason_info
 fn:device_step

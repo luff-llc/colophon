@@ -82,3 +82,8 @@ pub fn decisions_json(input: &[u8]) -> Result<Vec<u8>, String> {
     let i: In = serde_json::from_slice(input).map_err(|e| format!("decisions: {e}"))?;
     serde_json::to_vec(&records::decisions(&i.records, &i.member, &i.earlier)).map_err(|e| e.to_string())
 }
+
+/// A home's refusal code to the reason's refusal, as JSON (`"full"`) or `null`.
+pub fn home_refusal_json(code: &str) -> String {
+    serde_json::to_string(&HomeRefusal::from_code(code)).unwrap_or_else(|_| "null".into())
+}
