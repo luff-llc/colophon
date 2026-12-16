@@ -1,9 +1,11 @@
 import SwiftUI
 import ColophonSession
+import ColophonHosts
 import ColophonSavedKit
 
 struct SampleView: View {
-    let flow: DeviceLibraryFlow
+    let library: Library
+    private var flow: DeviceLibraryFlow { library.flow }
     @State private var pendingAction: LibraryFlowAction?
     #if os(macOS)
     private let device = "Mac"
@@ -27,6 +29,29 @@ struct SampleView: View {
             case .content:
                 if let session = flow.session {
                     SampleLinksView(session: session, flow: flow).id(ObjectIdentifier(session))
+                }
+            case .journey:
+                if let journey = flow.journey {
+                    VStack {
+                        Text("Keep these libraries separate").font(.headline)
+                        Text("Choose which library to use here. Nothing will be copied or deleted.")
+                        Button("Use the earlier library · \(journey.earlierName)") {
+                            Task {
+                                guard flow.journey?.pair == journey.pair, case .otherLibrary = flow.state else { return }
+                                await flow.keepSeparate(using: .earlier)
+                            }
+                        }
+                        Button("Use the other library · \(journey.keptName)") {
+                            Task {
+                                guard flow.journey?.pair == journey.pair, case .otherLibrary = flow.state else { return }
+                                await flow.keepSeparate(using: .kept)
+                            }
+                        }
+                    }
+                    .disabled(flow.isWorking)
+                    .padding()
+                } else {
+                    ProgressView("Checking libraries…")
                 }
             case .waiting(let request):
                 VStack {
@@ -53,7 +78,7 @@ struct SampleView: View {
             }
         }
         .frame(minWidth: 320, minHeight: 480)
-        .task { await flow.start() }
+        .task { _ = try? await library.ready(.screen) }
         .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
             get: { pendingAction != nil },
             set: { if !$0 { pendingAction = nil } }
