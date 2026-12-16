@@ -59,7 +59,11 @@ extension ColophonSession {
         // aside copy) lists no namespace revisions, yet its records answer the query.
         guard let member = memberID else { return nil }
         let id = "pair:\(member):\(earlier)"
-        guard let record = await deviceRecord(kind: "pair", id: id),
+        // A choice shaped here and waiting for device records to land is this device's newest: it answers, never the
+        // older record the library still holds (a read of that one undid a switch under load, Dec 16).
+        var found = pendingDeviceRecord(id, author: member)
+        if found == nil { found = await deviceRecord(kind: "pair", id: id) }
+        guard let record = found,
               let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": earlier, "records": [record]]),
               let output = try? deviceDecisions(inputJson: String(decoding: input, as: UTF8.self)),
               let decisions = try? JSONDecoder().decode(PairDecisions.self, from: Data(output.utf8))
@@ -123,6 +127,15 @@ extension ColophonSession {
         guard !keepsDeviceRecords else { return }
         do { try await ensureCatalog() }
         catch { DeviceLibraryFlow.trace("device records: catalog not declared: \(DeviceLibraryFlow.kind(of: error))") }
+    }
+
+    /// A write waiting in `pendingDeviceRecords`, in the core's `{id, author, fields}` shape.
+    private func pendingDeviceRecord(_ id: String, author: String) -> [String: Any]? {
+        guard let output = pendingDeviceRecords[id],
+              let write = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any],
+              var fields = write["fields"] as? [String: Any] else { return nil }
+        fields["id"] = id
+        return ["id": id, "author": author, "fields": fields]
     }
 
     /// One record in the core's `{id, author, fields}` shape, read only when this device signed its latest change.

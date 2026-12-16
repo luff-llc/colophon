@@ -444,7 +444,10 @@ import os
     /// started (the kept library's own record then says earlier, written before its take-back).
     private func reopenKept(_ pair: LibraryPair) async throws -> Bool {
         // Brought in: on the kept library, or returning from it (a return keeps `broughtIn` until the take-back is done).
-        guard let decided = decisions(pair), decided.broughtIn else { return false }
+        guard let decided = decisions(pair), decided.broughtIn else {
+            Self.trace("reopen kept: the record isn't brought in (\(Self.describe(decisions(pair))))")
+            return false
+        }
         try await showKept(pair.kept)
         // The kept library's own record is the newer side: a return the person started is written there first.
         await loadDecisions(pair, from: session)
@@ -455,6 +458,7 @@ import os
         let returning = decisions(pair)?.side == .earlier
         // Read the local copy only. A freeze can reach disk before publication.
         guard let source = try? await openAsideSource(pair.source, localOnly: true) else {
+            Self.trace("reopen kept: the earlier library's local copy didn't open")
             if returning {
                 setJourney(pair, working: .kept, step: .broughtIn)
                 journey?.returnPending = true
@@ -469,6 +473,7 @@ import os
                 notice = LibraryNotice(kind: .couldNotFinish)
                 return true
             }
+            Self.trace("reopen kept: the earlier library closed into the kept one; frozen \(frozen)")
             if frozen {
                 asideLibraries = nil
                 // The earlier library's history says it closed into the kept one: only its publication can be left.
@@ -697,6 +702,7 @@ import os
     public func requestImportAccess(_ pair: LibraryPair) async throws {
         guard !isWorking, let plan = reviewedAside, !plan.importAccessNamespaces.isEmpty
         else { throw SessionError.notReady }
+        settleFoundCheck(pair)
         isWorking = true
         defer { isWorking = false }
         reviewedAside = nil
@@ -1264,7 +1270,12 @@ import os
     }
 
     public func combineAside(_ pair: LibraryPair) async {
-        guard !isWorking else { return }
+        guard !isWorking else {
+            Self.trace("bring-in: another step holds the flow; this one doesn't start")
+            return
+        }
+        settleFoundCheck(pair)
+        Self.trace("bring-in: starts (journey step \(journey.map { "\($0.step)" } ?? "-"))")
         isWorking = true
         defer { isWorking = false }
         combineState = .running(progress: nil)
@@ -1361,6 +1372,7 @@ import os
     public func closeAside(_ pair: LibraryPair) async throws {
         guard journey?.returnPending != true else { throw SessionError.destinationChanged }
         guard !isWorking else { throw SessionError.notReady }
+        settleFoundCheck(pair)
         isWorking = true
         defer { isWorking = false }
         guard let reviewed = reviewedAside, reviewed.canCloseSource else { throw CloseAsideFailure.notAllowed }
@@ -1392,6 +1404,7 @@ import os
             let closed = try await LibraryCombine.closeAside(source, into: kept, keys: keys)
             try await recordClose(source, pair: pair, head: closed)
         } catch {
+            Self.trace("close: failed (\(Self.kind(of: error))); reading the earlier library again for a freeze left on disk")
             // A close writes the earlier library even when it fails (a signed freeze can stay on disk): a reader held
             // from before doesn't see that, so the next read opens anew. If the freeze survived, offer only its retry.
             dropAsideReaders()
@@ -1536,6 +1549,14 @@ import os
 
     private nonisolated static func pairKey(_ pair: LibraryPair) -> String { pair.source + "\u{1F}" + pair.kept }
 
+    /// A record for a trace line: the choice and the journey's flags, nothing else.
+    nonisolated static func describe(_ record: PairDecisions?) -> String {
+        guard let record else { return "none" }
+        let choice = record.choice.map { "\($0)" } ?? "-"
+        let working = record.working.map { "\($0)" } ?? "-"
+        return "\(choice) working \(working) bringing \(record.bringing) broughtIn \(record.broughtIn) closed \(record.closed != nil)"
+    }
+
     /// This device's record for the pair in its own copy of the kept library (`keptApp`), read without opening that
     /// library for use: a read-only reader of the decisions namespace, with its own journal, no home and no owner.
     /// Nil when the device has no copy yet (no bring-in or switch happened) or the record isn't there.
@@ -1564,6 +1585,9 @@ import os
         guard let library, library.libraryID == pair.source || library.libraryID == pair.kept,
               let read = await library.pairDecisions(earlier: pair.source) else { return }
         if library.libraryID == pair.kept || heldDecisions[Self.pairKey(pair)] == nil {
+            if read != heldDecisions[Self.pairKey(pair)] {
+                Self.trace("pair decisions read from \(library.libraryID == pair.kept ? "kept" : "earlier"): \(Self.describe(read)), held \(Self.describe(heldDecisions[Self.pairKey(pair)]))")
+            }
             heldDecisions[Self.pairKey(pair)] = read
         }
     }
@@ -1573,6 +1597,7 @@ import os
     /// them. Once the kept library is this device's library, only it is written. A library
     /// that keeps no device records yet leaves the choice held here only.
     private func keepDecisions(_ decided: PairDecisions, for pair: LibraryPair) async {
+        Self.trace("pair decisions held: \(Self.describe(decided))")
         heldDecisions[Self.pairKey(pair)] = decided
         var libraries: [ColophonSession] = []
         if let session, session.libraryID == pair.kept {
@@ -1902,9 +1927,15 @@ import os
         Self.trace("found: still reading what there is to bring; Found shows meanwhile")
         Task { [weak self] in
             let answer = await settled.value
+            // A step the person started (`settleFoundCheck`) took the check over: its late answer decides nothing.
             guard let self, self.foundCheck?.task == task else { return }
             self.foundCheck = nil
-            guard case .otherLibrary = self.state, self.asideLibraries == pair, self.decisions(pair) == nil else { return }
+            guard case .otherLibrary = self.state, self.asideLibraries == pair, self.decisions(pair) == nil, !self.isWorking
+            else {
+                Self.trace("found: a late answer (\(answer)) is dropped: the person or another step already acts")
+                return
+            }
+            Self.trace("found: a late answer (\(answer)) acts")
             await self.answerFound(answer, pair: pair, insideWork: false)
         }
     }
@@ -1941,6 +1972,14 @@ import os
     /// How long an arrival waits to learn whether Found has anything to ask, before it shows Found: the launch's own
     /// wait for a sync (`syncBrieflyMs`).
     static let foundCheckWait: Duration = .seconds(2)
+
+    /// A step the person started on the pair (Bring In, the permission, a close) answers Found itself: the arrival's
+    /// check, still reading behind it, must not act beside or after that step. Its plan stays for a preview.
+    private func settleFoundCheck(_ pair: LibraryPair) {
+        guard let check = foundCheck, check.pair == pair else { return }
+        foundCheck = nil
+        Self.trace("found: the person acts; the arrival's check decides nothing more")
+    }
 
     /// Waits for the check an arrival left reading behind Found, for tests and hosts that must see what it decided.
     public func foundCheckFinished() async { _ = await foundCheck?.task.value }

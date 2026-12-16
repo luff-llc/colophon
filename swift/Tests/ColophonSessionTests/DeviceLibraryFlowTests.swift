@@ -1599,6 +1599,8 @@ import ColophonKeys
         try await fixture.createHostedLibrary(in: ownerApp, withItem: true, home: home)
         let owner = fixture.flow(ownerApp, named: "Owner")
         await owner.start()
+        // The joiner reads the library's head from its home: published first, not left to the owner's background sync.
+        try #require(await owner.session?.syncNow() == true)
         let address = try #require(owner.libraryAddress)
 
         var joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
@@ -1634,6 +1636,8 @@ import ColophonKeys
         let owner = fixture.flow(ownerApp, named: "Owner")
         await owner.start()
         let ownerSession = try #require(owner.session)
+        // The joiner reads the library's head from its home: published first, not left to the owner's background sync.
+        try #require(await ownerSession.syncNow())
         let account = try #require(ownerSession.libraryID)
         let address = try #require(owner.libraryAddress)
         let place = DeviceLibraryFlow.parseAddress(address)?.home.absoluteString
