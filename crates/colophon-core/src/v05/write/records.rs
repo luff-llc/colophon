@@ -381,6 +381,35 @@ pub fn prepare_grant(
     )
 }
 
+// Both forms of renewal share only epochs the library permits at the time of the
+// new entry. A later member.limit can narrow the original signed terms.
+fn renewal_shares(
+    auth: &RecordAuthority,
+    member: &str,
+    issued_ms: i64,
+    keys: &EpochKeys,
+    seed: [u8; 32],
+) -> Result<Vec<Value>> {
+    let m = auth
+        .member(member)
+        .ok_or_else(|| malformed("the member does not exist"))?;
+    let mut wanted = BTreeSet::new();
+    for entry in m.terms.records().unwrap_or_default() {
+        if !auth
+            .state()
+            .law_allows_records_at(member, &entry.namespace, Access::Read, issued_ms)
+        {
+            continue;
+        }
+        for e in 1..=auth.latest_epoch(&entry.namespace) {
+            if !auth.sealed_to(&entry.namespace, e).contains(member) {
+                wanted.insert((entry.namespace.clone(), e));
+            }
+        }
+    }
+    shares_for(auth, keys, member, &m.request.agreement, &wanted, seed)
+}
+
 /// `renew` (§9.4): `shares` seal every epoch in the member's `records` scope that no earlier
 /// epoch object sealed to it, including epochs introduced while it was expired.
 #[allow(clippy::too_many_arguments)]
@@ -396,19 +425,7 @@ pub fn prepare_renew(
 ) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let m = auth
-        .member(member)
-        .ok_or_else(|| malformed("the member does not exist"))?;
-    let mut wanted = BTreeSet::new();
-    for entry in m.terms.records().unwrap_or_default() {
-        for e in 1..=auth.latest_epoch(&entry.namespace) {
-            if !auth.sealed_to(&entry.namespace, e).contains(member) {
-                wanted.insert((entry.namespace.clone(), e));
-            }
-        }
-    }
-    let agreement = m.request.agreement.clone();
-    let shares = shares_for(&auth, keys, member, &agreement, &wanted, seed)?;
+    let shares = renewal_shares(&auth, member, issued_ms, keys, seed)?;
     prepare_signed(
         objects,
         now_ms,
@@ -437,26 +454,8 @@ pub fn prepare_renew_shares(
 ) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let m = auth
-        .member(member)
-        .ok_or_else(|| malformed("the member does not exist"))?;
-    let mut wanted = BTreeSet::new();
-    for entry in m.terms.records().unwrap_or_default() {
-        if !auth
-            .state()
-            .law_allows_records_at(member, &entry.namespace, Access::Read, now_ms)
-        {
-            continue;
-        }
-        for e in 1..=auth.latest_epoch(&entry.namespace) {
-            if !auth.sealed_to(&entry.namespace, e).contains(member) {
-                wanted.insert((entry.namespace.clone(), e));
-            }
-        }
-    }
-    require(!wanted.is_empty(), "the member is owed no share")?;
-    let agreement = m.request.agreement.clone();
-    let shares = shares_for(&auth, keys, member, &agreement, &wanted, seed)?;
+    let shares = renewal_shares(&auth, member, issued_ms, keys, seed)?;
+    require(!shares.is_empty(), "the member is owed no share")?;
     prepare_signed(
         objects,
         now_ms,

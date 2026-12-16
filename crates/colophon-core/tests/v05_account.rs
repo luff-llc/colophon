@@ -2105,27 +2105,58 @@ fn a_write_prepared_before_the_member_was_revoked_is_not_returned() {
 
 #[test]
 fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
-    let mut f = create(&["notes"]);
+    let mut f = create(&["notes", "reading.books"]);
     let agent = f.host.identity(30);
-    let t = json!({"records": [{"namespace": "notes", "access": "write"}],
+    let t = json!({"records": [{"namespace": "notes", "access": "write"},
+                                {"namespace": "reading.books", "access": "read"}],
                    "expires": colophon_core::v05::write::format_date(T0 + 2 * HOUR)});
     admit(&mut f, &agent, "Claude", "agent", t.clone(), t);
-    // After it expired, a new epoch is introduced: the expired member is not sealed to it.
+    // Its signed terms include both collections, but the library now permits only notes.
+    let args = json!({"member": agent, "scope": {"notes": "write"}});
+    let evidence = f
+        .account
+        .begin_act(
+            "member.limit",
+            &args,
+            vec![],
+            std::slice::from_ref(&f.d),
+            None,
+        )
+        .unwrap();
+    let proofs = law_signatures(&f.host, &evidence);
+    let limit = f.account.begin_law(evidence, proofs).unwrap();
+    run(&mut f.account, &f.host, limit);
+    // After expiry the new epochs are not sealed to this member.
     f.account.advance(T0 + 3 * HOUR).unwrap();
     let seed = f.host.fresh();
     let action = f
         .account
-        .begin_rekey(&["notes".to_string()], &[f.d.clone()], seed)
+        .begin_rekey(
+            &["notes".to_string(), "reading.books".to_string()],
+            &[f.d.clone()],
+            seed,
+        )
         .unwrap();
     run(&mut f.account, &f.host, action);
     let owed = f.account.owed_shares();
     assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].namespace, "notes");
     assert_eq!(
         (owed[0].member.as_str(), owed[0].epoch),
         (agent.as_str(), 2)
     );
     assert_eq!(f.account.notices(0, &BTreeSet::new(), &[]).owed.len(), 1);
-    // The renewal carries it (§9.4).
+    let recipients = |account: &Account| {
+        colophon_core::v05::records::RecordAuthority::from_objects(
+            account.objects(),
+            account.now_ms(),
+        )
+        .unwrap()
+    };
+    let before = recipients(&f.account);
+    assert_eq!(before.latest_epoch("reading.books"), 2);
+    assert!(!before.sealed_to("reading.books", 2).contains(&agent));
+    // The renewal carries the missing notes key (§9.4).
     let seed = f.host.fresh();
     let action = f
         .account
@@ -2133,6 +2164,10 @@ fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
         .unwrap();
     run(&mut f.account, &f.host, action);
     assert!(f.account.owed_shares().is_empty());
+    // Inspect the actual recipients. A filtered reader alone cannot prove which keys were sent.
+    let authority = recipients(&f.account);
+    assert!(authority.sealed_to("notes", 2).contains(&agent));
+    assert!(!authority.sealed_to("reading.books", 2).contains(&agent));
     let m = f.account.members();
     assert_eq!(m[0].expires_ms, Some(T0 + 48 * HOUR));
     // The member, once it holds the renewal, opens epoch 2 with its own key.
@@ -2153,6 +2188,17 @@ fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
         a.view("notes").unwrap(),
         colophon_core::model::Outcome::Success { .. }
     ));
+
+    // With no more keys owed, extending the expiry still works.
+    let action = f
+        .account
+        .begin_renew(&agent, T0 + 72 * HOUR, &[f.d.clone()], f.host.fresh())
+        .unwrap();
+    run(&mut f.account, &f.host, action);
+    assert_eq!(f.account.members()[0].expires_ms, Some(T0 + 72 * HOUR));
+    assert!(!recipients(&f.account)
+        .sealed_to("reading.books", 2)
+        .contains(&agent));
 }
 
 #[test]
