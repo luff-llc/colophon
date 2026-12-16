@@ -3374,20 +3374,22 @@ import os
 
         // A cancelled or refused ceremony must leave the app’s previous records and note alone.
         // The admission runs in memory. Another device can write between the history read and the grant (its everyday
-        // use, a key change), so the grant lands on a head the home has moved past and the home calls it a fork. Then,
-        // and only then, the refused grant is thrown away with its staging and the admission starts again on the new head:
+        // use, a key change). Restart only when the sole home's verified history extends the grant's parent,
+        // occupies its slot without this member and anchors the next read:
         // at most `passkeyAdmissionAttempts` in all. Each new try asks for the passkey again (each history page and the grant).
         let deviceOwner = try app.keychain.hasOwnerKey() ? try await KeyCustody.keyID(of: app.keychain.ownerKeys) : nil
         var attempt = 0
         var admitted: (history: PasskeyHistory, descriptor: KeyDescriptor, owner: PasskeyProvider, member: String,
                        accepted: AdmittedHistory, deviceOwns: Bool)?
+        var anchor = (seq: UInt64(1), digest: account)
         while admitted == nil {
             attempt += 1
             var staging = app
             staging.records = .memory(MemoryMedium())
             staging.privateContainer = app.privateContainer.appendingPathComponent("Passkey sign-in " + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: staging.privateContainer) }
-            let join = ColophonJoin.recovery(configuration: staging.configuration(home: configuration), account: account, home: address)
+            let join = ColophonJoin(configuration: staging.configuration(home: configuration), account: account,
+                                    home: address, seq: anchor.seq, head: anchor.digest)
             let history = try await join.readHistoryWithPasskey(passkeys, first: discovery)
             guard history.signerController.roles.contains(.control), history.signerController.ownSlot else {
                 throw SessionError.ownerRequired
@@ -3398,11 +3400,16 @@ import os
             let member = try await join.memberID()
             let admissionSession = ColophonSession(configuration: staging.configuration(home: configuration, owner: owner),
                                                    expectedAccount: account)
+            // This temporary session has a bounded exchange below. Background sync
+            // must not race the signature or overwrite its exchange result.
+            admissionSession.stopSync()
             let accepted: AdmittedHistory
             do {
                 switch try await join.fetchDeviceHistory() {
                 case .notAdmitted:
-                    accepted = try await join.approveOwnJoinWithPasskey(history: history) { _ in admissionSession }.history
+                    accepted = try await join.approveOwnJoinWithPasskey(
+                        history: history, retryWith: attempt < Self.passkeyAdmissionAttempts ? passkeys : nil
+                    ) { _ in admissionSession }.history
                 case .admitted(let existing):
                     try await ColophonJoin.store(existing.files, request: existing.request, member: member,
                                                  medium: staging.records.resolve())
@@ -3414,13 +3421,12 @@ import os
                     }
                     accepted = existing
                 }
-            } catch JoinError.rejected(code: "unavailable", detail: let detail) where attempt < Self.passkeyAdmissionAttempts {
-                let forked = admissionSession.homeFaults.contains { $0.fault.kind == .fork }
+            } catch let fork as ColophonJoin.StagedGrantFork {
                 await admissionSession.lock()
-                // The one home here refused the grant as a fork and does not hold it, and the grant was kept only in this staging's
-                // memory: nothing else holds it, so it is safe to drop and sign again.
-                guard forked, case .notAdmitted = try await join.fetchDeviceHistory() else {
-                    throw JoinError.rejected(code: "unavailable", detail: detail)
+                anchor = fork.anchor
+                // Recheck with the device key before requesting a new signature.
+                guard case .notAdmitted = try await join.fetchDeviceHistory() else {
+                    throw JoinError.rejected(code: "unavailable", detail: "membership changed during sign-in; sign in again")
                 }
                 Self.log.notice("passkey sign-in: the library moved under the grant; reading it again (attempt \(attempt + 1, privacy: .public))")
                 continue
