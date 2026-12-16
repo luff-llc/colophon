@@ -1992,7 +1992,7 @@ import ColophonHosts
         #expect(playerAccess.changes == [podcasts])
         #expect(words.accessLines(playerAccess).contains(approvalLine))
         #expect(try await session.suggestions(in: "library").count == 2)
-        let decisions = await flow.suggestions()
+        let decisions = await flow.suggestions().rows
         try #require(decisions.count == 1)
         let title = try #require(decisions[0].line)
         #expect(title.contains(choice.name) && title.localizedCaseInsensitiveContains("podcasts"))
@@ -2002,13 +2002,17 @@ import ColophonHosts
         let original = try await session.suggestions(in: "library")
         let registration = try #require(original.first { $0.kind == "app" })
         try await session.resolve([registration], accept: false, observed: session.observedRevision)
+        // Preserve the original pair even when the player sends a replacement registration.
+        let selection = try #require(original.first { $0.kind == "default" })
+        #expect(try await session.worker.suggestionOutcome(
+            namespace: "library", id: selection.id, registrationID: registration.id, accept: true) == .unknown)
         await player.refresh()
         try await player.propose(.libraryApp(choice), observed: player.observedRevision)
         await session.refresh()
         await flow.accept(decisions[0])
         #expect(flow.notice != nil)
         #expect(try await session.defaultApp(for: podcasts) == nil)
-        let refreshed = await flow.suggestions()
+        let refreshed = await flow.suggestions().rows
         try #require(refreshed.count == 1)
         await flow.accept(refreshed[0])
         #expect(flow.notice == nil)
@@ -2016,12 +2020,15 @@ import ColophonHosts
         #expect(try await session.suggestions(in: "library").isEmpty)
         await player.refresh()
         #expect(try await player.defaultApp(for: podcasts) == choice)
+        // The original details were declined. The original selection was accepted with the new details.
+        #expect(try await session.worker.suggestionOutcome(
+            namespace: "library", id: selection.id, registrationID: registration.id, accept: true) == .split(detailsAccepted: false))
         // A new link for an app that is already selected is a routing change.
         let replacement = LibraryApp(id: choice.id, name: choice.name, publisher: choice.publisher,
                                      link: "bluebird2://record/{namespace}/{kind}/{id}?anchor={anchor}")
         try await player.propose(.libraryApp(replacement), observed: player.observedRevision)
         await session.refresh()
-        let change = try #require(await flow.suggestions().first)
+        let change = try #require(await flow.suggestions().rows.first)
         #expect(change.line == "\(choice.name) by \(choice.publisher) changed how it opens items")
         #expect(change.line?.contains(replacement.link) == false)
         await flow.decline(change)
@@ -2050,6 +2057,8 @@ import ColophonHosts
         func suggest(_ kind: String, _ fields: [String: String]) async throws {
             try await helper.propose(DomainCommand(namespace: books, kind: kind, payload: fields), observed: helper.observedRevision)
         }
+        let beforeOffer = session.suggestionUpdates
+        let beforeBooks = session.namespaceRevisions[books]
         try await suggest("addBook", ["id":"new", "title":"Dune", "creator":"Frank Herbert"])
         try await suggest("editBook", ["id":"b", "title":"Dune", "isbn":"Remove"])
         let clearISBN: [String: DomainJSON] = ["id": .string("b"), "title": .string("Dune"), "isbn": .null]
@@ -2059,7 +2068,11 @@ import ColophonHosts
         try await suggest("editNote", ["id":"s", "text":"A broken summary"])
         try await suggest("setPlan", ["id":"b", "status":"finished"])
         await session.refresh()
-        let rows = await flow.suggestions()
+        #expect(session.namespaceRevisions[books] == beforeBooks)
+        #expect(session.suggestionUpdates != beforeOffer)
+        let pendingReview = await flow.suggestions()
+        try #require(pendingReview.complete)
+        let rows = pendingReview.rows
         let addition = try #require(rows.first { $0.kind == "addBook" })
         let edits = rows.filter { $0.kind == "editBook" && $0.canAccept }
         try #require(edits.count == 2)
@@ -2077,19 +2090,28 @@ import ColophonHosts
         let plain = try #require(changes.first { $0.canAccept })
         #expect(plain.line?.contains("First note") == true && plain.line?.contains("A better line") == true)
         #expect(plain.line?.contains("A better line\\nISBN — Remove") == true)
+        let beforeDecline = session.suggestionUpdates
         await flow.decline(protected)
         #expect(flow.notice == nil)
+        #expect(session.suggestionUpdates != beforeDecline)
+        let afterDecline = await flow.suggestions()
+        try #require(afterDecline.complete)
+        #expect(afterDecline.rows.allSatisfy { $0.id != protected.id })
         try await write("editNote", ["id":"n", "text":"Changed during review"])
         await flow.accept(plain)
-        let refreshedNotes = await flow.suggestions().filter { $0.kind == "editNote" }
+        let refreshedNotes = await flow.suggestions().rows.filter { $0.kind == "editNote" }
         let updated = try #require(refreshedNotes.first)
         #expect(updated.id == plain.id && updated.line?.contains("Changed during review") == true)
         await flow.accept(updated)
         #expect(flow.notice == nil)
-        #expect(await flow.suggestions().allSatisfy { $0.kind != "editNote" })
+        let afterEditNote = await flow.suggestions()
+        try #require(afterEditNote.complete)
+        #expect(afterEditNote.rows.allSatisfy { $0.kind != "editNote" })
         await flow.accept(addition)
         #expect(flow.notice == nil)
-        #expect(await flow.suggestions().allSatisfy { $0.kind != "addBook" })
+        let afterAddBook = await flow.suggestions()
+        try #require(afterAddBook.complete)
+        #expect(afterAddBook.rows.allSatisfy { $0.kind != "addBook" })
         await helper.lock()
 
         // Another writer declines a pending edit before this device's choice reaches the home.
@@ -2122,7 +2144,7 @@ import ColophonHosts
         try #require(await other.session.syncNow())
         // Advance the local record clock so the other writer's earlier decision wins unambiguously.
         try await write("addBook", ["id":"extra", "title":"Another title", "creator":"B. Reader"])
-        let staleEdit = try #require(await flow.suggestions().first { $0.id == edit.id })
+        let staleEdit = try #require(await flow.suggestions().rows.first { $0.id == edit.id })
         await flow.accept(staleEdit)
         #expect(flow.notice?.kind == .suggestionChanged(accepted: false))
         #expect(try await session.suggestions(in: books).allSatisfy { $0.id != edit.id })
@@ -2132,19 +2154,26 @@ import ColophonHosts
         #expect(book["title"] == .string("Old title"))
         await other.session.lock()
 
-        let remaining = try #require(await flow.suggestions().first { $0.kind == "editBook" })
+        let remaining = try #require(await flow.suggestions().rows.first { $0.kind == "editBook" })
         await flow.decline(remaining)
         #expect(flow.notice == nil)
         #expect(try await session.suggestions(in: books).allSatisfy { $0.id != remaining.id })
 
         // A locally signed decision with the home offline is different from a competing decision.
-        let plan = try #require(await flow.suggestions().first { $0.kind == "setPlan" })
+        let plan = try #require(await flow.suggestions().rows.first { $0.kind == "setPlan" })
         relay.stop()
         await flow.decline(plan)
         #expect(flow.notice?.kind == .suggestionUnconfirmed)
         #expect(try await session.suggestions(in: books).allSatisfy { $0.id != plan.id })
+        #expect(session.suggestionsMayBeOutOfDate)
+        let offlineList = await flow.suggestions()
+        #expect(offlineList.complete)
+        #expect(offlineList.rows.allSatisfy { $0.id != plan.id })
 
         await session.lock()
+        let lockedList = await flow.suggestions()
+        #expect(!lockedList.complete)
+        #expect(lockedList.rows.isEmpty)
     }
 
     @Test func nudgesPersistAndLeavingKeepsLocalRecordsAndTheLastOwner() async throws {

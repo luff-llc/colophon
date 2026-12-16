@@ -323,6 +323,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .suggestionUnconfirmed: return "Your choice was saved here. The library’s decision couldn’t be confirmed."
         case .suggestionChanged(true): return "A suggestion you declined now shows as accepted."
         case .suggestionChanged(false): return "A suggestion you accepted now shows as declined."
+        case .appChoiceSplit(true): return "The app’s details were accepted. The proposed change of default app was declined."
+        case .appChoiceSplit(false): return "The proposed change of default app was accepted. The app’s details were declined."
         case .expiryHomeRequired: return LibraryExpiryFailure.home.message
         case .expiryDurationInvalid: return LibraryExpiryFailure.duration.message
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
@@ -578,6 +580,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let noAccess = "No other apps or agents can use your library."
     public enum Suggestions {
         public static let title = "Waiting for you"
+        public static let incomplete = "This device couldn’t check every suggestion. If trying again doesn’t help, reopen the library."
+        public static let localCopy = "This device may be missing changes from other devices."
         public static let footer = "Apps and agents that can only suggest changes leave them here. Nothing changes until you accept."
         public static let accept = "Accept"
         public static let decline = "Don’t Accept"

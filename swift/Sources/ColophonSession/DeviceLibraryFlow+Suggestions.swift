@@ -5,16 +5,27 @@ import os
 
 // Changes apps and agents with propose access suggested, waiting for the person to accept or decline.
 extension DeviceLibraryFlow {
-    public func suggestions() async -> [LibrarySuggestion] {
-        guard let session else { return [] }
+    public func suggestions() async -> (rows: [LibrarySuggestion], complete: Bool) {
+        guard let session, session.hasUsableContent else { return ([], false) }
+        let context = session.context
         var found: [LibrarySuggestion] = []
+        var complete = true
         // `library` holds which app is the default for each kind: an app from another maker suggests itself there.
         for namespace in app.namespaces + (app.namespaces.contains("library") ? [] : ["library"])
             where namespace != ColophonSession.deviceNamespace {
-            guard let waiting = try? await session.suggestions(in: namespace) else { continue }
-            found += await Self.review(waiting, session: session)
+            guard !Task.isCancelled, self.session === session, session.context == context,
+                  session.hasUsableContent else { return ([], false) }
+            do {
+                let waiting = try await session.suggestions(in: namespace)
+                found += await Self.review(waiting, session: session)
+            } catch {
+                complete = false
+            }
         }
-        return found
+        if complete { complete = await session.worker.suggestionReadComplete() }
+        guard !Task.isCancelled, self.session === session, session.context == context,
+              session.hasUsableContent else { return ([], false) }
+        return (found, complete)
     }
 
     public func accept(_ suggestion: LibrarySuggestion) async { await resolve(suggestion, accept: true) }
@@ -38,7 +49,8 @@ extension DeviceLibraryFlow {
             guard self.session === session, observed.context == session.context else { return }
             let revision = session.observedRevision
             let outcome = try? await session.worker.suggestionOutcome(
-                namespace: suggestion.namespace, ids: Set(selected.map(\.id)), accept: accept)
+                namespace: suggestion.namespace, id: suggestion.id,
+                registrationID: suggestion.registrationID, accept: accept)
             guard self.session === session, observed.context == session.context else { return }
             // A refresh can run while we read. Only this collection and its authority
             // affect the decision, just as when authorizing the write.
@@ -52,7 +64,10 @@ extension DeviceLibraryFlow {
             let confirmed = !hosted || (synced && session.settledSyncState == .idle
                 && session.homeIssues.isEmpty && session.homeFaults.isEmpty)
             switch outcome {
-            case .differs?: self.notice = LibraryNotice(kind: .suggestionChanged(accepted: !accept))
+            case .differs? where confirmed || suggestion.registrationID == nil:
+                self.notice = LibraryNotice(kind: .suggestionChanged(accepted: !accept))
+            case .split(let details)? where confirmed:
+                self.notice = LibraryNotice(kind: .appChoiceSplit(detailsAccepted: details))
             case .matches? where confirmed: break
             default: self.notice = LibraryNotice(kind: .suggestionUnconfirmed)
             }

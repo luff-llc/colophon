@@ -301,6 +301,8 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
         case notSyncing, passkeyNotHere, passkeyCancelled, homeBusy(retryAt: Date?), couldNotFinish
         case suggestionUnconfirmed, suggestionChanged(accepted: Bool)
+        /// The library shows opposite decisions for the app details and the default selection.
+        case appChoiceSplit(detailsAccepted: Bool)
         /// The system couldn't make a passkey here (no passkey support for the app's domain on this device, or the
         /// ceremony failed). Nothing changed.
         case passkeyNotMade
@@ -710,7 +712,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// changes wait proposes it, with a notice that says when.
     func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async
     /// What apps and agents with propose access suggested in the parts this app changes, waiting for the person.
-    func suggestions() async -> [LibrarySuggestion]
+    /// A partial local read cannot establish that no suggestions are waiting.
+    func suggestions() async -> (rows: [LibrarySuggestion], complete: Bool)
     /// Accept: the change is made, as the suggester's own. Decline: it is not. Either way it stops waiting.
     func accept(_ suggestion: LibrarySuggestion) async
     func decline(_ suggestion: LibrarySuggestion) async
@@ -835,7 +838,6 @@ public extension LibraryFlow {
     func finishPendingKey() async {}
     func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async {}
     func signKeyChange(_ line: String) async -> String? { nil }
-    func suggestions() async -> [LibrarySuggestion] { [] }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}
 }

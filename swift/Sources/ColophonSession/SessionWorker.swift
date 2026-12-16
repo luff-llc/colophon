@@ -3206,32 +3206,49 @@ actor SessionWorker {
         return rows
     }
 
-    enum SuggestionOutcome: Sendable { case matches, differs, unknown }
+    /// A readable proposal list alone cannot rule out missing records.
+    func suggestionReadComplete() async -> Bool {
+        guard let engine, (try? await verifiedHead(engine, requireComplete: true)) != nil else { return false }
+        return self.engine === engine && !locked
+    }
 
-    /// Read the current decision for every selected ID. Either decision removes a pending row.
-    func suggestionOutcome(namespace: String, ids: Set<String>, accept: Bool) async throws -> SuggestionOutcome {
+    enum SuggestionOutcome: Sendable, Equatable {
+        case matches, differs, split(detailsAccepted: Bool), unknown
+    }
+
+    /// One row can cover two proposals. Each has its own winning decision (§11.6).
+    func suggestionOutcome(namespace: String, id: String, registrationID: String?, accept: Bool) async throws -> SuggestionOutcome {
         let rows = try await proposalList(namespace)
-        var matched = Set<String>()
-        for row in rows where row["namespace"] as? String == namespace {
-            guard let id = row["id"] as? String, ids.contains(id) else { continue }
-            let state = row["state"] as? String
-            if state == (accept ? "declined" : "accepted") { return .differs }
-            if state == (accept ? "accepted" : "declined") { matched.insert(id) }
+        guard await suggestionReadComplete() else { return .unknown }
+        func accepted(_ target: String) -> Bool? {
+            let row = rows.first { $0["namespace"] as? String == namespace && $0["id"] as? String == target }
+            switch row?["state"] as? String {
+            case "accepted": return true
+            case "declined": return false
+            default: return nil
+            }
         }
-        return !ids.isEmpty && matched == ids ? .matches : .unknown
+        guard let decision = accepted(id) else { return .unknown }
+        if let registrationID {
+            guard let details = accepted(registrationID) else { return .unknown }
+            if details != decision { return .split(detailsAccepted: details) }
+        }
+        return decision == accept ? .matches : .differs
     }
 
     /// The proposals in `namespace` that wait for a person (spec §11.6), oldest first: agents and apps with propose access
     /// suggested them, and nothing changes until a member with write access accepts.
     func suggestions(namespace: String) async throws -> [Suggestion] {
         let list = try await proposalList(namespace)
-        return list.compactMap { entry in
-            guard entry["state"] as? String == "pending", let namespace = entry["namespace"] as? String,
-                  let id = entry["id"] as? String, let proposer = entry["proposer"] as? String,
-                  let kind = entry["kind"] as? String else { return nil }
-            let payload = entry["payload"].flatMap {
-                try? JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed, .sortedKeys])
-            } ?? Data("null".utf8)
+        return try list.compactMap { entry in
+            guard entry["namespace"] as? String == namespace, let state = entry["state"] as? String else {
+                throw SessionError.notReady
+            }
+            if state == "accepted" || state == "declined" { return nil }
+            guard state == "pending", let id = entry["id"] as? String,
+                  let proposer = entry["proposer"] as? String, let kind = entry["kind"] as? String,
+                  let value = entry["payload"] else { throw SessionError.notReady }
+            let payload = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys])
             return Suggestion(id: id, namespace: namespace, kind: kind, proposer: proposer, payload: payload)
         }
     }
