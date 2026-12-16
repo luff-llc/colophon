@@ -381,6 +381,12 @@ pub trait ModuleState: Send + Sync {
         Ok(())
     }
 
+    /// Check the pending proposals a person is about to accept, before signing. Each is the
+    /// authenticated (kind, payload) the judgement holds. Other signing checks still apply.
+    fn check_acceptance(&self, _proposals: &[(&str, &Value)]) -> crate::Result<()> {
+        Ok(())
+    }
+
     /// Bind cursors to the admitted prefix. Return true if the import sidecar shares that prefix.
     fn bind_admitted_prefix(&mut self, _prefix: [u8; 32]) -> bool {
         false

@@ -964,9 +964,42 @@ impl Derived {
         .map_err(|why| malformed(format!("kind {name}: {why}")))
     }
 
-    pub(super) fn check_kind_acceptance(&self, ns: &str, proposals: &[String]) -> Result<()> {
+    fn check_module_acceptance(&self, ns: &str, proposals: &[String]) -> Result<()> {
+        let Some(crate::domain::ProjectionState::Module(state)) =
+            self.folded.get(ns).map(|f| &f.fold.state.projection)
+        else {
+            return Err(Failure::Unavailable(
+                "unlock the namespace before accepting".into(),
+            ));
+        };
+        let mut pending = Vec::new();
+        let mut missing: BTreeSet<&str> = proposals.iter().map(String::as_str).collect();
+        for proposal in &self.judgement.proposals {
+            if proposal.namespace == ns && missing.remove(proposal.id.as_str()) {
+                if proposal.state == ProposalState::Pending {
+                    pending.push((proposal.kind.as_str(), &proposal.payload));
+                }
+                if missing.is_empty() {
+                    break;
+                }
+            }
+        }
+        if !missing.is_empty() {
+            return Err(Failure::Unavailable("a named proposal is not held".into()));
+        }
+        state
+            .check_acceptance(&pending)
+            .map_err(|error| malformed(error.0))
+    }
+
+    /// Check the signed proposals against the current state before either form of acceptance.
+    pub(super) fn check_acceptance(&self, ns: &str, proposals: &[String]) -> Result<()> {
         if self.auth.kinds(ns).is_none() {
-            return Ok(());
+            return if self.auth.modules().module(ns).is_some() {
+                self.check_module_acceptance(ns, proposals)
+            } else {
+                Ok(())
+            };
         }
         let Some(crate::domain::ProjectionState::Kinds { state: fold, .. }) =
             self.folded.get(ns).map(|f| &f.fold.state.projection)

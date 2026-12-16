@@ -72,6 +72,17 @@ fn patch(v: &mut Value, p: &Value, keys: &[&str]) {
         }
     }
 }
+/// Whether a note payload carries fields beyond a text-only change.
+fn structured_payload(p: &Value) -> bool {
+    p.as_object().is_some_and(|p| {
+        p.keys().any(|k| !matches!(k.as_str(), "id" | "expect" | "text" | "resolves"))
+    })
+}
+/// A text-only choice could separate a structured note's text from its extensions.
+fn structured_note<'a>(n: &Note, rows: impl IntoIterator<Item = &'a Conflict>) -> bool {
+    n.value["extensions"].as_object().is_some_and(|e| !e.is_empty())
+        || rows.into_iter().any(|c| structured_payload(&c.row["candidate"]))
+}
 fn stale(op: &AdmittedOperation, head: &Value) -> bool {
     op.payload.get("expect").is_some_and(|e| e != head)
 }
@@ -312,10 +323,7 @@ impl BooksState {
                             // A text-only choice could separate a reading session's
                             // summary from its duration or retraction. Leave structured
                             // notes to a client that understands the extra fields.
-                            let structured = n.value["extensions"].as_object().is_some_and(|e| !e.is_empty())
-                                || list.iter().any(|c| c.row["candidate"].as_object().is_some_and(|p| {
-                                    p.keys().any(|k| !matches!(k.as_str(), "id" | "expect" | "text" | "resolves"))
-                                }));
+                            let structured = structured_note(n, list.iter().copied());
                             let action = if structured { Value::Null } else { json!("resolveNote") };
                             (n.value["revision"].clone(), action)
                         }),
@@ -780,6 +788,47 @@ impl ModuleState for BooksState {
 
     fn identity_exists(&self, category: &str, id: &str) -> bool {
         self.identity_exists(category, id)
+    }
+
+    fn check_acceptance(&self, proposals: &[(&str, &Value)]) -> colophon_core::Result<()> {
+        for &(kind, payload) in proposals {
+            if !matches!(kind, "editNote" | "resolveNote") {
+                continue;
+            }
+            let id = s(payload, "id");
+            // Check the original target. An add in this same batch cannot supply a
+            // missing target: its fields have never been reviewed as the current note.
+            let Some(n) = self.notes.get(id).filter(|n| !n.deleted) else {
+                return Err(colophon_core::Error("This note is unavailable.".into()));
+            };
+            if self.books.get(s(&n.value, "book")).is_none_or(|b| b.deleted) {
+                return Err(colophon_core::Error("The book is unavailable.".into()));
+            }
+            let rows = self
+                .conflicts
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.active && s(&c.row, "component") == "text");
+            // A second add can introduce an alternative absent from this review.
+            // Settle it separately. Ordinary stale edits still become conflicts.
+            if kind == "resolveNote"
+                && proposals.iter().any(|&(k, p)| k == "addNote" && s(p, "id") == id)
+            {
+                return Err(colophon_core::Error(
+                    "Review the new note before choosing between versions.".into(),
+                ));
+            }
+            if structured_payload(payload)
+                || (kind == "editNote" && payload.get("resolves").is_some())
+                || structured_note(n, rows)
+            {
+                return Err(colophon_core::Error(
+                    "Decline this suggestion or edit the note directly in its original app.".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn conflict_count(&self) -> usize {
