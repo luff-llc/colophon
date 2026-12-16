@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.deviceHomeRefusal
 import com.luff.colophon.deviceReasonInfo
 
 /**
@@ -20,6 +21,13 @@ class LibraryReason(val fields: Map<String, Any?>) {
 
     companion object {
         fun parse(text: String): LibraryReason = LibraryReason(Json.obj(text) ?: mapOf("code" to "unexpected", "typeName" to "Reason"))
+
+        /**
+         * The core's one table from a home's refusal code (`refused:historyQuota`, with or without the prefix) to the
+         * refusal every platform shows: `full`, `accessEnded` or `needsAccess`; null when it isn't a refusal of the
+         * device's changes. The reason is `homeRefusedChanges` with that refusal.
+         */
+        fun homeRefusal(code: String): String? = deviceHomeRefusal(code).trim().let { if (it == "null") null else it.trim('"') }
     }
 }
 

@@ -39,12 +39,16 @@ public struct HomeProvisioning: Sendable {
 
         /// What the refusal means for the person.
         public var reason: Reason {
-            switch result.map({ $0.hasPrefix("refused:") ? String($0.dropFirst(8)) : $0 }) {
-            case "notSubscribed", "noEntitlement": .needsAccess
-            case "lapsed", "subscriptionLapsed": .accessEnded
-            case "boundElsewhere": .purchaseUsedElsewhere
-            case "overQuota", "historyQuota": retryAfterSeconds == nil ? .full : .busy
-            default: status == 429 || status == 503 ? .busy : .other
+            // A busy home says when to come back (HomeBusy, retried by the scheduler); a purchase bound to another library
+            // is the buying screen's own answer. Every other code is the core's one table.
+            if status == 429 || status == 503 { return .busy }
+            let code = result ?? ""
+            if code.hasSuffix("boundElsewhere") { return .purchaseUsedElsewhere }
+            switch LibraryReason.HomeRefusal(code: code) {
+            case .full: return .full
+            case .accessEnded: return .accessEnded
+            case .needsAccess: return .needsAccess
+            case .unnamed, nil: return .other
             }
         }
         public enum Reason: Sendable, Equatable { case needsAccess, accessEnded, purchaseUsedElsewhere, full, busy, other }

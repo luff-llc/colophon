@@ -83,13 +83,13 @@ public enum LibraryRefusal: Sendable, Equatable {
     /// Another refusal.
     case other
 
-    /// The refusal a home's `refused:<reason>` result names.
+    /// The refusal a home's `refused:<reason>` result names, by the core's table (`LibraryReason.HomeRefusal(code:)`).
     public init(code: String) {
-        switch code {
-        case "refused:overQuota", "refused:historyQuota": self = .homeFull
-        case "refused:noEntitlement": self = .notPaidFor
-        case "refused:subscriptionLapsed": self = .accessEnded
-        default: self = .other
+        switch LibraryReason.HomeRefusal(code: code) {
+        case .full: self = .homeFull
+        case .needsAccess: self = .notPaidFor
+        case .accessEnded: self = .accessEnded
+        case .unnamed, nil: self = .other
         }
     }
 }

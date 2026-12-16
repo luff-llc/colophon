@@ -2080,6 +2080,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_account_default_policy(RustCallStatus *_N
 RustBuffer uniffi_colophon_ffi_fn_func_device_decisions(RustBuffer input_json, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_HOME_REFUSAL
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_HOME_REFUSAL
+RustBuffer uniffi_colophon_ffi_fn_func_device_home_refusal(RustBuffer code, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_PAIR_WRITE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_PAIR_WRITE
 RustBuffer uniffi_colophon_ffi_fn_func_device_pair_write(RustBuffer input_json, RustCallStatus *_Nonnull out_status
@@ -2554,6 +2559,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_account_default_policy(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_DECISIONS
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_DECISIONS
 uint16_t uniffi_colophon_ffi_checksum_func_device_decisions(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_HOME_REFUSAL
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_HOME_REFUSAL
+uint16_t uniffi_colophon_ffi_checksum_func_device_home_refusal(void
     
 );
 #endif

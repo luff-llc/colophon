@@ -6,7 +6,17 @@ import Foundation
 /// Screens find their words by `code`; `stillWorks` and `wayOn` are the core's, carried with the reason when the core
 /// sends them.
 public enum LibraryReason: Error, Equatable, Hashable, Sendable {
-    public enum HomeRefusal: String, Codable, Sendable, Hashable { case full, accessEnded, needsAccess, unnamed }
+    public enum HomeRefusal: String, Codable, Sendable, Hashable {
+        case full, accessEnded, needsAccess, unnamed
+
+        /// The core's one table from a home's refusal code (`refused:historyQuota`, with or without the prefix): nil when
+        /// the code isn't a refusal of this device's changes.
+        public init?(code: String) {
+            guard let named = try? JSONDecoder().decode(String?.self, from: Data(deviceHomeRefusal(code: code).utf8)),
+                  let named, let refusal = HomeRefusal(rawValue: named) else { return nil }
+            self = refusal
+        }
+    }
 
     case offline(retryAt: Date?)
     case homeBusy(retryAt: Date?)

@@ -803,6 +803,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_decisions(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_device_home_refusal(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_pair_write(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_reason_info(
@@ -2216,6 +2218,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_decisions(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_device_home_refusal(`code`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_pair_write(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_reason_info(`reasonJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2421,6 +2425,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_decisions() and 0xFFFF) != 63534) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_home_refusal() and 0xFFFF) != 58809) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_pair_write() and 0xFFFF) != 27846) {
@@ -26391,6 +26398,21 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterString.lower(`inputJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * A home's refusal code (`refused:historyQuota`) to the refusal every platform shows: `"full"`,
+         * `"accessEnded"`, `"needsAccess"`, or `null` when the code isn't a refusal of the device's changes.
+         */ fun `deviceHomeRefusal`(`code`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_device_home_refusal(
+    
+        
+        FfiConverterString.lower(`code`),_status)
 }
     )
     }

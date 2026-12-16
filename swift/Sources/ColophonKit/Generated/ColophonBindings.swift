@@ -22856,6 +22856,18 @@ public func deviceDecisions(inputJson: String)throws  -> String  {
 })
 }
 /**
+ * A home's refusal code (`refused:historyQuota`) to the refusal every platform shows: `"full"`,
+ * `"accessEnded"`, `"needsAccess"`, or `null` when the code isn't a refusal of the device's changes.
+ */
+public func deviceHomeRefusal(code: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_home_refusal(
+        FfiConverterString.lower(code),uniffiCallStatus
+    )
+})
+}
+/**
  * The `library.devices` record for a pair's decisions: `{member, earlier, decisions}` in,
  * `{kind, id, fields}` out.
  */
@@ -23414,6 +23426,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_decisions() != 63534) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_home_refusal() != 58809) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 27846) {
