@@ -279,7 +279,7 @@ pub(crate) fn publish_write(env: &mut Env, s: &mut Session, value: Value) -> Rep
 }
 
 /// Report the completed exchange without starting another one after a refusal.
-pub(crate) fn publication_result(env: &mut Env, mut value: Value, result: CliResult<crate::host::Synced>) -> Reply {
+pub(crate) fn publication_result<T>(env: &mut Env, mut value: Value, result: CliResult<T>) -> Reply {
     value["published"] = json!(result.is_ok());
     let mut reply = Reply::ok(value);
     if let Err(e) = result {

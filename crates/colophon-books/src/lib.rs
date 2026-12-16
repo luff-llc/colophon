@@ -301,19 +301,38 @@ impl BooksState {
                     .as_deref()
                     .and_then(|b| self.books.get(b))
                     .map(|b| b.value["title"].clone());
-                let note = self.notes.get(object);
-                let (head, resolve) = match (component, note) {
-                    ("text", Some(n)) => (n.value["revision"].clone(), json!("resolveNote")),
-                    ("plan", None) => (
-                        self.books.get(object).map_or(Value::Null, |b| b.heads["plan"].clone()),
-                        json!("resolvePlan"),
-                    ),
-                    (part, None) => (
-                        self.books.get(object).map_or(Value::Null, |b| b.heads[part].clone()),
-                        Value::Null,
-                    ),
-                    _ => (Value::Null, Value::Null),
-                };
+                // Book and note identifiers live in separate maps. Only a live target
+                // can accept a resolution, and a note also needs its parent.
+                let mut current = Value::Null;
+                let (head, resolve) = match component {
+                    "text" => self.notes.get(object)
+                        .filter(|n| !n.deleted && self.books.get(s(&n.value, "book")).is_some_and(|b| !b.deleted))
+                        .map(|n| {
+                            current = n.value["text"].clone();
+                            // A text-only choice could separate a reading session's
+                            // summary from its duration or retraction. Leave structured
+                            // notes to a client that understands the extra fields.
+                            let structured = n.value["extensions"].as_object().is_some_and(|e| !e.is_empty())
+                                || list.iter().any(|c| c.row["candidate"].as_object().is_some_and(|p| {
+                                    p.keys().any(|k| !matches!(k.as_str(), "id" | "expect" | "text" | "resolves"))
+                                }));
+                            let action = if structured { Value::Null } else { json!("resolveNote") };
+                            (n.value["revision"].clone(), action)
+                        }),
+                    "parent" => None,
+                    part => self.books.get(object).filter(|b| !b.deleted).map(|b| {
+                        let action = if part == "plan" {
+                            // Only the fields resolvePlan can keep. Unrelated book
+                            // extensions need not fit in a conflict review.
+                            current = json!({});
+                            patch(&mut current, b.current(), &["status", "started", "finished"]);
+                            json!("resolvePlan")
+                        } else {
+                            Value::Null
+                        };
+                        (b.heads[part].clone(), action)
+                    }),
+                }.unwrap_or((Value::Null, Value::Null));
                 let mut alternatives: Vec<Value> = list
                     .iter()
                     .map(|c| json!({"operation": c.row["operation"], "candidate": c.row["candidate"],
@@ -324,7 +343,7 @@ impl BooksState {
                 alternatives.dedup_by(|a, b| a["operation"] == b["operation"]);
                 let resolves: Vec<Value> = alternatives.iter().map(|a| a["operation"].clone()).collect();
                 out.push(json!({"object": object, "book": book, "title": title, "component": component,
-                                "head": head, "resolves": resolves, "alternatives": alternatives,
+                                "head": head, "current": current, "resolves": resolves, "alternatives": alternatives,
                                 "resolve": resolve}));
             }
         }

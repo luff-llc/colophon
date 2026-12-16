@@ -453,7 +453,7 @@
 
 - id: account.conflicts
   title: See what changed on two devices, and keep one
-  summary: "`conflicts` lists, library-wide, each part changed on two devices at once and kept aside (a book's reading plan, a note's text) with each version and who wrote it; `conflicts keep <book> <version|current>` keeps one with resolvePlan or resolveNote, naming the head and exactly the versions shown. MCP library_conflicts reads the same."
+  summary: "`conflicts` lists the competing versions of a reading plan or note. `conflicts keep <alternative or current> --review <review>` keeps one only for the same library, key, part, head and alternatives."
   surfaces: [library]
   interactions:
     - {trigger: See what changed on two devices, result: "The book, its plan now and the version kept aside, with the keep command"}
@@ -474,4 +474,4 @@
     cli: {status: implemented, source: [crates/colophon-cli/src/conflicts.rs#report]}
     core: {status: implemented, source: [crates/colophon-books/src/lib.rs#open_conflicts, crates/colophon-books/src/specs.rs#fields]}
   acceptance:
-    - {given: A book whose plan was changed on two devices, when: Keep the other version, then: Its plan is that version and nothing is listed}
+    - {given: A book whose plan was changed on two devices, when: A further change arrives before Keep, then: The old review is refused without writing and a fresh choice settles exactly the versions shown}

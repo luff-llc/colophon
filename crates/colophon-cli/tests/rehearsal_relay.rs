@@ -148,6 +148,116 @@ fn a_rehearsal_against_the_reference_relay() {
             .any(|m| m["member"]["kind"] == "agent"),
         "{members}"
     );
+    // A second edit arrives after listing but before the person chooses the first.
+    let write = |kind: &str, input: Value| {
+        let reply = cli(
+            &owner_root,
+            &["write", "reading.books", kind, &input.to_string()],
+        )
+        .unwrap();
+        assert_eq!(reply.value["published"], true, "{}", reply.value);
+    };
+    let conflicts = || cli(&owner_root, &["conflicts"]).unwrap().value["conflicts"].clone();
+    write(
+        "setPlan",
+        json!({"id":"b1","status":"paused","expect":"earlier"}),
+    );
+    let displayed = conflicts();
+    assert_eq!(displayed[0]["resolves"].as_array().unwrap().len(), 1);
+    let choice = displayed[0]["resolves"][0].as_str().unwrap();
+    write(
+        "setPlan",
+        json!({"id":"b1","status":"finished","expect":"earlier"}),
+    );
+    let changed = conflicts();
+    assert_eq!(changed[0]["resolves"].as_array().unwrap().len(), 2);
+    // The read-only MCP listing and the CLI must name the same decision.
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"library_conflicts","arguments":{}}}),
+    ].map(|v| v.to_string()).join("\n");
+    let mut replies = Vec::new();
+    colophon_cli::mcp::serve(
+        &mut env(&owner_root, relay.port),
+        None,
+        input.as_bytes(),
+        &mut replies,
+    )
+    .unwrap();
+    let mcp = serde_json::Deserializer::from_slice(&replies)
+        .into_iter::<Value>()
+        .nth(1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mcp["result"]["structuredContent"]["conflicts"], changed,
+        "{mcp}"
+    );
+    let count = ops_held(&relay.dir);
+    let keep = |choice: &str, row: &Value| {
+        cli(
+            &owner_root,
+            &[
+                "conflicts",
+                "keep",
+                choice,
+                "--review",
+                row["review"].as_str().unwrap(),
+                "--yes",
+            ],
+        )
+    };
+    assert!(cli(&owner_root, &["conflicts", "keep", choice, "--yes"]).is_err());
+    assert_eq!(
+        keep(choice, &displayed[0]).unwrap_err().reason(),
+        "conflict"
+    );
+    assert_eq!(ops_held(&relay.dir), count);
+    assert_eq!(conflicts(), changed);
+    // A note may share its book's ID. The two reviews must select distinct parts.
+    write("addNote", json!({"id":"b1","book":"b1","text":"original"}));
+    write("deleteNote", json!({"id":"b1","expect":"earlier"}));
+    let both = conflicts();
+    assert_eq!(both.as_array().unwrap().len(), 2);
+    let note = both
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["component"] == "text")
+        .unwrap();
+    let delete = note["resolves"][0].as_str().unwrap();
+    assert!(keep(delete, note).is_err());
+    assert_eq!(note["current"], "original");
+    assert_eq!(keep(choice, &changed[0]).unwrap().value["settled"], true);
+    let remaining = conflicts();
+    assert_eq!(remaining, json!([note]));
+    assert_eq!(keep("current", note).unwrap().value["settled"], true);
+    assert_eq!(conflicts(), json!([]));
+    // Keeping only the text of a session correction would discard its duration.
+    write(
+        "editNote",
+        json!({"id":"b1","expect":"earlier","text":"Read for 12 minutes",
+               "org.luff.sepia.readingSession":{"minutes":12}}),
+    );
+    let structured = conflicts();
+    assert_eq!(structured[0]["current"], "original");
+    assert!(structured[0]["resolve"].is_null());
+    assert!(structured[0].get("review").is_none());
+    let count = ops_held(&relay.dir);
+    assert!(keep(structured[0]["resolves"][0].as_str().unwrap(), note).is_err());
+    assert_eq!(ops_held(&relay.dir), count);
+    assert_eq!(conflicts(), structured);
+    let detail = cli(
+        &owner_root,
+        &["query", "reading.books__book", "--input", r#"{"id":"b1"}"#],
+    )
+    .unwrap();
+    assert_eq!(
+        detail.value["result"]["value"]["value"]["currentReading"]["status"],
+        "paused"
+    );
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);
 }

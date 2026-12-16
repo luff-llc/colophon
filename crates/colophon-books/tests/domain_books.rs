@@ -967,16 +967,24 @@ fn response_budget_and_complete_note_editor_value() {
         "unavailable"
     );
     assert_eq!(q(&state, "books", json!({}))["value"]["total"], 1);
+    // Keep the exact current plan available even if the full book cannot fit.
+    apply(&mut state, 4, "setPlan", json!({"id":"b","status":"reading"}));
+    apply(&mut state, 5, "setPlan", json!({"id":"b","status":"paused","expect":"stale"}));
+    let review = q(&state, "openConflicts", json!({}));
+    assert_eq!(review["value"]["rows"][0]["current"]["status"], "reading");
     apply(
         &mut state,
-        4,
+        6,
         "editBook",
         json!({"id":"b","expect":"stale","huge":"x".repeat(1024*1024)}),
     );
     let conflicts = q(&state, "conflicts", json!({"object":"b"}));
-    assert_eq!(conflicts["value"]["rows"][0]["authorLabel"], "Reader");
+    // The single-conflict view can show a preview. A group that cannot fit
+    // must refuse the whole review rather than hand back an unusable cursor.
+    assert_eq!(q(&state, "openConflicts", json!({}))["reason"], "unavailable");
+    assert_eq!(conflicts["value"]["rows"][1]["authorLabel"], "Reader");
     assert_eq!(
-        conflicts["value"]["rows"][0]["candidate"]["truncated"],
+        conflicts["value"]["rows"][1]["candidate"]["truncated"],
         true
     );
 }

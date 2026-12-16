@@ -66,7 +66,7 @@ keeping a library (in its own --dir):
                       and whether it is live or ended (no receipt is printed)
   conflicts           what was changed on two devices at once and kept aside (a book's
                       reading plan, a note's text), with each version and who wrote it
-  conflicts keep <book or note> <alternative|current> [--yes]
+  conflicts keep <alternative|current> --review <review> [--yes]
                       keep one version: it names exactly the versions shown, so a change
                       made since is never overwritten unseen
   proposals [--namespace <part>]

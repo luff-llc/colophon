@@ -135,9 +135,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             crate::purchases::report(&acting(env, wanted)?).map(Reply::from)
         }
         "conflicts" => {
-            let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
-            let s = acting(env, wanted)?;
-            crate::conflicts::cli(env, s, &o.positionals, o.yes())
+            let o = Opts::parse(rest, &["--review"], &["--yes", "-y"])?;
+            let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
+            s.sync_required(env)?;
+            crate::conflicts::cli(env, s, &o.positionals, o.get("--review"), o.yes())
         }
         "address" => {
             no_more(rest)?;
