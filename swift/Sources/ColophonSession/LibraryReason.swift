@@ -13,7 +13,7 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
         /// the code isn't a refusal of this device's changes.
         public init?(code: String) {
             guard let named = try? JSONDecoder().decode(String?.self, from: Data(deviceHomeRefusal(code: code).utf8)),
-                  let named, let refusal = HomeRefusal(rawValue: named) else { return nil }
+                  let refusal = HomeRefusal(rawValue: named) else { return nil }
             self = refusal
         }
     }
