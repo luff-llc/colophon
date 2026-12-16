@@ -18,5 +18,32 @@ missing=0
 echo "swift: words for every reason in conformance/device/reasons.json"
 swift test --filter DeviceReasonsTests
 echo "kotlin: the same"
+# Gradle runs on JDK 17 or 21. A JAVA_HOME that names one is kept; otherwise one is looked for
+# (macOS java_home, then the java on PATH), and the check stops with what to install if none fits.
+jdk_major() { "$1/bin/java" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p'; }
+jdk_fits() { [[ -x $1/bin/java ]] && [[ $(jdk_major "$1") =~ ^(17|21)$ ]]; }
+if ! { [[ -n ${JAVA_HOME:-} ]] && jdk_fits "$JAVA_HOME"; }; then
+  JAVA_HOME=
+  if [[ -x /usr/libexec/java_home ]]; then
+    for v in 21 17; do
+      candidate=$(/usr/libexec/java_home -v "$v" 2>/dev/null || true)
+      if [[ -n $candidate ]] && jdk_fits "$candidate"; then JAVA_HOME=$candidate; break; fi
+    done
+  fi
+  if [[ -z $JAVA_HOME ]] && command -v java >/dev/null; then
+    candidate=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")
+    jdk_fits "$candidate" && JAVA_HOME=$candidate
+  fi
+  [[ -n $JAVA_HOME ]] || { echo "kotlin: Gradle needs JDK 17 or 21 (set JAVA_HOME, or install one)"; exit 4; }
+fi
+export JAVA_HOME
+# The Kotlin tests load the host build of the core (libcolophon_ffi). Built here unless
+# COLOPHON_NATIVE_DIR already names one.
+if [[ -z ${COLOPHON_NATIVE_DIR:-} ]]; then
+  cargo build -q --release -p colophon-ffi
+  COLOPHON_NATIVE_DIR="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release"
+fi
+export COLOPHON_NATIVE_DIR
+echo "kotlin: JDK $(jdk_major "$JAVA_HOME") at $JAVA_HOME, core from $COLOPHON_NATIVE_DIR"
 (cd sdk/kotlin && ./gradlew -q test --tests '*DeviceReasonsTest*')
 echo "reasons acceptance: pass"
