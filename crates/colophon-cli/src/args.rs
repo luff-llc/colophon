@@ -91,6 +91,10 @@ keeping a library (in its own --dir):
                       its setup code); with the library's key alone it waits the recovery delay
   write <part> <kind> <json> [--propose]
                       write one record as the acting key (a suggestion with --propose)
+  fill <part> --count <n> [--tag <t>] [--feed-base <url>] [--write-feeds <dir>]
+                      a test library only: n items of the app that owns the part
+                      (listening.podcasts: shows, episodes, progress, finished, queue;
+                      reading.saved: articles), published once at the end
   rename <id> <name>  a display name change; undo it by renaming again
   say <text> [--to <key>]   a short message in notes (anyone who reads notes reads it)
   inbox [--since <cursor>] [--watch]
@@ -526,7 +530,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
-        | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox" | "requests"
+        | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "say" | "inbox" | "requests"
         | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
             name: name.clone(),

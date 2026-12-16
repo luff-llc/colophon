@@ -393,7 +393,7 @@ impl Session {
         Ok(stores)
     }
 
-    fn act_stored(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+    pub(crate) fn act_stored(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
         let stores = self.stage_action(action)?;
         self.replica.store(&stores)?;
         Ok(stores)

@@ -55,7 +55,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
     match name {
         "requests" => first == Some("decline"),
         "approve" | "revoke" | "access" | "keys" | "kinds" | "accept" | "decline" | "namespace"
-        | "write" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
+        | "write" | "fill" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
         "members" => first == Some("link"),
         "changes" => first == Some("refuse"),
         "home" => first != Some("list"),
@@ -180,6 +180,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         },
         "home" => home_command(env, wanted, rest),
         "write" => write_record(env, wanted, rest),
+        "fill" => fill_records(env, wanted, rest),
         "rename" => rename(env, wanted, rest),
         "say" => say(env, wanted, rest),
         "sign" => sign(env, wanted, rest),
@@ -2741,6 +2742,184 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     };
     reply.text = Some(format!("Wrote {kind} in {ns}{suffix}."));
     Ok(reply)
+}
+
+/// The operations `fill` writes for item `i` of `n` in `ns`: realistic shapes of the app that owns it, so a test
+/// library grows to the size a person's has. Deterministic in `i` and `tag`, so two runs with different tags add, and
+/// a rerun with the same tag updates the same items.
+/// The `listening.podcasts` identity rule the apps derive: the first 32 lowercase hex characters of SHA-256.
+fn podcast_id(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(value.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// One filled podcast library: `n` episodes over `n / 40` shows, each show's feed at `<feed base>/<show>.xml`.
+struct PodcastFill<'a> {
+    tag: &'a str,
+    n: usize,
+    feeds: String,
+}
+
+impl PodcastFill<'_> {
+    fn shows(&self) -> usize {
+        (self.n / 40).max(1)
+    }
+    fn feed(&self, show: usize) -> String {
+        format!("{}/{show}.xml", self.feeds)
+    }
+    fn guid(&self, i: usize) -> String {
+        format!("{}-guid-{i}", self.tag)
+    }
+    fn episode_id(&self, i: usize) -> String {
+        podcast_id(&format!("{}\n{}", self.feed(i % self.shows()), self.guid(i)))
+    }
+    fn duration(i: usize) -> f64 {
+        1200.0 + (i % 50) as f64 * 60.0
+    }
+    fn published(i: usize) -> String {
+        format!("2024-{:02}-{:02}T08:00:00Z", 1 + (i % 12), 1 + (i % 28))
+    }
+    fn audio(&self, i: usize) -> String {
+        format!("{}/audio/{i}.mp3", self.feeds)
+    }
+
+    fn operations(&self, i: usize) -> Vec<(&'static str, Value)> {
+        let shows = self.shows();
+        let feed = self.feed(i % shows);
+        let show = podcast_id(&feed);
+        let episode = self.episode_id(i);
+        let duration = Self::duration(i);
+        let mut ops = Vec::new();
+        if i < shows {
+            ops.push(("follow", json!({"id": podcast_id(&self.feed(i)), "url": self.feed(i),
+                "title": format!("Show {i}")})));
+        }
+        ops.push(("episode", json!({"id": episode, "show": show, "feed": feed, "guid": self.guid(i),
+            "title": format!("Episode {i}"), "showTitle": format!("Show {}", i % shows),
+            "audioURL": self.audio(i), "duration": duration, "published": Self::published(i)})));
+        // Most episodes were listened to, some more than once; a third were finished.
+        if i % 5 != 0 {
+            for step in 1..=(1 + i % 3) {
+                ops.push(("position", json!({"id": episode, "show": show,
+                    "seconds": duration * step as f64 / 4.0, "duration": duration})));
+            }
+        }
+        if i % 3 == 0 {
+            ops.push(("setState", json!({"id": episode, "show": show, "consumption": "completed"})));
+        }
+        if i % 100 == 99 {
+            let queued: Vec<String> = (i.saturating_sub(19)..=i).map(|k| self.episode_id(k)).collect();
+            ops.push(("queue", json!({"episodes": queued})));
+        }
+        ops
+    }
+
+    /// The RSS a podcast app fetches for each show, matching the episodes written: serve the folder at the feed base.
+    fn write_feeds(&self, dir: &std::path::Path) -> CliResult<usize> {
+        let shows = self.shows();
+        std::fs::create_dir_all(dir).map_err(|e| CliError::local(e.to_string()))?;
+        for show in 0..shows {
+            let mut items = String::new();
+            for i in (show..self.n).step_by(shows) {
+                let date = chrono_rfc2822(i);
+                items.push_str(&format!(
+                    "<item><title>Episode {i}</title><guid isPermaLink=\"false\">{}</guid><pubDate>{date}</pubDate>\
+                     <enclosure url=\"{}\" type=\"audio/mpeg\" length=\"0\"/><itunes:duration>{}</itunes:duration></item>\n",
+                    self.guid(i), self.audio(i), Self::duration(i) as u64));
+            }
+            let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" \
+                xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"><channel><title>Show {show}</title>\
+                <link>{}</link><description>A filled test show.</description><itunes:author>Fill</itunes:author>\n{items}</channel></rss>\n",
+                self.feed(show));
+            std::fs::write(dir.join(format!("{show}.xml")), xml).map_err(|e| CliError::local(e.to_string()))?;
+        }
+        Ok(shows)
+    }
+}
+
+/// `published` for episode `i` as an RSS date (the same day `PodcastFill::published` names).
+fn chrono_rfc2822(i: usize) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!("{:02} {} 2024 08:00:00 +0000", 1 + (i % 28), MONTHS[i % 12])
+}
+
+fn fill_operations(fill: &PodcastFill, ns: &str, i: usize) -> CliResult<Vec<(&'static str, Value)>> {
+    Ok(match ns {
+        "listening.podcasts" => fill.operations(i),
+        "reading.saved" => vec![("capture", json!({"id": format!("{}-link-{i}", fill.tag),
+            "url": format!("https://example.org/{}/articles/{i}", fill.tag), "title": format!("Article {i}")}))],
+        _ => return Err(usage("fill knows listening.podcasts and reading.saved")),
+    })
+}
+
+/// `fill <namespace> --count N [--tag t] [--feed-base url] [--write-feeds dir]`: N items of the namespace's app,
+/// written as the acting member and published once at the end. Podcast IDs follow the apps' identity rule, and
+/// `--write-feeds` writes each show's RSS so an app that builds its rows from feeds sees them once the folder is
+/// served at the feed base. A test-library tool for the size a real library has; never point it at a person's library.
+fn fill_records(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &["--count", "--tag", "--feed-base", "--write-feeds"], &[])?;
+    let [ns] = o.positionals.as_slice() else {
+        return Err(usage("fill <namespace> --count <n> [--tag <t>] [--feed-base <url>] [--write-feeds <dir>]"));
+    };
+    let n: usize = o.get("--count").and_then(|v| v.parse().ok()).filter(|n| *n >= 1)
+        .ok_or_else(|| usage("--count is a whole number of items, 1 or more"))?;
+    let tag = o.get("--tag").unwrap_or("fill");
+    let feeds = o.get("--feed-base").map_or_else(|| format!("https://example.org/{tag}/feeds"),
+        |base| base.trim_end_matches('/').to_owned());
+    let fill = PodcastFill { tag, n, feeds };
+    fill_operations(&fill, ns, 0)?;
+    let feed_dir = o.get("--write-feeds").map(std::path::PathBuf::from);
+    if feed_dir.is_some() && ns != "listening.podcasts" {
+        return Err(usage("--write-feeds is for listening.podcasts"));
+    }
+    let mut s = acting(env, wanted)?;
+    let mut written = 0usize;
+    for i in 0..n {
+        for (kind, payload) in fill_operations(&fill, ns, i)? {
+            let action = match s.engine.account().begin_write(ns, kind, payload,
+                colophon_core::v05::records::Level::Write, fresh()?)? {
+                Ok(a) => a,
+                Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
+            };
+            // Stored now, saved once below: saving after every write would make a large fill quadratic.
+            s.act_stored(action)?;
+            written += 1;
+        }
+    }
+    s.persist()?;
+    let shows = feed_dir.as_deref().map(|dir| fill.write_feeds(dir)).transpose()?;
+    let value = json!({"ok": true, "namespace": ns, "items": n, "operations": written, "feeds": shows,
+        "feedBase": (ns == "listening.podcasts").then_some(&fill.feeds)});
+    let mut reply = publish_paced(env, &mut s, value);
+    reply.text = Some(match (shows, feed_dir) {
+        (Some(shows), Some(dir)) => format!("Wrote {n} items ({written} operations) in {ns}, and {shows} feeds in {} \
+            (serve that folder at {}).", dir.display(), fill.feeds),
+        _ => format!("Wrote {n} items ({written} operations) in {ns}."),
+    });
+    Ok(reply)
+}
+
+/// The longest single wait a bulk publish takes in its run, and the most it waits in all.
+const PACED_WAIT_S: u64 = 300;
+const PACED_TOTAL_S: u64 = 3_600;
+
+/// Publish a library-sized change: a home asking to wait (a request limit, an upload limit) is
+/// waited out in the run and the publish goes on, so a bulk fill ends published instead of exiting
+/// "asked to wait". A refusal, or a wait longer than [`PACED_WAIT_S`], ends it as before.
+fn publish_paced(env: &mut Env, s: &mut Session, value: Value) -> Reply {
+    let mut waited = 0;
+    loop {
+        match s.sync_active(env) {
+            Err(CliError::Transport { retry_after: Some(secs), .. })
+                if secs <= PACED_WAIT_S && waited + secs <= PACED_TOTAL_S =>
+            {
+                env.say(&format!("The library's home asked to wait {secs} s; waiting, then going on."));
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                waited += secs;
+            }
+            _ => return crate::commands::publish_write(env, s, value),
+        }
+    }
 }
 
 fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {

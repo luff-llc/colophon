@@ -64,8 +64,11 @@ impl HomeRefusal {
     pub fn from_code(code: &str) -> Option<HomeRefusal> {
         Some(match code.trim_start_matches("refused:") {
             "overQuota" | "historyQuota" => HomeRefusal::Full,
-            "lapsed" | "notSubscribed" | "noEntitlement" | "closed" => HomeRefusal::AccessEnded,
-            "notProvisioned" | "boundElsewhere" | "notGranted" | "outOfScope" => HomeRefusal::NeedsAccess,
+            // Paid access that ended, or a slot the home closed.
+            "lapsed" | "subscriptionLapsed" | "closed" => HomeRefusal::AccessEnded,
+            // Never paid for, or never given: access to add, not access that ended.
+            "notSubscribed" | "noEntitlement" | "notProvisioned" | "boundElsewhere" | "notGranted"
+            | "outOfScope" => HomeRefusal::NeedsAccess,
             _ => return None,
         })
     }
