@@ -73,9 +73,22 @@ impl Env {
         use std::io::IsTerminal;
         let loopback = std::env::var("COLOPHON_ALLOW_LOOPBACK_HTTP").is_ok_and(|v| v == "1");
         let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        // A test home on this machine with its own certificate authority: its root, trusted for
+        // this machine's homes only. A root that can't be read stops the command rather than
+        // falling back to the platform's store unseen.
+        let transport = match std::env::var_os("COLOPHON_LOOPBACK_ROOT_PEM") {
+            Some(path) => std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|pem| crate::transport::HttpTransport::with_loopback_roots(loopback, &pem))
+                .unwrap_or_else(|e| {
+                    eprintln!("COLOPHON_LOOPBACK_ROOT_PEM: {e}");
+                    std::process::exit(2)
+                }),
+            None => crate::transport::HttpTransport::new(loopback),
+        };
         Self {
             root,
-            transport: Box::new(crate::transport::HttpTransport::new(loopback)),
+            transport: Box::new(transport),
             clock: Box::new(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

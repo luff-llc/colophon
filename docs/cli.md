@@ -261,6 +261,15 @@ the command and process that hold it. Keep the directory out of Git. `status` re
 computer's files, and first asks the home whether a waiting key has been let in. `--json`
 emits JSON on stdout and errors on stderr. In watch mode each update is a separate JSON line.
 
+## A test home on this machine
+
+A home on this computer with its own certificate authority (a release gate, a device walk) is
+reached by setting `COLOPHON_LOOPBACK_ROOT_PEM` to that authority's root certificate (PEM). The
+root is trusted for this computer's homes only: a loopback address, `localhost`, a name under
+`.localhost`, or a name this computer resolves only to loopback addresses. Every other home keeps
+the system's trust store, so the root can never vouch for a home elsewhere. A root that can't be
+read stops the command. Plain `http` to this computer still needs `COLOPHON_ALLOW_LOOPBACK_HTTP=1`.
+
 ## Keys the JavaScript colophon kept
 
 The JavaScript `colophon` is gone in 0.6.0. A directory it kept (`cli.json`, `member-keys.bin`

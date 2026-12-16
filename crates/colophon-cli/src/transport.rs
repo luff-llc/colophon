@@ -71,10 +71,53 @@ pub fn allowed_url(url: &str, loopback_http: bool) -> Result<(), String> {
     }
 }
 
+/// Whether `url`'s host is this machine: a loopback address, `localhost` or a name under
+/// `.localhost` (RFC 6761), or a name this machine resolves only to loopback addresses (a test
+/// home's name in the hosts file).
+pub fn loopback_host(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, tail) = v6.split_once(']').unwrap_or((v6, ""));
+        (h, tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse::<u16>().ok()),
+            None => (authority, None),
+        }
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    use std::net::ToSocketAddrs;
+    match (host.as_str(), port.unwrap_or(443)).to_socket_addrs() {
+        Ok(addrs) => {
+            let addrs: Vec<_> = addrs.collect();
+            !addrs.is_empty() && addrs.iter().all(|a| a.ip().is_loopback())
+        }
+        Err(_) => false,
+    }
+}
+
 /// The transport over the network.
 pub struct HttpTransport {
     agent: ureq::Agent,
     loopback_http: bool,
+    /// For homes on this machine only: an agent that trusts a test root
+    /// (`COLOPHON_LOOPBACK_ROOT_PEM`) instead of the platform's store. Never used for any other host.
+    loopback_tls: Option<ureq::Agent>,
 }
 
 impl HttpTransport {
@@ -83,7 +126,36 @@ impl HttpTransport {
         Self {
             agent: ureq::Agent::new_with_config(Self::config_builder().build()),
             loopback_http,
+            loopback_tls: None,
         }
+    }
+
+    /// The same, and homes on this machine (`loopback_host`) are trusted by `roots_pem` alone: a
+    /// test home with its own certificate authority (the release gate, device walks). Every other
+    /// host keeps the platform's store, so a test root can never vouch for a home elsewhere.
+    pub fn with_loopback_roots(loopback_http: bool, roots_pem: &[u8]) -> Result<Self, String> {
+        use ureq::tls::{parse_pem, PemItem, RootCerts, TlsConfig, TlsProvider};
+        let mut roots = Vec::new();
+        for item in parse_pem(roots_pem) {
+            if let PemItem::Certificate(c) = item.map_err(|e| format!("the test root: {e}"))? {
+                roots.push(c);
+            }
+        }
+        if roots.is_empty() {
+            return Err("the test root holds no certificate".into());
+        }
+        let config = Self::config_builder()
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .root_certs(RootCerts::new_with_certs(&roots))
+                    .build(),
+            )
+            .build();
+        Ok(Self {
+            loopback_tls: Some(ureq::Agent::new_with_config(config)),
+            ..Self::new(loopback_http)
+        })
     }
 
     fn config_builder() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
@@ -131,6 +203,7 @@ pub fn local_home(origin: &'static str, port: std::num::NonZeroU16) -> Box<dyn T
         inner: HttpTransport {
             agent: ureq::Agent::new_with_config(config),
             loopback_http: true,
+            loopback_tls: None,
         },
         origin,
         port,
@@ -147,8 +220,11 @@ impl Transport for HttpTransport {
             b = b.header(k.as_str(), v.as_str());
         }
         let r = b.body(req.body.clone()).map_err(|e| e.to_string())?;
-        let resp = self
-            .agent
+        let agent = match &self.loopback_tls {
+            Some(test) if loopback_host(&req.url) => test,
+            _ => &self.agent,
+        };
+        let resp = agent
             .run(r)
             .map_err(|e| format!("{} {}: {e}", req.method.as_str(), host_of(&req.url)))?;
         let status = resp.status().as_u16();
@@ -229,6 +305,20 @@ mod tests {
         assert!(allowed_url("https://user:pw@home.example/", false).is_err());
         assert!(allowed_url("ftp://home.example/", false).is_err());
         assert!(allowed_url("home.example", false).is_err());
+    }
+
+    #[test]
+    fn a_test_root_is_only_for_this_machine() {
+        assert!(loopback_host("https://127.0.0.1:443/v1"));
+        assert!(loopback_host("https://[::1]/v1"));
+        assert!(loopback_host("https://localhost/v1"));
+        assert!(loopback_host("https://home.gate.localhost:8443/v1"));
+        assert!(!loopback_host("https://127.0.0.1.example/v1"));
+        assert!(!loopback_host("https://localhost.example/v1"));
+        assert!(!loopback_host("https://user@localhost/v1"));
+        assert!(!loopback_host("https://10.0.0.1/v1"));
+        assert!(!loopback_host("not a url"));
+        assert!(HttpTransport::with_loopback_roots(false, b"nothing here").is_err());
     }
 
     #[test]
