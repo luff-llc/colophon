@@ -664,6 +664,9 @@ fn a_full_home_is_one_refusal_on_every_platform() {
         assert_eq!(HomeRefusal::from_code(code), Some(HomeRefusal::Full), "{code}");
     }
     assert_eq!(HomeRefusal::from_code("refused:lapsed"), Some(HomeRefusal::AccessEnded));
+    assert_eq!(HomeRefusal::from_code("subscriptionLapsed"), Some(HomeRefusal::AccessEnded));
+    assert_eq!(HomeRefusal::from_code("refused:notSubscribed"), Some(HomeRefusal::NeedsAccess));
+    assert_eq!(HomeRefusal::from_code("noEntitlement"), Some(HomeRefusal::NeedsAccess));
     assert_eq!(HomeRefusal::from_code("refused:conflict"), None);
     assert_eq!(home_refusal_json("refused:historyQuota"), "\"full\"");
     let info = Reason::HomeRefusedChanges { refusal: HomeRefusal::Full }.info();
