@@ -11,7 +11,13 @@ import os
 @MainActor @Observable public final class DeviceLibraryFlow: LibraryFlow {
     public internal(set) var state: LibraryState = .starting {
         // Another library's records always come with the journey's Found screen (`arrive(at:records:)`).
-        didSet { if case .otherLibrary = state { assert(journey != nil, "otherLibrary without a journey") } }
+        didSet {
+            if case .otherLibrary = state { assert(journey != nil, "otherLibrary without a journey") }
+            // Every change of what the app shows, by case name only, so a log says which step moved the screen.
+            if Self.label(oldValue) != Self.label(state) {
+                Self.trace("flow state \(Self.label(oldValue)) -> \(Self.label(state))\(journey.map { " (journey \(Self.label($0.step)))" } ?? "")")
+            }
+        }
     }
     public internal(set) var session: ColophonSession? {
         didSet {
@@ -281,6 +287,13 @@ import os
     /// again, and from where.
     private func launchPass(_ trigger: JobTrigger) async -> JobNext {
         guard allowsDeviceLibraryActions, !isWorking else { return .idle }
+        // Another library's records are the journey's (`arrive`), not the launch machine's: the machine still stands
+        // where the launch handed them over, so a return to the front would show the opening screen over Found and
+        // never finish it (gate, Dec 16: Found withdrawn to Taupe's opening screen 10 s after the return).
+        if asideLibraries != nil || pendingAdoption != nil {
+            Self.trace("launch pass skipped on \(trigger): the journey owns this screen")
+            return .idle
+        }
         isWorking = true
         defer { isWorking = false }
         await drive(trigger == .foreground ? .foreground : .wake)
@@ -2286,6 +2299,8 @@ import os
         let shown = step.notice.map { LibraryNotice(kind: Self.noticeKind(for: $0)) }
         switch step.state {
         case .starting:
+            // Never over the journey's screens: the machine knows nothing of them.
+            if case .otherLibrary = state { return }
             if launchChecking == nil { state = .starting }
         case .signingIn:
             state = .signingIn
