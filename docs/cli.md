@@ -350,17 +350,20 @@ If the kept device cannot import, the owner can authorize a separate temporary
 device. It will be able to read, write and import across the requested namespaces
 for the grant's duration, including records unrelated to this source. Ask only
 for the namespaces needed. Each must already allow unrestricted writing by the
-kept device. The original device's permissions stay unchanged.
+kept device. Approving only the temporary key
+leaves the original device's permissions unchanged.
 
-When the app's Bring In screen shows a command, run it on the computer that
-holds the library's key. It is one step: the command names the phone's
-temporary key and its device, asks once, gives the library the shared catalog
-collections if it lacks them (and lets that device write them), and asks for
-import approval. Adding collections and granting access are separate saved
-changes. If approval stops, check the library's collections and the named
-device's current access before retrying. A pending proposal needs a decision.
-Retrying does not grant access to previously declared collections. A review
-token alone never confirms an import.
+Run the phone's Bring In command on the computer with the library key.
+Review the named phone, its temporary key and each collection. The command
+may also offer to add shared collections and give the phone write access,
+including to previously declared collections. It skips that setup for a
+phone with a record limit or write budget. Review any change to those limits
+separately.
+
+Catalog setup, phone access and import approval are separate saved changes.
+If approval stops, check the collections and phone access before retrying.
+A pending proposal still needs a decision. A review token alone never
+confirms an import.
 
 ```sh
 colophon approve "$CODE"

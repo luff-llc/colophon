@@ -451,6 +451,7 @@ record! {
     pub struct AccountGrant {
         pub namespaces: Vec<String>,
         pub declared_writable: Vec<String>,
+        pub limited: bool,
         pub readable: Vec<String>,
         pub writable: Vec<String>,
         pub proposal_only: Vec<String>,

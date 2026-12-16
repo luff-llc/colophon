@@ -663,6 +663,25 @@ fn create_and_combine_refuse_expiry_on_an_ordinary_home() {
     let refused = cli(&mut env, &["combine", "--from", left, "--into-new", "--expires", "1m"]).err().unwrap();
     assert!(refused.detail().contains("library expiry requires a loopback home"));
     assert_eq!(rig.world.borrow().provisioned.len(), 1);
+
+    // Even on a test home, an ordinary library must never receive generated records.
+    let test = Rig::at(LOOPBACK_ORIGIN);
+    let create = ["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "reading.saved"];
+    let ordinary = test.owner_ok(&create);
+    let member = format!("{}/device", ordinary["account"].as_str().unwrap());
+    let before = test.home_ops();
+    let denied = test.owner(&["--as", &member, "fill", "reading.saved", "--count", "1"]).err().unwrap();
+    assert!(denied.detail().contains("test library"), "{}", denied.detail());
+    assert_eq!(test.home_ops(), before);
+
+    let expiring = Rig::at(LOOPBACK_ORIGIN);
+    let temporary = expiring.owner_ok(&[&create[..], &["--expires", "1d"]].concat());
+    let member = format!("{}/device", temporary["account"].as_str().unwrap());
+    let before = expiring.home_ops();
+    let filled = expiring.owner_ok(&["--as", &member, "fill", "reading.saved", "--count", "1"]);
+    assert_eq!(filled["published"], true);
+    assert_eq!(filled["operations"], 1);
+    assert!(expiring.home_ops() > before);
 }
 
 #[test]
@@ -1202,11 +1221,16 @@ fn a_bring_in_code_approved_again_after_the_wait_finishes_at_once() {
 /// other apps' data in the kept library as it did in its own.
 #[test]
 fn a_bring_in_reaches_the_shared_collections_already_declared() {
+    phone_catalog_access(false);
+    phone_catalog_access(true);
+}
+
+fn phone_catalog_access(limited: bool) {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
     let rig = Rig::at(LOOPBACK_ORIGIN);
     let made = rig.owner_ok(&[
-        "create", "--home", LOOPBACK_ORIGIN, "--namespaces", "listening.podcasts", "--expires", "1d", "--recovery-delay", "1h",
+        "create", "--home", LOOPBACK_ORIGIN, "--namespaces", "listening.podcasts,notes", "--expires", "1d", "--recovery-delay", "1h",
     ]);
     let kept = made["account"].as_str().unwrap().to_string();
     let spaces = made["namespaces"].to_string();
@@ -1215,10 +1239,23 @@ fn a_bring_in_reaches_the_shared_collections_already_declared() {
     // The phone joined the kept library as a device that writes only its app's collection.
     let joined = rig.agent_ok(&[
         "--as", "phone", "request", "--account", &kept, "--home", home,
-        "--role", "device", "--label", "Phone", "--write", "listening.podcasts",
+        "--role", "device", "--label", "Phone", "--write", if limited { "listening.podcasts,notes" } else { "listening.podcasts" },
     ]);
     let let_in = rig.owner_ok(&["approve", joined["request"].as_str().unwrap(), "--yes"]);
     let device = let_in["approved"].as_str().expect("the phone's member").to_string();
+    if limited {
+        rig.clock.set(rig.clock.get() + 5 * SEC);
+        rig.owner_ok(&["access", &device, "--read", "notes", "--yes"]);
+        let denied = rig.agent_ok(&[
+            "--as", "notes-import", "request", "--account", &kept, "--home", home,
+            "--role", "device", "--label", "Notes import", "--write", "notes",
+        ]);
+        let code = URL_SAFE_NO_PAD.encode(json!({"bringIn": 1, "request": denied["request"], "for": device}).to_string());
+        for flag in ["--dry-run", "--yes"] {
+            let error = rig.owner(&["approve", &code, flag]).expect_err("read-only notes cannot authorize a writer");
+            assert_eq!(error.reason(), "notGranted");
+        }
+    }
     let request = rig.agent_ok(&[
         "--as", "phone-import", "request", "--account", &kept, "--home", home,
         "--role", "device", "--label", "Phone import", "--write", "listening.podcasts",
@@ -1228,10 +1265,22 @@ fn a_bring_in_reaches_the_shared_collections_already_declared() {
     rig.clock.set(rig.clock.get() + 5 * SEC);
     let first = rig.owner(&["approve", &code, "--yes"]).expect("the approval starts").value;
     assert_eq!(first["reason"], "importPending", "{first}");
+    let due = first["dueMs"].as_i64().unwrap();
+    rig.clock.set(due + SEC);
+    let approved = rig.owner_ok(&["approve", &code, "--yes"]);
+    assert_eq!(approved["import"], true);
     let member = colophon_cli::dir::select_member(&rig.owner_root, Some(&format!("{kept}/owner"))).unwrap();
     let session = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), member).unwrap();
     let members = session.engine.members();
+    let importer = members.iter().find(|m| Some(m.member.id.as_str()) == approved["member"].as_str()).unwrap();
+    assert_eq!(importer.writable, ["listening.podcasts"]);
     let phone = members.iter().find(|m| m.member.id == device).expect("the bringing device");
+    if limited {
+        assert!(phone.limited);
+        assert_eq!(phone.writable, ["listening.podcasts"]);
+        assert_eq!(session.engine.account().combine_import_scope_of(&device), ["listening.podcasts"]);
+        return;
+    }
     for namespace in colophon_core::catalog::default_namespaces().map(|n| n.namespace) {
         assert!(phone.writable.iter().any(|w| w == namespace), "the phone writes {namespace}: {:?}", phone.writable);
     }
@@ -1299,4 +1348,42 @@ fn a_key_request_proves_the_device_holds_its_key() {
     let mut v = json!({"keyRequest": 1, "account": account, "controller": wider});
     v["proof"] = json!(STANDARD.encode(phone.sign(&body)));
     assert!(key_request_proven(&URL_SAFE_NO_PAD.encode(v.to_string()), &pk.signing).is_err());
+}
+
+#[test]
+fn fill_grows_a_test_library_and_publishes_once() {
+    const PODCASTS: &str = "listening.podcasts";
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let library = rig.owner_ok(&[
+        "create", "--home", LOOPBACK_ORIGIN, "--namespaces", PODCASTS, "--expires", "1d",
+    ]);
+    let member = format!("{}/device", library["account"].as_str().unwrap());
+    let before = rig.home_ops();
+    let feeds = std::env::temp_dir().join(format!("colophon-fill-feeds-{}", std::process::id()));
+    let filled = rig.owner_ok(&["--as", &member, "fill", PODCASTS, "--count", "120",
+        "--feed-base", "https://localhost:18444/", "--write-feeds", feeds.to_str().unwrap()]);
+    assert_eq!(filled["items"], 120, "{filled}");
+    assert_eq!(filled["feeds"], 3, "{filled}");
+    assert_eq!(filled["published"], true, "{filled}");
+    let written = filled["operations"].as_u64().unwrap() as usize;
+    assert!(written > 240, "shows, episodes, progress, finished and queues: {written}");
+    assert_eq!(rig.home_ops() - before, written);
+    let read = rig.owner_ok(&["--as", &member, "read", PODCASTS]);
+    // The apps' identity rule: show = SHA-256(feed URL), episode = SHA-256("<feed URL>\n<guid>"), 32 hex.
+    let hex = |v: &str| -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(v.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+    };
+    let feed = "https://localhost:18444/2.xml";
+    let text = read.to_string();
+    assert!(text.contains(&hex(feed)), "show ID from its feed");
+    assert!(text.contains(&hex(&format!("{feed}\nfill-guid-119"))), "episode 119 is on show 2");
+    // The feed the app fetches lists the same episode by guid, with an enclosure.
+    let xml = std::fs::read_to_string(feeds.join("2.xml")).unwrap();
+    assert!(xml.contains("<guid isPermaLink=\"false\">fill-guid-119</guid>"), "{xml}");
+    assert!(xml.contains("<enclosure url=\"https://localhost:18444/audio/119.mp3\""), "{xml}");
+    assert_eq!(xml.matches("<item>").count(), 40);
+    let _ = std::fs::remove_dir_all(&feeds);
+    // fill knows the apps' namespaces only.
+    assert!(rig.owner(&["--as", &member, "fill", "reading.books", "--count", "3"]).is_err());
 }

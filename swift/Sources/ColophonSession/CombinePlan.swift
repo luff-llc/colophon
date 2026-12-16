@@ -68,7 +68,7 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
     /// Every record the earlier library holds in these collections is already in the kept one: nothing waits and
     /// nothing is blocked. The journey switches libraries only then.
     public var everythingIn: Bool {
-        blockers.isEmpty && !operationsBlocked && countsByKind.reduce(0) { $0 + $1.count } <= alreadyImported
+        !needsCatalogForItems && blockers.isEmpty && !operationsBlocked && countsByKind.reduce(0) { $0 + $1.count } <= alreadyImported
     }
     /// Some records here could not be checked for the kept library (a catch-up written after the review, say).
     let operationsBlocked: Bool
@@ -76,6 +76,12 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
     /// A new review is needed after import. Signing is still subject to the source library's law.
     public let canCloseSource: Bool
     let review: String?
+    /// A separate local setup step. This preview never authorizes a transfer after setup.
+    public internal(set) var catalogToSetUp: [String] = []
+    /// The source holds items in scope that the destination cannot admit until it declares their collection.
+    /// This describes the gap even on a device that cannot perform setup.
+    public internal(set) var needsCatalogForItems = false
+    var catalogDevice: String?
     public let itemsThatCannotBeCarried: [Count]
 
     private enum CodingKeys: String, CodingKey {
@@ -100,6 +106,9 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
     /// for things the person never saw (a device's own decision record, a key's catalog step at open).
     func showsTheSame(as reviewed: CombinePlan) -> Bool {
         countsByCollection == reviewed.countsByCollection && itemsThatCannotBeCarried == reviewed.itemsThatCannotBeCarried
+            && items == reviewed.items && keptItems == reviewed.keptItems
+            && itemsPresentInBoth == reviewed.itemsPresentInBoth && conflictsExpected == reviewed.conflictsExpected
+            && needsCatalogForItems == reviewed.needsCatalogForItems
             && alreadyImported == reviewed.alreadyImported && canBringIn == reviewed.canBringIn
     }
 

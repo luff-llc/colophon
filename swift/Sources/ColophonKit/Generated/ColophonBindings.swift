@@ -8415,6 +8415,7 @@ public func FfiConverterTypeAccountDenial_lower(_ value: AccountDenial) -> RustB
 public struct AccountGrant: Equatable, Hashable {
     public let namespaces: [String]
     public let declaredWritable: [String]
+    public let limited: Bool
     public let readable: [String]
     public let writable: [String]
     public let proposalOnly: [String]
@@ -8424,9 +8425,10 @@ public struct AccountGrant: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(namespaces: [String], declaredWritable: [String], readable: [String], writable: [String], proposalOnly: [String], expires: String?, writeBudget: UInt64?, `import`: Bool) {
+    public init(namespaces: [String], declaredWritable: [String], limited: Bool, readable: [String], writable: [String], proposalOnly: [String], expires: String?, writeBudget: UInt64?, `import`: Bool) {
         self.namespaces = namespaces
         self.declaredWritable = declaredWritable
+        self.limited = limited
         self.readable = readable
         self.writable = writable
         self.proposalOnly = proposalOnly
@@ -8453,6 +8455,7 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
             try AccountGrant(
                 namespaces: FfiConverterSequenceString.read(from: &buf), 
                 declaredWritable: FfiConverterSequenceString.read(from: &buf), 
+                limited: FfiConverterBool.read(from: &buf), 
                 readable: FfiConverterSequenceString.read(from: &buf), 
                 writable: FfiConverterSequenceString.read(from: &buf), 
                 proposalOnly: FfiConverterSequenceString.read(from: &buf), 
@@ -8465,6 +8468,7 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
     public static func write(_ value: AccountGrant, into buf: inout [UInt8]) {
         FfiConverterSequenceString.write(value.namespaces, into: &buf)
         FfiConverterSequenceString.write(value.declaredWritable, into: &buf)
+        FfiConverterBool.write(value.limited, into: &buf)
         FfiConverterSequenceString.write(value.readable, into: &buf)
         FfiConverterSequenceString.write(value.writable, into: &buf)
         FfiConverterSequenceString.write(value.proposalOnly, into: &buf)
@@ -22844,7 +22848,7 @@ public func accountDefaultPolicy()throws  -> String  {
 })
 }
 /**
- * This device's decisions for a pair, read only from records it signed: `{member, earlier,
+ * This device's decisions for a pair, read only from records it signed: `{member, earlier, kept,
  * records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
  */
 public func deviceDecisions(inputJson: String)throws  -> String  {
@@ -22868,7 +22872,7 @@ public func deviceHomeRefusal(code: String) -> String  {
 })
 }
 /**
- * The `library.devices` record for a pair's decisions: `{member, earlier, decisions}` in,
+ * The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
  * `{kind, id, fields}` out.
  */
 public func devicePairWrite(inputJson: String)throws  -> String  {
@@ -23425,13 +23429,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_default_policy() != 14553) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_device_decisions() != 63534) {
+    if (uniffi_colophon_ffi_checksum_func_device_decisions() != 24072) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_home_refusal() != 58809) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 27846) {
+    if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 19408) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_reason_info() != 24114) {

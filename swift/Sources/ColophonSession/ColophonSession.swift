@@ -622,10 +622,11 @@ import Observation
         guard let snapshot = try await worker.ensureCatalog(catalog) else { return }
         if lease == context { apply(snapshot) }
     }
-    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
+    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = [],
+                          forBringIn: Bool = false) async throws {
         await restore()
         let lease = context
-        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys)
+        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys, forBringIn: forBringIn)
         guard lease == context else { throw SessionError.destinationChanged }
         apply(snapshot)
     }

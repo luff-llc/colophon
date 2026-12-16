@@ -21,6 +21,7 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [swift, kotlin, js]
   platforms:
     swift:
       status: implemented
@@ -62,6 +63,7 @@
   design: []
   depends_on: [library.test-expiry]
   impact: high
+  applies_to: [swift, kotlin, js]
   platforms:
     swift:
       status: implemented
@@ -94,6 +96,7 @@
   design: []
   depends_on: []
   impact: medium
+  applies_to: [swift, kotlin, js]
   platforms:
     swift:
       status: implemented
@@ -124,6 +127,7 @@
   design: []
   depends_on: []
   impact: high
+  applies_to: [swift, kotlin, js]
   platforms:
     swift:
       status: implemented

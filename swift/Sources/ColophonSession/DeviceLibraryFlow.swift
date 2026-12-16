@@ -651,6 +651,20 @@ import os
         originalApp.namespaces.filter { $0 != ColophonSession.deviceNamespace }
     }
 
+    /// Importer access can be narrower than this app. Completion must still account for every
+    /// source collection in the app's scope, including items that appeared during the copy.
+    private func checkingCatalog(_ plan: CombinePlan, in kept: ColophonSession) async throws -> CombinePlan {
+        let scope = broughtInNamespaces
+        let names = LibraryCatalog.defaultNamespaces.map(\.namespace).filter { name in
+            scope.contains(name) && plan.items[name]?.values.contains(where: { $0 > 0 }) == true
+        }
+        guard !names.isEmpty else { return plan }
+        let declared = try await kept.worker.declaredNamespaces()
+        var checked = plan
+        checked.needsCatalogForItems = !Set(names).isSubset(of: declared)
+        return checked
+    }
+
     private func withImportReader<T>(
         _ pair: LibraryPair, source: ColophonSession, kept: ColophonSession,
         _ body: (CombinePlan, SessionWorker?, [String]) async throws -> T
@@ -666,13 +680,13 @@ import os
                 let key = originalApp.keychain.combineKey(for: scope)
                 review.importRequest = try await kept.worker.importRequest(key: key, spaces: requested)
             }
-            return try await body(review, nil, spaces)
+            return try await body(checkingCatalog(review, in: kept), nil, spaces)
         }
         let importer = try await kept.worker.makeCombineImporter(key: grant.key, spaces: requested, account: pair.kept, label: importerLabel)
         do {
             guard try await importer.restore().phase == .ready else { throw SessionError.notReady }
             let plan = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: requested, importer: importer)
-            let result = try await body(plan, importer, requested)
+            let result = try await body(checkingCatalog(plan, in: kept), importer, requested)
             await importer.closeCombineImporter()
             return result
         } catch {
@@ -681,34 +695,50 @@ import os
         }
     }
 
+    // Both approval routes must still be for the exact pair and collections on screen.
+    // New records can arrive while waiting. A different request needs another decision.
+    private func checkedImportDestination(_ pair: LibraryPair, reviewed plan: CombinePlan) async throws -> ColophonSession {
+        guard journey?.pair == pair, asideLibraries == pair, plan.catalogToSetUp.isEmpty else {
+            throw SessionError.destinationChanged
+        }
+        let (source, kept) = try await openedPair(pair)
+        let current = try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
+        try await checkAside(pair)
+        guard current.importAccessNamespaces == plan.importAccessNamespaces, current.importRequest == plan.importRequest,
+              current.importRequest?.state != .ended else { throw SessionError.destinationChanged }
+        return kept
+    }
+
     public func requestImportAccess(_ pair: LibraryPair) async throws {
         guard !isWorking, let plan = reviewedAside, !plan.importAccessNamespaces.isEmpty
         else { throw SessionError.notReady }
         isWorking = true
         defer { isWorking = false }
         reviewedAside = nil
+        let kept = try await checkedImportDestination(pair, reviewed: plan)
+        // Resuming a stopped wait only restores the choice. Keep the exact grant
+        // and its deadline. A separate owner must still sign on their own device.
+        let waiting = plan.importRequest?.state == .pending
+            && (plan.importRequest?.due.map { $0 > settings.now() } ?? true)
+        if plan.importRequest?.code == nil && !waiting {
+            let spaces = plan.importAccessNamespaces
+            let key = try await importKey(pair, kept: kept, for: spaces)?.key
+                ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))
+            try await checkAside(pair)
+            // The kept library's passkeys sign with this device's key when this device is one of its keys: together they
+            // can make a full set, so the permission needs no wait. One Face ID each, asked only now that the person allowed it.
+            let cosigners = lastKeptFacts?.keysHereSignAtOnce == true ? try otherOwnerKeys(in: kept) : []
+            do {
+                try await kept.worker.requestImportAccess(key: key, spaces: spaces, label: importerLabel, cosigners: cosigners)
+            } catch CombineFailure.pendingAccess {
+                // The request reached the home. Only a fresh preview can confirm activation.
+            }
+        }
+        // Only a saved request or an accepted grant can carry the choice across launch.
+        try await checkAside(pair)
         var record = decisions(pair) ?? PairDecisions(working: .earlier)
         record.choice = .bringIn
         await keepDecisions(record, for: pair)
-        let (source, kept) = try await openedPair(pair)
-        let current = try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
-        // The app keeps writing to its earlier library while it waits, so counts move. Access covers collections.
-        guard current.importAccessNamespaces == plan.importAccessNamespaces, current.importRequest == plan.importRequest,
-              current.importRequest?.state != .ended else { throw SessionError.destinationChanged }
-        // A device waiting for a separate owner can refresh, never re-sign for that owner.
-        if current.importRequest?.code != nil { return }
-        let spaces = plan.importAccessNamespaces
-        let key = try await importKey(pair, kept: kept, for: spaces)?.key
-            ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))
-        try await checkAside(pair)
-        // The kept library's passkeys sign with this device's key when this device is one of its keys: together they
-        // can make a full set, so the permission needs no wait. One Face ID each, asked only now that the person allowed it.
-        let cosigners = lastKeptFacts?.keysHereSignAtOnce == true ? try otherOwnerKeys(in: kept) : []
-        do {
-            try await kept.worker.requestImportAccess(key: key, spaces: spaces, label: importerLabel, cosigners: cosigners)
-        } catch CombineFailure.pendingAccess {
-            // The request reached the home. Only a fresh preview can confirm activation.
-        }
         await kept.refresh()
     }
 
@@ -787,10 +817,16 @@ import os
         let (source, kept) = try await openedPair(pair)
         let facts = await OpenTiming.measure("preview.keptFacts") { await keptFacts(kept) }
         let keptCounts = await OpenTiming.measure("preview.keptCounts") { (try? await kept.worker.operationCounts()) ?? [:] }
-        let plan = try await OpenTiming.measure("preview.plan") {
+        var plan = try await OpenTiming.measure("preview.plan") {
             try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
         }
         try await checkAside(pair)
+        if facts.thisDeviceIsKey, facts.catalogMissing, let member = facts.member,
+           let grant = kept.members.first(where: { $0.id == member && $0.revokedAt == nil && !$0.provisional })?.grant,
+           !grant.limited, !grant.import, grant.writeBudget == nil {
+            plan.catalogToSetUp = facts.missingCatalog
+            plan.catalogDevice = member
+        }
         let keyPath = await OpenTiming.measure("preview.keys") { await bringInKeys(kept, facts: facts, plan: plan) }
         reviewedAside = plan
         lastKeptFacts = facts
@@ -814,7 +850,8 @@ import os
         /// A passkey of this app's relying party is a key of the kept library: this device confirms with it (6c).
         var passkeyIsKey = false
         /// The kept library's declared collections were read and lack the catalog. A failed read leaves this false.
-        var catalogMissing = false
+        var missingCatalog: [String] = []
+        var catalogMissing: Bool { !missingCatalog.isEmpty }
         /// This device in the kept library.
         var member: String?
         /// This device's key and the kept library's passkeys are all its current keys, at least two: signed together
@@ -852,7 +889,7 @@ import os
         }
         // A lookup that failed says nothing about the catalog: only a read that succeeded can call it missing.
         if let declared = try? await kept.worker.declaredNamespaces() {
-            facts.catalogMissing = !LibraryCatalog.defaultNamespaces.allSatisfy { declared.contains($0.namespace) }
+            facts.missingCatalog = LibraryCatalog.defaultNamespaces.map(\.namespace).filter { !declared.contains($0) }
         }
         return facts
     }
@@ -1000,16 +1037,24 @@ import os
         do {
             try await checkAside(pair)
             let kept = try await openAsideKept(pair.kept)
-            // A permission signed here alone that still waits is stopped first, by the passkey, while the keys are
-            // as it knew them; the full set after the retirement replaces it.
+            // This screen names one computer. It cannot authorize a second retirement.
+            guard keyPath.setup.retirable.count == 1, let row = keyPath.setup.retirable.first,
+                  row.kind == .computer, keySetup(in: kept) == keyPath.setup else {
+                throw SessionError.destinationChanged
+            }
             if keyPath.pendingDue != nil {
-                try await kept.worker.stopWaitingImports(signingWith: try otherOwnerKeys(in: kept))
-                _ = await kept.syncNow()
+                guard let grant = try await journeyGrant(pair.kept),
+                      grant.member == journey?.plan?.importRequest?.member else { throw SessionError.destinationChanged }
+                try await checkAside(pair)
+                try await kept.worker.stopWaitingImport(grant.request, retiring: row.id, signingWith: try otherOwnerKeys(in: kept))
+                try await Self.syncForCombine(kept)
             }
-            for row in keyPath.setup.retirable {
-                guard let key = keys(in: kept).first(where: { $0.id == row.id && !$0.isLastOwner && !$0.isWaiting }) else { continue }
-                try await removeLibraryKey(key, in: kept)
+            try await checkAside(pair)
+            guard keySetup(in: kept) == keyPath.setup,
+                  let key = keys(in: kept).first(where: { $0.id == row.id && !$0.isLastOwner && !$0.isWaiting }) else {
+                throw SessionError.destinationChanged
             }
+            try await removeLibraryKey(key, in: kept, forBringIn: true)
         } catch {
             isWorking = false
             notice = failed(error)
@@ -1051,17 +1096,21 @@ import os
     /// Sign on Both: the command for the computer. Saves this device's request first (never signing it alone here), so
     /// the computer's `colophon approve` builds the permission and shows it for this device to sign too.
     public func signOnBothCommand() async -> String? {
-        guard !isWorking, let pair = journey?.pair, journey?.bringInKeys?.setup.next != .makeThisDeviceAKey,
+        guard !isWorking, let pair = journey?.pair, journey?.bringInKeys?.canSignOnBoth == true,
               let plan = reviewedAside, !plan.importAccessNamespaces.isEmpty else { return nil }
         isWorking = true
         defer { isWorking = false }
         do {
-            try await checkAside(pair)
-            let kept = try await openAsideKept(pair.kept)
+            let kept = try await checkedImportDestination(pair, reviewed: plan)
+            guard kept.libraryKeys.count == 2, keySetup(in: kept) == journey?.bringInKeys?.setup else {
+                throw SessionError.destinationChanged
+            }
             let spaces = plan.importAccessNamespaces
             let key = try await importKey(pair, kept: kept, for: spaces)?.key
                 ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))
+            try await checkAside(pair)
             try await kept.worker.requestImportAccess(key: key, spaces: spaces, label: importerLabel, signHere: false)
+            try await checkAside(pair)
             var record = decisions(pair) ?? PairDecisions(working: .earlier)
             record.choice = .bringIn
             await keepDecisions(record, for: pair)
@@ -1147,15 +1196,11 @@ import os
         if await OpenTiming.measure("journey.check", { await journeyUnchanged(pair) }) { return }
         do {
             var plan = try await OpenTiming.measure("journey.preview") { try await previewCombineAside(pair) }
-            // This device is a key of the kept library: once the safety period ends it finishes the permission itself.
-            // Also when it became a key mid-approval: its earlier request, made for a key elsewhere, then reads as one
-            // this device has yet to allow (no `importRequest`), and it allows it now. A passkey asks for Face ID, so
-            // only a request it already started continues by itself; otherwise the screen's button asks.
-            // Not while the computer is still a key (`bringInKeys`): the person picks how, and signing here alone
-            // would start the wait they may not want.
+            // Finish a recorded grant when it comes due. A choice alone is not permission
+            // to sign a new request after interruption, a scope change or a change of keys.
             if case .approval(let approval) = journey?.step, approval.route == .thisDevice || approval.route == .passkey,
                approval.request == nil, journey?.bringInKeys == nil, decisions(pair)?.choice == .bringIn, !plan.importAccessNamespaces.isEmpty,
-               plan.importRequest.map({ $0.state != .ended }) ?? (approval.route == .thisDevice) {
+               let request = plan.importRequest, request.state == .pending || request.state == .finishing {
                 try await requestImportAccess(pair)
                 plan = try await previewCombineAside(pair)
             }
@@ -1185,28 +1230,43 @@ import os
         await session?.worker.dropCombineReader()
     }
 
-    /// Bring Them In, from the review: brings the records in when the kept library allows it, or asks it for access
-    /// first. A failure lands on `journey.failure`, never on a screen that waits forever.
+    public func prepareCatalog(_ pair: LibraryPair, reviewed: CombinePlan) async throws -> CombinePlan {
+        guard !isWorking, asideLibraries == pair, reviewedAside == reviewed,
+              let member = reviewed.catalogDevice, !reviewed.catalogToSetUp.isEmpty else {
+            throw SessionError.destinationChanged
+        }
+        isWorking = true
+        defer { isWorking = false }
+        reviewedAside = nil
+        let kept = try await openAsideKept(pair.kept)
+        let facts = await keptFacts(kept)
+        let additions = LibraryCatalog.defaultNamespaces.filter { reviewed.catalogToSetUp.contains($0.namespace) }
+        guard facts.thisDeviceIsKey, facts.member == member, facts.missingCatalog == reviewed.catalogToSetUp,
+              additions.map(\.namespace) == reviewed.catalogToSetUp else { throw SessionError.destinationChanged }
+        try await checkAside(pair)
+        try Task.checkCancellation()
+        guard try await kept.worker.ensureCatalog(additions, reviewedMember: member) != nil else {
+            throw SessionError.destinationChanged
+        }
+        await kept.refresh()
+        try await Self.syncForCombine(kept)
+        guard kept.memberID == member,
+              let grant = kept.members.first(where: { $0.id == member && $0.revokedAt == nil && !$0.provisional })?.grant,
+              !grant.limited, !grant.import, grant.writeBudget == nil,
+              Set(reviewed.catalogToSetUp).isSubset(of: grant.writable) else { throw SessionError.ownerRequired }
+        let fresh = try await previewCombineAside(pair, insideWork: true)
+        guard fresh.catalogToSetUp.isEmpty, lastKeptFacts?.member == member else {
+            reviewedAside = nil
+            throw SessionError.destinationChanged
+        }
+        return fresh
+    }
+
+    /// Only a fresh review can start a transfer after setup.
     public func bringIn(_ pair: LibraryPair) async {
-        guard !isWorking, var plan = reviewedAside, asideLibraries == pair else {
+        guard !isWorking, let plan = reviewedAside, plan.catalogToSetUp.isEmpty, asideLibraries == pair else {
             journey?.failure = .changed
             return
-        }
-        if lastKeptFacts?.thisDeviceIsKey == true, lastKeptFacts?.catalogMissing == true {
-            // Part of what the person just confirmed: a key of the kept library adds the catalog collections every
-            // app expects, as one change, then reads the plan again. The same records must still be the ones coming.
-            do {
-                try await openAsideKept(pair.kept).ensureCatalog()
-                let fresh = try await previewCombineAside(pair)
-                guard fresh.countsByCollection == plan.countsByCollection else {
-                    journey?.failure = .changed
-                    return
-                }
-                plan = fresh
-            } catch {
-                journey?.failure = journeyFailed(error)
-                return
-            }
         }
         if plan.canBringIn {
             await combineAside(pair)
@@ -1256,7 +1316,7 @@ import os
         defer { isWorking = false }
         combineState = .running(progress: nil)
         do {
-            guard let plan = reviewedAside, asideLibraries == pair else {
+            guard let plan = reviewedAside, plan.catalogToSetUp.isEmpty, asideLibraries == pair else {
                 Self.trace("bring-in: no review (\(reviewedAside == nil)) or another pair (\(asideLibraries != pair))")
                 throw SessionError.destinationChanged
             }
@@ -1330,7 +1390,8 @@ import os
                     // Explicit completion: everything the earlier library holds in these collections is in the kept
                     // one. Anything still blocked keeps the app on its earlier library, writable.
                     let final = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
-                    guard record.canFinish(final) else { throw JourneyIncomplete() }
+                    let checked = try await checkingCatalog(final, in: kept)
+                    guard record.canFinish(checked) else { throw JourneyIncomplete() }
                 } catch {
                     await earlier?.unlock()
                     throw error
@@ -1539,7 +1600,7 @@ import os
         let reader = ColophonSession(configuration: config, expectedAccount: pair.kept)
         reader.stopSync()
         await reader.restore()
-        let read = reader.libraryID == pair.kept ? await reader.pairDecisions(earlier: pair.source) : nil
+        let read = reader.libraryID == pair.kept ? await reader.pairDecisions(pair) : nil
         await reader.lock()
         Self.trace("kept copy of \(pair.kept.prefix(8)): pair decisions \(read == nil ? "absent" : "found")")
         return read
@@ -1549,7 +1610,7 @@ import os
     /// once it is open). The kept library's record wins: it is the newer side, and a return is written there first.
     private func loadDecisions(_ pair: LibraryPair, from library: ColophonSession?) async {
         guard let library, library.libraryID == pair.source || library.libraryID == pair.kept,
-              let read = await library.pairDecisions(earlier: pair.source) else { return }
+              let read = await library.pairDecisions(pair) else { return }
         if library.libraryID == pair.kept || heldDecisions[Self.pairKey(pair)] == nil {
             heldDecisions[Self.pairKey(pair)] = read
         }
@@ -1564,7 +1625,10 @@ import os
         var libraries: [ColophonSession] = []
         if let session, session.libraryID == pair.kept {
             // After the switch the kept library is the one record: never the earlier one through its aside reader.
-            await session.keepPairDecisions(decided, earlier: pair.source, declaring: canChangeKeys)
+            let saved = await session.keepPairDecisions(decided, pair: pair, declaring: canChangeKeys)
+            guard decisions(pair) == decided else { return }
+            if saved { forgetUnkeptDecisions(pair) }
+            else { keepUnkeptDecisions(decided, for: pair) }
             return
         }
         if let session, session.libraryID == pair.source { libraries.append(session) }
@@ -1583,12 +1647,14 @@ import os
         }
         var written = false
         for library in libraries.sorted(by: { first, _ in first.libraryID == pair.kept }) {
-            if await library.keepPairDecisions(decided, earlier: pair.source, declaring: library === session && canChangeKeys) {
+            guard decisions(pair) == decided else { break }
+            if await library.keepPairDecisions(decided, pair: pair, declaring: library === session && canChangeKeys) {
                 written = true
             }
         }
-        // Its publication goes behind the open library: a home that never answers must not hold the choice.
+        // Publish behind the open library. A later choice owns its own deferred record.
         if let openedKept { Task { [weak self] in await self?.letGo(openedKept) } }
+        guard decisions(pair) == decided else { return }
         if written {
             forgetUnkeptDecisions(pair)
             return
@@ -1610,7 +1676,11 @@ import os
             Self.trace("pair decisions: the kept library could not be opened")
             return
         }
-        let written = await kept.keepPairDecisions(decided, earlier: pair.source, declaring: false)
+        guard decisions(pair) == decided, unkeptDecisions(pair) == decided, asideLibraries == pair else {
+            await letGo(kept)
+            return
+        }
+        let written = await kept.keepPairDecisions(decided, pair: pair, declaring: false)
         await letGo(kept)
         // Only the choice that was written is forgotten: one the person made meanwhile waits for its own write.
         if written, unkeptDecisions(pair) == decided { forgetUnkeptDecisions(pair) }
@@ -1843,6 +1913,37 @@ import os
         try await launch(tryQuietPasskey: false, expires: nil)
     }
 
+    /// An empty local copy can predate a signed Stop Here. Read the kept library before
+    /// resuming or signing a waiting choice. Never turn a failed read into consent.
+    private func restoreWaitingChoice(_ waiting: PairDecisions, for pair: LibraryPair) async {
+        func current() -> Bool {
+            !Task.isCancelled && asideLibraries == pair && decisions(pair) == nil && unkeptDecisions(pair) == waiting
+        }
+        // Race only the read against the timer. A late response can release its reader,
+        // but it cannot start a write after the app has moved on.
+        let opening = Task { [weak self] in try? await self?.openAsideKeptAnew(pair.kept, localOnly: false) }
+        let ready = Task { await opening.value != nil }
+        guard await Self.finishes(ready, within: Self.foundCheckWait) else {
+            opening.cancel()
+            Task { if let late = await opening.value { await self.letGo(late) } }
+            return
+        }
+        guard let kept = await opening.value else { return }
+        defer { Task { await self.letGo(kept) } }
+        guard current() else { return }
+        if let signed = await kept.pairDecisions(pair) {
+            guard current() else { return }
+            heldDecisions[Self.pairKey(pair)] = signed
+            forgetUnkeptDecisions(pair)
+            return
+        }
+        guard let empty = await kept.missingPairRevision(pair), current(),
+              await kept.keepPairDecisions(waiting, pair: pair, declaring: false, missingAt: empty),
+              current() else { return }
+        heldDecisions[Self.pairKey(pair)] = waiting
+        forgetUnkeptDecisions(pair)
+    }
+
     private func arrive(at pair: LibraryPair, records: LibraryRecords) async throws {
         // An adoption arrives while it holds `isWorking`: the quiet check below runs inside that step, not after it.
         let insideWork = isWorking
@@ -1854,11 +1955,16 @@ import os
         if decisions(pair) == nil {
             await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
         }
-        // A choice no library could keep yet (the kept one's home away) waits on this device until one does.
-        if decisions(pair) == nil, let waiting = unkeptDecisions(pair) {
-            Self.trace("pair decisions: a choice waits on this device for a library to keep it")
-            heldDecisions[Self.pairKey(pair)] = waiting
-            Task { [weak self] in await self?.keepDecisions(waiting, for: pair) }
+        if let waiting = unkeptDecisions(pair) {
+            if decisions(pair) != nil { forgetUnkeptDecisions(pair) }
+            else {
+                await restoreWaitingChoice(waiting, for: pair)
+                // Offline, a pause or separation can open its chosen side. A transfer needs confirmation.
+                if decisions(pair) == nil, asideLibraries == pair, unkeptDecisions(pair) == waiting,
+                   waiting.choice != .bringIn {
+                    heldDecisions[Self.pairKey(pair)] = waiting
+                }
+            }
         }
         if try await reopenKept(pair) { return }
         if try await resumeJourney(pair) { return }
@@ -3420,7 +3526,7 @@ import os
                       stop["protocol"] as? String == "colophon/veto/5", stop["account"] as? String == account,
                       stop["by"] as? String == signer, let digest = stop["transition"] as? String,
                       let pair = journey?.pair, pair.kept == account,
-                      try await openAsideKept(pair.kept).worker.isWaitingImport(digest, for: grant.member) else {
+                      try await openAsideKept(pair.kept).worker.isWaitingImport(digest, for: grant.request) else {
                     notice = LibraryNotice(kind: .keyChangeNotForThisDevice)
                     return nil
                 }

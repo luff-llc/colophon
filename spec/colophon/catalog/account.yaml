@@ -357,7 +357,7 @@
   summary: colophon mcp starts for a key that waits, ended or was removed, lists library_status, which says what it waits for, since when and where a person approves it, and serves the key's tools once it is let in. Joined keys also get library_status, library_changes, library_homes and library_proposals.
   surfaces: [library]
   interactions:
-    - {trigger: A chat app lists the tools before the owner approved, result: library_status alone, saying where to approve and the request line}
+    - {trigger: A chat app lists the tools before the owner approved, result: "library_status alone, saying where to approve and the request line"}
     - {trigger: The owner approves, result: The next listing serves the key's tools}
   states: [waiting, joined, ended]
   settings: []
@@ -379,7 +379,7 @@
   summary: "`homes main <home>` makes another home the one that orders the library's changes, and `homes remove <home>` removes one that is not main and not the last, as an app's Library > Homes does. Signed by one key it waits the recovery delay and says the date; `changes` lists it and another key can refuse it."
   surfaces: [library]
   interactions:
-    - {trigger: Make another home main, result: It is main now, or the date it becomes main}
+    - {trigger: Make another home main, result: "It is main now, or the date it becomes main"}
     - {trigger: Remove the main or the last home, result: Refused with the command to run first}
   control:
     inputs:
@@ -426,7 +426,7 @@
     cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#access]}
     core: {status: implemented, source: [crates/colophon-core/src/v05/history/law.rs#law_allows_records_at, crates/colophon-core/src/v05/account/action/law.rs#act_members]}
   acceptance:
-    - {given: A device that writes books, saved articles and notes, when: "access --read notes --none reading.saved --until 1d", then: It reads notes, no saved articles, still writes books, and ends in a day}
+    - {given: "A device that writes books, saved articles and notes", when: "access --read notes --none reading.saved --until 1d", then: "It reads notes, no saved articles, still writes books, and ends in a day"}
 
 - id: account.purchases
   title: See what the library's purchases cover
@@ -449,15 +449,15 @@
   platforms:
     cli: {status: implemented, source: [crates/colophon-cli/src/purchases.rs#report]}
   acceptance:
-    - {given: A library keeping one live purchase, when: See the purchases, then: It is live, named by app, and no receipt is printed}
+    - {given: A library keeping one live purchase, when: See the purchases, then: "It is live, named by app, and no receipt is printed"}
 
 - id: account.conflicts
   title: See what changed on two devices, and keep one
   summary: "`conflicts` lists, library-wide, each part changed on two devices at once and kept aside (a book's reading plan, a note's text) with each version and who wrote it; `conflicts keep <book> <version|current>` keeps one with resolvePlan or resolveNote, naming the head and exactly the versions shown. MCP library_conflicts reads the same."
   surfaces: [library]
   interactions:
-    - {trigger: See what changed on two devices, result: The book, its plan now and the version kept aside, with the keep command}
-    - {trigger: Keep the version kept aside, result: The book has one plan again; a change made meanwhile is reported, not overwritten}
+    - {trigger: See what changed on two devices, result: "The book, its plan now and the version kept aside, with the keep command"}
+    - {trigger: Keep the version kept aside, result: "The book has one plan again; a change made meanwhile is reported, not overwritten"}
   control:
     argv: [--json, --dir, owner, conflicts]
   states: [ready, completed, refused]

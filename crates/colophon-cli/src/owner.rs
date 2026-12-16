@@ -1835,20 +1835,16 @@ fn approve_import(
             "sync the kept owner and writing device, then preview the same request again",
         ));
     }
-    // Every other key of the library that changes keys can sign too. With all of them, the
-    // grant is a full set (spec §8.7) and takes effect at once instead of after the wait.
+    // Two signatures cannot replace a waiting permission for a library with a
+    // third key. Count all controllers first, including passkeys.
     let me = owner.id().to_string();
-    let others: Vec<_> = account
-        .controllers()
-        .into_iter()
-        .filter(|c| {
-            c.id != me
-                && !c.provisional
-                && !c.suspended
-                && c.form == "raw"
-                && c.roles.iter().any(|r| r == "control")
-        })
-        .collect();
+    let keys = account.controllers();
+    let pair = keys.len() == 2
+        && keys.iter().any(|c| c.id == me)
+        && keys.iter().all(|c| {
+            !c.provisional && !c.suspended && c.form == "raw" && c.roles.iter().any(|r| r == "control")
+        });
+    let others: Vec<_> = keys.into_iter().filter(|c| pair && c.id != me).collect();
 
     let admission = |s: &Session| {
         s.engine
@@ -1890,9 +1886,6 @@ fn approve_import(
         match others.as_slice() {
             [other] => cosigned_import(env, &mut owner, &info.raw, terms, other, replacing.as_ref())?,
             _ => {
-                if others.len() > 1 {
-                    env.say("This library has more than two keys: the grant waits the recovery delay.");
-                }
                 approve_request(&mut owner, &info.raw, terms)?;
             }
         }
@@ -2092,23 +2085,24 @@ fn approve_bring_in(
         let mut s = Session::open(env, key.clone())?;
         s.sync_required(env)?;
     }
-    // `missing`: catalog collections the library hasn't declared. `unreached`: declared ones the bringing device can't
-    // write (a library whose catalog another device declared). Both are given with the bring-in, so the phone's app can
-    // point at other apps' data in the kept library as it did in its own.
+    // The owner can include catalog setup for an unrestricted device. A phone
+    // request never lifts a ceiling imposed by the library's law.
     let (head, missing, unreached) = {
         let s = Session::open_snapshot(env, key.clone())?;
         let account = s.engine.account();
-        let missing = colophon_core::catalog::missing(&account.declared_namespaces());
         let members = s.engine.members();
-        let writes: Vec<String> = members
-            .iter()
-            .find(|m| m.member.id == device && m.member.revoked_at.is_none())
-            .map(|m| m.writable.clone())
-            .unwrap_or_default();
-        let unreached: Vec<_> = colophon_core::catalog::default_namespaces()
-            .filter(|n| !missing.contains(n) && !writes.iter().any(|w| w == n.namespace))
-            .collect();
-        (account.head(), missing, unreached)
+        let writer = members.iter().find(|m| {
+            m.member.id == device && m.member.revoked_at.is_none() && !m.provisional && !m.limited
+        });
+        if let Some(writer) = writer.filter(|_| !account.has_write_budget(device)) {
+            let missing = colophon_core::catalog::missing(&account.declared_namespaces());
+            let unreached = colophon_core::catalog::default_namespaces()
+                .filter(|n| !missing.contains(n) && !writer.writable.iter().any(|w| w == n.namespace))
+                .collect();
+            (account.head(), missing, unreached)
+        } else {
+            (account.head(), Vec::new(), Vec::new())
+        }
     };
     let first = approve_import(env, Some(&actor), &pass(&[])?, device, info.clone())?;
     if first.value["review"].is_null() {
@@ -2211,10 +2205,14 @@ fn ensure_catalog(
         }))?;
         owner.commit_actions(&stores)?;
     }
-    // A grant with a write budget is counted across every namespace it names, so widening it
-    // to collections a replica doesn't read would stop that replica writing. Leave it as asked.
-    if owner.engine.account().has_write_budget(device) {
-        return Ok(());
+    // Publishing declarations can also bring in a newer permission decision.
+    if owner.engine.account().has_write_budget(device)
+        || !owner.engine.members().iter().any(|m| {
+            m.member.id == device && m.member.revoked_at.is_none() && !m.provisional && !m.limited
+        })
+    {
+        return Err(CliError::refused("conflict",
+            "the device's access changed. Check the saved catalog and review the phone request again"));
     }
     let given: Vec<_> = missing.iter().chain(unreached.iter()).copied().collect();
     let records: Vec<Value> = given
@@ -2872,7 +2870,10 @@ fn fill_records(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if feed_dir.is_some() && ns != "listening.podcasts" {
         return Err(usage("--write-feeds is for listening.podcasts"));
     }
-    let mut s = acting(env, wanted)?;
+    let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
+    crate::copy::check_fill_target(&s, env.now())?;
+    s.sync(env)?;
+    crate::copy::check_fill_target(&s, env.now())?;
     let mut written = 0usize;
     for i in 0..n {
         for (kind, payload) in fill_operations(&fill, ns, i)? {
@@ -2911,13 +2912,13 @@ fn publish_paced(env: &mut Env, s: &mut Session, value: Value) -> Reply {
     loop {
         match s.sync_active(env) {
             Err(CliError::Transport { retry_after: Some(secs), .. })
-                if secs <= PACED_WAIT_S && waited + secs <= PACED_TOTAL_S =>
+                if secs > 0 && secs <= PACED_WAIT_S && waited + secs <= PACED_TOTAL_S =>
             {
                 env.say(&format!("The library's home asked to wait {secs} s; waiting, then going on."));
                 std::thread::sleep(std::time::Duration::from_secs(secs));
                 waited += secs;
             }
-            _ => return crate::commands::publish_write(env, s, value),
+            result => return crate::commands::publication_result(env, value, result),
         }
     }
 }

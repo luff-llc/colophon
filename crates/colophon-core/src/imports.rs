@@ -1222,11 +1222,16 @@ impl Account {
     /// end. An owner uses it to let a phone's temporary importer in without a writing device
     /// of its own on the same machine. The home still checks every imported write.
     pub fn combine_import_scope_of(&self, member: &str) -> Vec<String> {
-        let current = self.d.auth.state().member_granted_at(member, false, self.now_ms);
-        if !current {
+        // Signed terms bound the request. A later member.limit can narrow them further.
+        let Some(current) = self.members().into_iter()
+            .find(|m| m.member.id == member && m.member.revoked_at.is_none())
+        else {
             return Vec::new();
-        }
+        };
         self.import_scope_of(member)
+            .into_iter()
+            .filter(|ns| current.writable.contains(ns))
+            .collect()
     }
 
     fn import_scope_of(&self, member: &str) -> Vec<String> {

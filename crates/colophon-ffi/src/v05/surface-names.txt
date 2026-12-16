@@ -633,6 +633,7 @@ record:AccountGrant
 record:AccountGrant.declared_writable
 record:AccountGrant.expires
 record:AccountGrant.import
+record:AccountGrant.limited
 record:AccountGrant.namespaces
 record:AccountGrant.proposal_only
 record:AccountGrant.readable

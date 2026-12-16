@@ -426,10 +426,10 @@ extension DeviceLibraryFlow {
 
     /// Removes one key and says when, if its removal waits: the library's recovery delay (another device's key can stop
     /// it until then), or, under rules of the library's own that make changes wait, the computer proposes it.
-    func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession) async throws {
+    func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession, forBringIn: Bool = false) async throws {
         let retained = try retainedPasskeys(in: session, excluding: [key.id])
         do {
-            try await session.removeLibraryKey(key.id, keeping: retained)
+            try await session.removeLibraryKey(key.id, keeping: retained, forBringIn: forBringIn)
         } catch SessionError.invalidCommand {
             let delay = await session.changeDelay()
             guard delay > 0 else { throw SessionError.invalidCommand }

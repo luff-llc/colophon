@@ -2424,13 +2424,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_default_policy() and 0xFFFF) != 14553) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_device_decisions() and 0xFFFF) != 63534) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_decisions() and 0xFFFF) != 24072) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_home_refusal() and 0xFFFF) != 58809) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_device_pair_write() and 0xFFFF) != 27846) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_pair_write() and 0xFFFF) != 19408) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_reason_info() and 0xFFFF) != 24114) {
@@ -15371,6 +15371,8 @@ data class AccountGrant (
     , 
     val `declaredWritable`: List<kotlin.String>
     , 
+    val `limited`: kotlin.Boolean
+    , 
     val `readable`: List<kotlin.String>
     , 
     val `writable`: List<kotlin.String>
@@ -15400,6 +15402,7 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
         return AccountGrant(
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
@@ -15412,6 +15415,7 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
     override fun allocationSize(value: AccountGrant) = (
             FfiConverterSequenceString.allocationSize(value.`namespaces`) +
             FfiConverterSequenceString.allocationSize(value.`declaredWritable`) +
+            FfiConverterBoolean.allocationSize(value.`limited`) +
             FfiConverterSequenceString.allocationSize(value.`readable`) +
             FfiConverterSequenceString.allocationSize(value.`writable`) +
             FfiConverterSequenceString.allocationSize(value.`proposalOnly`) +
@@ -15423,6 +15427,7 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
     override fun write(value: AccountGrant, buf: ByteBuffer) {
             FfiConverterSequenceString.write(value.`namespaces`, buf)
             FfiConverterSequenceString.write(value.`declaredWritable`, buf)
+            FfiConverterBoolean.write(value.`limited`, buf)
             FfiConverterSequenceString.write(value.`readable`, buf)
             FfiConverterSequenceString.write(value.`writable`, buf)
             FfiConverterSequenceString.write(value.`proposalOnly`, buf)
@@ -26388,7 +26393,7 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
-         * This device's decisions for a pair, read only from records it signed: `{member, earlier,
+         * This device's decisions for a pair, read only from records it signed: `{member, earlier, kept,
          * records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
          */
     @Throws(AccountException::class) fun `deviceDecisions`(`inputJson`: kotlin.String): kotlin.String {
@@ -26419,7 +26424,7 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
-         * The `library.devices` record for a pair's decisions: `{member, earlier, decisions}` in,
+         * The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
          * `{kind, id, fields}` out.
          */
     @Throws(AccountException::class) fun `devicePairWrite`(`inputJson`: kotlin.String): kotlin.String {

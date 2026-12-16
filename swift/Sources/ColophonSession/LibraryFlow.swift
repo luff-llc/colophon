@@ -571,6 +571,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var importedLibraries: LibraryPair? { get }
     var pendingClosePublication: LibraryPair? { get }
     func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan
+    /// Set up only the reviewed missing collections and return a fresh review without copying records.
+    func prepareCatalog(_ pair: LibraryPair, reviewed: CombinePlan) async throws -> CombinePlan
     /// Ask the kept library for separate, temporary import access. Does not import records.
     func requestImportAccess(_ pair: LibraryPair) async throws
     /// Bring in the items this app can write. The original library stays open.
@@ -787,6 +789,7 @@ public extension LibraryFlow {
     var importedLibraries: LibraryPair? { nil }
     var pendingClosePublication: LibraryPair? { nil }
     func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan { throw SessionError.notReady }
+    func prepareCatalog(_ pair: LibraryPair, reviewed: CombinePlan) async throws -> CombinePlan { throw SessionError.notReady }
     func requestImportAccess(_ pair: LibraryPair) async throws { throw SessionError.notReady }
     func combineAside(_ pair: LibraryPair) async {}
     func closeAside(_ pair: LibraryPair) async throws { throw SessionError.notReady }

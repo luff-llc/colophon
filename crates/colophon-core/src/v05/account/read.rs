@@ -61,6 +61,8 @@ pub struct MemberInfo {
     pub member: Member,
     /// Writes in the signed terms, before a stop, expiry or later law can narrow them.
     pub declared_writable: Vec<String>,
+    /// A record ceiling imposed by the current law, even if it still covers every existing namespace.
+    pub limited: bool,
     /// Namespaces this member may read under its terms and the current law, regardless of key custody.
     pub readable: Vec<String>,
     /// Namespaces this member may write under its terms and the current law. Proposing alone is insufficient.
@@ -750,6 +752,9 @@ impl Account {
                         writes: self.d.durable.writes_of(&id),
                     },
                     declared_writable,
+                    limited: m.revoked_seq.is_none()
+                        && colophon_law::modules::grants::member_grant(st.law_in_force(), &id)
+                            .is_some_and(colophon_law::modules::grants::limited),
                     readable,
                     writable,
                     proposal_only,

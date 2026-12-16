@@ -543,6 +543,7 @@ pub(crate) fn member(m: &acc::MemberInfo) -> AccountMember {
         grant: row.grant.as_ref().map(|g| AccountGrant {
             namespaces: g.namespaces.clone(),
             declared_writable: m.declared_writable.clone(),
+            limited: m.limited,
             readable: m.readable.clone(),
             writable: m.writable.clone(),
             proposal_only: m.proposal_only.clone(),

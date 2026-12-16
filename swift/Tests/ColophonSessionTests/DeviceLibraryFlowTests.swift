@@ -25,6 +25,9 @@ import ColophonKeys
         #expect(plan.keptLibraryName == "At home")
         #expect(plan.countsByKind.map(\.label) == ["books", "saved items", "notes", "listening positions", "cards"])
         #expect(plan.countsByKind.map(\.count) == [2, 3, 1, 4, 5])
+        let changed = json.replacingOccurrences(of: #""conflictsExpected": 1"#, with: #""conflictsExpected": 2"#)
+        let newWarnings = try JSONDecoder().decode(CombinePlan.self, from: Data(changed.utf8))
+        #expect(!newWarnings.showsTheSame(as: plan))
         #expect(plan.itemsPresentInBoth == 2)
         #expect(plan.items["listening.podcasts"]?["episode"] == 9)
         #expect(plan.keptItems["notes"]?["notebook"] == 1)
@@ -96,7 +99,7 @@ import ColophonKeys
     }
 
     @Test func everydayUseKeepsTheKeysWholeAccess() throws {
-        let grant = AccountGrant(namespaces: ["listening.podcasts", "notes", "library"], declaredWritable: [],
+        let grant = AccountGrant(namespaces: ["listening.podcasts", "notes", "library"], declaredWritable: [], limited: false,
                                  readable: ["listening.podcasts", "notes", "library"], writable: ["listening.podcasts", "library"],
                                  proposalOnly: ["notes"], expires: nil, writeBudget: nil, import: false)
         let scope = DeviceLibraryFlow.everydayScope(grant)
@@ -431,13 +434,18 @@ import ColophonKeys
         #expect(DeviceLibraryFlow.requestEnvelope(waiting.code) != nil)
     }
 
-    @Test(arguments: [false, true])
-    func combinesIntoAnExistingLibraryAfterAccessTakesEffect(remoteOwner: Bool) async throws {
+    @Test(arguments: [(false, false), (true, false), (false, true)])
+    func combinesIntoAnExistingLibraryAfterAccessTakesEffect(remoteOwner: Bool, projectOnly: Bool) async throws {
         let fixture = try Fixture()
         let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
         let home = fixture.home
         home.now = { clock.now }
         var keptApp = fixture.app("Kept", items: MemoryKeychainItems(), transport: home)
+        if projectOnly { keptApp.namespaces.append("reading.projects") }
+        if remoteOwner {
+            keptApp.namespaces.append(ColophonSession.deviceNamespace)
+            keptApp.deviceNamespaces.append(ColophonSession.deviceNamespace)
+        }
         keptApp.deviceLabel = "Kept library"
         keptApp.namespaces.append("notes")
         keptApp.deviceNamespaces.append("notes")
@@ -463,13 +471,22 @@ import ColophonKeys
         let source = try #require(flow.session)
         defer { source.stopSync() }
         try await source.ensureCatalog()
-        try await kept.ensureCatalog()
-        let link = try #require(URL(string: "https://example.org/reading"))
-        _ = try await source.perform(.saveLink(url: link, title: "Reading"), observed: source.observedRevision)
+        // A remote owner sets up the catalog. On this device, leave setup for the explicit review below.
+        if remoteOwner { try await kept.ensureCatalog() }
+        if projectOnly {
+            let project = try DomainCommand(namespace: "reading.projects", kind: "project",
+                payloadJSON: Data(#"{"id":"shelf","name":"Reading group"}"#.utf8))
+            _ = try await source.perform(project, observed: source.observedRevision)
+        } else {
+            let link = try #require(URL(string: "https://example.org/reading"))
+            _ = try await source.perform(.saveLink(url: link, title: "Reading"), observed: source.observedRevision)
 
-        let notebook = try DomainCommand(namespace: "notes", kind: "createNotebook",
-                                         payloadJSON: Data(#"{"id":"old","title":"Earlier notebook"}"#.utf8))
-        _ = try await source.perform(notebook, observed: source.observedRevision)
+            if !remoteOwner {
+                let notebook = try DomainCommand(namespace: "notes", kind: "createNotebook",
+                                                 payloadJSON: Data(#"{"id":"old","title":"Earlier notebook"}"#.utf8))
+                _ = try await source.perform(notebook, observed: source.observedRevision)
+            }
+        }
 
         // The device belongs to the kept library. Only the app's earlier
         // session can read the source. Neither key starts with import access.
@@ -482,11 +499,76 @@ import ColophonKeys
         var reader = closingApp
         reader.keychain = keptApp.keychain
         reader.homeTransport = home
+        let destination = try #require(kept.libraryID)
+        let intended = LibraryPair(source: id, kept: destination)
+        let stopped = PairDecisions(choice: .notNow, working: .earlier)
+        let deferredFile = reader.privateContainer.appendingPathComponent("pair-decisions-unkept.json")
+        if remoteOwner {
+            // A signed decision on the earlier side is for one destination only.
+            let different = LibraryPair(source: id, kept: String(repeating: "a", count: 64))
+            try #require(await source.keepPairDecisions(stopped, pair: different, declaring: true))
+            #expect(await source.pairDecisions(different) == stopped)
+            #expect(await source.pairDecisions(intended) == nil)
+            // Both local reads will miss. The kept library already has a signed stop for this pair.
+            try #require(await kept.keepPairDecisions(stopped, pair: intended, declaring: true))
+            try #require(await kept.syncNow())
+            let waiting = PairDecisions(choice: .bringIn, working: .earlier)
+            let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(waiting))
+            let rows: [[String: Any]] = [["pair": id + "\u{1F}" + destination, "decisions": fields]]
+            try JSONSerialization.data(withJSONObject: rows).write(to: deferredFile, options: .atomic)
+        }
         var repair = fixture.flow(reader, named: "Reader")
         await repair.adopt(prior)
         let pair = try #require(repair.asideLibraries)
         #expect(pair.kept == kept.libraryID)
-        let blocked = try await repair.previewCombineAside(pair)
+        if remoteOwner {
+            try #require(repair.decisions(pair) == stopped)
+            #expect(!FileManager.default.fileExists(atPath: deferredFile.path))
+            try #require(await kept.syncNow())
+            #expect(await kept.pairDecisions(pair) == stopped)
+        }
+        let firstReview = try await repair.previewCombineAside(pair)
+        if projectOnly {
+            try #require(firstReview.items["reading.projects"]?["project"] == 1)
+            try #require(firstReview.catalogToSetUp.contains("reading.projects"))
+            #expect(firstReview.countsByCollection.isEmpty)
+            #expect(!firstReview.everythingIn)
+            #expect(DeviceLibraryFlow.hasSomethingToBring(firstReview))
+        }
+        let blocked: CombinePlan
+        if remoteOwner {
+            #expect(firstReview.catalogToSetUp.isEmpty)
+            // A new collection arrives after the review. No rejected choice may survive a restart.
+            try #require(firstReview.importAccessNamespaces == ["reading.saved"])
+            let notebook = try DomainCommand(namespace: "notes", kind: "createNotebook",
+                                             payloadJSON: Data(#"{"id":"old","title":"Earlier notebook"}"#.utf8))
+            _ = try await source.perform(notebook, observed: source.observedRevision)
+            await #expect(throws: SessionError.destinationChanged) {
+                try await repair.requestImportAccess(pair)
+            }
+            #expect(repair.decisions(pair)?.choice != .bringIn)
+            repair = fixture.flow(reader, named: "Reader")
+            await repair.adopt(prior)
+            await repair.refreshJourney()
+            #expect(repair.decisions(pair)?.choice != .bringIn)
+            blocked = try await repair.previewCombineAside(pair)
+        } else {
+            try #require(!firstReview.catalogToSetUp.isEmpty)
+            await repair.bringIn(pair)
+            #expect(repair.journey?.failure == .changed)
+            blocked = try await repair.prepareCatalog(pair, reviewed: firstReview)
+            #expect(blocked.catalogToSetUp.isEmpty)
+            #expect(blocked.alreadyImported == 0)
+            #expect(blocked.importRequest == nil)
+            await #expect(throws: SessionError.destinationChanged) {
+                _ = try await repair.prepareCatalog(pair, reviewed: firstReview)
+            }
+        }
+        if projectOnly {
+            #expect(blocked.countsByCollection["reading.projects"] == 1)
+            #expect(blocked.alreadyImported == 0)
+            return
+        }
         #expect(!blocked.canBringIn)
         // Core names a library only by its own name now; an unnamed one is "Library" to the plan, and the screens use
         // the journey's names instead.
@@ -494,6 +576,19 @@ import ColophonKeys
         #expect(blocked.countsByKind == [.init(label: "saved items", count: 1), .init(label: "notes", count: 1)])
         try #require(blocked.importAccessNamespaces == ["notes", "reading.saved"])
         #expect(blocked.importRequest == nil)
+        if !remoteOwner {
+            // A recorded choice without a grant is not a signature. Reopening must wait for the button.
+            await repair.keepDecisionsForTesting(PairDecisions(choice: .bringIn, working: .earlier), for: pair)
+            repair = fixture.flow(reader, named: "Reader")
+            await repair.adopt(prior)
+            await repair.journeyRefreshFinished()
+            await repair.refreshJourney()
+            try #require(repair.decisions(pair)?.choice == .bringIn)
+            let unapproved = try await repair.previewCombineAside(pair)
+            #expect(unapproved.importRequest == nil)
+            try #require(await kept.syncNow())
+            #expect(!kept.notices.pending.contains { $0.components.contains("grant") })
+        }
         try await repair.requestImportAccess(pair)
         var request: Data?
         if remoteOwner {
@@ -501,6 +596,12 @@ import ColophonKeys
             let asking = try await repair.previewCombineAside(pair)
             let handoff = try #require(asking.importRequest)
             #expect(handoff.state == .needsOwner)
+            await repair.stopBringingInHere()
+            #expect(repair.decisions(pair)?.choice == .notNow)
+            let paused = try await repair.previewCombineAside(pair)
+            #expect(paused.importRequest == handoff)
+            try await repair.requestImportAccess(pair)
+            #expect(repair.decisions(pair)?.choice == .bringIn)
             let code = try #require(handoff.code)
             let raw = try #require(DeviceLibraryFlow.requestEnvelope(code))
             request = raw
@@ -533,6 +634,17 @@ import ColophonKeys
         #expect(saved.state == .pending)
         #expect(saved.due == Date(timeIntervalSince1970: Double(due) / 1_000))
         #expect(saved.code.flatMap(DeviceLibraryFlow.requestEnvelope) == request)
+        await repair.stopBringingInHere()
+        try #require(repair.decisions(pair)?.choice == .notNow)
+        _ = try await repair.previewCombineAside(pair)
+        await repair.bringInAfterTheWait()
+        try #require(repair.decisions(pair)?.choice == .bringIn)
+        let resumedWait = try await repair.previewCombineAside(pair)
+        #expect(resumedWait.importRequest == saved)
+        try #require(await kept.syncNow())
+        let remaining = kept.notices.pending.filter { $0.components.contains("grant") }
+        #expect(remaining.map(\.digest) == [pending.digest])
+        #expect(remaining.first?.dueMs == due)
         clock.set(due + 1_000)
         // A different session can publish activation before the owner supplies the shares.
         _ = try await kept.worker.recordDue()
@@ -1599,7 +1711,7 @@ import ColophonKeys
         try await fixture.createHostedLibrary(in: ownerApp, withItem: true, home: home)
         let owner = fixture.flow(ownerApp, named: "Owner")
         await owner.start()
-        let address = try #require(owner.libraryAddress)
+        let address = try await fixture.publishedAddress(of: owner)
 
         var joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
         joinerApp.deviceLabel = "devdisk-iPhone-17-Pro-2"
@@ -1635,7 +1747,7 @@ import ColophonKeys
         await owner.start()
         let ownerSession = try #require(owner.session)
         let account = try #require(ownerSession.libraryID)
-        let address = try #require(owner.libraryAddress)
+        let address = try await fixture.publishedAddress(of: owner)
         let place = DeviceLibraryFlow.parseAddress(address)?.home.absoluteString
         #expect(place == home.base + "/")
 
@@ -1696,7 +1808,7 @@ import ColophonKeys
         await owner.start()
         let ownerSession = try #require(owner.session)
         let account = try #require(ownerSession.libraryID)
-        let address = try #require(owner.libraryAddress)
+        let address = try await fixture.publishedAddress(of: owner)
 
         let joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
         let joiner = fixture.flow(joinerApp, named: "Joiner")
@@ -1733,7 +1845,7 @@ import ColophonKeys
         let owner = fixture.flow(ownerApp, named: "Owner")
         await owner.start()
         let ownerSession = try #require(owner.session)
-        let address = try #require(owner.libraryAddress)
+        let address = try await fixture.publishedAddress(of: owner)
 
         let joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
         let joiner = fixture.flow(joinerApp, named: "Joiner")
@@ -3108,10 +3220,10 @@ import ColophonKeys
             p.standardError = err
             try p.run()
             let data = out.fileHandleForReading.readDataToEndOfFile()
-            let problem = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            _ = err.fileHandleForReading.readDataToEndOfFile()
             p.waitUntilExit()
             if p.terminationStatus != expect {
-                Issue.record("colophon \(args.prefix(2).joined(separator: " ")) exited \(p.terminationStatus): \(String(decoding: data, as: UTF8.self).prefix(600)) \(problem.prefix(600))")
+                Issue.record("colophon \(args.first ?? "command") exited \(p.terminationStatus)")
                 throw SessionError.notReady
             }
             return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
@@ -3282,8 +3394,8 @@ import ColophonKeys
 
     /// The same Keys Here path while a permission the computer approved alone already waits (the phone asked, the
     /// computer ran the approval, then the phone became a key): it is replaced and the records come in at once.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil))
-    func bringInThroughKeysHereWhileTheComputersPermissionWaits() async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYS_E2E_CLI"] != nil), arguments: [false, true])
+    func bringInThroughKeysHereWhileTheComputersPermissionWaits(otherWaiting: Bool) async throws {
         let world = try await CLIBringIn(binary: try #require(ProcessInfo.processInfo.environment["KEYS_E2E_CLI"]))
         defer { world.stop() }
         let (flow, _) = try await world.flowAtReview()
@@ -3299,6 +3411,25 @@ import ColophonKeys
             Issue.record("Expected the computer's permission to wait, got \(String(describing: flow.journey?.step))"); return
         }
 
+        var other: (check: [String], deadline: Int64, digest: String)?
+        if otherWaiting {
+            // Another temporary key asks the same owner for the same collection.
+            // Replacing this phone's grant must leave that unrelated request alone.
+            let second = try world.run("other", ["request", "--account", world.keptID, "--home", world.keptBase,
+                "--role", "device", "--label", "Other import", "--write", "reading.saved"])
+            let member = try world.phone.keychain.account()?.memberID
+            let otherRequest = try #require(second["request"] as? String)
+            let otherCode = try #require(DeviceLibraryFlow.approvalCode(otherRequest, member: member))
+            let waiting = try world.run("computer", ["approve", otherCode, "--yes"], expect: 2)
+            try #require(waiting["reason"] as? String == "importPending")
+            let deadline = try #require(waiting["dueMs"] as? Int64)
+            let otherCheck = ["--as", "owner", "approve", otherRequest, "--import-for", try #require(member)]
+            let before = try world.run("computer", otherCheck)
+            try #require(before["dueMs"] as? Int64 == deadline)
+            let otherDigest = try #require(before["pending"] as? String)
+            other = (otherCheck, deadline, otherDigest)
+        }
+
         await flow.makeThisDeviceAKeyForBringIn()
         let words = try #require(flow.keyApproval).command.split(separator: " ").map(String.init)
         try world.run("computer", ["keys", "add", words[3], "--yes"])
@@ -3307,12 +3438,30 @@ import ColophonKeys
         #expect(flow.journey?.bringInKeys?.setup.next == .done, "notice \(String(describing: flow.notice))")
         #expect(flow.journey?.bringInKeys?.pendingDue != nil)
         await flow.bringInWithKeysHere()
+        if let other {
+            #expect(flow.notice != nil)
+            #expect(flow.session?.libraryID == world.earlier)
+            try world.run("computer", ["--as", "owner", "sync"])
+            #expect(flow.journey?.bringInKeys?.canSignOnBoth == false)
+            #expect(await flow.signOnBothCommand() == nil)
+            let retried = try world.run("computer", ["approve", code, "--yes"], expect: 2)
+            #expect(retried["reason"] as? String == "importPending")
+            let due = try #require(retried["dueMs"] as? Int64)
+            let shown = try #require(flow.journey?.bringInKeys?.pendingDue)
+            #expect(abs(shown.timeIntervalSince1970 * 1_000 - Double(due)) < 1)
+            let after = try world.run("computer", other.check)
+            #expect(after["pending"] as? String == other.digest)
+            #expect(after["dueMs"] as? Int64 == other.deadline)
+            let refreshed = try await flow.previewCombineAside(world.pair)
+            #expect(refreshed.importRequest?.state == .pending)
+            #expect(flow.journey?.bringInKeys?.setup.retirable.count == 1)
+            return
+        }
         for _ in 0..<3 where flow.journey?.step != .broughtIn { await flow.refreshJourney() }
         #expect(flow.journey?.step == .broughtIn, "\(String(describing: flow.journey?.step)) notice \(String(describing: flow.notice))")
         let arrived = try #require(flow.session)
         #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved on the phone".utf8)) != nil)
-        #expect(arrived.notices.pending.filter { $0.components.contains("grant") }.isEmpty,
-                "\(arrived.notices.pending.map(\.components))")
+        #expect(arrived.notices.pending.filter { $0.components.contains("grant") }.isEmpty)
     }
 
     /// Taupe's walk of mike-library's shape (Dec 13): the computer already approved the import alone, so it waits; the
@@ -3537,6 +3686,13 @@ import ColophonKeys
             #expect(await session.syncNow())
             await session.lock()
             return (account, home)
+        }
+
+        /// A local address can be available before the first head reaches the home.
+        @MainActor func publishedAddress(of owner: DeviceLibraryFlow) async throws -> String {
+            let session = try #require(owner.session)
+            try #require(await session.syncNow())
+            return try #require(owner.libraryAddress)
         }
 
         @MainActor func createHostedLibrary(in app: DeviceApp, withItem: Bool = false, home: SimHome? = nil) async throws {

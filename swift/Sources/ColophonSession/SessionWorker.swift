@@ -1532,9 +1532,15 @@ actor SessionWorker {
         }
     }
 
-    /// Stops every import permission that waits and that a key here didn't sign, with such a key (`keys`: the keys this
-    /// device can sign with besides its own). Done before the keys change, so a full set can replace it after.
-    func stopWaitingImports(signingWith keys: [any AsyncKeyProvider]) async throws {
+    private func matchesImport(_ digest: String, request: Data) -> Bool {
+        guard let grant = pendingChange(digest)?["grant"] as? [String: Any],
+              (grant["terms"] as? [String: Any])?["import"] as? Bool == true else { return false }
+        return grant["request"] as? String == request.base64EncodedString()
+    }
+
+    /// Stop only this pair’s waiting permission. Retiring a signer of another
+    /// outstanding grant would also change that grant, so leave both untouched.
+    func stopWaitingImport(_ request: Data, retiring key: String, signingWith keys: [any AsyncKeyProvider]) async throws {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             try await withOwner { owner, custody, ownerID in
@@ -1543,18 +1549,22 @@ actor SessionWorker {
                 let controls = Set(try await owner.run { try $0.controllers() }.filter {
                     $0.roles.contains(.control) && !$0.provisional && !$0.suspended
                 }.map(\.id))
-                for pending in try await owner.run({ try $0.pending() }) where pending.fullSet != true {
-                    guard let grant = pendingChange(pending.digest)?["grant"] as? [String: Any],
-                          (grant["terms"] as? [String: Any])?["import"] as? Bool == true else { continue }
-                    let signed = Set(pending.signers.map(\.id))
-                    guard let vetoer = ([ownerID] + extra.providers.keys.sorted()).first(where: {
-                        !signed.contains($0) && controls.contains($0)
-                    }) else { continue }
-                    let stopped = try await owner.execute(custody: all) {
-                        try $0.beginVeto(transition: pending.digest, signers: [vetoer], entropy: Data())
-                    }
-                    try await persist(stopped, on: owner)
+                let pending = try await owner.run { try $0.pending() }
+                let matches = pending.filter { matchesImport($0.digest, request: request) }
+                guard matches.count == 1, let target = matches.first, target.fullSet != true,
+                      target.vetoes.isEmpty,
+                      !pending.contains(where: { change in
+                          change.digest != target.digest && change.components.contains("grant")
+                              && change.signers.contains { $0.id == key }
+                      }) else { throw SessionError.destinationChanged }
+                let signed = Set(target.signers.map(\.id))
+                guard let vetoer = ([ownerID] + extra.providers.keys.sorted()).first(where: {
+                    !signed.contains($0) && controls.contains($0)
+                }) else { throw SessionError.destinationChanged }
+                let stopped = try await owner.execute(custody: all) {
+                    try $0.beginVeto(transition: target.digest, signers: [vetoer], entropy: Data())
                 }
+                try await persist(stopped, on: owner)
             }
             _ = try await reconcile()
         }
@@ -1596,11 +1606,7 @@ actor SessionWorker {
         }
         // Pending.adds describes keyring changes, not device grants. Bind the
         // deadline to the grant for this exact request, even with other approvals in flight.
-        let pending = try await engine.run { try $0.pending() }.first {
-            guard let grant = pendingChange($0.digest)?["grant"] as? [String: Any],
-                  let terms = grant["terms"] as? [String: Any], terms["import"] as? Bool == true else { return false }
-            return grant["request"] as? String == raw.base64EncodedString()
-        }
+        let pending = try await engine.run { try $0.pending() }.first { matchesImport($0.digest, request: raw) }
         let local = try await canApproveImport(on: engine)
         // A declined or interrupted local grant needs confirmation again.
         if local && pending == nil && member == nil { return nil }
@@ -1669,7 +1675,7 @@ actor SessionWorker {
     /// and never a grant with a write budget, which spans every namespace it names.
     private func giveDeviceRecords(to id: String, access: AccountMember, using owner: CombineSigningSession) async throws {
         let devices = ColophonSession.deviceNamespace
-        guard let grant = access.grant, !grant.namespaces.contains(devices), grant.writeBudget == nil,
+        guard let grant = access.grant, !grant.limited, !grant.namespaces.contains(devices), grant.writeBudget == nil,
               try Self.declaredNames(try await owner.engine.run { try $0.namespacesJson() }).contains(devices) else { return }
         let records = try Self.writeRecordsJSON([devices])
         let arguments = Data(#"{"member":"\#(id)","records":\#(records)}"#.utf8)
@@ -2232,25 +2238,30 @@ actor SessionWorker {
     /// catalog namespaces its grant does not cover (`widen`), signed by the owner key this device holds. Only for an owner
     /// key that signs without asking (a device key): a passkey owner is never prompted for this, and nothing is done. Nil
     /// when nothing was needed or possible; otherwise the snapshot after both entries.
-    func ensureCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
+    func ensureCatalog(_ catalog: [CatalogNamespace], reviewedMember: String? = nil) async throws -> SessionSnapshot? {
         let started = ContinuousClock.now
         defer { OpenTiming.note("catalog.ensure", since: started) }
         guard ownerController.form == .raw, !catalog.isEmpty else { return nil }
         // Every open asks; almost every open finds nothing to do and costs one local read.
-        guard try await gated({ () -> Bool in _ = try await reconcile(); return try await catalogPlan(catalog) != nil }) else { return nil }
-        do { return try await declareCatalog(catalog) }
+        guard try await gated({ () -> Bool in
+            _ = try await reconcile()
+            guard let engine else { return false }
+            return try await catalogPlan(catalog, on: engine) != nil
+        }) else { return nil }
+        do { return try await declareCatalog(catalog, reviewedMember: reviewedMember) }
         catch {
             // Another app or device declared it from the same head and the home (or the device's shared copy) took
             // theirs: nothing of ours was saved. Catch up and check again, once; declareCatalog reconciles, which
             // brings in the shared copy.
             NSLog("[colophon] catalog: not taken (%@); checking again", String(reflecting: error))
             if !homeConfigurations.isEmpty { _ = try? await exchange() }
-            return try await declareCatalog(catalog)
+            guard reviewedMember == nil else { throw error }
+            return try await declareCatalog(catalog, reviewedMember: nil)
         }
     }
 
     /// What `declareCatalog` writes: the namespaces to declare, this device's widen, and other devices' decisions widen.
-    private struct CatalogPlan {
+    private struct CatalogPlan: Equatable {
         let member: String
         let missing: [CatalogNamespace]
         let unreachable: [String]
@@ -2258,11 +2269,14 @@ actor SessionWorker {
     }
 
     /// What `declareCatalog` would write; nil when nothing.
-    private func catalogPlan(_ catalog: [CatalogNamespace]) async throws -> CatalogPlan? {
-        guard let engine, let member = memberID else { return nil }
+    private func catalogPlan(_ catalog: [CatalogNamespace], on engine: ColophonEngine) async throws -> CatalogPlan? {
+        guard let member = memberID else { return nil }
         let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
-        let current = try await engine.run { try $0.members() }.first { $0.id == member && $0.revokedAt == nil && !$0.provisional }
-        guard let current, let grant = current.grant else { return nil }
+        let members = try await engine.run { try $0.members() }
+        let current = members.first { $0.id == member && $0.revokedAt == nil && !$0.provisional }
+        // Signed terms survive a member.limit. Automatic setup must never lift that ceiling,
+        // even if it happens to include every collection declared so far.
+        guard let grant = current?.grant, !grant.limited, !grant.import, grant.writeBudget == nil else { return nil }
         let missing = catalog.filter { !declared.contains($0.namespace) }
         let unreachable = catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
         // Every other device keeps its own decisions here too: one approved before the library declared that namespace
@@ -2270,10 +2284,10 @@ actor SessionWorker {
         let devices = ColophonSession.deviceNamespace
         var withoutDecisions: [String] = []
         if catalog.contains(where: { $0.namespace == devices }) {
-            withoutDecisions = try await engine.run { try $0.members() }.filter {
+            withoutDecisions = members.filter {
                 $0.id != member && $0.kind == .device && $0.revokedAt == nil && !$0.provisional
                     // A write budget spans its grant: widening it would leave replicas reading only part of it.
-                    && $0.grant.map { !$0.namespaces.contains(devices) && $0.writeBudget == nil } == true
+                    && $0.grant.map { !$0.limited && !$0.import && !$0.namespaces.contains(devices) && $0.writeBudget == nil } == true
             }.map(\.id)
         }
         guard !missing.isEmpty || !unreachable.isEmpty || !withoutDecisions.isEmpty else { return nil }
@@ -2283,17 +2297,25 @@ actor SessionWorker {
     /// The entries are made in a separate owner engine and held (`Staging`). With no home they go into the device's
     /// shared copy by compare-and-swap before they are saved, so two apps declaring from the same head never leave the
     /// loser holding an entry no one else has. With a home they are saved at once.
-    private func declareCatalog(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
+    private func declareCatalog(_ catalog: [CatalogNamespace], reviewedMember: String?) async throws -> SessionSnapshot? {
         // One gate for the whole change, as every other owner act here: an act between the plan and the save (the
         // everyday-use app.add at open) would sign the same position.
         try await gated {
             _ = try await reconcile()
-            guard let plan = try await catalogPlan(catalog) else { return nil }
-            let (member, missing, unreachable, withoutDecisions) = (plan.member, plan.missing, plan.unreachable, plan.withoutDecisions)
+            guard let engine, let plan = try await catalogPlan(catalog, on: engine) else { return nil }
+            if let reviewedMember {
+                guard plan.member == reviewedMember, plan.missing == catalog else { throw SessionError.destinationChanged }
+            }
+            let (member, missing, unreachable) = (plan.member, plan.missing, plan.unreachable)
+            // The setup review names only this device.
+            let withoutDecisions = reviewedMember == nil ? plan.withoutDecisions : []
             let devices = ColophonSession.deviceNamespace
             let declarations = try Self.declarationsJSON(missing)
             let records = try Self.writeRecordsJSON(unreachable)
             try await withOwner { owner, custody, ownerID in
+                // A different app can update the shared library between the device read and the owner open.
+                guard try await verifiedHead(engine) == verifiedHead(owner),
+                      try await catalogPlan(catalog, on: owner) == plan else { throw SessionError.staleRevision }
                 staging = Staging(owner: owner, stores: [])
                 defer { staging = nil }
                 if !missing.isEmpty {
@@ -2394,7 +2416,8 @@ actor SessionWorker {
             .filter { $0.isSubset(of: activeIDs) && !$0.isDisjoint(with: owners) }
     }
 
-    func removeLibraryKey(_ id: String, replacement: String?, keeping keys: [any AsyncKeyProvider]) async throws -> SessionSnapshot {
+    func removeLibraryKey(_ id: String, replacement: String?, keeping keys: [any AsyncKeyProvider],
+                          forBringIn: Bool) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             guard let engine else { throw SessionError.notReady }
@@ -2404,6 +2427,11 @@ actor SessionWorker {
             guard ownerSlots.contains(where: { !$0.contains(id) }) else { throw SessionError.invalidCommand }
             if let replacement, !ownerSlots.contains(Set([replacement])) { throw SessionError.invalidCommand }
             let pending = try await engine.run { try $0.pending() }
+            // Notices hide this device's other imports. Protect their signers here too,
+            // including requests that arrived after the review or while making a passkey.
+            if forBringIn && pending.contains(where: { change in
+                change.components.contains("grant") && change.signers.contains { $0.id == id }
+            }) { throw SessionError.destinationChanged }
             if pending.contains(where: {
                 let keyring = pendingChange($0.digest)?["keyring"] as? [String: Any]
                 return (keyring?["remove"] as? [String])?.contains(id) == true
@@ -2719,19 +2747,14 @@ actor SessionWorker {
         })
     }
 
-    /// Whether `digest` is a waiting import permission, not a full set, for `member` (this device's bring-in key): the
-    /// one thing Sign on Both asks this device to stop as it co-signs the new one.
-    func isWaitingImport(_ digest: String, for member: String) async throws -> Bool {
+    /// Sign on Both can replace only the exact saved request.
+    func isWaitingImport(_ digest: String, for request: Data) async throws -> Bool {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             return try await withOwner { owner, _, _ in
-                guard let pending = try await owner.run({ try $0.pending() }).first(where: { $0.digest == digest }),
-                      pending.fullSet != true,
-                      let grant = pendingChange(digest)?["grant"] as? [String: Any],
-                      (grant["terms"] as? [String: Any])?["import"] as? Bool == true,
-                      let raw = (grant["request"] as? String).flatMap({ Data(base64Encoded: $0) }),
-                      let info = try? accountRequestInfo(raw: raw) else { return false }
-                return info.member == member
+                let matches = try await owner.run { try $0.pending() }.filter { matchesImport($0.digest, request: request) }
+                guard matches.count == 1, let pending = matches.first else { return false }
+                return pending.digest == digest && pending.fullSet != true && pending.vetoes.isEmpty
             }
         }
     }

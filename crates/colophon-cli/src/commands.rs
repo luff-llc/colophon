@@ -273,8 +273,13 @@ pub fn call_tool(
 
 /// The local write is durable even when its publication fails. Keep the receipt
 /// and report the sync error separately for write, call and MCP.
-pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) -> Reply {
+pub(crate) fn publish_write(env: &mut Env, s: &mut Session, value: Value) -> Reply {
     let result = s.sync_active(env);
+    publication_result(env, value, result)
+}
+
+/// Report the completed exchange without starting another one after a refusal.
+pub(crate) fn publication_result(env: &mut Env, mut value: Value, result: CliResult<crate::host::Synced>) -> Reply {
     value["published"] = json!(result.is_ok());
     let mut reply = Reply::ok(value);
     if let Err(e) = result {

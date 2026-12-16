@@ -60,6 +60,20 @@ import Testing
         #expect(device.medium.snapshot().count == entries)
         // A refresh may still be running here (phase .refreshing), so check for an error, not the phase.
         #expect(device.session.lastError == nil, "\(device.session.lastError ?? "")")
+
+        // A new collection appears after the owner has restricted this device.
+        // Keep every current write but exclude future collections. Terms and effective access still look identical.
+        let scope = Dictionary(uniqueKeysWithValues: grant.writable.map { ($0, "write") })
+        let args = try JSONSerialization.data(withJSONObject: ["member": member, "scope": scope])
+        try await device.session.performAct("member.limit", arguments: args) { _ in true }
+        let restricted = try #require(device.session.members.first { $0.id == member }?.grant)
+        #expect(restricted.limited)
+        #expect(restricted.writable == grant.writable)
+        let before = device.medium.snapshot().count
+        try await device.session.ensureCatalog()
+        try await device.session.ensureCatalog([LibraryCatalog.displayNames])
+        #expect(device.medium.snapshot().count == before)
+        #expect(device.session.members.first { $0.id == member }?.grant == restricted)
     }
 
     @Test func aPasskeyOwnerIsNeverAsked() async throws {

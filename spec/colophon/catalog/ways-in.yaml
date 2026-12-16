@@ -426,7 +426,7 @@
       "test library ended"
     ],
     "settings": [],
-    "data": [],
+    "data": {"reads": ["device note", "membership", "library keys", "homes"], "writes": ["device note", "membership", "library keys", "homes"]},
     "copy": [
       "Let a Device In",
       "Let In",

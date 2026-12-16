@@ -484,16 +484,18 @@ fn the_reason_vectors_match_the_core() {
 fn decisions_are_read_only_from_records_this_device_signed() {
     use colophon_core::device::records::*;
     let mine = Decisions { choice: Some(PairChoice::Separate), bringing: false, brought_in: false, working: Some(LibrarySide::Earlier), closed: None };
-    let write = pair_write("me", "E", &mine);
+    let write = pair_write("me", "E", "K", &mine);
     assert_eq!(write.kind, "pair");
     let held = DeviceRecord { id: write.id.clone(), author: "me".into(), fields: write.fields.clone() };
-    assert_eq!(decisions(std::slice::from_ref(&held), "me", "E"), mine);
+    assert_eq!(decisions(std::slice::from_ref(&held), "me", "E", "K"), mine);
+    assert_eq!(decisions(std::slice::from_ref(&held), "me", "E", "another"), Decisions::default());
+    assert_eq!(decisions(std::slice::from_ref(&held), "me", "K", "E"), Decisions::default());
     let forged = DeviceRecord { author: "someone".into(), ..held };
-    assert_eq!(decisions(&[forged], "me", "E"), Decisions::default(), "another member's record is ignored");
+    assert_eq!(decisions(&[forged], "me", "E", "K"), Decisions::default(), "another member's record is ignored");
     let closed = Decisions { brought_in: true, working: Some(LibrarySide::Kept), closed: Some("head".into()), ..Decisions::default() };
-    let write = pair_write("me", "E", &closed);
+    let write = pair_write("me", "E", "K", &closed);
     let held = DeviceRecord { id: write.id, author: "me".into(), fields: write.fields };
-    assert_eq!(decisions(&[held], "me", "E"), closed, "the published close's head is kept");
+    assert_eq!(decisions(&[held], "me", "E", "K"), closed, "the published close's head is kept");
     let n = nudge_write("me", &Nudge { count: 2, last_ms: Some(NOW) });
     let n = DeviceRecord { id: n.id, author: "me".into(), fields: n.fields };
     assert_eq!(nudge(&[n], "me"), Nudge { count: 2, last_ms: Some(NOW) });

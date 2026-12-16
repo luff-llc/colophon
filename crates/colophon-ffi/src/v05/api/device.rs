@@ -35,7 +35,7 @@ free_fn! {
 }
 
 free_fn! {
-    /// The `library.devices` record for a pair's decisions: `{member, earlier, decisions}` in,
+    /// The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
     /// `{kind, id, fields}` out.
     pub fn device_pair_write(input_json: String) -> Result<String, AccountError> {
         guard(|| {
@@ -46,7 +46,7 @@ free_fn! {
 }
 
 free_fn! {
-    /// This device's decisions for a pair, read only from records it signed: `{member, earlier,
+    /// This device's decisions for a pair, read only from records it signed: `{member, earlier, kept,
     /// records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
     pub fn device_decisions(input_json: String) -> Result<String, AccountError> {
         guard(|| {

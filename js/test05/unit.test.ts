@@ -10,7 +10,7 @@ import {
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
 import { libraryAddress, parseAddress } from '../src/session/address.js';
-import { decodeSaved, encodeSaved, SessionJournal } from '../src/session/private.js';
+import { decodeSaved, encodeSaved, SavedStateCache, SessionJournal } from '../src/session/private.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
@@ -303,7 +303,7 @@ describe('stores are all or none', () => {
 });
 
 describe('private state', () => {
-  test('the journal and the saved state round trip, and garbage is refused or ignored', () => {
+  test('the journal and the saved state round trip, and garbage is refused or ignored', async () => {
     const j = new SessionJournal();
     j.account = 'a'.repeat(64); j.shownSeq = 18446744073709551615n; j.seenActivations.add(9007199254740993n); j.routes.set('h', true);
     j.signedChanges.set('d', '{"policy":{}}'); j.answeredRemovals.add(4n); j.shownTransitions = ['t'];
@@ -314,6 +314,13 @@ describe('private state', () => {
     const saved = { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', bytes: bytes('p') }] };
     expect(decodeSaved(encodeSaved(saved))).toEqual(saved);
     expect(() => decodeSaved(encodeSaved(saved).slice(0, 9))).toThrow();
+    const cache = new SavedStateCache(new MemoryPrivateStore());
+    const books = { namespace: 'reading.books', bytes: bytes('books') };
+    const discarded = { namespace: 'reading.saved', bytes: bytes('old') };
+    await cache.save(j.account, { ...saved, parts: [...saved.parts, books, discarded], kept: [] });
+    const updated = { namespace: 'notes', bytes: bytes('updated') };
+    await cache.save(j.account, { ...saved, checkpoint: bytes('next'), parts: [updated], kept: ['notes', 'reading.books'] });
+    expect(await cache.load(j.account)).toEqual({ ...saved, checkpoint: bytes('next'), parts: [updated, books] });
   });
 });
 
@@ -349,7 +356,9 @@ describe('the gate', () => {
   test('content is shown only while usable; every other phase is a screen', () => {
     expect(gateContent({ phase: { kind: 'ready' } }, true)).toEqual({ kind: 'content', actions: [] });
     expect(gateContent({ phase: { kind: 'ready' } }, false).kind).toBe('screen');
-    expect(gateContent({ phase: { kind: 'retry' } }, true)).toMatchObject({ kind: 'content', status: expect.stringContaining('Not syncing') });
+    const retry = gateContent({ phase: { kind: 'retry' } }, true);
+    expect(retry.kind).toBe('content');
+    expect(retry.kind === 'content' && retry.status).toContain('Not syncing');
     expect(gateContent({ phase: { kind: 'locked' } }, true)).toMatchObject({ kind: 'screen', id: 'library.locked', actions: ['unlock'] });
     expect(gateContent({ phase: { kind: 'denied' } }, true)).toMatchObject({ kind: 'screen', id: 'library.denied' });
     expect(gateContent({ phase: { kind: 'waitingForApproval' } }, false)).toMatchObject({ kind: 'screen', id: 'library.waiting' });
