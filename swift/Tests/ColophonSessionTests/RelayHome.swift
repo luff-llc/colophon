@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Testing
 import ColophonSession
 
 /// The real relay as a home: `bun relay/server.js` started on loopback with a temporary data directory and the explicit
@@ -25,7 +26,7 @@ final class RelayHome: @unchecked Sendable {
     var port: UInt16 { lock.withLock { boundPort } }
     private var resolveFile: URL { dir.appendingPathComponent("resolve.json") }
     private let lock = NSLock()
-    private var process: Process?
+    private var process: (task: Process, exited: DispatchSemaphore)?
     private let dir: URL
     private let clock: URL
 
@@ -106,8 +107,10 @@ final class RelayHome: @unchecked Sendable {
         p.standardOutput = out
         p.standardInput = inPipe
         p.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
         try p.run()
-        lock.withLock { process = p }
+        lock.withLock { process = (p, exited) }
         // The first stdout line is machine-readable: {"listening":{…}}.
         var line = Data()
         while !line.contains(0x0a) {
@@ -161,8 +164,14 @@ final class RelayHome: @unchecked Sendable {
     /// Sets the relay's clock: to the injected clock when there is one, else to now.
     func touch() { setClock(clockSource?() ?? Self.nowMs()) }
     func stop() {
-        let p = lock.withLock { () -> Process? in let p = process; process = nil; return p }
-        if let p, p.isRunning { p.terminate(); p.waitUntilExit() }
+        guard let child = lock.withLock({ defer { process = nil }; return process }) else { return }
+        if child.task.isRunning { child.task.terminate() }
+        // A Foundation waitUntilExit can stay in its run loop even after the child has exited.
+        // Never report a successful journey or erase the relay's data while shutdown is uncertain.
+        guard child.exited.wait(timeout: .now() + 10) == .success else {
+            Issue.record("The test relay did not confirm shutdown within ten seconds")
+            return
+        }
         try? FileManager.default.removeItem(at: dir)
     }
     static func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }

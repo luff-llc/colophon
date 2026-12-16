@@ -334,6 +334,18 @@ class DeviceAppsTest {
             assertEquals(LibraryAddress(id, "https://home.example/v1/libraries/$id"), LibraryAddress.parse("${id.uppercase()}  https://home.example/"))
             assertEquals("$id https://home.example", LibraryAddress(id, "https://home.example/v1/libraries/$id").toString())
             assertEquals(null, LibraryAddress.parse("$id http://home.example"))
+
+            // Existing records without a note can be opened only with their own library’s passkey.
+            val now = System.currentTimeMillis()
+            DeviceAuthority.import(DeviceAuthority.files(taupe.medium, taupeLibrary, now), alone.medium, taupeLibrary, now)
+            first.start()
+            assertEquals(taupeLibrary, assertIs<LibraryFlowState.FoundRecords>(first.state.value).library)
+            first.signInWithPasskey("$id https://home.example")
+            assertEquals(null, alone.notes.read(), "another address cannot redirect the stored library")
+            first.signInWithPasskey("$taupeLibrary https://home.example")
+            assertEquals(null, alone.notes.read(), "a failed passkey prompt must not leave an attempted selection")
+            first.start()
+            assertEquals(taupeLibrary, assertIs<LibraryFlowState.FoundRecords>(first.state.value).library)
         } finally {
             made.forEach { it.close() }
         }

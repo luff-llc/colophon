@@ -62,9 +62,8 @@ class LibraryFlowWords(
         LibraryFlowState.FirstOpen -> Screen("Your library", listOf(
             "Already have a library on another device? Use it here with your passkey, or ask that device to let $thisDevice in.",
             "New to LUFF? Start a library on $thisDevice. Nothing is sent anywhere until you add a passkey."))
-        is LibraryFlowState.FoundRecords -> Screen("This is your library from another device", listOf(
-            "Use your passkey to open it here, or ask a device that has it to let $thisDevice in.",
-            "Leaving it starts fresh. Nothing on $thisDevice is deleted until you choose."))
+        is LibraryFlowState.FoundRecords -> Screen("Your records are on $thisDevice", listOf(
+            "Enter the address of the library these records came from, then use its passkey to open it here."))
         is LibraryFlowState.NeedsPasskey -> Screen("Your library is on $thisDevice",
             if (state.note.passkey == null && state.note.home == null) listOf(
                 "${names(state.apps).capitalized()} has your library but no passkey yet. Open ${names(state.apps)}, add a passkey in Library, then come back here.")
@@ -92,7 +91,7 @@ class LibraryFlowWords(
             listOf("What is on $thisDevice stays here, but it no longer syncs. Leave it to start a new library; nothing else is deleted."))
         LibraryFlowState.Unreachable -> Screen("Can’t reach your library yet", listOf("Check that $thisDevice is online. Nothing here is lost."))
         is LibraryFlowState.OtherLibrary -> Screen("$appName has $items from another library", listOf(
-            "$capitalThisDevice opens a different library. You can bring these $items into that library or keep them separate."))
+            "$capitalThisDevice opens a different library. Your $items are still here. Check which library is open on your other device, then try again."))
         LibraryFlowState.Unavailable -> Screen("Couldn’t open your library", listOf("Nothing here is lost. Try again."))
     }
 

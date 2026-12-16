@@ -165,6 +165,15 @@ import ColophonKeys
         guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
         #expect(flow.journey?.step == .found, "The gate needs a Found journey for Bring Them In")
 
+        // Returning to the foreground must leave the choice with the person.
+        try #require(await flow.scheduler.isActive(flow.launchJob))
+        await flow.scheduler.setMode(.backgroundIdle)
+        await flow.scheduler.setMode(.foreground)
+        await flow.scheduler.settled(flow.launchJob)
+        guard case .otherLibrary = flow.state else { Issue.record("Returning hid the library choice"); return }
+        #expect(flow.asideLibraries == pair)
+        #expect(flow.journey?.step == .found)
+
         // Keep Them Separate chooses this app's library only: the device stays on the kept one.
         await flow.keepSeparate(using: .earlier)
         #expect(try reader.keychain.account()?.account == pair.kept)
@@ -2240,7 +2249,8 @@ import ColophonKeys
     /// The library journey end to end on simulated homes: two libraries on one device, Not Now keeps the app on its own
     /// library (writable, not asked again), Bring In asks the kept library's key elsewhere, the safety period runs with
     /// the app still on its own library, and the records come in by themselves after it, with a relaunch at each step.
-    @Test func theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive() async throws {
+    @Test(arguments: [false, true])
+    func theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive(newOverlap: Bool) async throws {
         let fixture = try Fixture()
         let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
         let home = FlowHome(clock: clock)
@@ -2254,7 +2264,7 @@ import ColophonKeys
         let earlier = try #require(made.libraryID)
         try await made.ensureCatalog()
         let first = try #require(URL(string: "https://example.org/first"))
-        _ = try await made.perform(.saveLink(url: first, title: "Saved before"), observed: made.observedRevision)
+        _ = try await made.perform(.saveLink(id: "first-link", url: first, title: "Saved before"), observed: made.observedRevision)
         try #require(await made.syncNow())
         await made.lock()
 
@@ -2409,6 +2419,34 @@ import ColophonKeys
         try #require(await kept.syncNow())
         try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces)
         try #require(await kept.syncNow())
+        if newOverlap {
+            // Copy was confirmed but the app stopped before its first write. While it was closed,
+            // the kept library gained a record with the same identity as one in the earlier library.
+            let confirmed = try await flow.previewCombineAside(pair)
+            try #require(confirmed.canBringIn)
+            try #require(confirmed.itemsPresentInBoth == 0)
+            var copying = PairDecisions(choice: .bringIn, working: .earlier)
+            copying.bringing = true
+            await flow.keepDecisionsForTesting(copying, for: pair)
+            await flow.session?.lock()
+            _ = try await kept.perform(.saveLink(id: "first-link", url: first, title: "Kept here"),
+                                       observed: kept.observedRevision)
+            try #require(await kept.syncNow())
+            flow = await launch()
+            defer { flow.session?.stopSync() }
+            await flow.refreshJourney()
+            #expect(flow.session?.libraryID == earlier)
+            #expect(flow.journey?.step == .notNow)
+            let changed = try await flow.previewCombineAside(pair)
+            #expect(changed.itemsPresentInBoth == 1)
+            #expect(changed.alreadyImported == 0)
+            #expect(changed.canBringIn)
+            // Only a new decision on the updated review may start copying again.
+            await flow.bringIn(pair)
+            #expect(flow.journey?.step == .broughtIn)
+            #expect(flow.session?.libraryID == pair.kept)
+            return
+        }
         await flow.refreshJourney()
         #expect(flow.journey?.step == .broughtIn)
         #expect(flow.journey?.working == .kept)
