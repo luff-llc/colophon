@@ -320,6 +320,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .passkeyNotForLibrary: return "That passkey belongs to another app’s library, so it can’t open this one. Choose another, or set this library aside."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
+        case .suggestionUnconfirmed: return "Your choice was saved here. The library’s decision couldn’t be confirmed."
+        case .suggestionChanged(true): return "A suggestion you declined now shows as accepted."
+        case .suggestionChanged(false): return "A suggestion you accepted now shows as declined."
         case .expiryHomeRequired: return LibraryExpiryFailure.home.message
         case .expiryDurationInvalid: return LibraryExpiryFailure.duration.message
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."

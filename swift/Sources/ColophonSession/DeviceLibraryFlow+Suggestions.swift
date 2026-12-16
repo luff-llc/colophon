@@ -30,7 +30,32 @@ extension DeviceLibraryFlow {
             if accept, !suggestion.canAccept { throw SessionError.notReady }
             let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
             try await session.resolve(selected, accept: accept, observed: observed)
-            if session.hasConfiguredHomes { await session.syncNow() }
+            guard self.session === session, observed.context == session.context else { return }
+            // Both acceptance and decline remove a pending row. Another writer’s earlier
+            // decision can win on exchange, even though our own choice was saved locally.
+            let hosted = session.hasConfiguredHomes
+            let synced = hosted ? await session.syncNow() : true
+            guard self.session === session, observed.context == session.context else { return }
+            let revision = session.observedRevision
+            let outcome = try? await session.worker.suggestionOutcome(
+                namespace: suggestion.namespace, ids: Set(selected.map(\.id)), accept: accept)
+            guard self.session === session, observed.context == session.context else { return }
+            // A refresh can run while we read. Only this collection and its authority
+            // affect the decision, just as when authorizing the write.
+            let after = session.observedRevision
+            let unchanged = revision.namespaces.isEmpty ? revision.revision == after.revision
+                : [suggestion.namespace, "colophon.authority"].allSatisfy { revision.namespaces[$0] == after.namespaces[$0] }
+            guard unchanged, session.hasUsableContent, session.phase == .ready || session.phase == .refreshing else {
+                self.notice = LibraryNotice(kind: .suggestionUnconfirmed)
+                return
+            }
+            let confirmed = !hosted || (synced && session.settledSyncState == .idle
+                && session.homeIssues.isEmpty && session.homeFaults.isEmpty)
+            switch outcome {
+            case .differs?: self.notice = LibraryNotice(kind: .suggestionChanged(accepted: !accept))
+            case .matches? where confirmed: break
+            default: self.notice = LibraryNotice(kind: .suggestionUnconfirmed)
+            }
         }
     }
 

@@ -2092,6 +2092,58 @@ import ColophonHosts
         #expect(await flow.suggestions().allSatisfy { $0.kind != "addBook" })
         await helper.lock()
 
+        // Another writer declines a pending edit before this device's choice reaches the home.
+        // Keep the two histories separate until the flow's own post-decision exchange.
+        let relay = RelayHome(base: "https://books.test/v1/accounts/choices")
+        defer { relay.stop() }
+        let endpoint = try #require(URL(string: relay.base + "/"))
+        let home = HomeConfiguration(endpoint: endpoint, request: { account in
+            try relay.start(account: account)
+            return try relay.memberRequest(account: account)
+        }, transport: relay.transport())
+        session.stopSync()
+        try await session.appointHomes([home])
+        session.stopSync()
+        try #require(await session.syncNow())
+        guard case .memory(let medium) = app.records else { Issue.record("expected shared records"); return }
+        let other = Device(medium: MemoryMedium(files: medium.snapshot()),
+                           homes: [HomeConfiguration(endpoint: endpoint, transport: relay.transport())],
+                           createWithoutHome: false, namespaces: [books])
+        await other.session.restore()
+        other.session.stopSync()
+        try await approveByCode(joining: other.session, approving: session)
+        try #require(await session.syncNow())
+        _ = await other.session.syncNow()
+        await other.session.refresh()
+        try #require(await other.session.syncNow())
+        try #require(other.session.phase == .ready)
+        let pending = try #require(try await other.session.suggestions(in: books).first { $0.id == edit.id })
+        try await other.session.resolve([pending], accept: false, observed: other.session.observedRevision)
+        try #require(await other.session.syncNow())
+        // Advance the local record clock so the other writer's earlier decision wins unambiguously.
+        try await write("addBook", ["id":"extra", "title":"Another title", "creator":"B. Reader"])
+        let staleEdit = try #require(await flow.suggestions().first { $0.id == edit.id })
+        await flow.accept(staleEdit)
+        #expect(flow.notice?.kind == .suggestionChanged(accepted: false))
+        #expect(try await session.suggestions(in: books).allSatisfy { $0.id != edit.id })
+        let detail = try await session.query(namespace: books, name: "book", arguments: JSONEncoder().encode(["id":"b"]))
+        let value = try JSONDecoder().decode(DomainQueryResult<[String: DomainJSON]>.self, from: detail).get()
+        guard case .object(let book) = value["book"] else { Issue.record("missing book"); return }
+        #expect(book["title"] == .string("Old title"))
+        await other.session.lock()
+
+        let remaining = try #require(await flow.suggestions().first { $0.kind == "editBook" })
+        await flow.decline(remaining)
+        #expect(flow.notice == nil)
+        #expect(try await session.suggestions(in: books).allSatisfy { $0.id != remaining.id })
+
+        // A locally signed decision with the home offline is different from a competing decision.
+        let plan = try #require(await flow.suggestions().first { $0.kind == "setPlan" })
+        relay.stop()
+        await flow.decline(plan)
+        #expect(flow.notice?.kind == .suggestionUnconfirmed)
+        #expect(try await session.suggestions(in: books).allSatisfy { $0.id != plan.id })
+
         await session.lock()
     }
 

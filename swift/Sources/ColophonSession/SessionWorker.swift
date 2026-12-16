@@ -3196,15 +3196,35 @@ actor SessionWorker {
         return nil
     }
 
+    /// The current judgement includes decided proposals as well as those waiting (§11.6).
+    private func proposalList(_ namespace: String) async throws -> [[String: Any]] {
+        guard let engine else { throw SessionError.notReady }
+        let text = try await engine.run { try $0.proposalsJson(namespace: namespace) }
+        guard let rows = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]] else {
+            throw SessionError.notReady
+        }
+        return rows
+    }
+
+    enum SuggestionOutcome: Sendable { case matches, differs, unknown }
+
+    /// Read the current decision for every selected ID. Either decision removes a pending row.
+    func suggestionOutcome(namespace: String, ids: Set<String>, accept: Bool) async throws -> SuggestionOutcome {
+        let rows = try await proposalList(namespace)
+        var matched = Set<String>()
+        for row in rows where row["namespace"] as? String == namespace {
+            guard let id = row["id"] as? String, ids.contains(id) else { continue }
+            let state = row["state"] as? String
+            if state == (accept ? "declined" : "accepted") { return .differs }
+            if state == (accept ? "accepted" : "declined") { matched.insert(id) }
+        }
+        return !ids.isEmpty && matched == ids ? .matches : .unknown
+    }
+
     /// The proposals in `namespace` that wait for a person (spec §11.6), oldest first: agents and apps with propose access
     /// suggested them, and nothing changes until a member with write access accepts.
     func suggestions(namespace: String) async throws -> [Suggestion] {
-        guard let engine else { throw SessionError.notReady }
-        let text = try await engine.run { try $0.proposalsJson(namespace: namespace) }
-        return Self.suggestions(text)
-    }
-    nonisolated static func suggestions(_ text: String) -> [Suggestion] {
-        guard let list = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]] else { return [] }
+        let list = try await proposalList(namespace)
         return list.compactMap { entry in
             guard entry["state"] as? String == "pending", let namespace = entry["namespace"] as? String,
                   let id = entry["id"] as? String, let proposer = entry["proposer"] as? String,
