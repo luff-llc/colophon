@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import Testing
 import ColophonKeys
+import ColophonHosts
 @testable import ColophonSession
 
 #if DEBUG || targetEnvironment(simulator)
@@ -159,7 +160,8 @@ import ColophonKeys
         reader.keychain = keptApp.keychain
         reader.homeTransport = home
 
-        var flow = fixture.flow(reader, named: "Reader")
+        let library = Library(app: reader, settings: fixture.flow(reader, named: "Reader").settings)
+        var flow = library.flow
         await flow.adopt(prior)
         let pair = try #require(flow.asideLibraries)
         guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
@@ -188,8 +190,19 @@ import ColophonKeys
         #expect(opened.libraryID == id)
         #expect(!opened.isSyncPaused, "The earlier library works fully after Not Now: it must sync, not show Not Syncing")
         #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Reading".utf8)) != nil)
-        _ = try await opened.perform(.saveLink(url: try #require(URL(string: "https://example.org/after")), title: "After"),
-                                     observed: opened.observedRevision)
+        // The keychain still names the kept library. The app is working in the earlier one.
+        let after = try DomainCommand.saveLink(url: #require(URL(string: "https://example.org/after")), title: "After")
+        let saved = await library.write(after, waitingAtMost: .seconds(5))
+        switch saved {
+        case .applied, .sent: break
+        default: Issue.record("Earlier library could not save through the outbox: \(saved)")
+        }
+        #expect(try await kept.view(namespace: "reading.saved").range(of: Data("After".utf8)) == nil)
+        // A delayed save for the other library cannot follow the newly visible one.
+        let delayed = try DomainCommand.saveLink(url: #require(URL(string: "https://example.org/delayed")), title: "Delayed")
+        let refused = await library.write(delayed, to: pair.kept, waitingAtMost: .seconds(5))
+        #expect(refused == .refused(.forAnotherLibrary))
+        #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Delayed".utf8)) == nil)
         await opened.lock()
 
         flow = fixture.flow(reader, named: "Reader")

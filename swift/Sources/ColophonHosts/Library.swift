@@ -36,7 +36,7 @@ public struct LibraryUnavailable: Error, Sendable, Equatable {
 /// the gateway. Each calls `try await library.ready()`, which is single-flight (two callers at once share one open) and
 /// never runs its work on the caller's actor. Nothing else opens, locks or replaces a session.
 ///
-/// - Writes go through `write(_:observed:coalescing:)` into the outbox and never fail because the library is opening,
+/// - Writes go through `write(_:to:observed:coalescing:)` into the outbox and never fail because the library is opening,
 ///   syncing or the phone is locked.
 /// - Background work (sync, due transitions, retries, the journey's check, compaction) is the scheduler's, within a CPU
 ///   budget per mode. The app says when it plays in the background (`setPlaying`); the Library follows the app's
@@ -92,12 +92,24 @@ public final class Library: Sendable {
     /// Takes a change. It is kept on this device before this returns and goes into the library in order, as soon as
     /// the library can take it; the ticket's id follows its fate (`outbox.fate(of:)`, `outbox.changes()`).
     ///
+    /// Pass the originating library ID if a change can outlive the screen or playback session.
+    /// Otherwise use the library this app is working in. During Not Now the device's selection
+    /// still names the other library. The outbox refuses a bound change if another library opens.
     /// `observed`: only for a change that reflects what the person saw (a plan they edited, a note revision): it is
     /// refused rather than made over a change since. Everyday changes pass nothing. `coalescing`: a key naming what the
     /// change replaces (an episode's position), so a run of them keeps only the newest.
     @discardableResult
-    public func write(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxTicket {
-        let library = try? app.keychain.account()?.account
+    public func write(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxTicket {
+        let library: String?
+        if let destination {
+            library = destination
+        } else {
+            let working = await MainActor.run { () -> String? in
+                if let id = flow.session?.libraryID { return id }
+                return flow.journey.map { $0.working == .earlier ? $0.pair.source : $0.pair.kept }
+            }
+            library = working ?? (try? app.keychain.account()?.account)
+        }
         let ticket = await outbox.add(command, library: library, fence: observed, coalescing: key)
         Task { [weak self] in
             guard let self else { return }
@@ -108,8 +120,8 @@ public final class Library: Sendable {
 
     /// Writes `command` and waits until it is in the library (an entry point that answers only once the change is made,
     /// such as a Shortcut). Returns its fate: `applied`, or why it was not made.
-    public func writeAndWait(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxFate {
-        let ticket = await write(command, observed: observed, coalescing: key)
+    public func writeAndWait(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxFate {
+        let ticket = await write(command, to: destination, observed: observed, coalescing: key)
         guard ticket.fate == .waiting else { return ticket.fate }
         return await outbox.settled(ticket.id) ?? .waiting
     }
@@ -117,9 +129,9 @@ public final class Library: Sendable {
     /// Writes `command` and waits at most `limit` for it to reach the library: for a screen that shows the change made
     /// when it can be, and kept on the device (`waiting`) when the library can't take it yet. It is never lost either way:
     /// the outbox applies it as soon as the library opens.
-    public func write(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil,
+    public func write(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil,
                       waitingAtMost limit: Duration) async -> OutboxFate {
-        await settled(await write(command, observed: observed, coalescing: key), within: limit)
+        await settled(await write(command, to: destination, observed: observed, coalescing: key), within: limit)
     }
 
     /// The ticket's fate once it leaves `waiting`, or `waiting` after `limit` (the library is still opening).

@@ -55,8 +55,8 @@
   summary: library.write(command) appends to a device outbox sealed with the device key and returns at once, whether the library
     is open, opening, syncing or locked by protected data. Entries apply in order when the engine can take them; each one's
     fate (applied, sent, refused with a reason) is observable. Everyday commands carry no revision fence; a command that reflects
-    what the person saw opts in with observed:. High-rate writes such as positions coalesce. Proposed 14 Dec 2026 ("A sturdier
-    Colophon foundation"); not built.
+    what the person saw opts in with observed:. Positions coalesce within a library. On Apple devices a delayed change
+    can name the library where it began. Otherwise the writer uses the library the app has open before the device selection.
   surfaces:
   - library
   interactions:
@@ -93,7 +93,7 @@
     swift:
       status: partial
       source: [swift/Sources/ColophonSession/LibraryOutbox.swift, swift/Sources/ColophonHosts/Library.swift#write]
-      tests: []
+      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#notNowOpensAnUpgradedEarlierLibraryWithItsOwnKey]
     kotlin:
       status: partial
       source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryOutbox.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#write]
