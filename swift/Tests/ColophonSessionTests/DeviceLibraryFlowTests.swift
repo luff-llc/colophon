@@ -1925,7 +1925,8 @@ import ColophonHosts
         let fixture = try Fixture()
         var app = fixture.app("First")
         let podcasts = "listening.podcasts"
-        app.namespaces += [podcasts, "library"]
+        let books = "reading.books"
+        app.namespaces += [podcasts, "library", books]
         app.libraryNamespaces = app.namespaces + ["notes"]
         app.deviceNamespaces = app.libraryNamespaces
         let flow = fixture.flow(app, named: "First")
@@ -2027,6 +2028,62 @@ import ColophonHosts
         #expect(flow.notice == nil)
         #expect(try await session.defaultApp(for: podcasts) == choice)
         await player.lock()
+        // The owner should be able to tell a new book from an edit with the same title.
+        let helper = ColophonSession(configuration: SessionConfiguration(
+            memberLabel: "Reading helper", memberKind: .agent, namespaces: [], proposeNamespaces: [books],
+            location: app.records, privateContainer: fixture.root.appendingPathComponent("Helper"),
+            keys: SoftwareKeys(), ownerController: NoOwnerHere(), deviceSecrets: MemoryDeviceSecrets()))
+        await helper.restore()
+        let helperCode = SessionWorker.base64url(try await helper.exportRequest())
+        let helperRequest = try #require(await flow.read(code: helperCode))
+        #expect(helperRequest.suggests == [books])
+        #expect(helperRequest.changes.isEmpty)
+        await flow.allow(helperRequest)
+        try #require(flow.notice == nil)
+        func write(_ kind: String, _ fields: [String: String]) async throws {
+            try await session.perform(DomainCommand(namespace: books, kind: kind, payload: fields), observed: session.observedRevision)
+        }
+        try await write("addBook", ["id":"b", "title":"Old title", "creator":"A. Reader"])
+        try await write("addNote", ["id":"n", "book":"b", "text":"First note"])
+        try await write("addNote", ["id":"s", "book":"b", "text":"Ten minutes", "example.duration":"600"])
+        await helper.refresh()
+        func suggest(_ kind: String, _ fields: [String: String]) async throws {
+            try await helper.propose(DomainCommand(namespace: books, kind: kind, payload: fields), observed: helper.observedRevision)
+        }
+        try await suggest("addBook", ["id":"new", "title":"Dune", "creator":"Frank Herbert"])
+        try await suggest("editBook", ["id":"b", "title":"Dune"])
+        try await suggest("editNote", ["id":"n", "text":"A better line"])
+        try await suggest("editNote", ["id":"s", "text":"A broken summary"])
+        try await suggest("setPlan", ["id":"b", "status":"finished"])
+        await session.refresh()
+        let rows = await flow.suggestions()
+        let addition = try #require(rows.first { $0.kind == "addBook" })
+        let edit = try #require(rows.first { $0.kind == "editBook" })
+        #expect(addition.canAccept && addition.line?.contains("Add book") == true)
+        #expect(addition.line?.contains("Frank Herbert") == true)
+        #expect(edit.canAccept && edit.line?.contains("Old title") == true)
+        #expect(edit.line?.contains("Dune") == true && addition.line != edit.line)
+        #expect(rows.first { $0.kind == "setPlan" }?.line?.contains("Finished") == true)
+        let changes = rows.filter { $0.kind == "editNote" }
+        try #require(changes.count == 2)
+        let protected = try #require(changes.first { !$0.canAccept })
+        let plain = try #require(changes.first { $0.canAccept })
+        #expect(plain.line?.contains("First note") == true && plain.line?.contains("A better line") == true)
+        await flow.decline(protected)
+        #expect(flow.notice == nil)
+        try await write("editNote", ["id":"n", "text":"Changed during review"])
+        await flow.accept(plain)
+        let refreshedNotes = await flow.suggestions().filter { $0.kind == "editNote" }
+        let updated = try #require(refreshedNotes.first)
+        #expect(updated.id == plain.id && updated.line?.contains("Changed during review") == true)
+        await flow.accept(updated)
+        #expect(flow.notice == nil)
+        #expect(await flow.suggestions().allSatisfy { $0.kind != "editNote" })
+        await flow.accept(addition)
+        #expect(flow.notice == nil)
+        #expect(await flow.suggestions().allSatisfy { $0.kind != "addBook" })
+        await helper.lock()
+
         await session.lock()
     }
 

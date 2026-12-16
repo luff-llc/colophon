@@ -27,10 +27,7 @@ extension DeviceLibraryFlow {
             let waiting = try await session.suggestions(in: suggestion.namespace)
             let current = await Self.review(waiting, session: session)
             guard current.contains(suggestion), self.session === session else { throw SessionError.destinationChanged }
-            if accept, suggestion.namespace == "library", ["app", "default"].contains(suggestion.kind),
-               suggestion.destination == nil {
-                throw SessionError.notReady
-            }
+            if accept, !suggestion.canAccept { throw SessionError.notReady }
             let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
             try await session.resolve(selected, accept: accept, observed: observed)
             if session.hasConfiguredHomes { await session.syncNow() }
@@ -48,6 +45,10 @@ extension DeviceLibraryFlow {
         for item in waiting {
             var row = LibrarySuggestion(id: item.id, namespace: item.namespace, from: names[item.proposer].flatMap { $0.isEmpty ? nil : $0 } ?? LibraryFlowWords.Suggestions.unknownSuggester,
                                         kind: item.kind, line: line(of: item.payload))
+            row.reviewContext = session.observedRevision.context
+            if item.namespace == "reading.books" {
+                await row.reviewBook(item, in: session)
+            }
             if item.namespace == "library", item.kind == "app" {
                 row.line = "The suggested app is unavailable."
                 if let app = try? JSONDecoder().decode(LibraryApp.self, from: item.payload),

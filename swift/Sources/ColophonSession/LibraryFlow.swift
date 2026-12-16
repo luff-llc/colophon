@@ -513,9 +513,14 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     // proposal for the same name arrives before the person answers.
     var registrationID: String?
     var destination: LibraryApp?
-    /// Whether accepting it can work: a suggestion of an app to open items with needs that app to be available.
+    // The identity and component revisions are part of the decision rechecked before signing.
+    var reviewContext: UUID?
+    var reviewedHeads: [String] = []
+    var bookReviewed = false
+    /// Whether the full change could be shown and its target is available.
     public var canAccept: Bool {
-        destination != nil || !(namespace == "library" && ["app", "default"].contains(kind))
+        if namespace == "reading.books" { return bookReviewed }
+        return destination != nil || !(namespace == "library" && ["app", "default"].contains(kind))
     }
     public init(id: String, namespace: String, from: String, kind: String, line: String?) {
         self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line

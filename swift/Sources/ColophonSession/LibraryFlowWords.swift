@@ -582,7 +582,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         /// A suggester the library has no name for.
         public static let unknownSuggester = "an app or agent you let in"
         /// A row that can't be accepted, with why.
-        public static let cannotAccept = "This can’t be accepted: the app it names isn’t available. You can decline it."
+        public static let cannotAccept = "You can decline this suggestion. It can’t be accepted here."
         public static func kind(_ kind: String) -> String {
             switch kind {
             case "capture": "A saved item"
