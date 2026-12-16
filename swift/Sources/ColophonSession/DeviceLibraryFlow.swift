@@ -1566,8 +1566,26 @@ import os
         for id in [pair.kept, pair.source] {
             if let held = asideReaders[id], !libraries.contains(where: { $0 === held }) { libraries.append(held) }
         }
+        // The kept library's local copy is what the next launch reads first (`keptCopyDecisions`), and it is often the
+        // only one that keeps device records: an earlier library made before them (Taupe 1.2) has no key on this device
+        // to declare them. Opened here when no reader holds it, and let go after the write.
+        var openedKept: ColophonSession?
+        if !libraries.contains(where: { $0.libraryID == pair.kept }),
+           let kept = try? await openAsideKept(pair.kept, localOnly: true) {
+            libraries.append(kept)
+            if kept !== session { openedKept = kept }
+        }
+        var written = false
         for library in libraries.sorted(by: { first, _ in first.libraryID == pair.kept }) {
-            await library.keepPairDecisions(decided, earlier: pair.source, declaring: library === session && canChangeKeys)
+            if await library.keepPairDecisions(decided, earlier: pair.source, declaring: library === session && canChangeKeys) {
+                written = true
+            }
+        }
+        if !written { Self.trace("pair decisions held in memory only: no library of the pair keeps device records") }
+        if let openedKept {
+            asideReaders.removeValue(forKey: pair.kept)
+            openedKept.stopSync()
+            await openedKept.lock()
         }
     }
 
@@ -3646,6 +3664,10 @@ import os
     static func trace(_ text: @autoclosure () -> String) {
         #if DEBUG
         NSLog("LibraryFlow: %@", text())
+        #else
+        // Release builds keep the step for TestFlight and sysdiagnose, with every id (a run of hex) cut out.
+        let line = text().replacing(/[0-9a-fA-F]{6,}/, with: "#")
+        log.info("\(line, privacy: .public)")
         #endif
     }
 
