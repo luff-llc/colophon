@@ -861,6 +861,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_read(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_agent_default_kinds(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_format_date(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_key_id(
@@ -2276,6 +2278,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_library_tools_read(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_agent_default_kinds(`namespace`: RustBuffer.ByValue,`access`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_format_date(`ms`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_key_id(`signing`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2512,6 +2516,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_read() and 0xFFFF) != 53839) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_agent_default_kinds() and 0xFFFF) != 15884) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_format_date() and 0xFFFF) != 57652) {
@@ -26936,6 +26943,23 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         FfiConverterString.lower(`callIdJson`),
         FfiConverterString.lower(`tool`),
         FfiConverterString.lower(`valueJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Default operations for comparing an agent's requested write or proposal access.
+         * An empty list means none are offered by default, never unrestricted access.
+         */
+    @Throws(AccountException::class) fun `accountAgentDefaultKinds`(`namespace`: kotlin.String, `access`: kotlin.String): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_agent_default_kinds(
+    
+        
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`access`),_status)
 }
     )
     }

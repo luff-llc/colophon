@@ -478,6 +478,16 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     public var changes: [String]
     /// The parts it may only suggest changes to: each change waits for the person (propose access).
     public var suggests: [String]
+    /// Scanning a new envelope replaces the pending pairing, even for the same member key.
+    let reviewID = UUID()
+    struct OperationScope: Sendable, Equatable {
+        let namespace: String
+        let suggests: Bool
+        let usual: [String]
+        let extra: [String]
+    }
+    var operations: [OperationScope] = []
+    var services: [ServiceTerms] = []
     /// The end of its access. Starts as the end the request asks for (nil: none); the approving screen may set an earlier
     /// one before `allow`, never a later one.
     public var ends: Date?

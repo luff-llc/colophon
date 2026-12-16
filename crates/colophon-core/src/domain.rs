@@ -335,6 +335,27 @@ impl ModuleRegistry {
         role_allows(self.module(namespace), kind, member)
     }
 
+    /// Operations offered to agents by default at this access level (agent access §6).
+    /// Read access and unknown namespaces offer no operations. This describes a request,
+    /// never a substitute for checking what the signed grant actually permits.
+    pub fn default_agent_kinds(&self, namespace: &str, access: &str) -> Vec<String> {
+        if !matches!(access, "write" | "propose") {
+            return Vec::new();
+        }
+        self.module(namespace)
+            .into_iter()
+            .flat_map(|module| module.cached_operations())
+            .filter(|op| {
+                match self.agent_policy(namespace, &op.name, crate::model::MemberKind::Agent) {
+                    AgentPolicy::Allowed => true,
+                    AgentPolicy::ProposeOnly => access == "propose",
+                    AgentPolicy::Withheld => false,
+                }
+            })
+            .map(|op| op.name.clone())
+            .collect()
+    }
+
     /// How a module offers a kind to this member on the tool surface.
     pub fn agent_policy(
         &self,

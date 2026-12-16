@@ -700,7 +700,27 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !asking.reads.isEmpty { lines.append("It will read \(Self.parts(asking.reads)).") }
         if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
         if !asking.suggests.isEmpty { lines.append(Self.suggestionLine(asking.suggests)) }
-        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty {
+        for scope in asking.operations {
+            let part = scope.namespace
+            if scope.usual.isEmpty && scope.extra.isEmpty {
+                lines.append(scope.suggests
+                    ? "No operation limit for suggestions in \(part). Each suggestion still needs approval."
+                    : "No operation limit for changes to \(part). This includes operations outside the usual permissions.")
+            }
+            if !scope.usual.isEmpty {
+                let action = scope.suggests ? "Suggested operations" : "Direct changes"
+                lines.append("\(action) for \(part) — \(Self.andList(scope.usual)).")
+            }
+            if !scope.extra.isEmpty {
+                let level = scope.suggests ? "suggestion" : "write"
+                lines.append("Outside the usual \(level) permissions for \(part) — \(Self.andList(scope.extra)).")
+            }
+        }
+        for service in asking.services {
+            let purposes = service.purposes == ["*"] ? "all purposes" : Self.andList(service.purposes)
+            lines.append("It can sign for \(service.audience) — \(purposes).")
+        }
+        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty && asking.services.isEmpty {
             lines.append("It asks for nothing in your library.")
         }
         if let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }

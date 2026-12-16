@@ -1934,6 +1934,40 @@ import ColophonHosts
         let session = try #require(flow.session)
         try await session.ensureCatalog()
         let account = try #require(session.libraryID)
+        // One key asks twice for the same level. Only the second line includes deletion.
+        let words = LibraryFlowWords(appName: "First", collection: "articles", items: "articles", device: "iPhone")
+        let requester = fixture.app("Book helper", items: MemoryKeychainItems()).keychain.keys
+        let keys = try await requester.publicKeys()
+        func ask(_ kinds: [String]) async throws -> DeviceAsking {
+            let terms = try #require(SessionWorker.canonicalJSON([
+                "records": [["namespace": books, "access": "propose", "kinds": kinds]]
+            ]))
+            let spec = RequestSpec(account: account, signing: keys.signing, agreement: keys.agreement, label: "Book helper",
+                                   kind: .agent, termsJson: terms,
+                                   created: try accountFormatDate(ms: Int64(Date().timeIntervalSince1970 * 1000) - 1000),
+                                   custody: nil, operator: nil, endpoints: [])
+            let signed = try AccountRequest.prepare(spec: spec)
+            let sig = try await requester.sign(body: try signed.step().body)
+            let bytes = try signed.finish(signature: Signature(signature: sig, authenticatorData: nil, clientData: nil)).raw
+            let result = await flow.read(code: SessionWorker.base64url(bytes))
+            return try #require(result)
+        }
+        let narrow = try await ask(["addBook"])
+        let broader = try await ask(["addBook", "deleteBook"])
+        #expect(narrow.id == broader.id)
+        let firstLines = words.letIn(narrow).lines
+        let nextLines = words.letIn(broader).lines
+        #expect(firstLines.contains("Suggested operations for reading.books — addBook."))
+        #expect(!firstLines.contains { $0.contains("deleteBook") })
+        #expect(nextLines.contains("Outside the usual suggestion permissions for reading.books — deleteBook."))
+        await flow.allow(narrow)
+        #expect(flow.notice?.cause == .changedMeanwhile)
+        #expect(flow.pendingApproval?.asking == broader)
+        #expect(!flow.access.contains { $0.id == broader.id })
+        await flow.refuse(broader)
+        #expect(flow.pendingApproval == nil)
+        #expect(!flow.access.contains { $0.id == broader.id })
+
         let agent = fixture.app("Agent", items: MemoryKeychainItems())
         let base = agent.configuration(home: nil)
         let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
@@ -1951,6 +1985,9 @@ import ColophonHosts
         #expect(asking.kind == .agent)
         #expect(asking.changes == ["reading.saved"])
         #expect(asking.suggests == ["notes"])
+        let unlimited = words.letIn(asking).lines
+        #expect(unlimited.contains("No operation limit for changes to reading.saved. This includes operations outside the usual permissions."))
+        #expect(unlimited.contains("No operation limit for suggestions in notes. Each suggestion still needs approval."))
         let end = Date().addingTimeInterval(86_400)
         asking.ends = end
         await flow.allow(asking)
@@ -1976,7 +2013,6 @@ import ColophonHosts
         #expect(Set(request.reads) == [podcasts, "library"])
         #expect(request.changes == [podcasts])
         #expect(request.suggests == ["library"])
-        let words = LibraryFlowWords(appName: "First", collection: "articles", items: "articles", device: "iPhone")
         let approvalLine = "It can suggest changes to app settings. Those changes need your approval."
         #expect(words.letIn(request).lines.contains(approvalLine))
         await flow.allow(request)

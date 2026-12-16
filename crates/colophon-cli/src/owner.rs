@@ -2397,6 +2397,24 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         info.label,
         describe(&info.terms)
     );
+    if info.kind == "agent" {
+        for entry in info.terms["records"].as_array().into_iter().flatten() {
+            let (Some(ns), Some(level @ ("propose" | "write"))) =
+                (entry["namespace"].as_str(), entry["access"].as_str())
+            else {
+                continue;
+            };
+            let scope = match entry["kinds"].as_array() {
+                Some(kinds) => kinds
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                None => "all operations, including those outside the default set".to_string(),
+            };
+            preview.push_str(&format!("\n  Requested {level} in {ns}: {scope}."));
+        }
+    }
     let extra = crate::join::exceptions(&info.terms);
     if !extra.is_empty() {
         preview.push_str(&format!(

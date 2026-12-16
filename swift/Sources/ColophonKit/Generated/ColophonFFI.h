@@ -2227,6 +2227,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_library_tools_failed(RustBuffer call_id_j
 RustBuffer uniffi_colophon_ffi_fn_func_library_tools_read(RustBuffer call_id_json, RustBuffer tool, RustBuffer value_json, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_AGENT_DEFAULT_KINDS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_AGENT_DEFAULT_KINDS
+RustBuffer uniffi_colophon_ffi_fn_func_account_agent_default_kinds(RustBuffer namespace, RustBuffer access, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_FORMAT_DATE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_FORMAT_DATE
 RustBuffer uniffi_colophon_ffi_fn_func_account_format_date(int64_t ms, RustCallStatus *_Nonnull out_status
@@ -2733,6 +2738,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_library_tools_failed(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_READ
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_LIBRARY_TOOLS_READ
 uint16_t uniffi_colophon_ffi_checksum_func_library_tools_read(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_AGENT_DEFAULT_KINDS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_AGENT_DEFAULT_KINDS
+uint16_t uniffi_colophon_ffi_checksum_func_account_agent_default_kinds(void
     
 );
 #endif

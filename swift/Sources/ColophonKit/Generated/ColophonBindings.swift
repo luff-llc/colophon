@@ -23282,6 +23282,19 @@ public func libraryToolsRead(callIdJson: String, tool: String, valueJson: String
 })
 }
 /**
+ * Default operations for comparing an agent's requested write or proposal access.
+ * An empty list means none are offered by default, never unrestricted access.
+ */
+public func accountAgentDefaultKinds(namespace: String, access: String)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_agent_default_kinds(
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(access),uniffiCallStatus
+    )
+})
+}
+/**
  * The §2.2 date text of a millisecond time.
  */
 public func accountFormatDate(ms: Int64)throws  -> String  {
@@ -23517,6 +23530,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_read() != 53839) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_agent_default_kinds() != 15884) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_format_date() != 57652) {
