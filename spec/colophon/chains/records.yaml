@@ -51,7 +51,7 @@
     - do: records.books
       expect: {json: {$.result.value.value.total: 1, "$.result.value.value.rows[0].title": Dune}}
     - do: account.leave
-      expect: {json: {$.memberId: "{member}", $.account: "{account}"}, stderr: {contains: "must still revoke"}}
+      expect: {json: {$.memberId: "{member}", $.account: "{account}"}, stderr: {contains: "colophon revoke "}}
     - do: account.status
       with: {actor: helper}
       expect: {json: {$.members: []}}
