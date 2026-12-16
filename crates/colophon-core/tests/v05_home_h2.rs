@@ -657,6 +657,33 @@ fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence
         assert_eq!(next.result, Ok(()));
         assert!(next.state.guard_head(n, &body_digest(&variants[4]), &clock, &clock).is_err());
     }
+    // Two local signatures race the peer forwarding its covering head. The
+    // third winner reaches us before the peer's head over the middle one.
+    let mut signer = a.clone();
+    for (index, candidate) in variants[..2].iter().enumerate() {
+        let digest = body_digest(candidate);
+        let at = due + 2_000 + index as i64;
+        let clock = format_date(at);
+        let admitted = admit(&signer, candidate, &clock);
+        assert_eq!(admitted.result, Ok(()));
+        let (guarded, _) = admitted.state.guard_head(n, &digest, &clock, &clock).unwrap();
+        let signed = admit(&guarded, &head(&ka, &account, n, &digest, at), &clock);
+        assert_eq!(signed.result, Ok(()));
+        signer = signed.state;
+    }
+    let clock = format_date(due + 2_003);
+    let replacement = admit(&signer, &variants[2], &clock);
+    assert_eq!(replacement.result, Ok(()));
+    let restarted = HomeState::from_bytes(&replacement.state.to_bytes().unwrap()).unwrap();
+    let winning = body_digest(&variants[2]);
+    assert!(restarted.guard_head(n, &winning, &clock, &clock).is_err());
+    let peer = head(&kb, &account, n, &body_digest(&variants[1]), due + 2_001);
+    let covered = admit(&restarted, &peer, &clock);
+    assert_eq!(covered.result, Ok(()));
+    let restored = HomeState::from_bytes(&covered.state.to_bytes().unwrap()).unwrap();
+    let (corrected, _) = restored.guard_head(n, &winning, &clock, &clock).unwrap();
+    let persisted = corrected.persisted().unwrap();
+    assert_eq!(persisted.objects().unwrap().entries.iter().filter(|e| entry_seq(e) == n).count(), 3);
     a = admit(&a, &variants[0], &now).state;
     a = admit(&a, &head(&kb, &account, n, &evidence, due + 1_500), &now).state;
     for candidate in &variants[1..] {

@@ -159,6 +159,16 @@ pub struct ReceiptToSign {
     #[serde(with = "b64_bytes")]
     pub body: Vec<u8>,
 }
+/// One displaced local signing awaiting the peer's covering head. Outside the
+/// verifier checkpoint, it is neither a candidate nor evidence for a signature.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct DeferredSigning {
+    seq: u64,
+    digest: String,
+    #[serde(with = "b64_bytes")]
+    entry: Vec<u8>,
+}
+
 /// Atomic, versioned, locally trusted home state; never accept this from peers.
 #[derive(Clone, Debug, Deserialize)]
 pub struct HomeState {
@@ -183,6 +193,7 @@ pub struct HomeState {
     /// without freeing these slots. The standing entry is retained in addition to these slots.
     #[serde(default)]
     candidate_slots: BTreeMap<u64, BTreeMap<String, String>>,
+    deferred_signing: Option<DeferredSigning>,
     /// The current decoded checkpoint. Its in-process fold provenance is never stored.
     #[serde(skip)]
     parsed: Option<Arc<Persisted>>,
@@ -208,7 +219,7 @@ impl Serialize for HomeState {
             _ => self.checkpoint_bytes.as_slice(),
         };
 
-        let mut state = serializer.serialize_struct("HomeState", 11)?;
+        let mut state = serializer.serialize_struct("HomeState", 12)?;
         state.serialize_field("version", &self.version)?;
         state.serialize_field("home", &self.home)?;
         state.serialize_field("checkpoint", &CheckpointBytes(checkpoint))?;
@@ -220,6 +231,7 @@ impl Serialize for HomeState {
         state.serialize_field("unmatched_receipts", &self.unmatched_receipts)?;
         state.serialize_field("signed_heads", &self.signed_heads)?;
         state.serialize_field("candidate_slots", &self.candidate_slots)?;
+        state.serialize_field("deferred_signing", &self.deferred_signing)?;
         state.end()
     }
 }
@@ -370,6 +382,7 @@ impl HomeState {
             unmatched_receipts: Vec::new(),
             signed_heads: Vec::new(),
             candidate_slots: BTreeMap::new(),
+            deferred_signing: None,
             parsed: Some(Arc::new(Persisted::from_verdict(
                 super::merged_objects(objects, &initial),
                 &initial,
@@ -541,7 +554,23 @@ impl HomeState {
     ) -> Result<(HomeState, HeadGuard)> {
         let now_ms = date(now, "home clock")?;
         let issued_ms = date(issued, "issued")?;
-        let (persisted, st) = self.context(now_ms)?;
+        // A peer's head may arrive after the body it covers lost its place.
+        // Re-offer that body through ordinary admission. Only a verified loser
+        // with a real evidence slot may rejoin the checkpoint. The proof below
+        // still has to account for every prior signing, including drafts.
+        let mut next = self.clone();
+        if let Some(saved) = self.deferred_signing.as_ref().filter(|s| s.seq == seq) {
+            let retry = admit(self, &saved.entry, now);
+            if matches!(retry.result, Err(Refusal::Conflict))
+                && retry.state.candidate_slots.get(&seq).is_some_and(|slots| {
+                    slots.values().any(|d| d == &saved.digest)
+                })
+            {
+                next = retry.state;
+                next.deferred_signing = None;
+            }
+        }
+        let (persisted, st) = next.context(now_ms)?;
         require(
             st.on_branch_digest(seq, digest),
             "a head for an entry this home has not verified on its branch",
@@ -552,7 +581,6 @@ impl HomeState {
             digest: digest.to_string(),
             issued: issued.to_string(),
         };
-        let mut next = self.clone();
         if next
             .signed_heads
             .iter()
@@ -609,6 +637,7 @@ impl HomeState {
             let at = newest.entry((*q, d.clone())).or_insert(*i);
             *at = (*at).max(*i);
         }
+        next.deferred_signing = next.deferred_signing.filter(|s| s.seq > settled);
         next.signed_heads.retain(|(q, d, i)| {
             Some(*i) == latest || (*q > settled && newest.get(&(*q, d.clone())) == Some(i))
         });
@@ -2270,6 +2299,24 @@ fn admit_candidate(
         let mut p = Persisted::checkpoint(&objects, persisted, now_ms);
         let mut notices = Vec::new();
         if stands {
+            // Ordinary catch-up sends entries before heads. If the old winner
+            // was locally signed and our own slot is already occupied, keep a
+            // single retry copy while a covering peer still has room. Never
+            // claim that peer's slot without its head or retain unsigned churn.
+            if slots.len() < homes.len() {
+                if let Some(old) = held.iter().find(|e| {
+                    e.seq == entry.seq
+                        && st.on_branch_digest(e.seq, &e.env.digest)
+                        && !slots.values().any(|d| d == &e.env.digest)
+                        && next.signed_heads.iter().any(|(q, d, _)| *q == e.seq && d == &e.env.digest)
+                }) {
+                    next.deferred_signing = Some(DeferredSigning {
+                        seq: old.seq,
+                        digest: old.env.digest.clone(),
+                        entry: old.raw.clone(),
+                    });
+                }
+            }
             // A grinding controller may replace the winner arbitrarily often. Keep only
             // the new winner and one piece of evidence per current covering home at this seq.
             let mut kept = p.objects().cloned().unwrap_or_default();
@@ -2771,6 +2818,7 @@ mod visible_tests {
             unmatched_receipts: Vec::new(),
             signed_heads: Vec::new(),
             candidate_slots: BTreeMap::new(),
+            deferred_signing: None,
             parsed: None,
         };
         let targets = home.receipted_targets();
