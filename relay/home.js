@@ -529,7 +529,10 @@ export class HomeSlot {
 
   /** `{seq, digest}` of the head this home last stored, for the stream's hello. */
   async ownHeadMark() {
-    const head = await this.headEnvelope().catch(() => null);
+    return this.headMark(await this.headEnvelope().catch(() => null));
+  }
+
+  headMark(head) {
     if (!head) return null;
     try {
       const { seq, digest } = JSON.parse(unb64(head.body)).authority;
@@ -1584,6 +1587,7 @@ export class HomeSlot {
     const snapshot = this.lock(async () => JSON.parse(JSON.stringify(this.forward)));
     this.saving = (this.saving ?? Promise.resolve()).then(async () => this.writeJson('forward.json', await snapshot)).catch((error) => {
       this.note('forward.json', `the forwarding state could not be saved: ${error.message}`);
+      return false;
     });
     return this.saving;
   }
@@ -1704,17 +1708,17 @@ export class HomeSlot {
       return sendBatch(fwd.from, fwd.entries.map((e) => JSON.parse(unb64(e))));
     };
     const receipts = (fwd.receipts ?? []).map((r) => JSON.parse(unb64(r)));
-    const sendBatch = async (from, entries) => {
-      const body = JSON.stringify({ from, entries, receipts });
+    const sendBatch = async (from, entries, attached = receipts) => {
+      const body = JSON.stringify({ from, entries, receipts: attached });
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return 0;
       const r = await this.fetchPeer(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });
       if (r.status === 413 && entries.length > 1) {
         await r.body?.cancel().catch(() => {});
         const half = Math.floor(entries.length / 2);
-        const first = await sendBatch(from, entries.slice(0, half));
+        const first = await sendBatch(from, entries.slice(0, half), attached);
         if (!(first >= 200 && first < 300) && !(fwd.exchange && first === 409)) return first;
-        return sendBatch(from + half, entries.slice(half));
+        return sendBatch(from + half, entries.slice(half), attached);
       }
       const said = r.status === 200 ? '' : await noteText(r);
       if (r.status === 200) await r.body?.cancel().catch(() => {});
@@ -1727,6 +1731,32 @@ export class HomeSlot {
       if (!head) return;
       const text = JSON.stringify(head);
       if (sha(text) === row.head) return;
+      // A peer can take our head but miss its entry. Once both branches
+      // converge, the normal suffix no longer contains that evidence.
+      // Offer only the exact displaced body verified by the module.
+      const next = this.headMark(head);
+      const old = row.offered;
+      if (next && old?.digest !== next.digest) {
+        if (old) {
+          const page = await this.lock(async () => this.wasm.call({
+            op: 'authority_page', state: this.state, now: this.clock(), after: old.seq - 1, limit: 1,
+          }));
+          const entry = page.displaced?.map((e) => JSON.parse(unb64(e)))
+            .find((e) => sha(unb64(e.body)) === old.digest);
+          if (entry) {
+            const status = await sendBatch(old.seq, [entry], []);
+            // §13.1 answers 409 even when retaining a losing candidate.
+            if (status !== 200 && status !== 409) return;
+          }
+        }
+        // Remember the offer before PUT: the peer may commit it even
+        // when we time out. A failed re-offer above leaves it due.
+        row.offered = next;
+        if (await this.saveForward() === false) {
+          row.offered = old;
+          return;
+        }
+      }
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return;
       const r = await this.fetchPeer(`${base}/records/heads/${this.key.memberId}.json`, { signal: this.peerSignal(timeout), method: 'PUT', headers: { 'content-type': 'application/json' }, body: text });
