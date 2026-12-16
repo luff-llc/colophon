@@ -439,9 +439,42 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var ends: Date?
     /// Its access ended (`ends` passed): it stays listed so it can be given access again.
     public var hasEnded = false
+    var account: String?
+    var grantSequence: UInt64?
     public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes
         self.suggests = suggests; self.ends = ends
+    }
+}
+
+/// A date-only review for one expired grant. Never use this as current access.
+public struct LibraryRenewal: Sendable, Equatable, Decodable {
+    public enum Result: Sendable, Equatable { case confirmed, reviewAgain, unconfirmed }
+    public struct Record: Sendable, Equatable, Decodable {
+        public enum Level: String, Sendable, Decodable { case read = "Read", propose = "Propose", write = "Write" }
+        public let namespace: String
+        public let access: Level
+        public let kinds: [String]?
+    }
+    public struct Service: Sendable, Equatable, Decodable {
+        public let audience: String
+        public let purposes: [String]?
+    }
+    let account: String
+    let member: String
+    let name: String
+    let since: UInt64
+    let expires: Int64?
+    let limit: Int64?
+    public let records: [Record]
+    public let services: [Service]
+    public let remaining: UInt64?
+
+    public var latestEnd: Date? { limit.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+
+    func sameGrant(as other: Self) -> Bool {
+        account == other.account && member == other.member && name == other.name && since == other.since
+            && limit == other.limit && records == other.records && services == other.services && remaining == other.remaining
     }
 }
 
@@ -716,6 +749,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func refuse(_ asking: DeviceAsking) async
     /// Removes a device and, when it holds one, its key of the library.
     func removeDevice(_ id: String) async
+    func renewalReview(for access: LibraryAccess) async -> LibraryRenewal?
+    func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result
     func removeAccess(_ id: String) async
     /// Gives a device, app or agent more: the parts it may read, suggest to or change (never less; remove it to give
     /// less), and its end (`nil`: none). Access that ended starts again with a new end. A library whose rules make
@@ -846,6 +881,8 @@ public extension LibraryFlow {
     var ownKeyIDs: Set<String> { [] }
     var accessParts: [String] { [] }
     func finishPendingKey() async {}
+    func renewalReview(for access: LibraryAccess) async -> LibraryRenewal? { nil }
+    func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result { .reviewAgain }
     func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async {}
     func signKeyChange(_ line: String) async -> String? { nil }
     func accept(_ suggestion: LibrarySuggestion) async {}

@@ -571,11 +571,11 @@ import Observation
         try await removeMember(memberID, mode: publish ? .revokeAndPublish : .revokeLocally)
     }
     /// Gives `memberID` a new end for its access (`renew`): later than it had, or again after it ended.
-    public func renewAccess(memberID: String, until end: Date) async throws {
+    public func renewAccess(memberID: String, until end: Date, reviewed: LibraryRenewal? = nil) async throws {
         await restore()
         let lease = context, generation = lockGeneration
         do {
-            let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded(.down)))
+            let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded()), reviewed: reviewed)
             if canPublish(lease, generation) { apply(snapshot) }
         } catch {
             if canPublish(lease, generation) { handleCommandError(error) }

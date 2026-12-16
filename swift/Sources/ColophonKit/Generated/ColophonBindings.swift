@@ -1818,6 +1818,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func removalFollowUp() throws  -> [RemovalFollowUp]
     
     /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+    func renewalScopeJson(member: String) throws  -> String?
+    
+    /**
      * Chunk paths of required blobs this device does not hold.
      */
     func requiredBlobFetches(namespace: String) throws  -> [String]
@@ -3633,6 +3639,20 @@ open func removalFollowUp()throws  -> [RemovalFollowUp]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_removal_follow_up(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+open func renewalScopeJson(member: String)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_renewal_scope_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(member),uniffiCallStatus
     )
 })
 }
@@ -23923,6 +23943,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() != 53938) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json() != 5313) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches() != 25336) {

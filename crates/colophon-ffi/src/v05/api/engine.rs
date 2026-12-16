@@ -1592,6 +1592,26 @@ impl AccountEngine {
     pub fn members(&self) -> Result<Vec<AccountMember>, AccountError> {
         self.run_early(|e| Ok(e.members().iter().map(cv::member).collect()))
     }
+    /// Terms a date-only renewal would restore, separate from the current member's access.
+    /// Include the library and grant sequence so a review cannot travel to a different grant.
+    pub fn renewal_scope_json(&self, member: String) -> Result<Option<String>, AccountError> {
+        self.acct(|a| {
+            let Some(scope) = a.renewal_scope(&member) else { return Ok(None) };
+            let Some(row) = a.members().into_iter().find(|m| m.member.id == member
+                && m.member.revoked_at.is_none() && !m.provisional && !m.home)
+                else { return Ok(None) };
+            // This screen describes record and service grants, not conditional or delegated ones.
+            if scope.conditions().is_some() || scope.depth() != 0 { return Ok(None) }
+            Ok(Some(serde_json::json!({
+                "account": a.id().as_str(), "member": member, "since": row.member.since,
+                "name": row.member.label, "expires": row.expires_ms,
+                "limit": a.member_law_end_ms(&member),
+                "records": scope.records().unwrap_or_default(),
+                "services": scope.services().unwrap_or_default(),
+                "remaining": scope.writes().map(|n| n.saturating_sub(row.member.writes))
+            }).to_string()))
+        })
+    }
     /// The ledger (JSON array, the 0.4 ledger shape).
     pub fn ledger_json(&self) -> Result<String, AccountError> {
         self.run(|e| write_json!(e.ledger()))

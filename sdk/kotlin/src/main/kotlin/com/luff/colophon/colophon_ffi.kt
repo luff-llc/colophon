@@ -1123,6 +1123,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_revision(
@@ -1793,6 +1795,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_rejudged(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_removal_follow_up(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_renewal_scope_json(`ptr`: Long,`member`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_required_blob_fetches(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2909,6 +2913,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() and 0xFFFF) != 53938) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json() and 0xFFFF) != 5313) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches() and 0xFFFF) != 25336) {
@@ -5635,6 +5642,12 @@ public interface AccountEngineInterface {
     fun `removalFollowUp`(): List<RemovalFollowUp>
     
     /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+    fun `renewalScopeJson`(`member`: kotlin.String): kotlin.String?
+    
+    /**
      * Chunk paths of required blobs this device does not hold.
      */
     fun `requiredBlobFetches`(`namespace`: kotlin.String): List<kotlin.String>
@@ -7998,6 +8011,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_removal_follow_up(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+    @Throws(AccountException::class)override fun `renewalScopeJson`(`member`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_renewal_scope_json(
+        it,
+        
+        FfiConverterString.lower(`member`),_status)
 }
     }
     )

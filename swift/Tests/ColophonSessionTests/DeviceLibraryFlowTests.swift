@@ -1921,7 +1921,7 @@ import ColophonHosts
         await ownerSession.lock()
     }
 
-    @Test func letsAnAgentInFromItsRequestLineWithAnEnd() async throws {
+    @Test(arguments: [false, true]) func letsAnAgentInFromItsRequestLineWithAnEnd(renewAfterExpiry: Bool) async throws {
         let fixture = try Fixture()
         var app = fixture.app("First")
         let podcasts = "listening.podcasts"
@@ -2000,6 +2000,63 @@ import ColophonHosts
         let ends = try #require(entry.ends)
         #expect(abs(ends.timeIntervalSince(end)) < 2)
         #expect(!flow.devices.contains { $0.id == asking.id })
+
+        // Reopen this library after the signed end. The other case continues to the real-time relay.
+        if renewAfterExpiry {
+            await session.lock()
+            let tomorrow = ends.addingTimeInterval(60)
+            let offset = tomorrow.timeIntervalSinceNow
+            let current: @Sendable () -> Date = { Date().addingTimeInterval(offset) }
+            app.now = current
+            let renewal = fixture.flow(app, named: "First")
+            await renewal.start()
+            let expired = try #require(renewal.access.first { $0.id == asking.id })
+            try #require(expired.hasEnded && expired.reads.isEmpty && expired.suggests.isEmpty && expired.changes.isEmpty)
+            let preview = try #require(await renewal.renewalReview(for: expired))
+            #expect(preview.records.first { $0.namespace == "notes" }?.access == .propose)
+            #expect(preview.records.first { $0.namespace == "reading.saved" }?.access == .write)
+            let later = tomorrow.addingTimeInterval(30 * 86_400)
+            await renewal.changeAccess(asking.id, reads: ["reading.saved"], suggests: [], changes: [], ends: later)
+            #expect(renewal.access.first { $0.id == asking.id } == expired)
+            // The owner changed the library rules while this sheet was open. Even bypassing
+            // the screen's refresh, the signing engine must reject the earlier review.
+            let owner = try #require(renewal.session)
+            let hosted = RelayHome(base: "https://books.test/v1/accounts/renew", clock: {
+                Int64((current().timeIntervalSince1970 * 1000).rounded())
+            }, scheduling: true)
+            defer { hosted.stop() }
+            let address = try #require(URL(string: hosted.base + "/"))
+            let destination = HomeConfiguration(endpoint: address, request: { account in
+                try hosted.start(account: account)
+                return try hosted.memberRequest(account: account)
+            }, transport: hosted.transport())
+            try await owner.appointHomes([destination])
+            owner.stopSync()
+            try #require(await owner.syncNow())
+            let limit = try JSONSerialization.data(withJSONObject: [
+                "member": asking.id, "scope": ["notes": "read", "reading.saved": "write"],
+                "expires": Int(tomorrow.timeIntervalSince1970) + 45 * 86_400
+            ], options: [.sortedKeys])
+            try await owner.performAct("member.limit", arguments: limit, confirmFinalSync: { _ in true })
+            do {
+                try await owner.renewAccess(memberID: asking.id, until: later, reviewed: preview)
+                Issue.record("Renewed a different scope without a fresh review")
+            } catch SessionError.staleRevision {}
+            #expect(await renewal.giveAccessAgain(preview, until: later) == .reviewAgain)
+            let revised = try #require(await renewal.renewalReview(for: expired))
+            #expect(revised.records.first { $0.namespace == "notes" }?.access == .read)
+            #expect(revised.latestEnd != nil)
+            #expect(renewal.access.first { $0.id == asking.id }?.hasEnded == true)
+            try #require(await renewal.giveAccessAgain(revised, until: later) == .confirmed)
+            let restored = try #require(renewal.access.first { $0.id == asking.id })
+            #expect(!restored.hasEnded && restored.suggests.isEmpty && restored.changes == entry.changes)
+            #expect(Set(restored.reads) == ["notes", "reading.saved"])
+            #expect(restored.ends == later)
+            #expect(await renewal.giveAccessAgain(revised, until: nil) == .reviewAgain)
+            #expect(renewal.access.first { $0.id == asking.id } == restored)
+            await renewal.session?.lock()
+            return
+        }
 
         // A separate player writes podcasts but can only suggest a change of player.
         let player = ColophonSession(configuration: SessionConfiguration(

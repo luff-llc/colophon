@@ -2015,15 +2015,39 @@ actor SessionWorker {
         return shown.law?.amendDelay ?? 0
     }
 
+    private nonisolated static func renewalReview(_ engine: AccountEngine, member: String) throws -> LibraryRenewal {
+        guard let json = try engine.renewalScopeJson(member: member) else { throw SessionError.staleRevision }
+        return try JSONDecoder().decode(LibraryRenewal.self, from: Data(json.utf8))
+    }
+
+    func renewalReview(member: String) async throws -> LibraryRenewal {
+        try await gated {
+            guard !combining, !locked else { throw SessionError.notReady }
+            _ = try await reconcile()
+            guard let engine else { throw SessionError.notReady }
+            return try await engine.run { try Self.renewalReview($0, member: member) }
+        }
+    }
+
     /// Gives a member already in a new end for its access (`renew`), signed by the owner key: an end that passed starts
     /// its access again until `expiresMs`.
-    func renew(member: String, expiresMs: Int64) async throws -> SessionSnapshot {
+    func renew(member: String, expiresMs: Int64, reviewed: LibraryRenewal?) async throws -> SessionSnapshot {
         try await gated {
             guard !combining, !locked else { throw SessionError.notReady }
             if engine == nil { _ = try await reconcile() }
+            let checkedAt = nowMs
             try await withOwner { owner, custody, ownerID in
                 let written = try await owner.execute(custody: custody) { engine in
-                    try withEntropy(32) { try engine.beginRenew(member: member, expiresMs: expiresMs, signers: [ownerID], entropy: $0) }
+                    guard let row = try engine.members().first(where: { $0.id == member && $0.revokedAt == nil && !$0.provisional }),
+                          let previous = row.expiresMs, previous < expiresMs, expiresMs > checkedAt
+                    else { throw SessionError.staleRevision }
+                    if let reviewed {
+                        guard previous < checkedAt, reviewed == (try Self.renewalReview(engine, member: member)),
+                              reviewed.limit.map({ expiresMs <= $0 }) ?? true else { throw SessionError.staleRevision }
+                    } else if previous < checkedAt {
+                        throw SessionError.staleRevision
+                    }
+                    return try withEntropy(32) { try engine.beginRenew(member: member, expiresMs: expiresMs, signers: [ownerID], entropy: $0) }
                 }
                 try await persist(written, on: owner)
             }
