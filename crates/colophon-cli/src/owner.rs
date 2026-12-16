@@ -3629,11 +3629,38 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     for ns in &none {
         want.remove(ns);
     }
+    // Check increases before changing either the signed terms or the law ceiling.
+    let mut operations = BTreeMap::new();
+    if m.member.kind == colophon_core::model::MemberKind::Agent {
+        use colophon_core::v05::terms::Access;
+        let options = account.agent_edit_options(&id);
+        for (ns, rank) in &named {
+            if *rank == 0 || have.get(ns).is_some_and(|old| old >= rank) {
+                continue;
+            }
+            let level = if *rank == 1 { Access::Propose } else { Access::Write };
+            let kinds = options.iter().find(|e| &e.namespace == ns && e.access == level)
+                .and_then(|e| e.kinds.as_ref())
+                .ok_or_else(|| usage(format!(
+                    "cannot preserve the operation limits for {ns} at that level. Review a new request instead."
+                )))?;
+            operations.insert(ns.clone(), kinds.clone());
+        }
+        if !operations.is_empty() && expires.is_some() {
+            return Err(usage("review a change to the end date separately from new agent operations"));
+        }
+    }
     // More than its terms: they widen. Less than it has: the law holds it to less.
     let widen: Vec<Value> = named
         .iter()
         .filter(|(ns, r)| terms.get(*ns).is_none_or(|t| *r > t))
-        .map(|(ns, r)| json!({"namespace": ns, "access": level_name(*r)}))
+        .map(|(ns, r)| {
+            let mut record = json!({"namespace": ns, "access": level_name(*r)});
+            if let Some(kinds) = operations.get(ns) {
+                record["kinds"] = json!(kinds);
+            }
+            record
+        })
         .collect();
     let (me_lib, world) = account.law_world();
     let held = world
@@ -3691,6 +3718,9 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         "\"{label}\" ({id}) {before}.\nFrom then on: {after}, {}.",
         end_text(after_end)
     ));
+    for (ns, kinds) in &operations {
+        env.say(&format!("  {ns} operations — {}", kinds.join(", ")));
+    }
     if let Some(scope) = &restoring {
         env.say("Renewal keeps the current library limits and shares missing history in the permitted collections.");
         for entry in scope.records().unwrap_or_default() {

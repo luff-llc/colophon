@@ -823,6 +823,40 @@ impl Account {
         }
     }
 
+    /// Operation lists the level editor can offer an agent. An existing record is
+    /// replaced as a whole on widening. Never drop its limit, or silently turn a
+    /// proposal-only operation into a direct write. Only a new collection gets defaults.
+    pub fn agent_edit_options(&self, id: &str) -> Vec<RecordsEntry> {
+        let Some(m) = self.d.auth.state().members().iter().rev().find(|m| m.request.member_id() == id)
+        else { return Vec::new() };
+        if model_kind(&m.request.kind) != crate::model::MemberKind::Agent
+            || m.revoked_seq.is_some() || m.provisional.is_some() || m.terms.import()
+        {
+            return Vec::new();
+        }
+        let mut options = Vec::new();
+        for ns in self.d.auth.namespaces() {
+            let prior = m.record_entry_at(ns, u64::MAX);
+            for (access, name) in [(Access::Propose, "propose"), (Access::Write, "write")] {
+                let allowed = self.modules().default_agent_kinds(ns, name);
+                let kinds = match prior {
+                    None => allowed,
+                    Some(entry) => {
+                        let Some(kinds) = &entry.kinds else { continue };
+                        if !kinds.iter().all(|k| allowed.contains(k)) {
+                            continue;
+                        }
+                        kinds.clone()
+                    }
+                };
+                if !kinds.is_empty() {
+                    options.push(RecordsEntry { namespace: ns.clone(), access, kinds: Some(kinds) });
+                }
+            }
+        }
+        options
+    }
+
     /// A member's signed record terms: each namespace and the most it was given there (0 read,
     /// 1 propose, 2 write), before any law holds it to less.
     pub fn member_terms(&self, id: &str) -> Vec<(String, u8)> {

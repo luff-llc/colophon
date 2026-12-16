@@ -565,6 +565,10 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
 
     // A suggestion is not a direct write. Both interfaces must also name the read-only collection.
     let member = capped["approved"].as_str().unwrap();
+    // The default suggestion list includes edits which require approval. Increasing
+    // the level cannot turn those into writes or discard the operation list.
+    let denied = rig.owner(&["access", member, "--write", "reading.books", "--yes"]);
+    assert!(denied.err().is_some_and(|e| e.to_string().contains("operation limits")));
     let limited = rig.owner_ok(&["access", member, "--until", "1d", "--yes"]);
     assert_eq!(limited["narrowed"], true);
     rig.agent_ok(&["--as", "suggester", "sync"]);

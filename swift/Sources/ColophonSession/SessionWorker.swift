@@ -2031,7 +2031,7 @@ actor SessionWorker {
 
     /// Gives a member already in a new end for its access (`renew`), signed by the owner key: an end that passed starts
     /// its access again until `expiresMs`.
-    func renew(member: String, expiresMs: Int64, reviewed: LibraryRenewal?) async throws -> SessionSnapshot {
+    func renew(member: String, expiresMs: Int64, reviewed: LibraryRenewal?, extendingActive: Bool) async throws -> SessionSnapshot {
         try await gated {
             guard !combining, !locked else { throw SessionError.notReady }
             if engine == nil { _ = try await reconcile() }
@@ -2042,7 +2042,7 @@ actor SessionWorker {
                           let previous = row.expiresMs, previous < expiresMs, expiresMs > checkedAt
                     else { throw SessionError.staleRevision }
                     if let reviewed {
-                        guard previous < checkedAt, reviewed == (try Self.renewalReview(engine, member: member)),
+                        guard (previous >= checkedAt) == extendingActive, reviewed == (try Self.renewalReview(engine, member: member)),
                               reviewed.limit.map({ expiresMs <= $0 }) ?? true else { throw SessionError.staleRevision }
                     } else if previous < checkedAt {
                         throw SessionError.staleRevision
@@ -2160,7 +2160,7 @@ actor SessionWorker {
     // Only revoke promises immediate removal. A named law act may be a proposal.
     enum ActMode: Sendable { case law, revokeLocally, revokeAndPublish, retireApp }
     struct PendingRetirement: Error { let digest: String }
-    func performAct(_ act: String, arguments: Data, mode: ActMode,
+    func performAct(_ act: String, arguments: Data, mode: ActMode, reviewed: LibraryRenewal? = nil,
                     confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws -> SessionSnapshot {
         let review = try await gated { () -> FinalSync? in
             guard !combining, !locked else { throw SessionError.notReady }
@@ -2170,6 +2170,7 @@ actor SessionWorker {
             let plan = try JSONDecoder().decode(ActPlan.self, from: preview)
             if mode != .law { try plan.requireImmediateRemoval() }
             guard plan.endsMembership || !plan.endsWriting.isEmpty else { return nil }
+            guard reviewed == nil else { throw SessionError.staleRevision }
             let homes = try await device.run { try $0.exchangeHomes() }
             // Removal keeps the departing member's verified heads. On a shared folder the
             // owner already reads the entire medium. A hosted library must catch up first.
@@ -2190,6 +2191,10 @@ actor SessionWorker {
             return try await gated {
                 guard !combining, !locked else { throw SessionError.notReady }
                 try await withOwner { owner, custody, ownerID in
+                    if let reviewed {
+                        let current = try await owner.run { try Self.renewalReview($0, member: reviewed.member) }
+                        guard current == reviewed else { throw SessionError.staleRevision }
+                    }
                     try await runAct(act, arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
                                      requireImmediate: mode != .law)
                 }

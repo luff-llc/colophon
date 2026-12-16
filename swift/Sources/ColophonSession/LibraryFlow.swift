@@ -440,6 +440,7 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     /// Its access ended (`ends` passed): it stays listed so it can be given access again.
     public var hasEnded = false
     var account: String?
+    public internal(set) var isAgent = false
     var grantSequence: UInt64?
     public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes
@@ -447,7 +448,8 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     }
 }
 
-/// A date-only review for one expired grant. Never use this as current access.
+/// Review of one grant under the current law. While expired these are the rights
+/// that would return, never evidence of current access.
 public struct LibraryRenewal: Sendable, Equatable, Decodable {
     public enum Result: Sendable, Equatable { case confirmed, reviewAgain, unconfirmed }
     public struct Record: Sendable, Equatable, Decodable {
@@ -469,6 +471,11 @@ public struct LibraryRenewal: Sendable, Equatable, Decodable {
     public let records: [Record]
     public let services: [Service]
     public let remaining: UInt64?
+    public let agentOptions: [Record]
+
+    public func operations(for part: String, level: Record.Level) -> [String]? {
+        agentOptions.first { $0.namespace == part && $0.access == level }?.kinds
+    }
 
     public var latestEnd: Date? { limit.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
 
@@ -755,7 +762,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Gives a device, app or agent more: the parts it may read, suggest to or change (never less; remove it to give
     /// less), and its end (`nil`: none). Access that ended starts again with a new end. A library whose rules make
     /// changes wait proposes it, with a notice that says when.
-    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async
+    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal?) async
     /// What apps and agents with propose access suggested in the parts this app changes, waiting for the person.
     /// A partial local read cannot establish that no suggestions are waiting.
     func suggestions() async -> (rows: [LibrarySuggestion], complete: Bool)
@@ -883,7 +890,7 @@ public extension LibraryFlow {
     func finishPendingKey() async {}
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal? { nil }
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result { .reviewAgain }
-    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async {}
+    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal?) async {}
     func signKeyChange(_ line: String) async -> String? { nil }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}

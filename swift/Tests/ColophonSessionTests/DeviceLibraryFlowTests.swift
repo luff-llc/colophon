@@ -1968,6 +1968,32 @@ import ColophonHosts
         #expect(flow.pendingApproval == nil)
         #expect(!flow.access.contains { $0.id == broader.id })
 
+        // A fresh narrower request can go from suggestions to writing exactly one operation.
+        var booksOnly = try await ask(["addBook"])
+        booksOnly.ends = Date().addingTimeInterval(86_400)
+        await flow.allow(booksOnly)
+        await session.refresh()
+        let bookAgent = try #require(flow.access.first { $0.id == booksOnly.id })
+        let shown = try #require(await flow.renewalReview(for: bookAgent))
+        #expect(shown.operations(for: books, level: .write) == ["addBook"])
+        await flow.changeAccess(bookAgent.id, reads: [], suggests: [], changes: [books], ends: bookAgent.ends, reviewed: shown)
+        await session.refresh()
+        let edited = try #require(flow.access.first { $0.id == bookAgent.id })
+        let signed = try #require(await flow.renewalReview(for: edited))
+        #expect(signed.records.first { $0.namespace == books }?.access == .write)
+        #expect(signed.records.first { $0.namespace == books }?.kinds == ["addBook"])
+        await flow.changeAccess(bookAgent.id, reads: [], suggests: [], changes: [podcasts], ends: bookAgent.ends, reviewed: shown)
+        #expect(flow.notice?.cause == .changedMeanwhile)
+        #expect(flow.access.contains(edited))
+        let laterEnd = try #require(edited.ends).addingTimeInterval(86_400)
+        do {
+            try await session.renewAccess(memberID: edited.id, until: laterEnd, reviewed: shown, extendingActive: true)
+            Issue.record("A stale agent review extended a different grant")
+        } catch SessionError.staleRevision {}
+        await flow.changeAccess(edited.id, reads: [], suggests: [], changes: [books], ends: laterEnd, reviewed: signed)
+        await session.refresh()
+        #expect(flow.access.first { $0.id == edited.id }?.ends == laterEnd)
+
         let agent = fixture.app("Agent", items: MemoryKeychainItems())
         let base = agent.configuration(home: nil)
         let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
@@ -2000,6 +2026,18 @@ import ColophonHosts
         let ends = try #require(entry.ends)
         #expect(abs(ends.timeIntervalSince(end)) < 2)
         #expect(!flow.devices.contains { $0.id == asking.id })
+
+        // An unrestricted suggestion cannot silently become unrestricted direct writing.
+        let activeGrant = try #require(await flow.renewalReview(for: entry))
+        #expect(entry.isAgent)
+        #expect(activeGrant.operations(for: "notes", level: .write) == nil)
+        await flow.changeAccess(entry.id, reads: [], suggests: [], changes: ["notes"], ends: ends, reviewed: activeGrant)
+        #expect(flow.notice?.cause == .changedMeanwhile)
+        #expect(flow.access.contains(entry))
+        await flow.changeAccess(entry.id, reads: [], suggests: [], changes: ["notes"],
+                                ends: ends.addingTimeInterval(86_400), reviewed: activeGrant)
+        #expect(flow.notice?.cause == .changedMeanwhile)
+        #expect(flow.access.contains(entry))
 
         // Reopen this library after the signed end. The other case continues to the real-time relay.
         if renewAfterExpiry {

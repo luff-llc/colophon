@@ -571,11 +571,13 @@ import Observation
         try await removeMember(memberID, mode: publish ? .revokeAndPublish : .revokeLocally)
     }
     /// Gives `memberID` a new end for its access (`renew`): later than it had, or again after it ended.
-    public func renewAccess(memberID: String, until end: Date, reviewed: LibraryRenewal? = nil) async throws {
+    public func renewAccess(memberID: String, until end: Date, reviewed: LibraryRenewal? = nil,
+                            extendingActive: Bool = false) async throws {
         await restore()
         let lease = context, generation = lockGeneration
         do {
-            let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded()), reviewed: reviewed)
+            let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded()),
+                                                  reviewed: reviewed, extendingActive: extendingActive)
             if canPublish(lease, generation) { apply(snapshot) }
         } catch {
             if canPublish(lease, generation) { handleCommandError(error) }
@@ -596,12 +598,17 @@ import Observation
         let arguments = try JSONEncoder().encode(["key": memberID])
         try await applyAct("device.remove", arguments: arguments, mode: mode)
     }
+    func editAccess(arguments: Data, reviewed: LibraryRenewal?) async throws {
+        try await applyAct("member.access", arguments: arguments, reviewed: reviewed)
+    }
+
     private func applyAct(_ act: String, arguments: Data, mode: SessionWorker.ActMode = .law,
+                          reviewed: LibraryRenewal? = nil,
                           confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
         await restore()
         let lease = context, generation = lockGeneration
         do {
-            let snapshot = try await worker.performAct(act, arguments: arguments, mode: mode,
+            let snapshot = try await worker.performAct(act, arguments: arguments, mode: mode, reviewed: reviewed,
                                                        confirmFinalSync: confirmFinalSync)
             if canPublish(lease, generation) { apply(snapshot) }
         } catch SessionError.finalSyncDeclined {
