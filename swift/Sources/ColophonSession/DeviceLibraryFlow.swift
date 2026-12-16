@@ -1569,11 +1569,20 @@ import os
         // The kept library's local copy is what the next launch reads first (`keptCopyDecisions`), and it is often the
         // only one that keeps device records: an earlier library made before them (Taupe 1.2) has no key on this device
         // to declare them. Opened here when no reader holds it, and let go after the write.
+        // When this app has no copy of it yet (another app on the device joined it), it is fetched from its home.
         var openedKept: ColophonSession?
-        if !libraries.contains(where: { $0.libraryID == pair.kept }),
-           let kept = try? await openAsideKept(pair.kept, localOnly: true) {
-            libraries.append(kept)
-            if kept !== session { openedKept = kept }
+        if !libraries.contains(where: { $0.libraryID == pair.kept }) {
+            var kept = try? await openAsideKept(pair.kept, localOnly: true)
+            if kept == nil {
+                Self.trace("pair decisions: no local copy of the kept library; opening it from its home")
+                kept = try? await openAsideKept(pair.kept)
+            }
+            if let kept {
+                libraries.append(kept)
+                if kept !== session { openedKept = kept }
+            } else {
+                Self.trace("pair decisions: the kept library could not be opened")
+            }
         }
         var written = false
         for library in libraries.sorted(by: { first, _ in first.libraryID == pair.kept }) {
