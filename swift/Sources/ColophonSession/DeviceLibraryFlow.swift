@@ -138,6 +138,8 @@ import os
     @ObservationIgnored private var asideReaders: [String: ColophonSession] = [:]
     /// The journey's read after a launch or an adoption: runs after the library is open, never before.
     @ObservationIgnored private var journeyRefresh: Task<Void, Never>?
+    /// An arrival's check of what Found would bring, while it reads on behind Found (`askOnlyWithSomethingToBring`).
+    @ObservationIgnored private var foundCheck: (pair: LibraryPair, task: Task<CombinePlan?, Never>)?
 
     private func dropAsideReaders() {
         let readers = asideReaders.values
@@ -711,7 +713,10 @@ import os
     }
 
     public func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan {
-        try await previewCombineAside(pair, insideWork: false)
+        // The arrival's check is this same read: the Found screen takes its answer rather than reading both libraries
+        // again beside it.
+        if let check = foundCheck, check.pair == pair, let plan = await check.task.value { return plan }
+        return try await previewCombineAside(pair, insideWork: false)
     }
 
     /// `insideWork`: called by a step that already holds `isWorking` (an arrival during an adoption), which this
@@ -1569,21 +1574,12 @@ import os
         // The kept library's local copy is what the next launch reads first (`keptCopyDecisions`), and it is often the
         // only one that keeps device records: an earlier library made before them (Taupe 1.2) has no key on this device
         // to declare them. Opened here when no reader holds it, and let go after the write.
-        // When this app has no copy of it yet (another app on the device joined it), it is fetched from its home.
         var openedKept: ColophonSession?
-        if !libraries.contains(where: { $0.libraryID == pair.kept }) {
+        if !libraries.contains(where: { $0.libraryID == pair.kept }),
+           let kept = try? await openAsideKeptAnew(pair.kept, localOnly: true) {
             // A reader of its own, never one another step holds: it is locked again after the write.
-            var kept = try? await openAsideKeptAnew(pair.kept, localOnly: true)
-            if kept == nil {
-                Self.trace("pair decisions: no local copy of the kept library; opening it from its home")
-                kept = try? await openAsideKeptAnew(pair.kept, localOnly: false)
-            }
-            if let kept {
-                libraries.append(kept)
-                if kept !== session { openedKept = kept }
-            } else {
-                Self.trace("pair decisions: the kept library could not be opened")
-            }
+            libraries.append(kept)
+            openedKept = kept
         }
         var written = false
         for library in libraries.sorted(by: { first, _ in first.libraryID == pair.kept }) {
@@ -1591,16 +1587,39 @@ import os
                 written = true
             }
         }
-        if written { forgetUnkeptDecisions(pair) }
-        else {
-            Self.trace("pair decisions wait on this device: no library of the pair keeps device records now")
-            keepUnkeptDecisions(decided, for: pair)
+        // Its publication goes behind the open library: a home that never answers must not hold the choice.
+        if let openedKept { Task { [weak self] in await self?.letGo(openedKept) } }
+        if written {
+            forgetUnkeptDecisions(pair)
+            return
         }
-        if let openedKept {
-            if !openedKept.isSyncPaused { _ = await openedKept.syncNow() }
-            openedKept.stopSync()
-            await openedKept.lock()
+        // No library here keeps it now: the choice waits on this device at once, and the kept library is fetched from its
+        // home behind the open library (another app on the device joined it, so this app has no copy). The person never
+        // waits on that home: a silent one held the app for 94 s (gate, Dec 16).
+        Self.trace("pair decisions wait on this device: no library of the pair here keeps device records now")
+        keepUnkeptDecisions(decided, for: pair)
+        guard openedKept == nil, !libraries.contains(where: { $0.libraryID == pair.kept }) else { return }
+        Task { [weak self] in await self?.keepDecisionsFromHome(decided, for: pair) }
+    }
+
+    /// Writes a waiting choice into the kept library read from its home, then lets that reader go. The choice stays on
+    /// this device (`pair-decisions-unkept.json`) until a write lands; a later one wins over it.
+    private func keepDecisionsFromHome(_ decided: PairDecisions, for pair: LibraryPair) async {
+        Self.trace("pair decisions: no local copy of the kept library; opening it from its home")
+        guard let kept = try? await openAsideKeptAnew(pair.kept, localOnly: false) else {
+            Self.trace("pair decisions: the kept library could not be opened")
+            return
         }
+        let written = await kept.keepPairDecisions(decided, earlier: pair.source, declaring: false)
+        await letGo(kept)
+        // Only the choice that was written is forgotten: one the person made meanwhile waits for its own write.
+        if written, unkeptDecisions(pair) == decided { forgetUnkeptDecisions(pair) }
+    }
+
+    private func letGo(_ reader: ColophonSession) async {
+        if !reader.isSyncPaused { _ = await reader.syncNow() }
+        reader.stopSync()
+        await reader.lock()
     }
 
     /// A choice made while no library of the pair could keep it: on this device only until one does, then deleted. It is
@@ -1845,13 +1864,45 @@ import os
         if try await resumeJourney(pair) { return }
         setJourney(pair, working: .earlier, step: .found)
         state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
-        // Found only when the earlier library holds something the kept one lacks. With nothing to bring (an empty
-        // earlier library, or everything already in), the kept library opens quietly, the earlier one stays aside and
-        // the question isn't asked (Wave 4d: Sepia showed Found with nothing in it after a join).
-        if let plan = try? await previewCombineAside(pair, insideWork: insideWork), !Self.hasSomethingToBring(plan) {
-            await choose(.separate, working: .kept, insideWork: insideWork)
+        await askOnlyWithSomethingToBring(pair, insideWork: insideWork)
+    }
+
+    /// Found only when the earlier library holds something the kept one lacks. With nothing to bring (an empty earlier
+    /// library, or everything already in), the kept library opens quietly, the earlier one stays aside and the question
+    /// isn't asked (Wave 4d: Sepia showed Found with nothing in it after a join).
+    ///
+    /// Knowing that reads both libraries, the kept one often from its home. A home that takes the connection and never
+    /// answers held the app on its opening screen for 94 s (gate, Dec 16, Taupe on a 1.2-shape phone), so the check waits
+    /// `foundCheckWait`, as a launch waits for its sync. Past that Found shows and can be answered; the check reads on,
+    /// and one that then finds nothing to bring still opens the kept library quietly, unless the person chose first.
+    private func askOnlyWithSomethingToBring(_ pair: LibraryPair, insideWork: Bool) async {
+        foundCheck?.task.cancel()
+        // The check never takes `isWorking`: past the wait it runs beside the Found screen the person may answer.
+        let task = Task { [weak self] () -> CombinePlan? in try? await self?.previewCombineAside(pair, insideWork: true) }
+        foundCheck = (pair, task)
+        let settled = Task { await task.value.map { !Self.hasSomethingToBring($0) } ?? false }
+        if await Self.finishes(settled, within: Self.foundCheckWait) {
+            if foundCheck?.task == task { foundCheck = nil }
+            if await settled.value { await choose(.separate, working: .kept, insideWork: insideWork) }
+            return
+        }
+        Self.trace("found: still reading what there is to bring; Found shows meanwhile")
+        Task { [weak self] in
+            let nothingToBring = await settled.value
+            guard let self, self.foundCheck?.task == task else { return }
+            self.foundCheck = nil
+            guard nothingToBring, case .otherLibrary = self.state, self.asideLibraries == pair, self.decisions(pair) == nil
+            else { return }
+            await self.choose(.separate, working: .kept)
         }
     }
+
+    /// How long an arrival waits to learn whether Found has anything to ask, before it shows Found: the launch's own
+    /// wait for a sync (`syncBrieflyMs`).
+    static let foundCheckWait: Duration = .seconds(2)
+
+    /// Waits for the check an arrival left reading behind Found, for tests and hosts that must see what it decided.
+    public func foundCheckFinished() async { _ = await foundCheck?.task.value }
 
     /// Whether a bring-in would bring anything: the earlier library holds items and not all are in the kept one.
     nonisolated static func hasSomethingToBring(_ plan: CombinePlan) -> Bool {
@@ -1897,6 +1948,8 @@ import os
         if !insideWork { isWorking = true }
         notice = nil
         defer { if !insideWork { isWorking = false } }
+        // The person answered: the arrival's check of what Found would bring has nothing left to decide.
+        if let check = foundCheck, check.pair == pair, !insideWork { check.task.cancel(); foundCheck = nil }
         do {
             try await checkAside(pair)
             var record = decisions(pair) ?? PairDecisions(choice: choice, working: side)
