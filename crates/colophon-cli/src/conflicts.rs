@@ -57,11 +57,10 @@ pub(crate) fn open(s: &Session) -> CliResult<Vec<(String, Vec<Value>)>> {
     if account.may_read(BOOKS) {
         let mut rows = Vec::new();
         let mut args = json!({"limit": 100});
-        loop {
-            let page = match s.engine.query(BOOKS, "openConflicts", args.clone())? {
-                colophon_core::model::Outcome::Success { value, .. } => value["value"].clone(),
-                _ => break,
-            };
+        while let colophon_core::model::Outcome::Success { value, .. } =
+            s.engine.query(BOOKS, "openConflicts", args.clone())?
+        {
+            let page = &value["value"];
             rows.extend(page["rows"].as_array().cloned().unwrap_or_default());
             match page["next"].as_str() {
                 Some(next) if rows.len() < 1000 => args["cursor"] = json!(next),

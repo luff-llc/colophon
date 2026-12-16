@@ -287,7 +287,7 @@ impl dyn DomainModule + '_ {
         }
         // Built outside the lock: a module's builder may itself read the registry.
         let built: &'static [Spec] = Box::leak(self.operations().into_boxed_slice());
-        *cache
+        cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(key)

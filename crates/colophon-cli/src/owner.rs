@@ -2796,13 +2796,13 @@ impl PodcastFill<'_> {
             "title": format!("Episode {i}"), "showTitle": format!("Show {}", i % shows),
             "audioURL": self.audio(i), "duration": duration, "published": Self::published(i)})));
         // Most episodes were listened to, some more than once; a third were finished.
-        if i % 5 != 0 {
+        if !i.is_multiple_of(5) {
             for step in 1..=(1 + i % 3) {
                 ops.push(("position", json!({"id": episode, "show": show,
                     "seconds": duration * step as f64 / 4.0, "duration": duration})));
             }
         }
-        if i % 3 == 0 {
+        if i.is_multiple_of(3) {
             ops.push(("setState", json!({"id": episode, "show": show, "consumption": "completed"})));
         }
         if i % 100 == 99 {

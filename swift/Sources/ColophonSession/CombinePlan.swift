@@ -101,6 +101,17 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
         let reasons: [String]?
     }
 
+    /// More source records can arrive during a copy. The copy itself can reduce the
+    /// remaining overlap and conflicts. It must never authorize a new warning.
+    func canContinueCopy(reviewed: CombinePlan, afterCopy: Bool) -> Bool {
+        guard itemsThatCannotBeCarried == reviewed.itemsThatCannotBeCarried,
+              needsCatalogForItems == reviewed.needsCatalogForItems else { return false }
+        if afterCopy, let conflictsExpected, let original = reviewed.conflictsExpected {
+            return itemsPresentInBoth <= reviewed.itemsPresentInBoth && conflictsExpected <= original
+        }
+        return itemsPresentInBoth == reviewed.itemsPresentInBoth && conflictsExpected == reviewed.conflictsExpected
+    }
+
     /// What the person reviewed is still what this plan would do: the same counts, the same items left behind, the
     /// same already there and the same answer to "can bring in". The review digest also covers both heads, which move
     /// for things the person never saw (a device's own decision record, a key's catalog step at open).

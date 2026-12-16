@@ -154,11 +154,11 @@ pub fn encode_memo(memo: &[RecordMemo]) -> Vec<u8> {
             crate::v05::records::operation_path(&h.author, &h.namespace, h.clock, &h.id)
         });
         let explicit = derived.as_deref() != Some(m.path.as_str());
-        let flags = u8::from(m.header.is_some()) * HAS_HEADER
-            | u8::from(m.verified.is_some()) * HAS_VERIFIED
-            | u8::from(m.body.is_some()) * HAS_BODY
-            | u8::from(m.plaintext.is_some()) * HAS_PLAINTEXT
-            | u8::from(explicit) * PATH_EXPLICIT;
+        let flags = (u8::from(m.header.is_some()) * HAS_HEADER)
+            | (u8::from(m.verified.is_some()) * HAS_VERIFIED)
+            | (u8::from(m.body.is_some()) * HAS_BODY)
+            | (u8::from(m.plaintext.is_some()) * HAS_PLAINTEXT)
+            | (u8::from(explicit) * PATH_EXPLICIT);
         w.0.push(flags);
         if explicit {
             w.s(&m.path);
@@ -381,13 +381,13 @@ mod tests {
                 header: None,
             },
         ];
-        let back = decode_memo(&encode_memo(&memo)).unwrap();
+        let back = decode_memo(&encode_memo(&memo)).expect("decode saved memo");
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].path, path);
         assert_eq!(back[0].plaintext, memo[0].plaintext);
         assert_eq!(
-            serde_json::to_value(back[0].header.as_ref().unwrap()).unwrap(),
-            serde_json::to_value(memo[0].header.as_ref().unwrap()).unwrap()
+            serde_json::to_value(back[0].header.as_ref().expect("back header")).expect("header JSON"),
+            serde_json::to_value(memo[0].header.as_ref().expect("memo header")).expect("header JSON")
         );
         assert_eq!(back[1].path, "ops/odd");
         assert_eq!(back[1].sha256, "2".repeat(64));

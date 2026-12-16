@@ -27,6 +27,13 @@ import ColophonKeys
         #expect(plan.countsByKind.map(\.count) == [2, 3, 1, 4, 5])
         let changed = json.replacingOccurrences(of: #""conflictsExpected": 1"#, with: #""conflictsExpected": 2"#)
         let newWarnings = try JSONDecoder().decode(CombinePlan.self, from: Data(changed.utf8))
+        #expect(!newWarnings.canContinueCopy(reviewed: plan, afterCopy: false))
+        #expect(!newWarnings.canContinueCopy(reviewed: plan, afterCopy: true))
+        let added = json.replacingOccurrences(of: #""episode":9"#, with: #""episode":10"#)
+        let extra = try JSONDecoder().decode(CombinePlan.self, from: Data(added.utf8))
+        #expect(extra.items != plan.items)
+        #expect(extra.canContinueCopy(reviewed: plan, afterCopy: false))
+        #expect(extra.canContinueCopy(reviewed: plan, afterCopy: true))
         #expect(!newWarnings.showsTheSame(as: plan))
         #expect(plan.itemsPresentInBoth == 2)
         #expect(plan.items["listening.podcasts"]?["episode"] == 9)
@@ -526,6 +533,21 @@ import ColophonKeys
             #expect(!FileManager.default.fileExists(atPath: deferredFile.path))
             try #require(await kept.syncNow())
             #expect(await kept.pairDecisions(pair) == stopped)
+        }
+        if remoteOwner {
+            // A stop reached the earlier library while the destination still records a copy.
+            var copying = PairDecisions(choice: .bringIn, working: .earlier)
+            copying.bringing = true
+            await repair.keepDecisionsForTesting(copying, for: pair)
+            try #require(await source.keepPairDecisions(stopped, pair: pair, declaring: true))
+            try #require(await source.pairDecisions(pair) == stopped)
+            repair = fixture.flow(reader, named: "Reader")
+            await repair.adopt(prior)
+            try #require(repair.decisions(pair)?.choice == nil)
+            #expect(repair.journey?.step == .found)
+            await repair.refreshJourney()
+            #expect(repair.journey?.step == .found)
+            #expect(await source.pairDecisions(pair) == stopped)
         }
         let firstReview = try await repair.previewCombineAside(pair)
         if projectOnly {

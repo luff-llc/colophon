@@ -656,7 +656,7 @@ fn without_a_quiet_passkey_check_a_first_open_asks() {
     let s = launch(&mut Device::default(), f);
     assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: true }]);
     // Facts from a host that doesn't send the field read as Apple's.
-    let json: DeviceFacts = serde_json::from_str("{}").unwrap();
+    let json: DeviceFacts = serde_json::from_str("{}").expect("default device facts");
     assert!(json.quiet_passkey_check);
 }
 

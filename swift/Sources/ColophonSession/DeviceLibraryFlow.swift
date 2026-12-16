@@ -1270,7 +1270,7 @@ import os
         }
         if plan.canBringIn {
             await combineAside(pair)
-            if case .failed = combineState { journey?.failure = .couldNotFinish }
+            if case .failed = combineState, journey?.failure == nil { journey?.failure = .couldNotFinish }
             return
         }
         do {
@@ -1328,7 +1328,7 @@ import os
                 // catalog step at open) changes the review's digest, not what was shown: go on with the fresh plan.
                 guard current == plan || current.showsTheSame(as: plan) else {
                     Self.trace("bring-in: the plan changed since the review")
-                    throw SessionError.destinationChanged
+                    throw ReviewChanged()
                 }
                 let plan = current
                 guard plan.canBringIn || record.canFinish(plan) else {
@@ -1354,13 +1354,12 @@ import os
                             try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces,
                                                              reviewed: copying, importer: importer)
                             break
-                        } catch SessionError.destinationChanged where moved < 2 {
+                        } catch SessionError.destinationChanged {
+                            guard moved < 2 else { throw ReviewChanged() }
                             moved += 1
                             let fresh = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
-                            guard fresh.itemsThatCannotBeCarried == plan.itemsThatCannotBeCarried else {
-                                Self.trace("bring-in: what can't be carried changed during the copy")
-                                throw SessionError.destinationChanged
-                            }
+                            let checked = try await checkingCatalog(fresh, in: kept)
+                            guard checked.canContinueCopy(reviewed: plan, afterCopy: false) else { throw ReviewChanged() }
                             Self.trace("bring-in: the plan moved during the copy (\(moved)); copying the fresh plan")
                             guard fresh.canBringIn else { break }
                             copying = fresh
@@ -1379,10 +1378,13 @@ import os
                     while true {
                         let rest = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)
                         guard rest.canBringIn else { break }
+                        let checked = try await checkingCatalog(rest, in: kept)
+                        guard checked.canContinueCopy(reviewed: plan, afterCopy: true) else { throw ReviewChanged() }
                         do {
                             try await LibraryCombine.bringIn(from: source, into: kept, spaces: spaces, reviewed: rest, importer: importer)
                             break
-                        } catch SessionError.destinationChanged where moved < 2 {
+                        } catch SessionError.destinationChanged {
+                            guard moved < 2 else { throw ReviewChanged() }
                             moved += 1
                             Self.trace("bring-in: the catch-up plan moved (\(moved)); planning again")
                         }
@@ -1399,6 +1401,17 @@ import os
             }
             try await switchToKept(pair, kept: kept)
             combineState = .done(successor: nil)
+        } catch is ReviewChanged {
+            combineState = .failed(message: CombineFailure.message(for: SessionError.destinationChanged))
+            guard asideLibraries == pair, journey?.pair == pair else { return }
+            if var record = decisions(pair), record.choice == .bringIn {
+                record.choice = .notNow
+                record.bringing = false
+                await keepDecisions(record, for: pair)
+                guard asideLibraries == pair, journey?.pair == pair, decisions(pair) == record else { return }
+                setJourney(pair, working: record.side, step: .notNow)
+            }
+            journey?.failure = .changed
         } catch {
             Self.trace("bring-in \(pair.source.prefix(8))->\(pair.kept.prefix(8)) failed: \(Self.kind(of: error))")
             combineState = .failed(message: CombineFailure.message(for: error))
@@ -1577,6 +1590,7 @@ import os
     // MARK: The journey's working library
 
     /// The catch-up found records it could not bring in: the switch waits.
+    private struct ReviewChanged: Error {}
     struct JourneyIncomplete: Error {}
 
     /// What this device decided for the pair this run (read from the libraries at arrival, or chosen since).
@@ -1951,7 +1965,19 @@ import os
         // What this device decided is in the libraries: first the earlier one's local copy, the device's own records,
         // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
         // After a switch the decisions are only in the kept library: read this device's copy of it, when it has one.
-        if let kept = await keptCopyDecisions(pair) { heldDecisions[Self.pairKey(pair)] = kept }
+        if let kept = await keptCopyDecisions(pair) {
+            // The two histories have no shared revision order. If a recorded copy conflicts
+            // with a signed stop, ask again without writing either side. A completed switch
+            // still follows the kept library.
+            if kept.bringing, kept.choice == .bringIn, !kept.broughtIn,
+               let source = try? await openAsideSource(pair.source, localOnly: true),
+               let earlier = await source.pairDecisions(pair),
+               !earlier.bringing, !earlier.broughtIn, earlier.choice == .notNow || earlier.choice == .separate {
+                heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
+            } else {
+                heldDecisions[Self.pairKey(pair)] = kept
+            }
+        }
         if decisions(pair) == nil {
             await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
         }

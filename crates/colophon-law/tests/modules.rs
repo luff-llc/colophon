@@ -389,11 +389,11 @@ fn a_member_is_held_to_less_and_let_up_again() {
         limited, member_access, member_add, member_grant, member_limit, scope_of, Access, Scope,
     };
     let start = founding("phone");
-    let law0 = member_add(&start, "reader", false).unwrap();
-    assert!(!limited(member_grant(&law0, "reader").unwrap()), "a member starts with its terms");
+    let law0 = member_add(&start, "reader", false).expect("add reader");
+    assert!(!limited(member_grant(&law0, "reader").expect("initial reader grant")), "a member starts with its terms");
     let read: Scope = [("notes".to_string(), Access::Read)].into_iter().collect();
-    let held = member_limit(&law0, "reader", &read, Some(900)).unwrap();
-    let g = member_grant(&held, "reader").unwrap();
+    let held = member_limit(&law0, "reader", &read, Some(900)).expect("limit reader");
+    let g = member_grant(&held, "reader").expect("limited reader grant");
     assert!(limited(g));
     assert_eq!(scope_of(g), read);
     assert_eq!(g.expires, Some(900));
@@ -403,8 +403,8 @@ fn a_member_is_held_to_less_and_let_up_again() {
     let more: Scope = [("notes".to_string(), Access::Write), ("books".to_string(), Access::Read)]
         .into_iter()
         .collect();
-    let widened = member_access(&held, "reader", &more).unwrap();
-    assert_eq!(scope_of(member_grant(&widened, "reader").unwrap()), more);
+    let widened = member_access(&held, "reader", &more).expect("grant wider access");
+    assert_eq!(scope_of(member_grant(&widened, "reader").expect("updated grant")), more);
     // A member with no hold is left as it is.
-    assert_eq!(member_access(&law0, "reader", &more).unwrap(), law0);
+    assert_eq!(member_access(&law0, "reader", &more).expect("preserve existing terms"), law0);
 }
