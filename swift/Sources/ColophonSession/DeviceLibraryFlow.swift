@@ -1893,20 +1893,48 @@ import os
         // The check never takes `isWorking`: past the wait it runs beside the Found screen the person may answer.
         let task = Task { [weak self] () -> CombinePlan? in try? await self?.previewCombineAside(pair, insideWork: true) }
         foundCheck = (pair, task)
-        let settled = Task { await task.value.map { !Self.hasSomethingToBring($0) } ?? false }
+        let settled = Task { await task.value.map(Self.foundAnswer) ?? .ask }
         if await Self.finishes(settled, within: Self.foundCheckWait) {
             if foundCheck?.task == task { foundCheck = nil }
-            if await settled.value { await choose(.separate, working: .kept, insideWork: insideWork) }
+            await answerFound(await settled.value, pair: pair, insideWork: insideWork)
             return
         }
         Self.trace("found: still reading what there is to bring; Found shows meanwhile")
         Task { [weak self] in
-            let nothingToBring = await settled.value
+            let answer = await settled.value
             guard let self, self.foundCheck?.task == task else { return }
             self.foundCheck = nil
-            guard nothingToBring, case .otherLibrary = self.state, self.asideLibraries == pair, self.decisions(pair) == nil
-            else { return }
-            await self.choose(.separate, working: .kept)
+            guard case .otherLibrary = self.state, self.asideLibraries == pair, self.decisions(pair) == nil else { return }
+            await self.answerFound(answer, pair: pair, insideWork: false)
+        }
+    }
+
+    /// What an arrival's read of both libraries says Found should do.
+    enum FoundAnswer: Equatable, Sendable {
+        /// The earlier library holds something the kept one lacks, and nothing says what the person chose: ask.
+        case ask
+        /// Nothing to bring: the kept library opens quietly, the earlier one stays aside.
+        case nothingToBring
+        /// The kept library's history already holds this device's bring-in: its import request, or records it copied.
+        /// The person chose Bring Them In before, on a build that kept that choice beside the library (Taupe 1.3's
+        /// library-journey.json) or in a file since lost: the journey goes on from there, never asked again.
+        case bringingIn
+    }
+
+    nonisolated static func foundAnswer(_ plan: CombinePlan) -> FoundAnswer {
+        if let request = plan.importRequest, request.state != .ended { return .bringingIn }
+        if plan.alreadyImported > 0, !plan.everythingIn { return .bringingIn }
+        return hasSomethingToBring(plan) ? .ask : .nothingToBring
+    }
+
+    private func answerFound(_ answer: FoundAnswer, pair: LibraryPair, insideWork: Bool) async {
+        switch answer {
+        case .ask: return
+        case .nothingToBring: await choose(.separate, working: .kept, insideWork: insideWork)
+        case .bringingIn:
+            Self.trace("found: the kept library's history holds this device's bring-in; going on with it")
+            await choose(.bringIn, working: .earlier, insideWork: insideWork)
+            scheduleRestoredJourneyRefresh()
         }
     }
 
