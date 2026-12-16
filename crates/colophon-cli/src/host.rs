@@ -25,6 +25,21 @@ use std::path::PathBuf;
 const MAX_STEPS: usize = 20_000;
 /// Passes in one sync: repeated while a pass moves something.
 const MAX_PASSES: usize = 4;
+/// Passes in one sync that each stopped at `MAX_STEPS` while still moving records: a large
+/// library's first publish (40,000 podcasts are about 119,000 records, six passes). They don't
+/// count toward `MAX_PASSES`; this bounds them.
+const MAX_LONG_PASSES: usize = 64;
+
+/// How one exchange pass ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PassEnd {
+    /// Nothing moved: the home and this computer agree.
+    Settled,
+    /// Something moved; another pass may move more.
+    Moved,
+    /// The pass took `MAX_STEPS` steps and was still moving: the next one carries on.
+    StepLimit,
+}
 
 /// Fill `buf` from the system's entropy.
 pub fn fill_random(buf: &mut [u8]) -> CliResult<()> {
@@ -741,20 +756,25 @@ impl Session {
         }
         let mut outcome = Ok(());
         'homes: for home in &homes {
-            for n in 1..=MAX_PASSES {
+            let (mut n, mut long) = (0, 0);
+            loop {
                 let pass = self.pass(env, home, &mut out);
                 if self.engine.stopped().is_some() {
                     break 'homes;
                 }
                 match pass {
-                    Ok(true) if n == MAX_PASSES => {
-                        // Partial progress is useful for reads, but cannot confirm an
-                        // absent request or a complete final sync before signing.
-                        out.faults
-                            .push("the home is still changing. Sync again".into());
+                    Ok(PassEnd::StepLimit) if long + 1 < MAX_LONG_PASSES => long += 1,
+                    Ok(PassEnd::Moved | PassEnd::StepLimit) => {
+                        n += 1;
+                        if n == MAX_PASSES {
+                            // Partial progress is useful for reads, but cannot confirm an
+                            // absent request or a complete final sync before signing.
+                            out.faults
+                                .push("the home is still changing. Sync again".into());
+                            break;
+                        }
                     }
-                    Ok(true) => continue,
-                    Ok(false) => break,
+                    Ok(PassEnd::Settled) => break,
                     Err(e) => {
                         outcome = Err(e);
                         break 'homes;
@@ -794,8 +814,8 @@ impl Session {
         Ok(out)
     }
 
-    /// One exchange pass with `home`; true when it moved something.
-    fn pass(&mut self, env: &mut Env, home: &str, out: &mut Synced) -> CliResult<bool> {
+    /// One exchange pass with `home`.
+    fn pass(&mut self, env: &mut Env, home: &str, out: &mut Synced) -> CliResult<PassEnd> {
         let mut moved = false;
         for _ in 0..MAX_STEPS {
             if let Err(error) = self.advance_exchange_clock(env.now()) {
@@ -810,7 +830,7 @@ impl Session {
                 }
             };
             match step {
-                Step::Done => return Ok(moved),
+                Step::Done => return Ok(if moved { PassEnd::Moved } else { PassEnd::Settled }),
                 Step::Waiting => {
                     self.abort(home);
                     return Err(CliError::local("the exchange is waiting for an answer"));
@@ -899,7 +919,11 @@ impl Session {
             }
         }
         self.abort(home);
-        Err(CliError::local("an exchange pass did not end"))
+        // What it moved is kept: a pass that was still moving carries on in the next one.
+        if moved {
+            return Ok(PassEnd::StepLimit);
+        }
+        Err(CliError::local("an exchange pass did not end."))
     }
 
     fn advance_exchange_clock(&mut self, now: i64) -> CliResult<()> {
