@@ -97,7 +97,11 @@ public final class Library: Sendable {
     /// change replaces (an episode's position), so a run of them keeps only the newest.
     @discardableResult
     public func write(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxTicket {
-        let library = try? app.keychain.account()?.account
+        // The library the app works on now, never the device's key note: during a journey (Not Now, a bring-in that
+        // waits) the app works on its earlier library while the note names the kept one, and every change tagged with
+        // the note's was refused as for another library (gate, Dec 16: Taupe kept no progress after Not Now). With no
+        // library open yet, the change is bound to the first one it goes into.
+        let library = await MainActor.run { [flow] in flow.session?.libraryID }
         let ticket = await outbox.add(command, library: library, fence: observed, coalescing: key)
         Task { [weak self] in
             guard let self else { return }
