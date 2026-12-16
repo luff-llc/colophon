@@ -19,7 +19,7 @@ echo "swift: words for every reason in conformance/device/reasons.json"
 swift test --filter DeviceReasonsTests
 echo "kotlin: the same"
 # Gradle runs on JDK 17 or 21. A JAVA_HOME that names one is kept; otherwise one is looked for
-# (macOS java_home, then the java on PATH), and the check stops with what to install if none fits.
+# (macOS java_home, Homebrew's openjdk@21/@17, then the java on PATH), and the check stops with what to install if none fits.
 jdk_major() { "$1/bin/java" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p'; }
 jdk_fits() { [[ -x $1/bin/java ]] && [[ $(jdk_major "$1") =~ ^(17|21)$ ]]; }
 if ! { [[ -n ${JAVA_HOME:-} ]] && jdk_fits "$JAVA_HOME"; }; then
@@ -28,6 +28,14 @@ if ! { [[ -n ${JAVA_HOME:-} ]] && jdk_fits "$JAVA_HOME"; }; then
     for v in 21 17; do
       candidate=$(/usr/libexec/java_home -v "$v" 2>/dev/null || true)
       if [[ -n $candidate ]] && jdk_fits "$candidate"; then JAVA_HOME=$candidate; break; fi
+    done
+  fi
+  # Homebrew's openjdk@21 and @17 are keg-only: java_home doesn't list them.
+  if [[ -z $JAVA_HOME ]] && command -v brew >/dev/null; then
+    for v in 21 17; do
+      prefix=$(brew --prefix "openjdk@$v" 2>/dev/null || true)
+      candidate=$prefix/libexec/openjdk.jdk/Contents/Home
+      if [[ -n $prefix ]] && jdk_fits "$candidate"; then JAVA_HOME=$candidate; break; fi
     done
   fi
   if [[ -z $JAVA_HOME ]] && command -v java >/dev/null; then
