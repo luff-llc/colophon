@@ -259,6 +259,33 @@ impl Rig {
     fn agent_ok(&self, argv: &[&str]) -> Value {
         self.ok(&self.agent_root, argv)
     }
+    // One server session per call list, returning replies after initialize.
+    fn mcp(&self, root: &Path, key: &str, calls: &[Value]) -> Vec<Value> {
+        let init = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        ];
+        let requests = init
+            .iter()
+            .chain(calls)
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut bytes = Vec::new();
+        colophon_cli::mcp::serve(
+            &mut self.env(root),
+            Some(key),
+            requests.as_bytes(),
+            &mut bytes,
+        )
+        .unwrap();
+        serde_json::Deserializer::from_slice(&bytes)
+            .into_iter::<Value>()
+            .map(|v| v.unwrap())
+            .skip(1)
+            .collect()
+    }
     fn home_ops(&self) -> usize {
         let w = self.world.borrow();
         w.sims.values().map(|s| s.files.keys().filter(|p| p.starts_with("ops/")).count()).sum()
@@ -405,12 +432,12 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     // 1. Create: the invite names the slot the door provisioned and the head after the first
     //    upload.
     let base = format!("{ORIGIN}/v1/libraries/{SLOT}");
-    let invite = rig.owner_ok(&["create", "--home", &base, "--namespaces", "reading.books"]);
+    let invite = rig.owner_ok(&["create", "--home", &base, "--namespaces", "reading.books,reading.saved"]);
     assert_eq!(invite["home"], base);
     // The library also declares the shared catalog, as an app's first open would.
     assert_eq!(
         invite["namespaces"],
-        json!(["connections", "library", "library.devices", "library.purchases", "reading.books", "reading.projects"])
+        json!(["connections", "library", "library.devices", "library.purchases", "reading.books", "reading.projects", "reading.saved"])
     );
     assert_eq!(
         invite["address"],
@@ -516,6 +543,8 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
         "Suggester",
         "--ask",
         "reading.books:propose",
+        "--ask",
+        "reading.saved:read",
         "--as",
         "suggester",
     ];
@@ -523,10 +552,35 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     assert_eq!(r.exit, 3);
     let request = r.value["request"].as_str().unwrap().to_string();
     // The grant is capped at the proposal access the agent asked for.
-    let capped = rig.owner_ok(&["approve", &request, "--write", "reading.books", "--yes"]);
+    let capped = rig.owner_ok(&[
+        "approve", &request, "--write", "reading.books", "--read", "reading.saved", "--yes",
+    ]);
     assert_eq!(capped["granted"]["records"], r.value["terms"]["records"]);
     assert_eq!(capped["granted"]["records"][0]["access"], "propose");
     rig.agent_ok(&join2);
+
+    // A suggestion is not a direct write. Both interfaces must also name the read-only collection.
+    let member = capped["approved"].as_str().unwrap();
+    let limited = rig.owner_ok(&["access", member, "--until", "1d", "--yes"]);
+    assert_eq!(limited["narrowed"], true);
+    rig.agent_ok(&["--as", "suggester", "sync"]);
+    let status = rig.agent(&["status"]).unwrap();
+    let rows = status.value["members"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["memberId"] == member).unwrap();
+    let status = status.text.unwrap();
+    let replies = rig.mcp(&rig.agent_root, "suggester", &[json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "library_status", "arguments": {}}
+    })]);
+    let detail = replies[0]["result"]["structuredContent"]["detail"].as_str().unwrap();
+    let access = "\"Suggester\" can suggest changes to books and read saved articles";
+    assert!(status.contains(access) && detail.starts_with(access), "{status}\n{detail}");
+
+    let end = row["expiresMs"].as_i64().unwrap();
+    let expires = colophon_core::v05::write::format_date(end);
+    assert_eq!(limited["expires"], expires);
+    assert_eq!(replies[0]["result"]["structuredContent"]["expiresAt"], expires);
+
     // A batch cannot report a refusal after silently proposing a book.
     let csv = rig.agent_root.join("proposal.csv");
     std::fs::write(&csv, "index,Title,Author,Format,Status,Ownership,Added date,Started date,Finished date,Archived\n1,Example,Author,,,,,,,\n").unwrap();
@@ -813,33 +867,7 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
 
     // The local server returns the same review a CLI caller can use. There is no
     // single command to bring in records and close a library.
-    // One server session per call list, served as the importer; replies after initialize.
-    let mcp = |calls: &[Value]| -> Vec<Value> {
-        let init = [
-            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-                "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}),
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        ];
-        let requests = init
-            .iter()
-            .chain(calls)
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let mut bytes = Vec::new();
-        colophon_cli::mcp::serve(
-            &mut rig.env(&rig.owner_root),
-            Some(importer),
-            requests.as_bytes(),
-            &mut bytes,
-        )
-        .unwrap();
-        serde_json::Deserializer::from_slice(&bytes)
-            .into_iter::<Value>()
-            .map(|v| v.unwrap())
-            .skip(1)
-            .collect()
-    };
+    let mcp = |calls: &[Value]| rig.mcp(&rig.owner_root, importer, calls);
     let bring_in = |id: u32, arguments: Value| {
         json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
             "name":"combine_bring_in","arguments":arguments}})

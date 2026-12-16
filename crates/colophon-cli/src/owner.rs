@@ -3192,9 +3192,7 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let now = env.now();
     // The library's law can end a member's access before its terms do (`access --until`).
     for m in &mut list {
-        if let Some(law_end) = s.engine.account().member_law_end_ms(&m.member.id) {
-            m.expires_ms = Some(m.expires_ms.map_or(law_end, |e| e.min(law_end)));
-        }
+        crate::host::apply_law_end(s.engine.account(), m);
     }
     let lines: Vec<String> = list
         .iter()
@@ -3506,8 +3504,19 @@ fn level_name(rank: u8) -> &'static str {
     }
 }
 
+/// The highest level the current terms and law allow for each collection.
+pub(crate) fn effective_scope(
+    member: &colophon_core::v05::account::MemberInfo,
+) -> std::collections::BTreeMap<String, u8> {
+    let mut scope = std::collections::BTreeMap::new();
+    for (parts, rank) in [(&member.readable, 0), (&member.proposal_only, 1), (&member.writable, 2)] {
+        scope.extend(parts.iter().cloned().map(|part| (part, rank)));
+    }
+    scope
+}
+
 /// What a scope lets a key do, in words: "change books and read notes".
-fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> String {
+pub(crate) fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> String {
     let mut ranked: Vec<(&String, &u8)> = scope.iter().collect();
     ranked.sort_by_key(|(_, rank)| std::cmp::Reverse(**rank));
     let by = crate::words::abilities(ranked.into_iter().map(|(ns, r)| (level_name(*r), ns.as_str())));
@@ -3568,13 +3577,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         Some(d) => Some(expiry(d, now)?),
     };
     // What it may do now (terms and law together), and what its signed terms give it.
-    let mut have: BTreeMap<String, u8> = BTreeMap::new();
-    for (list, rank) in [(&m.readable, 0u8), (&m.proposal_only, 1), (&m.writable, 2)] {
-        for ns in list {
-            let e = have.entry(ns.clone()).or_insert(rank);
-            *e = (*e).max(rank);
-        }
-    }
+    let have = effective_scope(&m);
     let terms: BTreeMap<String, u8> = account.member_terms(&id).into_iter().collect();
     let mut named: BTreeMap<String, u8> = BTreeMap::new();
     for (list, rank) in &lists {
