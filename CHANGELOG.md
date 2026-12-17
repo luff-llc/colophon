@@ -2,6 +2,9 @@
 
 ## 0.8.0 (unreleased)
 
+- **Sandboxes from grants.** `colophon sandbox policy` compiles a member's grant into an NVIDIA OpenShell sandbox policy: writable namespaces become writable paths, read and propose ones read-only, the member's listed tools the only MCP tools at one inspected host, and the grant's end the sandbox's. `colophon sandbox check` refuses a proposed policy that widens the grant. The compiler is its own crate, `colophon-openshell`. A runnable demo with OpenClaw is in `examples/openshell-anamnesis`.
+- `colophon mcp --http` logs one line per request (method, path, status, tool).
+
 ## 0.7.0 (10 December 2026)
 
 - **Much faster.** These are Register medians on one Mac mini against 0.7.0-dev at 67f9af08; the records are in `register/records/` and the method is in the perf doc.
