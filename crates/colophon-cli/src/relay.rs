@@ -563,7 +563,9 @@ fn serve_http(
         };
         let mut reader = BufReader::new(clone);
         let mut line = String::new();
-        if reader.read_line(&mut line).is_err() {
+        // A connection closed before its request line (a proxy that dialled and then refused
+        // the call, say) asked nothing: no answer and no log line.
+        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
             continue;
         }
         let mut parts = line.split_whitespace();
@@ -581,6 +583,8 @@ fn serve_http(
         }
         let get = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         let mut extra: Vec<String> = Vec::new();
+        // What was asked, for the request log: the JSON-RPC method and, for a call, the tool.
+        let mut asked = String::from("-");
         let (code, answer): (u16, Option<Value>) = 'answer: {
             if path != "/mcp" {
                 break 'answer (404, None);
@@ -613,11 +617,20 @@ fn serve_http(
             if reader.read_exact(&mut body).is_err() {
                 break 'answer (400, None);
             }
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                asked = v["method"].as_str().unwrap_or("?").to_string();
+                if let Some(t) = v["params"]["name"].as_str() {
+                    asked = format!("{asked} {t}");
+                }
+            }
             match server.handle(&body) {
                 Some(v) => (200, Some(v)),
                 None => (202, None),
             }
         };
+        // One line per request on standard error, so a caller's sandbox log and this one can be
+        // set side by side: what reached the member's tools, and what never did.
+        eprintln!("colophon mcp: {method} {path} {code} {asked}");
         let body = answer.map(|v| v.to_string()).unwrap_or_default();
         let reason = match code {
             200 => "OK",

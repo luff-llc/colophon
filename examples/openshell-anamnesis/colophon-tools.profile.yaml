@@ -1,0 +1,8 @@
+id: colophon-tools
+display_name: Colophon member tools (MCP)
+credentials:
+  - name: tools_token
+    env_vars: [COLOPHON_TOOLS_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: Authorization

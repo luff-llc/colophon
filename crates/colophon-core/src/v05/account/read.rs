@@ -673,6 +673,22 @@ impl Account {
         }
     }
 
+    /// This member's granted terms as the verified history now holds them (any widen applied),
+    /// while it is granted; `None` for a controller, an identity not in the history, or a member
+    /// revoked or past its end. What a host compiles into a machine sandbox (`colophon sandbox`).
+    pub fn my_terms(&self) -> Option<crate::v05::terms::Terms> {
+        let Identity::Member(_) = &self.me else {
+            return None;
+        };
+        let id = self.me.id();
+        let st = self.d.auth.state();
+        st.members()
+            .iter()
+            .find(|m| m.request.member_id() == id)
+            .filter(|m| m.revoked_seq.is_none() && st.member_granted_at(id, false, self.now_ms))
+            .map(|m| m.terms.clone())
+    }
+
     /// The homes (§13.1), current and pending removal.
     pub fn homes(&self) -> Vec<HomeInfo> {
         self.homes_at(self.d.auth.state())

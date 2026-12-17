@@ -1,0 +1,10 @@
+{
+  "sections": { "reading.saved": "/source", "notes": "/work" },
+  "runAs": "1000",
+  "tools": {
+    "host": "host.openshell.internal",
+    "port": 7411,
+    "binaries": ["/usr/local/bin/bun"],
+    "provider": "colophon-tools"
+  }
+}

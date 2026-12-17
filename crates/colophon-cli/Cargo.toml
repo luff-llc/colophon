@@ -27,6 +27,7 @@ colophon-notes = { path = "../colophon-notes" }
 colophon-saved = { path = "../colophon-saved" }
 colophon-core = { path = "../colophon-core", version = "=0.8.0-dev" }
 colophon-law = { path = "../colophon-law" }
+colophon-openshell = { path = "../colophon-openshell" }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
