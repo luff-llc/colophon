@@ -563,7 +563,9 @@ fn serve_http(
         };
         let mut reader = BufReader::new(clone);
         let mut line = String::new();
-        if reader.read_line(&mut line).is_err() {
+        // A connection closed before its request line (a proxy that dialled and then refused
+        // the call, say) asked nothing: no answer and no log line.
+        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
             continue;
         }
         let mut parts = line.split_whitespace();
