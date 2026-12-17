@@ -1383,12 +1383,6 @@ import os
         }
         settleFoundCheck(pair)
         Self.trace("bring-in: starts (journey step \(journey.map { "\($0.step)" } ?? "-"), automatic \(automatic))")
-        // A bring-in that already switched to the kept library has nothing left to copy: a second run (a refresh behind
-        // the one that finished) would only fail on the moved libraries and take the journey off Brought In.
-        if journey?.pair == pair, journey?.step == .broughtIn, session?.libraryID == pair.kept {
-            Self.trace("bring-in: already brought in; nothing to start")
-            return
-        }
         isWorking = true
         defer { isWorking = false }
         combineState = .running(progress: nil)
@@ -1497,7 +1491,13 @@ import os
             }
             journey?.failure = .changed
         } catch {
-            Self.trace("bring-in \(pair.source.prefix(8))->\(pair.kept.prefix(8)) failed: \(Self.kind(of: error))")
+            Self.trace("bring-in \(pair.source.prefix(8))->\(pair.kept.prefix(8)) failed: \(Self.kind(of: error)) (record \(Self.describe(decisions(pair))), open \(session?.libraryID == pair.kept ? "kept" : "earlier"))")
+            // Another run already brought everything in and switched: this one lost a race on the moved libraries, and
+            // the journey stays where the finished run left it.
+            if decisions(pair)?.broughtIn == true, session?.libraryID == pair.kept {
+                Self.trace("bring-in: an earlier run already brought them in; this failure changes nothing")
+                return
+            }
             combineState = .failed(message: CombineFailure.message(for: error))
             journey?.failure = journeyFailed(error)
         }
