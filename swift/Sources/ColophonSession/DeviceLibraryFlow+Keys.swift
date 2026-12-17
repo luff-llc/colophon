@@ -102,6 +102,9 @@ extension DeviceLibraryFlow {
                                        ends: Self.end($0.expiresMs))
             // Access that ran out stays listed, so the person sees when it ended and can give it again.
             access.hasEnded = access.ends.map { $0 < now } ?? false
+            access.isAgent = $0.kind == .agent
+            access.account = session?.libraryID
+            access.grantSequence = $0.since
             return access
         }
     }
@@ -426,10 +429,10 @@ extension DeviceLibraryFlow {
 
     /// Removes one key and says when, if its removal waits: the library's recovery delay (another device's key can stop
     /// it until then), or, under rules of the library's own that make changes wait, the computer proposes it.
-    func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession) async throws {
+    func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession, forBringIn: Bool = false) async throws {
         let retained = try retainedPasskeys(in: session, excluding: [key.id])
         do {
-            try await session.removeLibraryKey(key.id, keeping: retained)
+            try await session.removeLibraryKey(key.id, keeping: retained, forBringIn: forBringIn)
         } catch SessionError.invalidCommand {
             let delay = await session.changeDelay()
             guard delay > 0 else { throw SessionError.invalidCommand }
@@ -460,7 +463,44 @@ extension DeviceLibraryFlow {
         }
     }
 
-    public func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async {
+    public func renewalReview(for access: LibraryAccess) async -> LibraryRenewal? {
+        guard access.hasEnded || access.isAgent, let session, session.hasUsableContent,
+              let review = try? await session.worker.renewalReview(member: access.id),
+              self.session === session, session.libraryID == review.account, session.hasUsableContent,
+              self.access.contains(access), review.account == access.account, review.since == access.grantSequence,
+              review.name == access.name, review.member == access.id, Self.end(review.expires) == access.ends,
+              !review.records.isEmpty || !review.services.isEmpty else { return nil }
+        return review
+    }
+
+    public func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result {
+        var outcome = LibraryRenewal.Result.reviewAgain
+        await manage { session in
+            guard session.libraryID == review.account, session.memberID != review.member,
+                  !review.records.isEmpty || !review.services.isEmpty else { throw SessionError.staleRevision }
+            if session.hasConfiguredHomes {
+                guard await session.syncNow() else { throw SessionError.notReady }
+            }
+            guard self.session === session, !Task.isCancelled, session.hasUsableContent else { throw SessionError.notReady }
+            let newEnd = end ?? Self.date(Self.noEndMs)
+            guard let checked = try? await session.worker.renewalReview(member: review.member),
+                  checked == review, self.session === session else { throw SessionError.staleRevision }
+            outcome = .unconfirmed
+            try await session.renewAccess(memberID: review.member, until: newEnd, reviewed: review)
+            if session.hasConfiguredHomes, !(await session.syncNow()) {
+                notice = LibraryNotice(kind: .notSyncing)
+                return
+            }
+            let result = try await session.worker.renewalReview(member: review.member)
+            let expected = end.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
+            guard self.session === session, result.sameGrant(as: review),
+                  result.expires == expected else { throw SessionError.staleRevision }
+            outcome = .confirmed
+        }
+        return outcome
+    }
+
+    public func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal? = nil) async {
         await manage { session in
             guard id != session.memberID,
                   let member = session.members.first(where: { $0.id == id && $0.revokedAt == nil && !$0.provisional && !$0.home })
@@ -478,21 +518,34 @@ extension DeviceLibraryFlow {
                 records.append(["namespace": part, "access": "read"])
             }
             records.sort { ($0["namespace"] ?? "") < ($1["namespace"] ?? "") }
-            // A new end first: access that ended starts again before it is given more.
             let had = Self.end(member.expiresMs)
-            let now = settings.now()
-            let renew: Date? = switch (ends, had) {
-            case (nil, nil): nil
-            // No end: the protocol's last date.
-            case (nil, .some): Self.date(Self.noEndMs)
-            case (.some(let end), nil): end
-            case (.some(let end), .some(let old)): end != old || old < now ? end : nil
+            guard had.map({ $0 >= settings.now() }) ?? true else { throw SessionError.staleRevision }
+            var grant: LibraryRenewal?
+            if member.kind == .agent {
+                guard let reviewed, reviewed.member == id, reviewed.account == session.libraryID,
+                      ends == had || records.isEmpty,
+                      reviewed == (try await session.worker.renewalReview(member: id)),
+                      self.session === session, !Task.isCancelled else { throw SessionError.staleRevision }
+                grant = reviewed
             }
-            if let renew { try await session.renewAccess(memberID: id, until: renew) }
+            var terms: [[String: Any]] = records
+            if let grant {
+                for (index, record) in records.enumerated() where record["access"] != "read" {
+                    let level: LibraryRenewal.Record.Level = record["access"] == "write" ? .write : .propose
+                    guard let part = record["namespace"], let kinds = grant.operations(for: part, level: level),
+                          !kinds.isEmpty else { throw SessionError.staleRevision }
+                    terms[index]["kinds"] = kinds
+                }
+            }
+            if ends != had {
+                let renew = ends ?? Self.date(Self.noEndMs)
+                guard let had, renew > had else { throw SessionError.invalidCommand }
+                try await session.renewAccess(memberID: id, until: renew, reviewed: grant, extendingActive: true)
+            }
             if !records.isEmpty {
-                let arguments = try JSONSerialization.data(withJSONObject: ["member": id, "records": records], options: [.sortedKeys])
+                let arguments = try JSONSerialization.data(withJSONObject: ["member": id, "records": terms], options: [.sortedKeys])
                 let delay = await session.changeDelay()
-                try await session.performAct("member.access", arguments: arguments)
+                try await session.editAccess(arguments: arguments, reviewed: grant)
                 if delay > 0 {
                     notice = LibraryNotice(kind: .accessWaiting(name: member.label, until: settings.now().addingTimeInterval(delay)))
                 }

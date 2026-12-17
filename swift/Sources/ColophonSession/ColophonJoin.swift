@@ -160,12 +160,37 @@ public struct ColophonJoin: Sendable {
     }
     #endif
 
-    private func fetchHistory(using original: Data?) async throws -> JoinHistory {
+    private struct Readback {
+        let home: String
+        let parent: (account: String, sequence: UInt64, digest: String)
+        let fallback: (auth: any PasskeyAuthenticator, key: OwnerPasskey)?
+    }
+
+    // Only interpreted after accountVerifyAtHead verified this exact head and branch.
+    private struct VerifiedTip: Decodable {
+        struct Envelope: Decodable { let body: Data }
+        struct Position: Decodable { let seq: UInt64; let digest: String }
+        let by: String
+        let authority: Position
+    }
+
+    private func fetchHistory(using original: Data?, checking readback: Readback? = nil) async throws -> JoinHistory {
         let member = try await memberID()
         var attempt = 0
         while true {
             attempt += 1
-            guard let entries = try await readHistory() else { return .notAdmitted }
+            let entries: [ByteString]
+            let byDevice: Bool
+            if let pages = try await readHistory() {
+                entries = pages
+                byDevice = true
+            } else if let fallback = readback?.fallback, let credential = fallback.key.view.credential {
+                // A members-only home refuses the unadmitted key. A passkey read may
+                // prove displacement but cannot substitute for the device's admission.
+                entries = try await passkeyPages(fallback.auth, credential: credential,
+                                                 candidates: [fallback.key.view.signing]).1
+                byDevice = false
+            } else { return .notAdmitted }
             let signedHead = try await get("/head", authorization: nil)
             let headBytes = signedHead.status == 200 ? signedHead.body : Data()
             let raw: Data
@@ -173,7 +198,8 @@ public struct ColophonJoin: Sendable {
             else { raw = try await request() }
             let verdict: JoinedHistory
             do {
-                verdict = try accountVerifyAtHead(account: account, seq: seq, head: head, member: member, request: raw, base: base,
+                verdict = try accountVerifyAtHead(account: account, seq: readback?.parent.sequence ?? seq,
+                                                  head: readback?.parent.digest ?? head, member: member, request: raw, base: base,
                                                   signedHead: headBytes, entries: entries, nowMs: nowMs)
             } catch {
                 if signedHead.status != 200 { throw refused(signedHead) }
@@ -182,7 +208,15 @@ public struct ColophonJoin: Sendable {
                 if typed.code == "unavailable" || typed.code == "refused:rollback", attempt < Self.attempts { continue }
                 throw JoinError.rejected(code: typed.code, detail: typed.detail)
             }
-            guard verdict.admitted else { return .notAdmitted }
+            // This is a verified absence, unlike a refusal to read the history. A signed
+            // successor of the grant's parent without this member occupies its slot.
+            if !verdict.admitted, let readback,
+               let envelope = try? JSONDecoder().decode(VerifiedTip.Envelope.self, from: headBytes),
+               let tip = try? JSONDecoder().decode(VerifiedTip.self, from: envelope.body),
+               tip.by == readback.home, tip.authority.seq > readback.parent.sequence {
+                throw StagedGrantFork(anchor: (tip.authority.seq, tip.authority.digest))
+            }
+            guard verdict.admitted, byDevice else { return .notAdmitted }
             return .admitted(AdmittedHistory(files: Dictionary(uniqueKeysWithValues: verdict.stores.map { ($0.path, $0.bytes) }), request: raw))
         }
     }
@@ -374,7 +408,12 @@ public struct ColophonJoin: Sendable {
         return try await approveOwnJoinWithPasskey(history: history, open: open).session
     }
 
+    struct StagedGrantFork: Error {
+        let anchor: (seq: UInt64, digest: String)
+    }
+
     @MainActor func approveOwnJoinWithPasskey(history: PasskeyHistory,
+                                             retryWith passkey: (any PasskeyAuthenticator)? = nil,
                                              open: @MainActor (OwnerPasskey) async throws -> ColophonSession)
         async throws -> (session: ColophonSession, history: AdmittedHistory) {
         let roles = history.signerController.roles
@@ -402,14 +441,31 @@ public struct ColophonJoin: Sendable {
         guard session.libraryID == account else {
             throw JoinError.rejected(code: "refused:conflict", detail: "the session opened another account")
         }
+        let homes = session.homes
+        let sole = passkey != nil && homes.count == 1 ? homes.first : nil
+        let parent = sole == nil ? nil : try? await session.acceptedAuthorityHead()
         try await session.approveOwnRequest(expected: request)
-        // Returned once the home holds the grant: this member's own key then reads the history there.
-        for _ in 0..<Self.attempts {
+        let staged = sole == nil ? nil : try? await session.acceptedAuthorityHead()
+        for pass in 1...Self.attempts {
             await session.syncNow()
-            if case .admitted(let accepted) = try await fetchHistory() { return (session, accepted) }
+            var readback: Readback?
+            // Pulls start after the staged grant. One competing entry appears as a fork,
+            // two can skip the first and stall. Either signal needs independent proof.
+            if let sole, let parent, let staged, staged.sequence == parent.sequence + 1,
+               session.homes == homes, sole.endpoints.contains(where: { Self.trimmed($0) == base }),
+               session.homeFaults.contains(where: {
+                   $0.home == sole.id && $0.fault.home == sole.id &&
+                   ($0.fault.kind == .fork || ($0.fault.kind == .noProgress && $0.fault.feed == "authority"))
+               }) {
+                readback = Readback(home: sole.id, parent: parent,
+                                    fallback: pass == Self.attempts ? passkey.map { ($0, history.signer) } : nil)
+            }
+            if case .admitted(let accepted) = try await fetchHistory(using: request, checking: readback) {
+                return (session, accepted)
+            }
         }
         throw JoinError.rejected(code: "unavailable",
-                                 detail: "the grant is stored on this device but the home does not hold it yet; the session publishes it at its next sync")
+                                 detail: "this device could not confirm its membership with the home")
     }
 
     /// The files of an accepted history, stored where they are missing; one already stored must hold the same bytes.

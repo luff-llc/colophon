@@ -135,6 +135,7 @@ AccountEngine.record_verdict
 AccountEngine.refresh
 AccountEngine.rejudged
 AccountEngine.removal_follow_up
+AccountEngine.renewal_scope_json
 AccountEngine.required_blob_fetches
 AccountEngine.restore_tool_ledger
 AccountEngine.revision
@@ -568,6 +569,7 @@ error:AccountError.Reentered
 error:AccountError.Refused
 error:AccountError.Unavailable
 error:AccountError.WrongObject
+fn:account_agent_default_kinds
 fn:account_check_library_expiry
 fn:account_controller_json
 fn:account_current_webauthn_controller
@@ -633,6 +635,7 @@ record:AccountGrant
 record:AccountGrant.declared_writable
 record:AccountGrant.expires
 record:AccountGrant.import
+record:AccountGrant.limited
 record:AccountGrant.namespaces
 record:AccountGrant.proposal_only
 record:AccountGrant.readable

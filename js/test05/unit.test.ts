@@ -10,7 +10,7 @@ import {
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
 import { libraryAddress, parseAddress } from '../src/session/address.js';
-import { decodeSaved, encodeSaved, SessionJournal } from '../src/session/private.js';
+import { decodeSaved, encodeSaved, SavedStateCache, SessionJournal } from '../src/session/private.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
@@ -271,13 +271,23 @@ describe('stores are all or none', () => {
     expect(() => medium.listing()).toThrow(/in use by another process/);
     expect(new TextDecoder().decode(readFileSync(lock))).toBe(`${process.pid}:another-live-holder`);
     rmSync(lock);
-    // A fresh lock that names no process is waited for (its holder may still be writing); an old one is taken over.
+    // An empty lock becomes stale after five seconds. Drive its age explicitly:
+    // on a slow disk the real retries alone can take longer than that.
     writeFileSync(lock, '');
-    expect(() => medium.listing()).toThrow(/in use by another process/);
+    const created = Math.floor(Date.now() / 1000) * 1000;
+    utimesSync(lock, new Date(created), new Date(created));
+    const now = Date.now;
+    try {
+      Date.now = () => created + 4_000;
+      expect(() => medium.listing()).toThrow(/in use by another process/);
+      expect(existsSync(lock)).toBe(true);
+      Date.now = () => created + 6_000;
+      expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
+      expect(existsSync(lock)).toBe(false);
+    } finally {
+      Date.now = now;
+    }
     const old = new Date(Date.now() - 60_000);
-    utimesSync(lock, old, old);
-    expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
-    expect(existsSync(lock)).toBe(false);
     writeFileSync(lock, 'garbled');
     utimesSync(lock, old, old);
     await medium.write([{ path: 'ops/c.json', bytes: bytes('c') }]);
@@ -303,7 +313,7 @@ describe('stores are all or none', () => {
 });
 
 describe('private state', () => {
-  test('the journal and the saved state round trip, and garbage is refused or ignored', () => {
+  test('the journal and the saved state round trip, and garbage is refused or ignored', async () => {
     const j = new SessionJournal();
     j.account = 'a'.repeat(64); j.shownSeq = 18446744073709551615n; j.seenActivations.add(9007199254740993n); j.routes.set('h', true);
     j.signedChanges.set('d', '{"policy":{}}'); j.answeredRemovals.add(4n); j.shownTransitions = ['t'];
@@ -314,6 +324,13 @@ describe('private state', () => {
     const saved = { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', bytes: bytes('p') }] };
     expect(decodeSaved(encodeSaved(saved))).toEqual(saved);
     expect(() => decodeSaved(encodeSaved(saved).slice(0, 9))).toThrow();
+    const cache = new SavedStateCache(new MemoryPrivateStore());
+    const books = { namespace: 'reading.books', bytes: bytes('books') };
+    const discarded = { namespace: 'reading.saved', bytes: bytes('old') };
+    await cache.save(j.account, { ...saved, parts: [...saved.parts, books, discarded], kept: [] });
+    const updated = { namespace: 'notes', bytes: bytes('updated') };
+    await cache.save(j.account, { ...saved, checkpoint: bytes('next'), parts: [updated], kept: ['notes', 'reading.books'] });
+    expect(await cache.load(j.account)).toEqual({ ...saved, checkpoint: bytes('next'), parts: [updated, books] });
   });
 });
 
@@ -349,7 +366,9 @@ describe('the gate', () => {
   test('content is shown only while usable; every other phase is a screen', () => {
     expect(gateContent({ phase: { kind: 'ready' } }, true)).toEqual({ kind: 'content', actions: [] });
     expect(gateContent({ phase: { kind: 'ready' } }, false).kind).toBe('screen');
-    expect(gateContent({ phase: { kind: 'retry' } }, true)).toMatchObject({ kind: 'content', status: expect.stringContaining('Not syncing') });
+    const retry = gateContent({ phase: { kind: 'retry' } }, true);
+    expect(retry.kind).toBe('content');
+    expect(retry.kind === 'content' && retry.status).toContain('Not syncing');
     expect(gateContent({ phase: { kind: 'locked' } }, true)).toMatchObject({ kind: 'screen', id: 'library.locked', actions: ['unlock'] });
     expect(gateContent({ phase: { kind: 'denied' } }, true)).toMatchObject({ kind: 'screen', id: 'library.denied' });
     expect(gateContent({ phase: { kind: 'waitingForApproval' } }, false)).toMatchObject({ kind: 'screen', id: 'library.waiting' });

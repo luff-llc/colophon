@@ -1,10 +1,6 @@
-//! `colophon conflicts`: what changed on two devices at once and was kept aside, library-wide,
-//! and `conflicts keep <object> <alternative|current>` to keep one. Today the books part says
-//! which of its parts were kept aside (a book's reading plan, a note's text, its details); a
-//! plan is kept with `resolvePlan` and a note with `resolveNote`, each naming the head the
-//! person saw and exactly the alternatives shown, so nothing changed since is overwritten
-//! unseen. The MCP server answers the same report (`library_conflicts`).
-use crate::commands::{publish_write, Reply, Report};
+//! Book conflicts for the CLI and MCP. A keep command must repeat the review from
+//! the listing. Fetching a new list at confirmation cannot authorize unseen edits.
+use crate::commands::{publication_result, Reply, Report};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use serde_json::{json, Value};
@@ -27,7 +23,7 @@ fn status(s: &str) -> &str {
 
 /// A plan as a person reads it: "reading, started 2026-03".
 fn plan_words(p: &Value) -> String {
-    let mut out = status(p["status"].as_str().unwrap_or("unplanned")).to_string();
+    let mut out = status(p["status"].as_str().unwrap_or("unknown")).to_string();
     if let Some(d) = p["started"].as_str() {
         out.push_str(&format!(", started {d}"));
     }
@@ -35,6 +31,18 @@ fn plan_words(p: &Value) -> String {
         out.push_str(&format!(", finished {d}"));
     }
     out
+}
+
+// Keep the terminal preview short. The JSON row and its review use every byte.
+fn note_words(value: &Value) -> String {
+    let text = value.as_str().unwrap_or_default();
+    match text.char_indices().nth(60) {
+        Some((end, _)) => format!(
+            "{}… (full text in `colophon --json conflicts`)",
+            json!(&text[..end])
+        ),
+        None => value.to_string(),
+    }
 }
 
 fn part_words(component: &str) -> &str {
@@ -50,87 +58,109 @@ fn part_words(component: &str) -> &str {
     }
 }
 
-/// Every open conflict this key can read, by part: `(namespace, rows)`.
-pub(crate) fn open(s: &Session) -> CliResult<Vec<(String, Vec<Value>)>> {
-    let account = s.engine.account();
-    let mut out = Vec::new();
-    if account.may_read(BOOKS) {
-        let mut rows = Vec::new();
-        let mut args = json!({"limit": 100});
-        loop {
-            let page = match s.engine.query(BOOKS, "openConflicts", args.clone())? {
-                colophon_core::model::Outcome::Success { value, .. } => value["value"].clone(),
-                _ => break,
-            };
-            rows.extend(page["rows"].as_array().cloned().unwrap_or_default());
-            match page["next"].as_str() {
-                Some(next) if rows.len() < 1000 => args["cursor"] = json!(next),
-                _ => break,
-            }
+/// Every row must be complete. A missing page cannot prove a conflict was settled.
+fn open(s: &Session) -> CliResult<Vec<Value>> {
+    if !s.engine.account().may_read(BOOKS) {
+        return Err(CliError::refused(
+            "notGranted",
+            "this key cannot read the book library",
+        ));
+    }
+    let unavailable = || CliError::refused("unavailable", "could not read all book conflicts");
+    let mut rows = Vec::new();
+    let mut args = json!({"limit": 100});
+    loop {
+        let colophon_core::model::Outcome::Success { value, .. } =
+            s.engine.query(BOOKS, "openConflicts", args.clone())?
+        else {
+            return Err(unavailable());
+        };
+        let page = &value["value"];
+        let total = page["total"].as_u64().ok_or_else(unavailable)?;
+        let batch = page["rows"].as_array().ok_or_else(unavailable)?;
+        if total > 1000 || batch.iter().any(|r| r["truncated"] == true) {
+            return Err(unavailable());
         }
-        out.push((BOOKS.to_string(), rows));
+        rows.extend(batch.iter().cloned());
+        match &page["next"] {
+            Value::Null if rows.len() as u64 == total => break,
+            Value::String(next) if !batch.is_empty() && (rows.len() as u64) < total => {
+                args["cursor"] = json!(next);
+            }
+            _ => return Err(unavailable()),
+        }
     }
-    Ok(out)
-}
-
-/// The current plan of a book, for "keep the current one".
-fn current_plan(s: &Session, book: &str) -> CliResult<Value> {
-    match s.engine.query(BOOKS, "book", json!({"id": book}))? {
-        colophon_core::model::Outcome::Success { value, .. } => Ok(value["value"]["currentReading"].clone()),
-        _ => Err(CliError::refused("notFound", "that book is no longer on the shelf")),
+    for row in &mut rows {
+        row["namespace"] = json!(BOOKS);
+        match row["resolve"].as_str() {
+            Some("resolvePlan") if !row["current"]["status"].is_string() => {
+                return Err(unavailable())
+            }
+            Some("resolveNote") if !row["current"].is_string() => return Err(unavailable()),
+            _ => {}
+        }
+        if row["resolve"].is_string() {
+            crate::combine::reviewed("keep", json!([s.dir.account, s.id()]), row, None)?;
+        }
     }
-}
-
-fn current_note(s: &Session, note: &str) -> CliResult<Value> {
-    match s.engine.query(BOOKS, "note", json!({"id": note}))? {
-        colophon_core::model::Outcome::Success { value, .. } => Ok(value["value"]["text"].clone()),
-        _ => Err(CliError::refused("notFound", "that note is no longer there")),
-    }
+    Ok(rows)
 }
 
 /// The report: each part kept aside, with the alternatives and how to keep one.
 pub(crate) fn report(s: &Session) -> CliResult<Report> {
-    let parts = open(s)?;
+    let rows_out = open(s)?;
     let mut lines = Vec::new();
-    let mut rows_out = Vec::new();
-    for (ns, rows) in &parts {
-        for r in rows {
-            let title = r["title"].as_str().unwrap_or("A book");
-            let object = r["object"].as_str().unwrap_or("");
-            let component = r["component"].as_str().unwrap_or("");
-            let mut line = format!(
-                "\"{title}\": {} was changed on two devices at once.",
-                part_words(component)
-            );
-            let alternatives = r["alternatives"].as_array().cloned().unwrap_or_default();
-            if component == "plan" {
-                if let Ok(now) = current_plan(s, object) {
-                    line.push_str(&format!("\n    Now: {} (`colophon conflicts keep {object} current`)", plan_words(&now)));
-                }
-            }
-            for a in &alternatives {
-                let by = a["authorLabel"].as_str().filter(|l| !l.is_empty()).unwrap_or("another device");
-                let op = a["operation"].as_str().unwrap_or("");
-                let what = match component {
-                    "plan" => plan_words(&a["candidate"]),
-                    "text" => format!("\"{}\"", a["candidate"]["text"].as_str().unwrap_or("").chars().take(60).collect::<String>()),
-                    _ => "another version".into(),
-                };
-                let keep = if r["resolve"].is_string() {
-                    format!(" (`colophon conflicts keep {object} {}`)", &op[..op.len().min(12)])
-                } else {
-                    String::new()
-                };
-                line.push_str(&format!("\n    From {by}: {what}{keep}"));
-            }
-            if !r["resolve"].is_string() {
-                line.push_str("\n    Change it again in the app to settle it.");
-            }
-            lines.push(format!("- {line}"));
-            let mut row = r.clone();
-            row["namespace"] = json!(ns);
-            rows_out.push(row);
+    for row in &rows_out {
+        let title = row["title"].as_str().unwrap_or("A book");
+        let component = row["component"].as_str().unwrap_or("");
+        let mut line = format!(
+            "\"{title}\": {} was changed on two devices at once.",
+            part_words(component)
+        );
+        let review = row["review"].as_str();
+        let command = |which: &str| match review {
+            Some(key) => format!(" (`colophon conflicts keep {which} --review {key}`)"),
+            None => String::new(),
+        };
+        if review.is_some() || (component == "text" && row["current"].is_string()) {
+            let now = &row["current"];
+            let words = if component == "plan" {
+                plan_words(now)
+            } else {
+                note_words(now)
+            };
+            line.push_str(&format!("\n    Now: {words}{}", command("current")));
         }
+        for a in row["alternatives"].as_array().into_iter().flatten() {
+            let by = a["authorLabel"]
+                .as_str()
+                .filter(|l| !l.is_empty())
+                .unwrap_or("another device");
+            let op = a["operation"].as_str().unwrap_or("");
+            let candidate = &a["candidate"];
+            let what = match component {
+                "plan" if candidate["reread"] == true => {
+                    format!("start another reading ({})", plan_words(candidate))
+                }
+                "plan" => format!("{}{}", plan_words(candidate), command(op)),
+                "text" if candidate["text"].is_string() => {
+                    format!("{}{}", note_words(&candidate["text"]), command(op))
+                }
+                "text" => "delete the note".into(),
+                _ => "another version".into(),
+            };
+            line.push_str(&format!("\n    From {by}: {what}"));
+        }
+        if review.is_none() {
+            if component == "text" && row["current"].is_string() {
+                line.push_str(
+                    "\n    This note includes app data. Review it in the app that created it.",
+                );
+            } else {
+                line.push_str("\n    This part cannot be settled here.");
+            }
+        }
+        lines.push(format!("- {line}"));
     }
     let text = if lines.is_empty() {
         "Nothing was changed on two devices at once: there is nothing to choose.".to_string()
@@ -140,37 +170,41 @@ pub(crate) fn report(s: &Session) -> CliResult<Report> {
             lines.join("\n")
         )
     };
-    Ok(Report { value: json!({"ok": true, "conflicts": rows_out}), text })
+    Ok(Report {
+        value: json!({"ok": true, "conflicts": rows_out}),
+        text,
+    })
 }
 
-/// `conflicts [keep <object> <alternative|current> [--yes]]`.
-pub fn cli(env: &mut Env, s: Session, rest: &[String], yes: bool) -> CliResult<Reply> {
-    match rest {
-        [] => report(&s).map(Reply::from),
-        [verb, object, choice] if verb == "keep" => keep(env, s, object, choice, yes),
+/// The review identifies the library, key and one exact conflict group. In particular,
+/// a note and a book may have the same ID. Neither ID is needed as a shell argument.
+pub fn cli(
+    env: &mut Env,
+    s: Session,
+    rest: &[String],
+    review: Option<&str>,
+    yes: bool,
+) -> CliResult<Reply> {
+    match (rest, review) {
+        ([], None) if !yes => report(&s).map(Reply::from),
+        ([verb, choice], Some(key)) if verb == "keep" => keep(env, s, choice, key, yes),
         _ => Err(usage(
-            "conflicts, or conflicts keep <book or note> <alternative|current> [--yes]",
+            "conflicts, or conflicts keep <alternative|current> --review <review> [--yes]",
         )),
     }
 }
 
-fn keep(env: &mut Env, mut s: Session, object: &str, choice: &str, yes: bool) -> CliResult<Reply> {
-    let parts = open(&s)?;
-    let found: Vec<&Value> = parts
-        .iter()
-        .flat_map(|(_, rows)| rows.iter())
-        .filter(|r| r["object"] == object && r["resolve"].is_string())
-        .collect();
-    let row = match found.as_slice() {
-        [one] => *one,
-        [] => {
-            return Err(CliError::refused(
-                "notFound",
-                "nothing of that is waiting for a choice (`colophon conflicts` lists what is)",
-            ))
-        }
-        _ => return Err(usage("that has more than one part to choose: settle it in the app")),
-    };
+fn keep(env: &mut Env, mut s: Session, choice: &str, review: &str, yes: bool) -> CliResult<Reply> {
+    let rows = open(&s)?;
+    let row = rows.iter().find(|r| r["review"] == review).ok_or_else(|| {
+        CliError::refused(
+            "conflict",
+            "the versions or library changed. Run `colophon conflicts` again",
+        )
+    })?;
+    let object = row["object"]
+        .as_str()
+        .ok_or_else(|| usage("missing conflict object"))?;
     let component = row["component"].as_str().unwrap_or("");
     let title = row["title"].as_str().unwrap_or("the book");
     let alternatives = row["alternatives"].as_array().cloned().unwrap_or_default();
@@ -179,12 +213,24 @@ fn keep(env: &mut Env, mut s: Session, object: &str, choice: &str, yes: bool) ->
     } else {
         let hits: Vec<&Value> = alternatives
             .iter()
-            .filter(|a| a["operation"].as_str().is_some_and(|op| op.starts_with(choice)))
+            .filter(|a| {
+                a["operation"]
+                    .as_str()
+                    .is_some_and(|op| !choice.is_empty() && op.starts_with(choice))
+            })
             .collect();
         match hits.as_slice() {
             [one] => Some(*one),
-            [] => return Err(usage(format!("`{choice}` is not one of the alternatives (`colophon conflicts` lists them)"))),
-            _ => return Err(usage(format!("`{choice}` matches several alternatives: give more of it"))),
+            [] => {
+                return Err(usage(format!(
+                    "`{choice}` is not one of the alternatives (`colophon conflicts` lists them)"
+                )))
+            }
+            _ => {
+                return Err(usage(format!(
+                    "`{choice}` matches several alternatives: give more of it"
+                )))
+            }
         }
     };
     // What is kept, and the exact head and alternatives shown, as the domain asks.
@@ -192,23 +238,41 @@ fn keep(env: &mut Env, mut s: Session, object: &str, choice: &str, yes: bool) ->
         "plan" => {
             let plan = match chosen {
                 Some(a) => a["candidate"].clone(),
-                None => current_plan(&s, object)?,
+                None => row["current"].clone(),
             };
-            let mut p = json!({"id": object, "status": plan["status"].as_str().unwrap_or("unplanned")});
+            if plan["reread"] == true {
+                return Err(usage(
+                    "starting another reading is separate from choosing the current plan",
+                ));
+            }
+            let status = plan["status"]
+                .as_str()
+                .ok_or_else(|| usage("that choice has no reading status"))?;
+            let mut p = json!({"id": object, "status": status});
             for d in ["started", "finished"] {
                 if plan.get(d).is_some() {
                     p[d] = plan[d].clone();
                 }
             }
-            ("resolvePlan", p, format!("Keep \"{title}\" as {}", plan_words(&plan)))
+            (
+                "resolvePlan",
+                p,
+                format!("Keep \"{title}\" as {}", plan_words(&plan)),
+            )
         }
         "text" => {
             let text = match chosen {
                 Some(a) => a["candidate"]["text"].clone(),
-                None => current_note(&s, object)?,
+                None => row["current"].clone(),
             };
-            let preview: String = text.as_str().unwrap_or("").chars().take(60).collect();
-            ("resolveNote", json!({"id": object, "text": text}), format!("Keep the note on \"{title}\" as \"{preview}\""))
+            if !text.is_string() {
+                return Err(usage("a deletion cannot be chosen as note text"));
+            }
+            (
+                "resolveNote",
+                json!({"id": object, "text": text}),
+                format!("Keep the note on \"{title}\" as {}", note_words(&text)),
+            )
         }
         _ => return Err(usage("settle that change in the app")),
     };
@@ -216,7 +280,11 @@ fn keep(env: &mut Env, mut s: Session, object: &str, choice: &str, yes: bool) ->
     payload["resolves"] = row["resolves"].clone();
     env.say(&format!(
         "{said}? The other {} kept aside will be settled.",
-        if alternatives.len() == 1 { "version" } else { "versions" }
+        if alternatives.len() == 1 {
+            "version"
+        } else {
+            "versions"
+        }
     ));
     crate::owner::agree(env, yes, "Keep this one? [y/N] ", "nothing changed")?;
     let action = match s.engine.account().begin_write(
@@ -230,17 +298,35 @@ fn keep(env: &mut Env, mut s: Session, object: &str, choice: &str, yes: bool) ->
         Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
     };
     s.act(action)?;
-    let mut reply = publish_write(env, &mut s, json!({"ok": true, "namespace": BOOKS, "kind": kind, "object": object}));
-    // The domain settles it only if the head and alternatives are still the ones shown.
-    let settled = open(&s)?
+    let result = s.sync_required(env);
+    let mut reply = publication_result(
+        env,
+        json!({"ok": true, "namespace": BOOKS, "kind": kind, "object": object}),
+        result,
+    );
+    // The write is durable locally. A failed exchange or reread is not a settlement.
+    if reply.exit != 0 {
+        return Ok(reply);
+    }
+    let remaining = match open(&s) {
+        Ok(rows) => rows,
+        Err(e) => {
+            reply.value["check"] = e.to_json();
+            reply.exit = e.exit_code();
+            reply.text = Some(
+                "Saved, but could not verify the result. Run `colophon conflicts` again.".into(),
+            );
+            return Ok(reply);
+        }
+    };
+    let settled = !remaining
         .iter()
-        .flat_map(|(_, rows)| rows.iter())
-        .all(|r| !(r["object"] == object && r["component"] == component));
+        .any(|r| r["object"] == object && r["component"] == component);
     reply.value["settled"] = json!(settled);
     reply.text = Some(if settled {
-        format!("Kept. \"{title}\" has one version again.")
+        format!("Kept. \"{title}\" has one version of that part again.")
     } else {
-        "It changed again meanwhile, so nothing was overwritten: run `colophon conflicts` to see it now.".into()
+        "It changed again meanwhile. Run `colophon conflicts` to see it now.".into()
     });
     Ok(reply)
 }

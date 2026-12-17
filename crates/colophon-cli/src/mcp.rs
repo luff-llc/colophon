@@ -211,7 +211,14 @@ impl LocalTools<'_> {
         if !LIBRARY_TOOLS.iter().any(|(n, _)| *n == tool) {
             return None;
         }
-        let fault = session.sync(env).err();
+        let fault = if tool == "library_conflicts" {
+            if let Err(e) = session.sync_required(env) {
+                return Some(Called::Failed(e.to_json()));
+            }
+            None
+        } else {
+            session.sync(env).err()
+        };
         if fault.is_none() {
             *synced_ms = Some(env.now());
         }

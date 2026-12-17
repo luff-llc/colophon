@@ -1021,8 +1021,8 @@ mod roots_tests {
     use super::*;
 
     fn key(at: &Path) {
-        std::fs::create_dir_all(at).unwrap();
-        std::fs::write(at.join("key.json"), b"{}").unwrap();
+        std::fs::create_dir_all(at).expect("create fixture key directory");
+        std::fs::write(at.join("key.json"), b"{}").expect("write fixture key");
     }
 
     #[test]

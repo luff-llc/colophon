@@ -135,9 +135,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             crate::purchases::report(&acting(env, wanted)?).map(Reply::from)
         }
         "conflicts" => {
-            let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
-            let s = acting(env, wanted)?;
-            crate::conflicts::cli(env, s, &o.positionals, o.yes())
+            let o = Opts::parse(rest, &["--review"], &["--yes", "-y"])?;
+            let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
+            s.sync_required(env)?;
+            crate::conflicts::cli(env, s, &o.positionals, o.get("--review"), o.yes())
         }
         "address" => {
             no_more(rest)?;
@@ -1835,20 +1836,16 @@ fn approve_import(
             "sync the kept owner and writing device, then preview the same request again",
         ));
     }
-    // Every other key of the library that changes keys can sign too. With all of them, the
-    // grant is a full set (spec §8.7) and takes effect at once instead of after the wait.
+    // Two signatures cannot replace a waiting permission for a library with a
+    // third key. Count all controllers first, including passkeys.
     let me = owner.id().to_string();
-    let others: Vec<_> = account
-        .controllers()
-        .into_iter()
-        .filter(|c| {
-            c.id != me
-                && !c.provisional
-                && !c.suspended
-                && c.form == "raw"
-                && c.roles.iter().any(|r| r == "control")
-        })
-        .collect();
+    let keys = account.controllers();
+    let pair = keys.len() == 2
+        && keys.iter().any(|c| c.id == me)
+        && keys.iter().all(|c| {
+            !c.provisional && !c.suspended && c.form == "raw" && c.roles.iter().any(|r| r == "control")
+        });
+    let others: Vec<_> = keys.into_iter().filter(|c| pair && c.id != me).collect();
 
     let admission = |s: &Session| {
         s.engine
@@ -1890,9 +1887,6 @@ fn approve_import(
         match others.as_slice() {
             [other] => cosigned_import(env, &mut owner, &info.raw, terms, other, replacing.as_ref())?,
             _ => {
-                if others.len() > 1 {
-                    env.say("This library has more than two keys: the grant waits the recovery delay.");
-                }
                 approve_request(&mut owner, &info.raw, terms)?;
             }
         }
@@ -2092,23 +2086,24 @@ fn approve_bring_in(
         let mut s = Session::open(env, key.clone())?;
         s.sync_required(env)?;
     }
-    // `missing`: catalog collections the library hasn't declared. `unreached`: declared ones the bringing device can't
-    // write (a library whose catalog another device declared). Both are given with the bring-in, so the phone's app can
-    // point at other apps' data in the kept library as it did in its own.
+    // The owner can include catalog setup for an unrestricted device. A phone
+    // request never lifts a ceiling imposed by the library's law.
     let (head, missing, unreached) = {
         let s = Session::open_snapshot(env, key.clone())?;
         let account = s.engine.account();
-        let missing = colophon_core::catalog::missing(&account.declared_namespaces());
         let members = s.engine.members();
-        let writes: Vec<String> = members
-            .iter()
-            .find(|m| m.member.id == device && m.member.revoked_at.is_none())
-            .map(|m| m.writable.clone())
-            .unwrap_or_default();
-        let unreached: Vec<_> = colophon_core::catalog::default_namespaces()
-            .filter(|n| !missing.contains(n) && !writes.iter().any(|w| w == n.namespace))
-            .collect();
-        (account.head(), missing, unreached)
+        let writer = members.iter().find(|m| {
+            m.member.id == device && m.member.revoked_at.is_none() && !m.provisional && !m.limited
+        });
+        if let Some(writer) = writer.filter(|_| !account.has_write_budget(device)) {
+            let missing = colophon_core::catalog::missing(&account.declared_namespaces());
+            let unreached = colophon_core::catalog::default_namespaces()
+                .filter(|n| !missing.contains(n) && !writer.writable.iter().any(|w| w == n.namespace))
+                .collect();
+            (account.head(), missing, unreached)
+        } else {
+            (account.head(), Vec::new(), Vec::new())
+        }
     };
     let first = approve_import(env, Some(&actor), &pass(&[])?, device, info.clone())?;
     if first.value["review"].is_null() {
@@ -2211,10 +2206,14 @@ fn ensure_catalog(
         }))?;
         owner.commit_actions(&stores)?;
     }
-    // A grant with a write budget is counted across every namespace it names, so widening it
-    // to collections a replica doesn't read would stop that replica writing. Leave it as asked.
-    if owner.engine.account().has_write_budget(device) {
-        return Ok(());
+    // Publishing declarations can also bring in a newer permission decision.
+    if owner.engine.account().has_write_budget(device)
+        || !owner.engine.members().iter().any(|m| {
+            m.member.id == device && m.member.revoked_at.is_none() && !m.provisional && !m.limited
+        })
+    {
+        return Err(CliError::refused("conflict",
+            "the device's access changed. Check the saved catalog and review the phone request again"));
     }
     let given: Vec<_> = missing.iter().chain(unreached.iter()).copied().collect();
     let records: Vec<Value> = given
@@ -2398,6 +2397,24 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         info.label,
         describe(&info.terms)
     );
+    if info.kind == "agent" {
+        for entry in info.terms["records"].as_array().into_iter().flatten() {
+            let (Some(ns), Some(level @ ("propose" | "write"))) =
+                (entry["namespace"].as_str(), entry["access"].as_str())
+            else {
+                continue;
+            };
+            let scope = match entry["kinds"].as_array() {
+                Some(kinds) => kinds
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                None => "all operations, including those outside the default set".to_string(),
+            };
+            preview.push_str(&format!("\n  Requested {level} in {ns}: {scope}."));
+        }
+    }
     let extra = crate::join::exceptions(&info.terms);
     if !extra.is_empty() {
         preview.push_str(&format!(
@@ -2798,13 +2815,13 @@ impl PodcastFill<'_> {
             "title": format!("Episode {i}"), "showTitle": format!("Show {}", i % shows),
             "audioURL": self.audio(i), "duration": duration, "published": Self::published(i)})));
         // Most episodes were listened to, some more than once; a third were finished.
-        if i % 5 != 0 {
+        if !i.is_multiple_of(5) {
             for step in 1..=(1 + i % 3) {
                 ops.push(("position", json!({"id": episode, "show": show,
                     "seconds": duration * step as f64 / 4.0, "duration": duration})));
             }
         }
-        if i % 3 == 0 {
+        if i.is_multiple_of(3) {
             ops.push(("setState", json!({"id": episode, "show": show, "consumption": "completed"})));
         }
         if i % 100 == 99 {
@@ -2872,7 +2889,10 @@ fn fill_records(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if feed_dir.is_some() && ns != "listening.podcasts" {
         return Err(usage("--write-feeds is for listening.podcasts"));
     }
-    let mut s = acting(env, wanted)?;
+    let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
+    crate::copy::check_fill_target(&s, env.now())?;
+    s.sync(env)?;
+    crate::copy::check_fill_target(&s, env.now())?;
     let mut written = 0usize;
     for i in 0..n {
         for (kind, payload) in fill_operations(&fill, ns, i)? {
@@ -2911,13 +2931,13 @@ fn publish_paced(env: &mut Env, s: &mut Session, value: Value) -> Reply {
     loop {
         match s.sync_active(env) {
             Err(CliError::Transport { retry_after: Some(secs), .. })
-                if secs <= PACED_WAIT_S && waited + secs <= PACED_TOTAL_S =>
+                if secs > 0 && secs <= PACED_WAIT_S && waited + secs <= PACED_TOTAL_S =>
             {
                 env.say(&format!("The library's home asked to wait {secs} s; waiting, then going on."));
                 std::thread::sleep(std::time::Duration::from_secs(secs));
                 waited += secs;
             }
-            _ => return crate::commands::publish_write(env, s, value),
+            result => return crate::commands::publication_result(env, value, result),
         }
     }
 }
@@ -3172,9 +3192,7 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let now = env.now();
     // The library's law can end a member's access before its terms do (`access --until`).
     for m in &mut list {
-        if let Some(law_end) = s.engine.account().member_law_end_ms(&m.member.id) {
-            m.expires_ms = Some(m.expires_ms.map_or(law_end, |e| e.min(law_end)));
-        }
+        crate::host::apply_law_end(s.engine.account(), m);
     }
     let lines: Vec<String> = list
         .iter()
@@ -3486,8 +3504,19 @@ fn level_name(rank: u8) -> &'static str {
     }
 }
 
+/// The highest level the current terms and law allow for each collection.
+pub(crate) fn effective_scope(
+    member: &colophon_core::v05::account::MemberInfo,
+) -> std::collections::BTreeMap<String, u8> {
+    let mut scope = std::collections::BTreeMap::new();
+    for (parts, rank) in [(&member.readable, 0), (&member.proposal_only, 1), (&member.writable, 2)] {
+        scope.extend(parts.iter().cloned().map(|part| (part, rank)));
+    }
+    scope
+}
+
 /// What a scope lets a key do, in words: "change books and read notes".
-fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> String {
+pub(crate) fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> String {
     let mut ranked: Vec<(&String, &u8)> = scope.iter().collect();
     ranked.sort_by_key(|(_, rank)| std::cmp::Reverse(**rank));
     let by = crate::words::abilities(ranked.into_iter().map(|(ns, r)| (level_name(*r), ns.as_str())));
@@ -3532,7 +3561,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     }
     let (owner, device) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
-    s.sync(env)?;
+    s.sync_required(env)?;
     let m = member_with_access(&s, target)?;
     let id = m.member.id.clone();
     let label = m.member.label.clone();
@@ -3548,13 +3577,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         Some(d) => Some(expiry(d, now)?),
     };
     // What it may do now (terms and law together), and what its signed terms give it.
-    let mut have: BTreeMap<String, u8> = BTreeMap::new();
-    for (list, rank) in [(&m.readable, 0u8), (&m.proposal_only, 1), (&m.writable, 2)] {
-        for ns in list {
-            let e = have.entry(ns.clone()).or_insert(rank);
-            *e = (*e).max(rank);
-        }
-    }
+    let have = effective_scope(&m);
     let terms: BTreeMap<String, u8> = account.member_terms(&id).into_iter().collect();
     let mut named: BTreeMap<String, u8> = BTreeMap::new();
     for (list, rank) in &lists {
@@ -3571,23 +3594,79 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             return Err(usage(format!("`{ns}` is named twice: give it one level")));
         }
     }
+    // The empty current view after expiry is not the scope that renewal restores.
+    // A separate edit could fail or wait for another key after the renewal has landed.
+    let law_end = account.member_law_end_ms(&id);
+    let restoring = if m.expires_ms.is_some_and(|at| at < now) {
+        if end_ms.is_none() || !named.is_empty() || !none.is_empty() {
+            return Err(usage("access ended. Review renewal with --until alone. To grant a different scope instead, review a new request."));
+        }
+        if law_end.zip(end_ms).is_some_and(|(limit, end)| end > limit) {
+            return Err(usage("choose an end within the library's current time limit"));
+        }
+        Some(account.renewal_scope(&id).ok_or_else(|| {
+            usage("this key cannot be renewed here. Check its current membership first")
+        })?)
+    } else {
+        None
+    };
     let mut want = have.clone();
+    if let Some(scope) = &restoring {
+        use colophon_core::v05::terms::Access;
+        for entry in scope.records().unwrap_or_default() {
+            let rank = match entry.access {
+                Access::Read => 0,
+                Access::Propose => 1,
+                Access::Write => 2,
+            };
+            want.insert(entry.namespace.clone(), rank);
+        }
+        if want.is_empty() && scope.services().unwrap_or_default().is_empty() {
+            return Err(usage("the current library rules leave no access to restore"));
+        }
+    }
     want.extend(named.clone());
     for ns in &none {
         want.remove(ns);
+    }
+    // Check increases before changing either the signed terms or the law ceiling.
+    let mut operations = BTreeMap::new();
+    if m.member.kind == colophon_core::model::MemberKind::Agent {
+        use colophon_core::v05::terms::Access;
+        let options = account.agent_edit_options(&id);
+        for (ns, rank) in &named {
+            if *rank == 0 || have.get(ns).is_some_and(|old| old >= rank) {
+                continue;
+            }
+            let level = if *rank == 1 { Access::Propose } else { Access::Write };
+            let kinds = options.iter().find(|e| &e.namespace == ns && e.access == level)
+                .and_then(|e| e.kinds.as_ref())
+                .ok_or_else(|| usage(format!(
+                    "cannot preserve the operation limits for {ns} at that level. Review a new request instead."
+                )))?;
+            operations.insert(ns.clone(), kinds.clone());
+        }
+        if !operations.is_empty() && expires.is_some() {
+            return Err(usage("review a change to the end date separately from new agent operations"));
+        }
     }
     // More than its terms: they widen. Less than it has: the law holds it to less.
     let widen: Vec<Value> = named
         .iter()
         .filter(|(ns, r)| terms.get(*ns).is_none_or(|t| *r > t))
-        .map(|(ns, r)| json!({"namespace": ns, "access": level_name(*r)}))
+        .map(|(ns, r)| {
+            let mut record = json!({"namespace": ns, "access": level_name(*r)});
+            if let Some(kinds) = operations.get(ns) {
+                record["kinds"] = json!(kinds);
+            }
+            record
+        })
         .collect();
     let (me_lib, world) = account.law_world();
     let held = world
         .law(&me_lib)
         .and_then(|l| colophon_law::modules::grants::member_grant(l, &id))
         .is_some_and(colophon_law::modules::grants::limited);
-    let law_end = account.member_law_end_ms(&id);
     let current_end = match (m.expires_ms, law_end) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -3595,7 +3674,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let earlier = end_ms.filter(|at| current_end.is_none_or(|c| *at < c));
     let lift_law_end = end_ms.is_some_and(|at| law_end.is_some_and(|l| at > l));
     let lower = have.iter().any(|(ns, r)| want.get(ns).is_none_or(|w| w < r));
-    let limit = lower || earlier.is_some() || lift_law_end || (held && want != have);
+    let limit = lower || earlier.is_some() || lift_law_end || (held && restoring.is_none() && want != have);
     if limit && want.is_empty() {
         return Err(usage(format!(
             "that leaves \"{label}\" nothing: end its access with `colophon revoke {target}` instead"
@@ -3625,13 +3704,40 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     };
     let mut lost_reading: Vec<&String> = have.keys().filter(|ns| !want.contains_key(*ns)).collect();
     lost_reading.sort();
+    let before = if let Some(at) = m.expires_ms.filter(|at| *at < now) {
+        format!("lost access on {}", crate::words::when(at))
+    } else {
+        format!("may now {}, {}", scope_words(&have), end_text(current_end))
+    };
+    let after = if want.is_empty() && restoring.is_some() {
+        "use the listed services".to_string()
+    } else {
+        scope_words(&want)
+    };
     env.say(&format!(
-        "\"{label}\" ({id}) may now {}, {}.\nFrom then on: {}, {}.",
-        scope_words(&have),
-        end_text(current_end),
-        scope_words(&want),
+        "\"{label}\" ({id}) {before}.\nFrom then on: {after}, {}.",
         end_text(after_end)
     ));
+    for (ns, kinds) in &operations {
+        env.say(&format!("  {ns} operations — {}", kinds.join(", ")));
+    }
+    if let Some(scope) = &restoring {
+        env.say("Renewal keeps the current library limits and shares missing history in the permitted collections.");
+        for entry in scope.records().unwrap_or_default() {
+            if entry.access != colophon_core::v05::terms::Access::Read {
+                let kinds = entry.kinds.as_ref().map_or_else(|| "all operations".into(), |k| k.join(", "));
+                env.say(&format!("  {} operations — {kinds}", entry.namespace));
+            }
+        }
+        for service in scope.services().unwrap_or_default() {
+            let purposes = service.purposes.as_ref().map_or_else(|| "all purposes".into(), |p| p.join(", "));
+            env.say(&format!("  Service {} — {purposes}", service.audience));
+        }
+        if let Some(budget) = scope.writes() {
+            let left = budget.saturating_sub(m.member.writes);
+            env.say(&format!("  {left} of {budget} changes left. Renewal does not reset this limit."));
+        }
+    }
     if !lost_reading.is_empty() {
         env.say(&format!(
             "It stops reading {}: what is written there next has a new key it doesn't get.",
@@ -3666,11 +3772,28 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             proposals.push(p);
         }
     }
-    s.sync(env)?;
+    if let Some(reviewed) = &restoring {
+        let unconfirmed = || CliError::refused("unavailable",
+            "the renewal was signed, but the reviewed access could not be confirmed. Sync and check members before trying again");
+        s.sync_required(env).map_err(|_| unconfirmed())?;
+        let mut current = member_with_access(&s, &id).map_err(|_| unconfirmed())?;
+        let confirmed = s.engine.account().renewal_scope(&id).ok_or_else(unconfirmed)?;
+        crate::host::apply_law_end(s.engine.account(), &mut current);
+        if current.member.id != id
+            || effective_scope(&current) != want
+            || current.expires_ms != after_end.filter(|at| *at != LAST_MS)
+            || confirmed.records() != reviewed.records()
+            || confirmed.services() != reviewed.services()
+        {
+            return Err(unconfirmed());
+        }
+    } else {
+        s.sync(env)?;
+    }
     let value = json!({"ok": true, "member": id, "label": label, "changed": true,
         "access": want.iter().map(|(ns, r)| json!({"namespace": ns, "access": level_name(*r)})).collect::<Vec<_>>(),
         "expires": after_end.filter(|at| *at != LAST_MS).map(format_date), "narrowed": limit});
-    let what = format!("\"{label}\" may {}, {}", scope_words(&want), end_text(after_end));
+    let what = format!("\"{label}\" may {after}, {}", end_text(after_end));
     if let Some(p) = proposals.last() {
         return Ok(self::held(&s, value, &what, p));
     }

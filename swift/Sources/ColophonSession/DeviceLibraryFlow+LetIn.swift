@@ -235,9 +235,28 @@ extension DeviceLibraryFlow {
             return nil
         }
         letInProblem = nil
-        let asking = DeviceAsking(id: request.id, name: request.label, kind: kind, reads: request.namespaces,
+        var asking = DeviceAsking(id: request.id, name: request.label, kind: kind, reads: request.namespaces,
                                   changes: request.writeNamespaces, suggests: request.proposeNamespaces,
                                   ends: request.requestedEnd)
+        asking.services = request.services
+        if kind == .agent {
+            guard let records = try? request.readRecords() else {
+                try? await session.abandonApproval(scanned.pairing)
+                letInProblem = .notARequest
+                return nil
+            }
+            for record in records where record.access == "write" || record.access == "propose" {
+                guard let defaults = try? accountAgentDefaultKinds(namespace: record.namespace, access: record.access) else {
+                    try? await session.abandonApproval(scanned.pairing)
+                    letInProblem = .notARequest
+                    return nil
+                }
+                let kinds = record.kinds ?? []
+                asking.operations.append(.init(namespace: record.namespace, suggests: record.access == "propose",
+                                               usual: kinds.filter { defaults.contains($0) },
+                                               extra: kinds.filter { !defaults.contains($0) }))
+            }
+        }
         pendingApproval = (asking, scanned, context)
         return asking
     }
@@ -267,7 +286,8 @@ extension DeviceLibraryFlow {
             return
         }
         await manage { session in
-            guard let approval = pendingApproval, approval.asking.id == asking.id, approval.context == session.context else {
+            guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
+                  approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged
             }
             if let asked = approval.asking.askedEnd, asking.ends.map({ $0 > asked }) ?? true { throw SessionError.invalidCommand }
@@ -292,7 +312,8 @@ extension DeviceLibraryFlow {
 
     public func refuse(_ asking: DeviceAsking) async {
         await manage { session in
-            guard let approval = pendingApproval, approval.asking.id == asking.id, approval.context == session.context else {
+            guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
+                  approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged
             }
             pendingApproval = nil

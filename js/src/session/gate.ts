@@ -67,7 +67,7 @@ export function ownAccessEnd(state: Partial<Pick<SessionState, 'members' | 'memb
  * The engine's phase as a screen. Content is shown only while the session says it is usable. Pass the whole
  * `session.state` so an ended access can say when it ended, and a test library past its end says so.
  */
-export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<SessionState, 'members' | 'memberId' | 'testLibraryEndsMs'>>, usable: boolean, nowMs: number = Date.now()): GateContent {
+export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<SessionState, 'members' | 'memberId' | 'testLibraryEndsMs' | 'setupPending'>>, usable: boolean, nowMs: number = Date.now()): GateContent {
   const phase: SessionPhase = state.phase;
   // A test library past its signed end no longer syncs: say so, rather than "Not syncing" for ever.
   const ends = state.testLibraryEndsMs;
@@ -96,7 +96,11 @@ export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<Se
       return screen('library.denied', 'Access ended', `This device’s access to your library ended${when}. Ask again to use your library here.`, ['rejoin']);
     }
     case 'unavailable': return screen('library.unavailable', 'Can’t open your library here', 'This device can’t open your library right now. Nothing here is lost. Try again, or start over.', ['retry', 'rejoin'], false, phase.reason);
-    case 'failed': return phase.failure.kind === 'keysUnavailable'
+    case 'failed':
+      if (state.setupPending) {
+        return screen('library.failed', 'Finish setting up your library', 'Try again to finish setting up this library.', ['retry'], false, failureMessage(phase.failure));
+      }
+      return phase.failure.kind === 'keysUnavailable'
       ? screen('library.failed', 'This device’s key is unavailable', 'Unlock this device or allow this site to use its key, then try again.', ['retry', 'rejoin'], false, failureMessage(phase.failure))
       : screen('library.failed', 'Couldn’t open your library', 'Nothing here is lost. Try again, or start over.', ['retry', 'rejoin'], false, failureMessage(phase.failure));
   }

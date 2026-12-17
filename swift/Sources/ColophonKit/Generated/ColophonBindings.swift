@@ -1818,6 +1818,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func removalFollowUp() throws  -> [RemovalFollowUp]
     
     /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+    func renewalScopeJson(member: String) throws  -> String?
+    
+    /**
      * Chunk paths of required blobs this device does not hold.
      */
     func requiredBlobFetches(namespace: String) throws  -> [String]
@@ -3633,6 +3639,20 @@ open func removalFollowUp()throws  -> [RemovalFollowUp]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_removal_follow_up(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+open func renewalScopeJson(member: String)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_renewal_scope_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(member),uniffiCallStatus
     )
 })
 }
@@ -8415,6 +8435,7 @@ public func FfiConverterTypeAccountDenial_lower(_ value: AccountDenial) -> RustB
 public struct AccountGrant: Equatable, Hashable {
     public let namespaces: [String]
     public let declaredWritable: [String]
+    public let limited: Bool
     public let readable: [String]
     public let writable: [String]
     public let proposalOnly: [String]
@@ -8424,9 +8445,10 @@ public struct AccountGrant: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(namespaces: [String], declaredWritable: [String], readable: [String], writable: [String], proposalOnly: [String], expires: String?, writeBudget: UInt64?, `import`: Bool) {
+    public init(namespaces: [String], declaredWritable: [String], limited: Bool, readable: [String], writable: [String], proposalOnly: [String], expires: String?, writeBudget: UInt64?, `import`: Bool) {
         self.namespaces = namespaces
         self.declaredWritable = declaredWritable
+        self.limited = limited
         self.readable = readable
         self.writable = writable
         self.proposalOnly = proposalOnly
@@ -8453,6 +8475,7 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
             try AccountGrant(
                 namespaces: FfiConverterSequenceString.read(from: &buf), 
                 declaredWritable: FfiConverterSequenceString.read(from: &buf), 
+                limited: FfiConverterBool.read(from: &buf), 
                 readable: FfiConverterSequenceString.read(from: &buf), 
                 writable: FfiConverterSequenceString.read(from: &buf), 
                 proposalOnly: FfiConverterSequenceString.read(from: &buf), 
@@ -8465,6 +8488,7 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
     public static func write(_ value: AccountGrant, into buf: inout [UInt8]) {
         FfiConverterSequenceString.write(value.namespaces, into: &buf)
         FfiConverterSequenceString.write(value.declaredWritable, into: &buf)
+        FfiConverterBool.write(value.limited, into: &buf)
         FfiConverterSequenceString.write(value.readable, into: &buf)
         FfiConverterSequenceString.write(value.writable, into: &buf)
         FfiConverterSequenceString.write(value.proposalOnly, into: &buf)
@@ -22844,7 +22868,7 @@ public func accountDefaultPolicy()throws  -> String  {
 })
 }
 /**
- * This device's decisions for a pair, read only from records it signed: `{member, earlier,
+ * This device's decisions for a pair, read only from records it signed: `{member, earlier, kept,
  * records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
  */
 public func deviceDecisions(inputJson: String)throws  -> String  {
@@ -22868,7 +22892,7 @@ public func deviceHomeRefusal(code: String) -> String  {
 })
 }
 /**
- * The `library.devices` record for a pair's decisions: `{member, earlier, decisions}` in,
+ * The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
  * `{kind, id, fields}` out.
  */
 public func devicePairWrite(inputJson: String)throws  -> String  {
@@ -23278,6 +23302,19 @@ public func libraryToolsRead(callIdJson: String, tool: String, valueJson: String
 })
 }
 /**
+ * Default operations for comparing an agent's requested write or proposal access.
+ * An empty list means none are offered by default, never unrestricted access.
+ */
+public func accountAgentDefaultKinds(namespace: String, access: String)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_agent_default_kinds(
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(access),uniffiCallStatus
+    )
+})
+}
+/**
  * The §2.2 date text of a millisecond time.
  */
 public func accountFormatDate(ms: Int64)throws  -> String  {
@@ -23425,13 +23462,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_default_policy() != 14553) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_device_decisions() != 63534) {
+    if (uniffi_colophon_ffi_checksum_func_device_decisions() != 24072) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_home_refusal() != 58809) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 27846) {
+    if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 19408) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_reason_info() != 24114) {
@@ -23513,6 +23550,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_read() != 53839) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_agent_default_kinds() != 15884) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_format_date() != 57652) {
@@ -23903,6 +23943,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() != 53938) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json() != 5313) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches() != 25336) {

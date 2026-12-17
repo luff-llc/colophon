@@ -89,7 +89,7 @@ impl Page<'_> {
         let mut size = 256;
         for (key, mut row) in iter {
             let mut bytes = serde_json::to_vec(&row).map_or(CAP, |v| v.len());
-            if bytes > CAP / 2 {
+            if bytes > CAP / 2 && self.name != "openConflicts" {
                 row["candidate"] =
                     json!({"truncated":true,"retrieval":{"operation":row["operation"]}});
                 row["truncated"] = json!(true);
@@ -374,7 +374,13 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> colophon_co
         ),
         "openConflicts" => {
             let groups = state.open_conflicts();
-            page.slice(&groups, Clone::clone, false)
+            // A decision covers a whole group. Never truncate it or return a cursor
+            // that points before the first row when even one group cannot fit.
+            let result = page.slice(&groups, Clone::clone, false);
+            if !result["next"].is_null() && result["rows"].as_array().is_some_and(Vec::is_empty) {
+                return Ok(failure("unavailable"));
+            }
+            result
         }
         "invalid" => page.slice(&state.invalid, Clone::clone, false),
         _ => return Ok(failure("invalidArgument")),

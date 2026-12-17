@@ -66,7 +66,7 @@ keeping a library (in its own --dir):
                       and whether it is live or ended (no receipt is printed)
   conflicts           what was changed on two devices at once and kept aside (a book's
                       reading plan, a note's text), with each version and who wrote it
-  conflicts keep <book or note> <alternative|current> [--yes]
+  conflicts keep <alternative|current> --review <review> [--yes]
                       keep one version: it names exactly the versions shown, so a change
                       made since is never overwritten unseen
   proposals [--namespace <part>]
@@ -233,28 +233,7 @@ pub struct Ask {
 /// domain's `Allowed` kinds; `propose`, its `Allowed` and `ProposeOnly` kinds; `read`, none (no
 /// `kinds` entry). A namespace whose domain this program does not know offers none.
 pub fn default_kinds(namespace: &str, access: &str) -> Option<Vec<String>> {
-    use colophon_core::domain::AgentPolicy;
-    use colophon_core::model::MemberKind;
-    if access == "read" {
-        return None;
-    }
-    let modules = crate::modules();
-    let ops = modules
-        .module(namespace)
-        .map(|m| m.operations())
-        .unwrap_or_default();
-    Some(
-        ops.into_iter()
-            .map(|s| s.name)
-            .filter(
-                |k| match modules.agent_policy(namespace, k, MemberKind::Agent) {
-                    AgentPolicy::Allowed => true,
-                    AgentPolicy::ProposeOnly => access == "propose",
-                    AgentPolicy::Withheld => false,
-                },
-            )
-            .collect(),
-    )
+    (access != "read").then(|| crate::modules().default_agent_kinds(namespace, access))
 }
 
 impl Ask {

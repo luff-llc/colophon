@@ -12,7 +12,7 @@ const identityRecord = (i: Identity): glue.AccountIdentity =>
   new glue.AccountIdentity(i.kind === 'member' ? glue.AccountIdentityKind.Member : glue.AccountIdentityKind.Controller, i.id);
 export const listed = (entries: readonly MediumEntry[]): glue.ListedPath[] => entries.map(e => new glue.ListedPath(e.path, e.version));
 const savedRecord = (s: SavedStateData | undefined): glue.SavedState =>
-  new glue.SavedState(s?.verifier.slice() ?? new Uint8Array(0), s?.checkpoint.slice() ?? new Uint8Array(0), (s?.parts ?? []).map(p => new glue.SavedPart(p.namespace, p.bytes.slice())));
+  new glue.SavedState(s?.verifier.slice() ?? new Uint8Array(0), s?.checkpoint.slice() ?? new Uint8Array(0), (s?.parts ?? []).map(p => new glue.SavedPart(p.namespace, p.bytes.slice())), []);
 
 /** The record source the engine reads through: the medium, nothing else. Synchronous, and it never calls the engine. */
 const source = (medium: RecordMedium): unknown =>

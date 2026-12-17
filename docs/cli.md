@@ -359,17 +359,20 @@ If the kept device cannot import, the owner can authorize a separate temporary
 device. It will be able to read, write and import across the requested namespaces
 for the grant's duration, including records unrelated to this source. Ask only
 for the namespaces needed. Each must already allow unrestricted writing by the
-kept device. The original device's permissions stay unchanged.
+kept device. Approving only the temporary key
+leaves the original device's permissions unchanged.
 
-When the app's Bring In screen shows a command, run it on the computer that
-holds the library's key. It is one step: the command names the phone's
-temporary key and its device, asks once, gives the library the shared catalog
-collections if it lacks them (and lets that device write them), and asks for
-import approval. Adding collections and granting access are separate saved
-changes. If approval stops, check the library's collections and the named
-device's current access before retrying. A pending proposal needs a decision.
-Retrying does not grant access to previously declared collections. A review
-token alone never confirms an import.
+Run the phone's Bring In command on the computer with the library key.
+Review the named phone, its temporary key and each collection. The command
+may also offer to add shared collections and give the phone write access,
+including to previously declared collections. It skips that setup for a
+phone with a record limit or write budget. Review any change to those limits
+separately.
+
+Catalog setup, phone access and import approval are separate saved changes.
+If approval stops, check the collections and phone access before retrying.
+A pending proposal still needs a decision. A review token alone never
+confirms an import.
 
 ```sh
 colophon approve "$CODE"
@@ -723,8 +726,8 @@ asks. A part the library does not keep yet is refused with the exact `namespace 
 | `status` | per key on this computer: what it can do and until when, changes left, last catch-up; or what it waits for and where; or when its access ended and how to extend it |
 | `members` | every device, app and agent let in, what each can change, suggest or read, and until when; one still waiting is marked |
 | `revoke <key>` | ends that access; the parts it read get a new key |
-| `access <key> ...` | changes what one already in may do, in place: `--read`, `--propose` and `--write` give each part named that level, more or less than it has; `--none` takes a part away; `--until` gives an earlier or later end. Less is held by the library's law (`member.limit`): the parts it stops reading get a new key, and writing it loses is closed after this computer's device syncs. The preview says what it may do now and from then on |
-| `conflicts` | what was changed on two devices at once and kept aside (a book's reading plan, a note's text), each version in words with who wrote it; `conflicts keep <book or note> <version|current>` keeps one, naming exactly the versions shown, so a change made since is reported, not overwritten |
+| `access <key> ...` | changes what one already in may do, in place: `--read`, `--propose` and `--write` give each part named that level, more or less than it has; `--none` takes a part away; `--until` gives an earlier or later end. Less is held by the library's law (`member.limit`): the parts it stops reading get a new key, and writing it loses is closed after this computer's device syncs. The preview says what it may do now and from then on. For an expired grant, use `--until 30d --dry-run` alone to review the access that would return under current limits. Renewal preserves operation restrictions and includes missing history for permitted collections. Review changes to permissions separately |
+| `conflicts` | Lists the versions and who wrote each. Copy the command beside the version you want, `conflicts keep <alternative or current> --review <review> [--yes]`. The review identifies one part of a book or note, its head and the listed alternatives for this library and key. If these change, list them again. Deleting a note and starting another reading are separate actions. Notes with app-specific fields stay open for review in the originating app. |
 | `purchases` | the purchases the library keeps: which app bought each, what it covers (that app's kind of data, or the whole library for a rented home), and whether it is live until a date, renewing, or ended; no receipt is printed |
 | `changes` | what is waiting to change (keys, homes, access) and when each takes effect, until when it can be refused, and what changed since the last look that no key here signed; `changes refuse <id>` says no |
 | `address` | the library's address, for Use a Library You Already Have on another device |

@@ -167,9 +167,9 @@ swift.method Library.publish(_:to:): func publish<Value>(_ value: Value, to proj
 swift.method Library.ready(_:): func ready(_ entry: LibraryEntry = .background) async throws -> LibraryHandle
 swift.method Library.setPlaying(_:): func setPlaying(_ playing: Bool)
 swift.method Library.settled(_:within:): func settled(_ ticket: OutboxTicket, within limit: Duration) async -> OutboxFate
-swift.method Library.write(_:observed:coalescing:): @discardableResult func write(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxTicket
-swift.method Library.write(_:observed:coalescing:waitingAtMost:): func write(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil, waitingAtMost limit: Duration) async -> OutboxFate
-swift.method Library.writeAndWait(_:observed:coalescing:): func writeAndWait(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxFate
+swift.method Library.write(_:to:observed:coalescing:): @discardableResult func write(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxTicket
+swift.method Library.write(_:to:observed:coalescing:waitingAtMost:): func write(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil, waitingAtMost limit: Duration) async -> OutboxFate
+swift.method Library.writeAndWait(_:to:observed:coalescing:): func writeAndWait(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxFate
 swift.method ListenerToken.cancel(): func cancel()
 swift.method MemoryClaimStore.fence(): func fence() async throws -> Fence?
 swift.method MemoryClaimStore.load(): func load() async throws -> StoredClaim?

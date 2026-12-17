@@ -51,7 +51,7 @@
       expect: {json: {$.value.value.heads.position: null}}
     - do: account.access
       with: {member: "{member}"}
-      expect: {json: {$.member: "{member}", $.records: [{access: write, namespace: listening.podcasts}]}}
+      expect: {json: {$.member: "{member}", $.changed: true, $.narrowed: false, $.access: [{access: write, namespace: listening.podcasts}]}}
     - do: records.write
       with: {actor: player, namespace: listening.podcasts, kind: position, payload: '{"id":"ep","show":"s","seconds":785}'}
       expect: {json: {$.published: true}}

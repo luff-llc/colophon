@@ -2,8 +2,8 @@ import ColophonKit
 import Foundation
 
 /// What this device decided about a pair of libraries: the person's choice, which library the app works on, and how
-/// far a bring-in went. Kept as a signed record in the libraries themselves (`library.devices`, kind `pair`), never in
-/// a file beside them; the core gives the record's shape (`devicePairWrite`) and reads it back from records this device
+/// far a bring-in went. Kept as a signed record in the libraries themselves (`library.devices`, kind `pair`), using
+/// the member and both library IDs; the core gives the record's shape (`devicePairWrite`) and reads it back from records this device
 /// signed (`deviceDecisions`). What the kept library allowed comes from its history, never from here.
 struct PairDecisions: Codable, Equatable, Sendable {
     enum Choice: String, Codable, Sendable { case notNow, separate, bringIn }
@@ -52,19 +52,15 @@ extension ColophonSession {
     /// let in with it.
     var keepsDeviceRecords: Bool { namespaceRevisions[Self.deviceNamespace] != nil }
 
-    /// This device's decisions for the pair whose earlier library is `earlier`, from records it signed here. Nil when
+    /// This device's decisions for the ordered pair, from records it signed here. Nil when
     /// this library keeps no device records or holds none for the pair.
-    func pairDecisions(earlier: String) async -> PairDecisions? {
+    func pairDecisions(_ pair: LibraryPair) async -> PairDecisions? {
         // No `keepsDeviceRecords` check: a reader opened for every collection its key can read (the earlier library's
         // aside copy) lists no namespace revisions, yet its records answer the query.
         guard let member = memberID else { return nil }
-        let id = "pair:\(member):\(earlier)"
-        // A choice shaped here and waiting for device records to land is this device's newest: it answers, never the
-        // older record the library still holds (a read of that one undid a switch under load, Dec 16).
-        var found = pendingDeviceRecord(id, author: member)
-        if found == nil { found = await deviceRecord(kind: "pair", id: id) }
-        guard let record = found,
-              let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": earlier, "records": [record]]),
+        let id = "pair:\(member):\(pair.source):\(pair.kept)"
+        guard let record = await deviceRecord(kind: "pair", id: id),
+              let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": pair.source, "kept": pair.kept, "records": [record]]),
               let output = try? deviceDecisions(inputJson: String(decoding: input, as: UTF8.self)),
               let decisions = try? JSONDecoder().decode(PairDecisions.self, from: Data(output.utf8))
         else { return nil }
@@ -72,24 +68,34 @@ extension ColophonSession {
         return decisions
     }
 
+    /// Only a successful, empty read permits replaying a locally deferred choice.
+    /// Keep the revision from before the query so another decision invalidates the write.
+    func missingPairRevision(_ pair: LibraryPair) async -> ObservedRevision? {
+        guard keepsDeviceRecords, let member = memberID else { return nil }
+        let id = "pair:\(member):\(pair.source):\(pair.kept)"
+        let before = observedRevision
+        guard let arguments = try? JSONSerialization.data(withJSONObject: ["kind": "pair", "id": id]),
+              let data = try? await query(namespace: Self.deviceNamespace, name: "get", arguments: arguments),
+              (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) is NSNull
+        else { return nil }
+        return before
+    }
+
     /// Writes this device's decisions for the pair. False when this library keeps no device records (the namespace
     /// isn't declared, or the device wasn't let in with it): the caller holds the choice in memory.
     @discardableResult
-    func keepPairDecisions(_ decisions: PairDecisions, earlier: String, declaring: Bool) async -> Bool {
+    func keepPairDecisions(_ decisions: PairDecisions, pair: LibraryPair, declaring: Bool, missingAt: ObservedRevision? = nil) async -> Bool {
         if declaring { await declareDeviceRecordsIfMissing() }
         guard let member = memberID,
               let encoded = try? JSONEncoder().encode(decisions),
               let decisionsJSON = try? JSONSerialization.jsonObject(with: encoded),
-              let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": earlier, "decisions": decisionsJSON]),
+              let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": pair.source, "kept": pair.kept, "decisions": decisionsJSON]),
               let output = try? devicePairWrite(inputJson: String(decoding: input, as: UTF8.self))
         else { return false }
-        guard keepsDeviceRecords else {
-            pendingDeviceRecords["pair:\(member):\(earlier)"] = output
-            DeviceLibraryFlow.trace("pair decisions in \(libraryID ?? "-") wait for device records (declaring \(declaring), revisions \(namespaceRevisions.keys.sorted()))")
-            return false
-        }
-        pendingDeviceRecords["pair:\(member):\(earlier)"] = nil
-        return await writeDeviceRecord(output)
+        // The flow already keeps the one deferred choice for this pair. A second pending write
+        // could run after a signed decision arrives with newly readable device records.
+        guard keepsDeviceRecords else { return false }
+        return await writeDeviceRecord(output, observed: missingAt)
     }
 
     /// The passkey nudge this device recorded in this library.
@@ -129,15 +135,6 @@ extension ColophonSession {
         catch { DeviceLibraryFlow.trace("device records: catalog not declared: \(DeviceLibraryFlow.kind(of: error))") }
     }
 
-    /// A write waiting in `pendingDeviceRecords`, in the core's `{id, author, fields}` shape.
-    private func pendingDeviceRecord(_ id: String, author: String) -> [String: Any]? {
-        guard let output = pendingDeviceRecords[id],
-              let write = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any],
-              var fields = write["fields"] as? [String: Any] else { return nil }
-        fields["id"] = id
-        return ["id": id, "author": author, "fields": fields]
-    }
-
     /// One record in the core's `{id, author, fields}` shape, read only when this device signed its latest change.
     private func deviceRecord(kind: String, id: String) async -> [String: Any]? {
         guard let arguments = try? JSONSerialization.data(withJSONObject: ["kind": kind, "id": id]) else { return nil }
@@ -172,9 +169,8 @@ extension ColophonSession {
         }
     }
 
-    /// Writes a `{kind, id, fields}` record the core shaped. Over whatever the library holds now: a device's own
-    /// decision has no one else's change to be fenced against.
-    private func writeDeviceRecord(_ json: String) async -> Bool {
+    /// A deferred decision must still see the empty record observed before replay.
+    private func writeDeviceRecord(_ json: String, observed: ObservedRevision? = nil) async -> Bool {
         guard let write = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
               let kind = write["kind"] as? String, let id = write["id"] as? String,
               var payload = write["fields"] as? [String: Any] else { return false }
@@ -182,7 +178,8 @@ extension ColophonSession {
         guard let body = try? JSONSerialization.data(withJSONObject: payload),
               let command = try? DomainCommand(namespace: Self.deviceNamespace, kind: kind, payloadJSON: body) else { return false }
         do {
-            try await perform(command, observed: observedRevision)
+            if observed != nil { try Task.checkCancellation() }
+            try await perform(command, observed: observed ?? observedRevision)
             return true
         } catch {
             DeviceLibraryFlow.trace("device record \(kind) not kept: \(DeviceLibraryFlow.kind(of: error))")

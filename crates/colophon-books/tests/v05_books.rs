@@ -1017,13 +1017,111 @@ fn every_listed_tool_name_resolves_to_one_tool() {
     assert_eq!(unique.len(), names.len(), "{names:?}");
 }
 
+fn book_with_notes() -> (Fixture, Account, Account) {
+    let (mut f, mut agent) = books_member("agent", books_terms("write", None));
+    let device = f.host.identity(34);
+    let terms = books_terms("write", None);
+    admit(&mut f, &device, "Device", "device", terms.clone(), terms);
+    let mut writer = member_session(&f, &device);
+    for (kind, payload) in [
+        ("addBook", book("b")),
+        ("addNote", json!({"book":"b","id":"n1","text":"A line"})),
+        (
+            "addNote",
+            json!({"book":"b","id":"session","text":"90 seconds","example.session":{"seconds":90}}),
+        ),
+    ] {
+        let write = writer
+            .begin_write("reading.books", kind, payload, Level::Write, f.host.fresh())
+            .unwrap()
+            .unwrap();
+        run(&mut writer, &f.host, write);
+    }
+    agent
+        .merge(
+            Incoming {
+                objects: writer.objects().clone(),
+                records: writer.records().to_vec(),
+            },
+            writer.now_ms(),
+        )
+        .unwrap();
+    (f, agent, writer)
+}
+
+#[test]
+fn accepting_suggested_edits_preserves_structured_notes() {
+    let (mut f, mut agent, mut writer) = book_with_notes();
+    let ns = "reading.books";
+    let mut suggest = |payload| {
+        let CallResult::Proposed { proposal, .. } = answered(call_tool(
+            &mut agent,
+            &mut f.host,
+            "reading.books__editNote",
+            payload,
+            None,
+        )) else {
+            panic!("expected a suggested edit")
+        };
+        proposal
+    };
+    let plain = suggest(json!({"id":"n1","text":"A better line"}));
+    let session = suggest(json!({"id":"session","text":"Changed"}));
+    let extra = suggest(json!({"id":"n1","text":"New","example.session":{"seconds":20}}));
+    writer
+        .merge(
+            Incoming {
+                objects: Objects::default(),
+                records: agent.records().to_vec(),
+            },
+            agent.now_ms(),
+        )
+        .unwrap();
+    let held = writer.records().len();
+    for ids in [
+        vec![session.clone()],
+        vec![plain.clone(), session.clone()],
+        vec![extra.clone()],
+    ] {
+        assert!(
+            matches!(writer.begin_resolution(ns, true, &ids, f.host.fresh()),
+            Err(Failure::Malformed(reason)) if reason.contains("original app"))
+        );
+        assert!(
+            matches!(writer.begin_write(ns, "colophon.accept", json!({"proposals":ids}), Level::Write, f.host.fresh()),
+            Err(Failure::Malformed(reason)) if reason.contains("original app"))
+        );
+    }
+    assert_eq!(writer.records().len(), held);
+    assert_eq!(writer.proposals(ns).len(), 3);
+    assert!(writer.proposals(ns).iter().all(|p| p.state == "pending"));
+    let decline = writer
+        .begin_resolution(ns, false, &[session, extra], f.host.fresh())
+        .unwrap();
+    run(&mut writer, &f.host, decline);
+    let accept = writer
+        .begin_resolution(ns, true, &[plain], f.host.fresh())
+        .unwrap();
+    run(&mut writer, &f.host, accept);
+    let note = |id| match writer.query(ns, "note", json!({"id":id})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(note("n1")["value"]["text"], "A better line");
+    assert_eq!(note("session")["value"]["text"], "90 seconds");
+    assert_eq!(
+        note("session")["value"]["extensions"]["example.session"]["seconds"],
+        90
+    );
+}
+
 #[test]
 fn characterise_an_agent_accepting_its_own_proposal_through_begin_resolution() {
     // Characterisation only: the tool surface does not offer `colophon.accept` to agents, but
     // the lower-level `begin_resolution` lets an agent with `write` access accept a proposal it
     // made itself, including one of a kind the domain keeps propose-only for agents. Whether
     // that should change is an open decision; this test pins today's behaviour.
-    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let (mut f, mut a, _) = book_with_notes();
     let note = json!({"id": "n1", "text": "A better line"});
     let CallResult::Proposed { proposal, .. } = answered(call_tool(
         &mut a,

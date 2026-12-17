@@ -72,6 +72,17 @@ fn patch(v: &mut Value, p: &Value, keys: &[&str]) {
         }
     }
 }
+/// Whether a note payload carries fields beyond a text-only change.
+fn structured_payload(p: &Value) -> bool {
+    p.as_object().is_some_and(|p| {
+        p.keys().any(|k| !matches!(k.as_str(), "id" | "expect" | "text" | "resolves"))
+    })
+}
+/// A text-only choice could separate a structured note's text from its extensions.
+fn structured_note<'a>(n: &Note, rows: impl IntoIterator<Item = &'a Conflict>) -> bool {
+    n.value["extensions"].as_object().is_some_and(|e| !e.is_empty())
+        || rows.into_iter().any(|c| structured_payload(&c.row["candidate"]))
+}
 fn stale(op: &AdmittedOperation, head: &Value) -> bool {
     op.payload.get("expect").is_some_and(|e| e != head)
 }
@@ -301,19 +312,35 @@ impl BooksState {
                     .as_deref()
                     .and_then(|b| self.books.get(b))
                     .map(|b| b.value["title"].clone());
-                let note = self.notes.get(object);
-                let (head, resolve) = match (component, note) {
-                    ("text", Some(n)) => (n.value["revision"].clone(), json!("resolveNote")),
-                    ("plan", None) => (
-                        self.books.get(object).map_or(Value::Null, |b| b.heads["plan"].clone()),
-                        json!("resolvePlan"),
-                    ),
-                    (part, None) => (
-                        self.books.get(object).map_or(Value::Null, |b| b.heads[part].clone()),
-                        Value::Null,
-                    ),
-                    _ => (Value::Null, Value::Null),
-                };
+                // Book and note identifiers live in separate maps. Only a live target
+                // can accept a resolution, and a note also needs its parent.
+                let mut current = Value::Null;
+                let (head, resolve) = match component {
+                    "text" => self.notes.get(object)
+                        .filter(|n| !n.deleted && self.books.get(s(&n.value, "book")).is_some_and(|b| !b.deleted))
+                        .map(|n| {
+                            current = n.value["text"].clone();
+                            // A text-only choice could separate a reading session's
+                            // summary from its duration or retraction. Leave structured
+                            // notes to a client that understands the extra fields.
+                            let structured = structured_note(n, list.iter().copied());
+                            let action = if structured { Value::Null } else { json!("resolveNote") };
+                            (n.value["revision"].clone(), action)
+                        }),
+                    "parent" => None,
+                    part => self.books.get(object).filter(|b| !b.deleted).map(|b| {
+                        let action = if part == "plan" {
+                            // Only the fields resolvePlan can keep. Unrelated book
+                            // extensions need not fit in a conflict review.
+                            current = json!({});
+                            patch(&mut current, b.current(), &["status", "started", "finished"]);
+                            json!("resolvePlan")
+                        } else {
+                            Value::Null
+                        };
+                        (b.heads[part].clone(), action)
+                    }),
+                }.unwrap_or((Value::Null, Value::Null));
                 let mut alternatives: Vec<Value> = list
                     .iter()
                     .map(|c| json!({"operation": c.row["operation"], "candidate": c.row["candidate"],
@@ -324,7 +351,7 @@ impl BooksState {
                 alternatives.dedup_by(|a, b| a["operation"] == b["operation"]);
                 let resolves: Vec<Value> = alternatives.iter().map(|a| a["operation"].clone()).collect();
                 out.push(json!({"object": object, "book": book, "title": title, "component": component,
-                                "head": head, "resolves": resolves, "alternatives": alternatives,
+                                "head": head, "current": current, "resolves": resolves, "alternatives": alternatives,
                                 "resolve": resolve}));
             }
         }
@@ -761,6 +788,47 @@ impl ModuleState for BooksState {
 
     fn identity_exists(&self, category: &str, id: &str) -> bool {
         self.identity_exists(category, id)
+    }
+
+    fn check_acceptance(&self, proposals: &[(&str, &Value)]) -> colophon_core::Result<()> {
+        for &(kind, payload) in proposals {
+            if !matches!(kind, "editNote" | "resolveNote") {
+                continue;
+            }
+            let id = s(payload, "id");
+            // Check the original target. An add in this same batch cannot supply a
+            // missing target: its fields have never been reviewed as the current note.
+            let Some(n) = self.notes.get(id).filter(|n| !n.deleted) else {
+                return Err(colophon_core::Error("This note is unavailable.".into()));
+            };
+            if self.books.get(s(&n.value, "book")).is_none_or(|b| b.deleted) {
+                return Err(colophon_core::Error("The book is unavailable.".into()));
+            }
+            let rows = self
+                .conflicts
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.active && s(&c.row, "component") == "text");
+            // A second add can introduce an alternative absent from this review.
+            // Settle it separately. Ordinary stale edits still become conflicts.
+            if kind == "resolveNote"
+                && proposals.iter().any(|&(k, p)| k == "addNote" && s(p, "id") == id)
+            {
+                return Err(colophon_core::Error(
+                    "Review the new note before choosing between versions.".into(),
+                ));
+            }
+            if structured_payload(payload)
+                || (kind == "editNote" && payload.get("resolves").is_some())
+                || structured_note(n, rows)
+            {
+                return Err(colophon_core::Error(
+                    "Decline this suggestion or edit the note directly in its original app.".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn conflict_count(&self) -> usize {

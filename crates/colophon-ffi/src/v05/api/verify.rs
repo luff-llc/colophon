@@ -235,6 +235,13 @@ free_fn! {
     }
 }
 free_fn! {
+    /// Default operations for comparing an agent's requested write or proposal access.
+    /// An empty list means none are offered by default, never unrestricted access.
+    pub fn account_agent_default_kinds(namespace: String, access: String) -> Result<Vec<String>, AccountError> {
+        guard(|| Ok(super::modules().default_agent_kinds(&namespace, &access)))
+    }
+}
+free_fn! {
     /// Parse a request envelope as an approver sees it.
     pub fn account_request_info(raw: Vec<u8>) -> Result<RequestInfo, AccountError> {
         guard(|| {

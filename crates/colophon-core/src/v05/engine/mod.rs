@@ -1366,7 +1366,7 @@ impl<S: RecordSource> Engine<S> {
         }
         // Tiers run from the largest chunk to the smallest (part names carry no order).
         for list in self.chunks.values_mut() {
-            list.sort_by(|a, b| b.covers.len().cmp(&a.covers.len()));
+            list.sort_by_key(|entry| std::cmp::Reverse(entry.covers.len()));
         }
         if !bad.is_empty() {
             self.mode = OpenMode::Invalidated(format!(

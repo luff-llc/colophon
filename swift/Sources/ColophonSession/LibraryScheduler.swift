@@ -132,6 +132,11 @@ public actor LibraryScheduler {
         jobs[id.raw]?.paused = false
     }
 
+    /// Only a foreground screen waiting for this exact request gets interactive priority.
+    func approvalChanged(_ id: JobID, visible: Bool) {
+        fire(id, visible && mode == .foreground ? .foreground : .homeEvent)
+    }
+
     /// Fires `trigger` for every job that listens to it.
     public func fire(_ trigger: JobTrigger) {
         for id in jobs.keys { start(id, trigger) }

@@ -61,6 +61,8 @@ pub struct MemberInfo {
     pub member: Member,
     /// Writes in the signed terms, before a stop, expiry or later law can narrow them.
     pub declared_writable: Vec<String>,
+    /// A record ceiling imposed by the current law, even if it still covers every existing namespace.
+    pub limited: bool,
     /// Namespaces this member may read under its terms and the current law, regardless of key custody.
     pub readable: Vec<String>,
     /// Namespaces this member may write under its terms and the current law. Proposing alone is insufficient.
@@ -698,6 +700,43 @@ impl Account {
         })
     }
 
+    /// Highest record level allowed by the signed grant and current library rules.
+    /// The caller separately decides whether the member's term is active.
+    fn record_level(&self, id: &str, entry: &RecordsEntry) -> Option<Access> {
+        [Access::Write, Access::Propose, Access::Read]
+            .into_iter()
+            .find(|level| self.record_allowed(id, entry, *level))
+    }
+
+    /// Preview a date-only renewal. Keep the signed restrictions, including kind lists,
+    /// but show only declared records allowed by the current law. The old expiry is
+    /// unchanged. This is never a check of current access.
+    pub fn renewal_scope(&self, id: &str) -> Option<crate::v05::terms::Terms> {
+        let st = self.d.auth.state();
+        let m = st.members().iter().rev().find(|m| m.request.member_id() == id)?;
+        if m.revoked_seq.is_some()
+            || m.provisional.is_some()
+            || m.terms.import()
+            || !st.member_granted_at(id, false, self.now_ms)
+        {
+            return None;
+        }
+        let mut scope = m.terms.clone();
+        if let Some(records) = m.terms.records() {
+            let declared = self.d.auth.namespaces();
+            let allowed = records
+                .iter()
+                .filter(|e| declared.contains(&e.namespace))
+                .filter_map(|entry| {
+                    let access = self.record_level(id, entry)?;
+                    Some(RecordsEntry { access, ..entry.clone() })
+                })
+                .collect();
+            scope.replace_records(allowed);
+        }
+        Some(scope)
+    }
+
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.
     pub fn members(&self) -> Vec<MemberInfo> {
         let st = self.d.auth.state();
@@ -729,10 +768,10 @@ impl Account {
                     if self.record_allowed(&id, entry, Access::Read) {
                         readable.push(entry.namespace.clone());
                     }
-                    if self.record_allowed(&id, entry, Access::Write) {
-                        writable.push(entry.namespace.clone());
-                    } else if self.record_allowed(&id, entry, Access::Propose) {
-                        proposal_only.push(entry.namespace.clone());
+                    match self.record_level(&id, entry) {
+                        Some(Access::Write) => writable.push(entry.namespace.clone()),
+                        Some(Access::Propose) => proposal_only.push(entry.namespace.clone()),
+                        _ => {}
                     }
                 }
                 declared_writable.sort_unstable();
@@ -750,6 +789,9 @@ impl Account {
                         writes: self.d.durable.writes_of(&id),
                     },
                     declared_writable,
+                    limited: m.revoked_seq.is_none()
+                        && colophon_law::modules::grants::member_grant(st.law_in_force(), &id)
+                            .is_some_and(colophon_law::modules::grants::limited),
                     readable,
                     writable,
                     proposal_only,
@@ -779,6 +821,40 @@ impl Account {
                 None => Standing::Unknown(id),
             },
         }
+    }
+
+    /// Operation lists the level editor can offer an agent. An existing record is
+    /// replaced as a whole on widening. Never drop its limit, or silently turn a
+    /// proposal-only operation into a direct write. Only a new collection gets defaults.
+    pub fn agent_edit_options(&self, id: &str) -> Vec<RecordsEntry> {
+        let Some(m) = self.d.auth.state().members().iter().rev().find(|m| m.request.member_id() == id)
+        else { return Vec::new() };
+        if model_kind(&m.request.kind) != crate::model::MemberKind::Agent
+            || m.revoked_seq.is_some() || m.provisional.is_some() || m.terms.import()
+        {
+            return Vec::new();
+        }
+        let mut options = Vec::new();
+        for ns in self.d.auth.namespaces() {
+            let prior = m.record_entry_at(ns, u64::MAX);
+            for (access, name) in [(Access::Propose, "propose"), (Access::Write, "write")] {
+                let allowed = self.modules().default_agent_kinds(ns, name);
+                let kinds = match prior {
+                    None => allowed,
+                    Some(entry) => {
+                        let Some(kinds) = &entry.kinds else { continue };
+                        if !kinds.iter().all(|k| allowed.contains(k)) {
+                            continue;
+                        }
+                        kinds.clone()
+                    }
+                };
+                if !kinds.is_empty() {
+                    options.push(RecordsEntry { namespace: ns.clone(), access, kinds: Some(kinds) });
+                }
+            }
+        }
+        options
     }
 
     /// A member's signed record terms: each namespace and the most it was given there (0 read,

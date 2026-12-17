@@ -22,16 +22,16 @@ owner=$(mktemp -d "$HOME/colophon-sample.XXXXXX")
 colophon --dir "$owner" create --home "$origin" --namespaces reading.saved
 ```
 
-Keep the owner directory private and retain the terminal for approval. Copy the **address for
-another device** printed by `create`, including both the library ID and the HTTPS home.
+Keep the owner directory private and retain the terminal for approval. Copy the text after **Its address**
+printed by `create`, including both the library ID and the HTTPS home.
 
 Open [ColophonSample.xcodeproj](../examples/ColophonSample/ColophonSample.xcodeproj) in Xcode.
 Choose your signing team and a unique bundle identifier. Add a user-defined target build setting
 `COLOPHON_SAMPLE_HOME` containing the same HTTPS origin for both configurations. Run the app on
 two signed physical iPhones. The project uses the local Swift package and targets iOS 17 or later.
 
-For an empty app target, add the checkout as a local package, link `ColophonSavedKit` and use
-the sample’s two Swift files as your app and view. Merge the two entries in
+For an empty app target, add the checkout as a local package, link `ColophonSavedKit` and
+`ColophonHosts`, and use the sample’s two Swift files as your app and view. Merge the two entries in
 [Info.plist](../examples/ColophonSample/Info.plist) into the target’s Info settings.
 Xcode expands `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)` to the app’s own Keychain
 group. The sample needs neither a shared app group nor a shared publisher Keychain group.
@@ -94,11 +94,12 @@ approval in section 2. Record build, installation, launch and two-way delivery s
 ## 2. Join the same library on both phones
 
 [ColophonSampleApp.swift](../examples/ColophonSample/ColophonSampleApp.swift) creates one
-`DeviceLibraryFlow` for all windows. The device key stays in the Keychain and records live in
+`ColophonHosts.Library` for all windows. The host follows the open session, listens for home
+changes and reconnects when the app becomes active. The screen renders `library.flow`. The device key stays in the Keychain and records live in
 Application Support. The sample requests only `reading.saved`. Keep the same signing identity
 and bundle ID on restart.
 
-Open the sample on phone A. On a new device, `start()` creates an empty local library.
+Open the sample on phone A. On a new device, `library.ready(.screen)` creates an empty local library.
 Paste the owner’s address in **Library** and tap **Request Access**. The sample offers this action
 only after it can read the local shelf and it is empty. The SDK’s `useLibrary(address:)` sets
 the local library aside and prepares a signed request.
@@ -148,9 +149,11 @@ screen, and `LibraryFlowWords` for copy.
 ```swift
 import SwiftUI
 import ColophonSession
+import ColophonHosts
 
 struct ShelfGate: View {
-    let flow: any LibraryFlow
+    let library: Library
+    private var flow: DeviceLibraryFlow { library.flow }
     let words = LibraryFlowWords(appName: "Shelf", collection: "reading list", items: "books", device: "iPhone")
     let choose: (LibraryFlowAction) -> Void
 
@@ -161,6 +164,29 @@ struct ShelfGate: View {
                 ProgressView("Opening your library…")
             case .content:
                 Text("Your reading list")
+            case .journey:
+                if let journey = flow.journey {
+                    VStack {
+                        Text("Keep these libraries separate").font(.headline)
+                        Text("Choose which library to use here. Nothing will be copied or deleted.")
+                        Button("Use the earlier library · \(journey.earlierName)") {
+                            Task {
+                                guard flow.journey?.pair == journey.pair, case .otherLibrary = flow.state else { return }
+                                await flow.keepSeparate(using: .earlier)
+                            }
+                        }
+                        Button("Use the other library · \(journey.keptName)") {
+                            Task {
+                                guard flow.journey?.pair == journey.pair, case .otherLibrary = flow.state else { return }
+                                await flow.keepSeparate(using: .kept)
+                            }
+                        }
+                    }
+                    .disabled(flow.isWorking)
+                    .padding()
+                } else {
+                    ProgressView("Checking libraries…")
+                }
             case .waiting(let request):
                 Text(words.waiting(request).title)
             case .message(let message):
@@ -173,12 +199,14 @@ struct ShelfGate: View {
                 }
             }
         }
-        .task { await flow.start() }
+        .task { _ = try? await library.ready(.screen) }
     }
 }
 ```
 
-Render the request code in the waiting screen. In `choose`, confirm set-aside and leave actions
+The sample keeps existing libraries separate. If it asks which library to use, the device
+already has records. For the timed first-run check, use an empty test installation instead
+of changing a personal library. Render the request code in the waiting screen. In `choose`, confirm set-aside and leave actions
 before calling `action.perform(on: flow)`.
 
 ## 5. Check delivery without a manual refresh
@@ -197,8 +225,7 @@ only after recording the failure. Record whether that recovered the link separat
 The address is a locator. Access comes from the owner’s approval. In an app that already controls
 the library, the owner can instead inspect `await flow.read(code:)`, review the device and access,
 and explicitly call `await flow.allow(_:)`. The two sample phones are members. Neither can approve
-the other. `DeviceLibraryFlow.canAskAnotherDevice` is false, so this path uses an address and
-`useLibrary(address:)`. See [session.md](session.md) for the other SDK flows.
+the other. This sample uses the owner’s address and `useLibrary(address:)`. See [session.md](session.md) for the other SDK flows.
 
 ## 6. Tests
 

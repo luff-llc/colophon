@@ -44,8 +44,8 @@ pub struct Nudge {
     pub last_ms: Option<u64>,
 }
 
-fn pair_id(member: &str, earlier: &str) -> String {
-    format!("pair:{member}:{earlier}")
+fn pair_id(member: &str, earlier: &str, kept: &str) -> String {
+    format!("pair:{member}:{earlier}:{kept}")
 }
 
 fn nudge_id(member: &str) -> String {
@@ -69,8 +69,8 @@ fn choice_of(text: &str) -> Option<PairChoice> {
     }
 }
 
-/// The record that holds `decisions` for the pair `earlier` on this device (`member`).
-pub fn pair_write(member: &str, earlier: &str, decisions: &Decisions) -> DeviceWrite {
+/// The record that holds `decisions` for the pair `earlier` to `kept` on this device (`member`).
+pub fn pair_write(member: &str, earlier: &str, kept: &str, decisions: &Decisions) -> DeviceWrite {
     let mut fields = json!({
         "earlier": earlier,
         "bringing": decisions.bringing,
@@ -88,7 +88,7 @@ pub fn pair_write(member: &str, earlier: &str, decisions: &Decisions) -> DeviceW
     if let Some(closed) = &decisions.closed {
         fields["closed"] = json!(closed);
     }
-    DeviceWrite { kind: "pair".into(), id: pair_id(member, earlier), fields }
+    DeviceWrite { kind: "pair".into(), id: pair_id(member, earlier, kept), fields }
 }
 
 /// The record that holds the passkey nudge for this device.
@@ -104,9 +104,9 @@ fn own<'a>(records: &'a [DeviceRecord], member: &str, id: &str) -> Option<&'a De
     records.iter().find(|r| r.id == id && r.author == member)
 }
 
-/// This device's decisions for the pair `earlier`, from records it authored. None recorded: defaults.
-pub fn decisions(records: &[DeviceRecord], member: &str, earlier: &str) -> Decisions {
-    let Some(record) = own(records, member, &pair_id(member, earlier)) else { return Decisions::default() };
+/// This device's decisions for the pair `earlier` to `kept`, from records it authored. None recorded: defaults.
+pub fn decisions(records: &[DeviceRecord], member: &str, earlier: &str, kept: &str) -> Decisions {
+    let Some(record) = own(records, member, &pair_id(member, earlier, kept)) else { return Decisions::default() };
     let f = &record.fields;
     if f["earlier"].as_str() != Some(earlier) {
         return Decisions::default();

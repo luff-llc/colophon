@@ -273,8 +273,13 @@ pub fn call_tool(
 
 /// The local write is durable even when its publication fails. Keep the receipt
 /// and report the sync error separately for write, call and MCP.
-pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) -> Reply {
+pub(crate) fn publish_write(env: &mut Env, s: &mut Session, value: Value) -> Reply {
     let result = s.sync_active(env);
+    publication_result(env, value, result)
+}
+
+/// Report the completed exchange without starting another one after a refusal.
+pub(crate) fn publication_result<T>(env: &mut Env, mut value: Value, result: CliResult<T>) -> Reply {
     value["published"] = json!(result.is_ok());
     let mut reply = Reply::ok(value);
     if let Err(e) = result {
@@ -320,8 +325,16 @@ pub(crate) fn access_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (
         );
     }
     let standing = st.standing.clone().unwrap_or(Value::Null);
-    let expires = standing["expires_ms"].as_i64();
-    if standing["member"]["revokedAt"].is_u64() {
+    let row = match serde_json::from_value::<colophon_core::v05::account::MemberInfo>(standing) {
+        Ok(row) if row.member.id == m.member => row,
+        _ => {
+            return (
+                "unknown",
+                format!("Current access for \"{}\" could not be verified. Sync again.", m.label),
+            );
+        }
+    };
+    if row.member.revoked_at.is_some() {
         return (
             "revoked",
             format!(
@@ -331,6 +344,10 @@ pub(crate) fn access_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (
             ),
         );
     }
+    if row.provisional {
+        return ("awaitingApproval", format!("\"{}\" is waiting to be let in.", m.label));
+    }
+    let expires = row.expires_ms;
     if let Some(end) = expires.filter(|e| *e < now) {
         return (
             "expired",
@@ -343,26 +360,22 @@ pub(crate) fn access_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (
             ),
         );
     }
-    let grant = &standing["member"]["grant"];
-    let can = crate::words::abilities(
-        grant["namespaces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .zip(grant["access"].as_array().into_iter().flatten())
-            .map(|(ns, level)| (level.as_str().unwrap_or_default(), ns.as_str().unwrap_or_default())),
-    );
-    let can = if can.is_empty() { "use the library".to_string() } else { crate::words::and_list(&can) };
+    let scope = crate::owner::effective_scope(&row);
+    let access = if scope.is_empty() {
+        "has no current access to records".to_string()
+    } else {
+        format!("can {}", crate::owner::scope_words(&scope))
+    };
     let mut text = format!(
-        "\"{}\" can {can}{}.",
+        "\"{}\" {access}{}.",
         m.label,
         match expires {
             Some(end) => format!(" until {}", when(end)),
             None => String::new(),
         }
     );
-    if let Some(budget) = grant["writeBudget"].as_u64() {
-        let left = budget.saturating_sub(standing["member"]["writes"].as_u64().unwrap_or(0));
+    if let Some(budget) = row.member.grant.as_ref().and_then(|g| g.write_budget) {
+        let left = budget.saturating_sub(row.member.writes);
         text.push_str(&format!(" {left} of its {budget} changes are left."));
     }
     match st.last_sync_ms {

@@ -2,7 +2,7 @@ import { HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageE
 import { ColophonEngine, listed, type Identity } from './engine.js';
 import { descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
-import { SavedStateCache, SessionJournal, type SavedStateData } from './private.js';
+import { SavedStateCache, SessionJournal, type SavedUpdate } from './private.js';
 import type {
   AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, Notices, Policy,
   PrfRequest, RemovalFollowUp, Report, RequestInfo, SealedSeed, SigningStep, SlotInfo, Standing, Status, Store, UnlockInput, Written, NamespaceRevision,
@@ -278,7 +278,7 @@ export class SessionWorker {
   /** Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a floor. */
   private async persistSaved(engine: ColophonEngine, account: string): Promise<void> {
     plain(engine.run(e => e.verify_batch(128n)));
-    const state = plain<SavedStateData>(engine.run(e => withEntropy(32, seed => e.save(seed))));
+    const state = plain<SavedUpdate>(engine.run(e => withEntropy(32, seed => e.save(seed))));
     await this.cache.save(account, state);
   }
   saveCheckpoint(): Promise<void> {

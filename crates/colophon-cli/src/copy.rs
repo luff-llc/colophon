@@ -337,6 +337,12 @@ fn copy_expiry(session: &Session, now: i64) -> CliResult<u64> {
         })
 }
 
+/// Only an unexpired test library on a permitted home can receive generated content.
+pub(crate) fn check_fill_target(session: &Session, now: i64) -> CliResult<()> {
+    copy_expiry(session, now)?;
+    copy_home(session)
+}
+
 fn copy_home(session: &Session) -> CliResult<()> {
     let (_, slot) = allowed(&session.member.home)?;
     if slot.as_deref() != Some(session.dir.account.as_str())

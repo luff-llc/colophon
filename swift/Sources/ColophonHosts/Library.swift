@@ -36,7 +36,7 @@ public struct LibraryUnavailable: Error, Sendable, Equatable {
 /// the gateway. Each calls `try await library.ready()`, which is single-flight (two callers at once share one open) and
 /// never runs its work on the caller's actor. Nothing else opens, locks or replaces a session.
 ///
-/// - Writes go through `write(_:observed:coalescing:)` into the outbox and never fail because the library is opening,
+/// - Writes go through `write(_:to:observed:coalescing:)` into the outbox and never fail because the library is opening,
 ///   syncing or the phone is locked.
 /// - Background work (sync, due transitions, retries, the journey's check, compaction) is the scheduler's, within a CPU
 ///   budget per mode. The app says when it plays in the background (`setPlaying`); the Library follows the app's
@@ -92,16 +92,24 @@ public final class Library: Sendable {
     /// Takes a change. It is kept on this device before this returns and goes into the library in order, as soon as
     /// the library can take it; the ticket's id follows its fate (`outbox.fate(of:)`, `outbox.changes()`).
     ///
+    /// Pass the originating library ID if a change can outlive the screen or playback session.
+    /// Otherwise use the library this app is working in. During Not Now the device's selection
+    /// still names the other library. The outbox refuses a bound change if another library opens.
     /// `observed`: only for a change that reflects what the person saw (a plan they edited, a note revision): it is
     /// refused rather than made over a change since. Everyday changes pass nothing. `coalescing`: a key naming what the
     /// change replaces (an episode's position), so a run of them keeps only the newest.
     @discardableResult
-    public func write(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxTicket {
-        // The library the app works on now, never the device's key note: during a journey (Not Now, a bring-in that
-        // waits) the app works on its earlier library while the note names the kept one, and every change tagged with
-        // the note's was refused as for another library (gate, Dec 16: Taupe kept no progress after Not Now). With no
-        // library open yet, the change is bound to the first one it goes into.
-        let library = await MainActor.run { [flow] in flow.session?.libraryID }
+    public func write(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxTicket {
+        let library: String?
+        if let destination {
+            library = destination
+        } else {
+            let working = await MainActor.run { () -> String? in
+                if let id = flow.session?.libraryID { return id }
+                return flow.journey.map { $0.working == .earlier ? $0.pair.source : $0.pair.kept }
+            }
+            library = working ?? (try? app.keychain.account()?.account)
+        }
         let ticket = await outbox.add(command, library: library, fence: observed, coalescing: key)
         Task { [weak self] in
             guard let self else { return }
@@ -112,8 +120,8 @@ public final class Library: Sendable {
 
     /// Writes `command` and waits until it is in the library (an entry point that answers only once the change is made,
     /// such as a Shortcut). Returns its fate: `applied`, or why it was not made.
-    public func writeAndWait(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxFate {
-        let ticket = await write(command, observed: observed, coalescing: key)
+    public func writeAndWait(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxFate {
+        let ticket = await write(command, to: destination, observed: observed, coalescing: key)
         guard ticket.fate == .waiting else { return ticket.fate }
         return await outbox.settled(ticket.id) ?? .waiting
     }
@@ -121,9 +129,9 @@ public final class Library: Sendable {
     /// Writes `command` and waits at most `limit` for it to reach the library: for a screen that shows the change made
     /// when it can be, and kept on the device (`waiting`) when the library can't take it yet. It is never lost either way:
     /// the outbox applies it as soon as the library opens.
-    public func write(_ command: DomainCommand, observed: ObservedRevision? = nil, coalescing key: String? = nil,
+    public func write(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil,
                       waitingAtMost limit: Duration) async -> OutboxFate {
-        await settled(await write(command, observed: observed, coalescing: key), within: limit)
+        await settled(await write(command, to: destination, observed: observed, coalescing: key), within: limit)
     }
 
     /// The ticket's fate once it leaves `waiting`, or `waiting` after `limit` (the library is still opening).
@@ -199,6 +207,8 @@ private actor Opener {
     let outbox: LibraryOutbox
     private var streams: SessionStreams?
     private var streamsFor: ObjectIdentifier?
+    private var approvalStreams: SessionStreams?
+    private weak var approvalReader: ColophonSession?
     private var playing = false
     private var inForeground = true
     private var observers: [NSObjectProtocol] = []
@@ -212,6 +222,7 @@ private actor Opener {
 
     func start() {
         observeFlow()
+        observeApproval()
         watchNetwork()
         #if canImport(UIKit) && !os(watchOS)
         let center = NotificationCenter.default
@@ -242,6 +253,7 @@ private actor Opener {
     private func foreground() {
         inForeground = true
         streams?.foreground()
+        approvalStreams?.foreground()
         Task { [scheduler] in await scheduler.setMode(.foreground) }
     }
 
@@ -274,6 +286,24 @@ private actor Opener {
 
     // MARK: Following the open library
 
+    private func observeApproval() {
+        let reader = withObservationTracking {
+            flow.approvalReader
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeApproval() }
+        }
+        guard reader !== approvalReader else { return }
+        approvalStreams?.stop()
+        approvalStreams = nil
+        approvalReader = reader
+        guard let reader else { return }
+        let streams = SessionStreams(session: reader)
+        streams.onHomePass = { [weak flow, weak reader] receivedNotice in
+            if let reader { await flow?.approvalChanged(in: reader, receivedNotice: receivedNotice) }
+        }
+        approvalStreams = streams
+    }
+
     /// The home streams follow the open session, and an exchange that finished marks the outbox's applied changes sent.
     private func observeFlow() {
         withObservationTracking {
@@ -291,7 +321,16 @@ private actor Opener {
         let id = session.map(ObjectIdentifier.init)
         if id != streamsFor {
             streams?.stop()
-            streams = session.map { SessionStreams(session: $0) }
+            // The kept reader may itself become the selected session. Transfer ownership before
+            // either observer can tear down the new stream's session hooks.
+            if let session, session === approvalReader, let active = approvalStreams {
+                approvalReader = nil
+                approvalStreams = nil
+                active.onHomePass = nil
+                streams = active
+            } else {
+                streams = session.map { SessionStreams(session: $0) }
+            }
             streamsFor = id
         }
         if let synced = flow.session?.lastSynced, synced != lastSynced {

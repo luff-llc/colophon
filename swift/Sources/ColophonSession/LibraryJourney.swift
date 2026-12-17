@@ -142,8 +142,16 @@ public struct LibraryBringInKeys: Sendable, Equatable {
     /// A permission for this bring-in that is already waiting, and when it takes effect. A way that brings them in
     /// sooner replaces it; it never blocks or doubles the bring-in.
     public var pendingDue: Date?
-    /// The way the journey recommends: Keys Here when it is quick, else Sign on Both.
-    public var recommended: Way { retireAtOnce ? .keysHere : .signOnBoth }
+    /// A computer and this device cannot replace a waiting permission on behalf of a third key.
+    public var canSignOnBoth: Bool {
+        setup.keys.count == 2 && setup.keys.contains { $0.kind == .thisDevice && $0.checked }
+            && setup.keys.contains { $0.kind == .computer }
+    }
+    public var recommended: Way {
+        if retireAtOnce && setup.keys.filter({ $0.kind == .computer || $0.kind == .device }).count == 1
+            && setup.computerCanApprove { return .keysHere }
+        return canSignOnBoth ? .signOnBoth : .wait
+    }
 
     public init(setup: LibraryKeySetup, computer: String, waitEnds: Date?, retireAtOnce: Bool, retireEnds: Date?,
                 pendingDue: Date? = nil) {
@@ -189,6 +197,9 @@ public enum LibraryJourneyWords {
         case "reading.books": one ? "book" : "books"
         case "reading.saved": one ? "saved article" : "saved articles"
         case "library": "library settings"
+        case "library.devices": "device settings"
+        case "connections": "connections"
+        case "reading.projects": "reading projects"
         case "library.purchases": "purchases"
         default: namespace
         }

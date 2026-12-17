@@ -11,6 +11,14 @@ import Observation
 @Observable @MainActor public final class ColophonSession {
     public private(set) var phase: SessionPhase = .opening
     public private(set) var revision: UInt64 = 0
+    /// A reason to reread suggestions. Pending proposals and declines need not change a document.
+    /// This signal is separate from the revision used when authorizing a write.
+    public private(set) var suggestionUpdates: UInt64 = 0
+    /// An incomplete exchange does not prevent reading local suggestions.
+    public var suggestionsMayBeOutOfDate: Bool {
+        hasConfiguredHomes && (lastSynced == nil || settledSyncState != .idle
+            || !homeIssues.isEmpty || !homeFaults.isEmpty)
+    }
     public private(set) var namespaceRevisions: [String: UInt64] = [:]
     /// Device records (pair decisions, the passkey nudge) shaped before `library.devices` was declared here, by record
     /// id, the latest last. Written once the declaration lands (`apply`), so a choice made early isn't only in memory.
@@ -244,6 +252,7 @@ import Observation
             guard let snapshot = fresh else { return }
             if snapshot.phase == .ready, failureHoldsPhase { return }
             apply(snapshot)
+            suggestionUpdates &+= 1
             await startWatching()
         } catch { if current, !Task.isCancelled, !failureHoldsPhase { fail(error) } }
     }
@@ -503,6 +512,7 @@ import Observation
             let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision, namespaces: observed.namespaces, chat: chat)
             guard observed.context == context else { throw SessionError.destinationChanged }
             apply(snapshot)
+            suggestionUpdates &+= 1
             if homesConfigured { requestSync() }
             return receipt
         } catch let refusal as SessionRefusal {
@@ -530,6 +540,7 @@ import Observation
                                                     observed: observed.revision, namespaces: observed.namespaces)
             guard observed.context == context else { throw SessionError.destinationChanged }
             apply(snapshot)
+            suggestionUpdates &+= 1
             if homesConfigured { requestSync() }
         } catch let refusal as SessionRefusal {
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
@@ -560,11 +571,13 @@ import Observation
         try await removeMember(memberID, mode: publish ? .revokeAndPublish : .revokeLocally)
     }
     /// Gives `memberID` a new end for its access (`renew`): later than it had, or again after it ended.
-    public func renewAccess(memberID: String, until end: Date) async throws {
+    public func renewAccess(memberID: String, until end: Date, reviewed: LibraryRenewal? = nil,
+                            extendingActive: Bool = false) async throws {
         await restore()
         let lease = context, generation = lockGeneration
         do {
-            let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded(.down)))
+            let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded()),
+                                                  reviewed: reviewed, extendingActive: extendingActive)
             if canPublish(lease, generation) { apply(snapshot) }
         } catch {
             if canPublish(lease, generation) { handleCommandError(error) }
@@ -585,12 +598,17 @@ import Observation
         let arguments = try JSONEncoder().encode(["key": memberID])
         try await applyAct("device.remove", arguments: arguments, mode: mode)
     }
+    func editAccess(arguments: Data, reviewed: LibraryRenewal?) async throws {
+        try await applyAct("member.access", arguments: arguments, reviewed: reviewed)
+    }
+
     private func applyAct(_ act: String, arguments: Data, mode: SessionWorker.ActMode = .law,
+                          reviewed: LibraryRenewal? = nil,
                           confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
         await restore()
         let lease = context, generation = lockGeneration
         do {
-            let snapshot = try await worker.performAct(act, arguments: arguments, mode: mode,
+            let snapshot = try await worker.performAct(act, arguments: arguments, mode: mode, reviewed: reviewed,
                                                        confirmFinalSync: confirmFinalSync)
             if canPublish(lease, generation) { apply(snapshot) }
         } catch SessionError.finalSyncDeclined {
@@ -622,10 +640,11 @@ import Observation
         guard let snapshot = try await worker.ensureCatalog(catalog) else { return }
         if lease == context { apply(snapshot) }
     }
-    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
+    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = [],
+                          forBringIn: Bool = false) async throws {
         await restore()
         let lease = context
-        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys)
+        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys, forBringIn: forBringIn)
         guard lease == context else { throw SessionError.destinationChanged }
         apply(snapshot)
     }
@@ -999,7 +1018,10 @@ import Observation
         do {
             let snapshot = try await worker.unlock()
             guard lease == context, generation == lockGeneration else { return }
-            suspended = false; apply(snapshot); await startWatching()
+            suspended = false
+            apply(snapshot)
+            suggestionUpdates &+= 1
+            await startWatching()
             startSyncLoop(); startDueLoop()
         } catch {
             if lease == context, generation == lockGeneration { suspended = false; fail(error) }

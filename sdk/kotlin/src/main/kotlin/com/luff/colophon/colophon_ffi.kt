@@ -861,6 +861,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_read(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_agent_default_kinds(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_format_date(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_key_id(
@@ -1120,6 +1122,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_rejudged(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches(
     ): Int
@@ -1792,6 +1796,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_removal_follow_up(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_renewal_scope_json(`ptr`: Long,`member`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_required_blob_fetches(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_revision(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2276,6 +2282,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_library_tools_read(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_agent_default_kinds(`namespace`: RustBuffer.ByValue,`access`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_format_date(`ms`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_key_id(`signing`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2424,13 +2432,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_default_policy() and 0xFFFF) != 14553) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_device_decisions() and 0xFFFF) != 63534) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_decisions() and 0xFFFF) != 24072) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_home_refusal() and 0xFFFF) != 58809) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_device_pair_write() and 0xFFFF) != 27846) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_pair_write() and 0xFFFF) != 19408) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_reason_info() and 0xFFFF) != 24114) {
@@ -2512,6 +2520,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_read() and 0xFFFF) != 53839) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_agent_default_kinds() and 0xFFFF) != 15884) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_format_date() and 0xFFFF) != 57652) {
@@ -2902,6 +2913,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() and 0xFFFF) != 53938) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json() and 0xFFFF) != 5313) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches() and 0xFFFF) != 25336) {
@@ -5628,6 +5642,12 @@ public interface AccountEngineInterface {
     fun `removalFollowUp`(): List<RemovalFollowUp>
     
     /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+    fun `renewalScopeJson`(`member`: kotlin.String): kotlin.String?
+    
+    /**
      * Chunk paths of required blobs this device does not hold.
      */
     fun `requiredBlobFetches`(`namespace`: kotlin.String): List<kotlin.String>
@@ -7991,6 +8011,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_removal_follow_up(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+    @Throws(AccountException::class)override fun `renewalScopeJson`(`member`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_renewal_scope_json(
+        it,
+        
+        FfiConverterString.lower(`member`),_status)
 }
     }
     )
@@ -15371,6 +15410,8 @@ data class AccountGrant (
     , 
     val `declaredWritable`: List<kotlin.String>
     , 
+    val `limited`: kotlin.Boolean
+    , 
     val `readable`: List<kotlin.String>
     , 
     val `writable`: List<kotlin.String>
@@ -15400,6 +15441,7 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
         return AccountGrant(
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
@@ -15412,6 +15454,7 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
     override fun allocationSize(value: AccountGrant) = (
             FfiConverterSequenceString.allocationSize(value.`namespaces`) +
             FfiConverterSequenceString.allocationSize(value.`declaredWritable`) +
+            FfiConverterBoolean.allocationSize(value.`limited`) +
             FfiConverterSequenceString.allocationSize(value.`readable`) +
             FfiConverterSequenceString.allocationSize(value.`writable`) +
             FfiConverterSequenceString.allocationSize(value.`proposalOnly`) +
@@ -15423,6 +15466,7 @@ public object FfiConverterTypeAccountGrant: FfiConverterRustBuffer<AccountGrant>
     override fun write(value: AccountGrant, buf: ByteBuffer) {
             FfiConverterSequenceString.write(value.`namespaces`, buf)
             FfiConverterSequenceString.write(value.`declaredWritable`, buf)
+            FfiConverterBoolean.write(value.`limited`, buf)
             FfiConverterSequenceString.write(value.`readable`, buf)
             FfiConverterSequenceString.write(value.`writable`, buf)
             FfiConverterSequenceString.write(value.`proposalOnly`, buf)
@@ -26388,7 +26432,7 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
-         * This device's decisions for a pair, read only from records it signed: `{member, earlier,
+         * This device's decisions for a pair, read only from records it signed: `{member, earlier, kept,
          * records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
          */
     @Throws(AccountException::class) fun `deviceDecisions`(`inputJson`: kotlin.String): kotlin.String {
@@ -26419,7 +26463,7 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
-         * The `library.devices` record for a pair's decisions: `{member, earlier, decisions}` in,
+         * The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
          * `{kind, id, fields}` out.
          */
     @Throws(AccountException::class) fun `devicePairWrite`(`inputJson`: kotlin.String): kotlin.String {
@@ -26931,6 +26975,23 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         FfiConverterString.lower(`callIdJson`),
         FfiConverterString.lower(`tool`),
         FfiConverterString.lower(`valueJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Default operations for comparing an agent's requested write or proposal access.
+         * An empty list means none are offered by default, never unrestricted access.
+         */
+    @Throws(AccountException::class) fun `accountAgentDefaultKinds`(`namespace`: kotlin.String, `access`: kotlin.String): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_agent_default_kinds(
+    
+        
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`access`),_status)
 }
     )
     }

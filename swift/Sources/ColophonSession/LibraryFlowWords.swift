@@ -323,6 +323,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "That passkey isn’t a library passkey, so it can’t open a library. Library passkeys are named “LUFF library, made in …”. If your library has none, choose \(SignIn.askAnother) instead."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
+        case .suggestionUnconfirmed: return "Your choice was saved here. The library’s decision couldn’t be confirmed."
+        case .suggestionChanged(true): return "A suggestion you declined now shows as accepted."
+        case .suggestionChanged(false): return "A suggestion you accepted now shows as declined."
+        case .appChoiceSplit(true): return "The app’s details were accepted. The proposed change of default app was declined."
+        case .appChoiceSplit(false): return "The proposed change of default app was accepted. The app’s details were declined."
         case .expiryHomeRequired: return LibraryExpiryFailure.home.message
         case .expiryDurationInvalid: return LibraryExpiryFailure.duration.message
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
@@ -578,6 +583,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public static let noAccess = "No other apps or agents can use your library."
     public enum Suggestions {
         public static let title = "Waiting for you"
+        public static let incomplete = "This device couldn’t check every suggestion. If trying again doesn’t help, reopen the library."
+        public static let localCopy = "This device may be missing changes from other devices."
         public static let footer = "Apps and agents that can only suggest changes leave them here. Nothing changes until you accept."
         public static let accept = "Accept"
         public static let decline = "Don’t Accept"
@@ -585,7 +592,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         /// A suggester the library has no name for.
         public static let unknownSuggester = "an app or agent you let in"
         /// A row that can't be accepted, with why.
-        public static let cannotAccept = "This can’t be accepted: the app it names isn’t available. You can decline it."
+        public static let cannotAccept = "You can decline this suggestion. It can’t be accepted here."
         public static func kind(_ kind: String) -> String {
             switch kind {
             case "capture": "A saved item"
@@ -696,7 +703,27 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !asking.reads.isEmpty { lines.append("It will read \(Self.parts(asking.reads)).") }
         if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
         if !asking.suggests.isEmpty { lines.append(Self.suggestionLine(asking.suggests)) }
-        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty {
+        for scope in asking.operations {
+            let part = scope.namespace
+            if scope.usual.isEmpty && scope.extra.isEmpty {
+                lines.append(scope.suggests
+                    ? "No operation limit for suggestions in \(part). Each suggestion still needs approval."
+                    : "No operation limit for changes to \(part). This includes operations outside the usual permissions.")
+            }
+            if !scope.usual.isEmpty {
+                let action = scope.suggests ? "Suggested operations" : "Direct changes"
+                lines.append("\(action) for \(part) — \(Self.andList(scope.usual)).")
+            }
+            if !scope.extra.isEmpty {
+                let level = scope.suggests ? "suggestion" : "write"
+                lines.append("Outside the usual \(level) permissions for \(part) — \(Self.andList(scope.extra)).")
+            }
+        }
+        for service in asking.services {
+            let purposes = service.purposes == ["*"] ? "all purposes" : Self.andList(service.purposes)
+            lines.append("It can sign for \(service.audience) — \(purposes).")
+        }
+        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty && asking.services.isEmpty {
             lines.append("It asks for nothing in your library.")
         }
         if let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }

@@ -30,7 +30,7 @@ let package = Package(name: "ColophonSDK", platforms: [.macOS(.v14), .iOS(.v17),
   .testTarget(name: "ColophonHostsTests", dependencies: ["ColophonHosts", "ColophonSession", "ColophonKit", "ColophonListeningKit"],
               path: "swift/Tests/ColophonHostsTests", exclude: ["ColophonHosts.public-api", "ColophonListeningKit-NowPlaying.public-api"]),
   .testTarget(name: "ColophonDomainKitTests", dependencies: ["ColophonBooksKit", "ColophonListeningKit", "ColophonSavedKit", "ColophonNotesKit"], path: "swift/Tests/ColophonDomainKitTests"),
-  .testTarget(name: "ColophonSessionTests", dependencies: ["ColophonSession", "ColophonKitStorage", "ColophonSavedKit", "ColophonKeys"], path: "swift/Tests/ColophonSessionTests"),
+  .testTarget(name: "ColophonSessionTests", dependencies: ["ColophonSession", "ColophonHosts", "ColophonKitStorage", "ColophonSavedKit", "ColophonKeys"], path: "swift/Tests/ColophonSessionTests"),
   .testTarget(name: "ColophonStorageTests", dependencies: ["ColophonKitStorage", "ColophonFolderHelper"], path: "swift/Tests/ColophonStorageTests"),
   // A second process for the folder medium's crash and cross-process tests. Not a product; never shipped.
   .executableTarget(name: "ColophonFolderHelper", dependencies: ["ColophonKitStorage"], path: "swift/Tests/ColophonFolderHelper"),

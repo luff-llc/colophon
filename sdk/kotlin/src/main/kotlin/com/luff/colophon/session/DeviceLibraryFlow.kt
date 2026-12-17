@@ -144,7 +144,7 @@ sealed class LibraryFlowState {
     data object Unreachable : LibraryFlowState()
     /**
      * This app holds a library's records ([library], when they name one) and isn't in it on this device: the person signs
-     * in with its passkey ([DeviceLibraryFlow.signInWithPasskey]) or leaves it ([DeviceLibraryFlow.leave]).
+     * in with its passkey ([DeviceLibraryFlow.signInWithPasskey]).
      */
     class FoundRecords(val library: String?) : LibraryFlowState()
     /** The local records and the selected library are separate. Both stay in place. */
@@ -414,9 +414,24 @@ class DeviceLibraryFlow(
      */
     suspend fun signInWithPasskey(address: String) = act {
         val target = choosable(address) ?: return@act
-        app.notes.write(DeviceNote(target.libraryId, target.home, settings.homeLabel, null))
-        try { letInWithPasskey(app.notes.read() ?: throw SessionError.DestinationChanged()) }
-        catch (e: Exception) { if (DeviceAuthority.localLibrary(app.medium, app.now()) == null) ColophonDevice.leave(app); throw e }
+        val local = DeviceAuthority.localLibrary(app.medium, app.now())
+        val previous = app.notes.read()
+        val found = state.value as? LibraryFlowState.FoundRecords
+        if (found != null && (local == null || local != found.library) ||
+            local != null && local != target.libraryId ||
+            previous != null && previous.account != target.libraryId) throw SessionError.DestinationChanged()
+        val attempt = DeviceNote(target.libraryId, target.home, settings.homeLabel, previous?.passkey)
+        app.notes.write(attempt)
+        try { letInWithPasskey(attempt) }
+        catch (e: Exception) {
+            // Never clear a different selection, or a passkey already saved by a successful sign-in.
+            if (app.notes.read() == attempt) {
+                if (previous != null) app.notes.write(previous)
+                else if (local != null) app.notes.clear()
+                else if (DeviceAuthority.localLibrary(app.medium, app.now()) == null) ColophonDevice.leave(app)
+            }
+            throw e
+        }
     }
 
     /**

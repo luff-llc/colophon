@@ -302,7 +302,11 @@ impl Session {
         let now = self.engine.account().now_ms();
         self.engine.prune_tool_receipts(now.saturating_sub(keep_ms));
         self.state.ledger = self.engine.account().tool_ledger();
-        self.state.standing = standing_json(&self.engine.me());
+        let mut standing = self.engine.me();
+        if let Standing::Member(info) = &mut standing {
+            apply_law_end(self.engine.account(), info);
+        }
+        self.state.standing = standing_json(&standing);
         state::commit(&self.dir, &self.state)
     }
 
@@ -1030,6 +1034,17 @@ pub enum Interrupt {
     AfterStore,
     /// End the process after signing and finishing, before the record is stored.
     AbortAfterSign,
+}
+
+/// Report the earlier of the signed end and a limit in the same verified history.
+/// The cached end also caps new pairings. Signed terms stay unchanged.
+pub(crate) fn apply_law_end(
+    account: &colophon_core::v05::account::Account,
+    info: &mut colophon_core::v05::account::MemberInfo,
+) {
+    if let Some(end) = account.member_law_end_ms(&info.member.id) {
+        info.expires_ms = Some(info.expires_ms.map_or(end, |at| at.min(end)));
+    }
 }
 
 /// This member as the verified history has it, for `status`.

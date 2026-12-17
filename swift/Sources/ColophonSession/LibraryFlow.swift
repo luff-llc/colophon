@@ -300,6 +300,9 @@ public struct RemovedDevice: Sendable, Equatable {
 public struct LibraryNotice: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
         case notSyncing, passkeyNotHere, passkeyCancelled, homeBusy(retryAt: Date?), couldNotFinish
+        case suggestionUnconfirmed, suggestionChanged(accepted: Bool)
+        /// The library shows opposite decisions for the app details and the default selection.
+        case appChoiceSplit(detailsAccepted: Bool)
         /// The system couldn't make a passkey here (no passkey support for the app's domain on this device, or the
         /// ceremony failed). Nothing changed.
         case passkeyNotMade
@@ -436,9 +439,49 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var ends: Date?
     /// Its access ended (`ends` passed): it stays listed so it can be given access again.
     public var hasEnded = false
+    var account: String?
+    public internal(set) var isAgent = false
+    var grantSequence: UInt64?
     public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes
         self.suggests = suggests; self.ends = ends
+    }
+}
+
+/// Review of one grant under the current law. While expired these are the rights
+/// that would return, never evidence of current access.
+public struct LibraryRenewal: Sendable, Equatable, Decodable {
+    public enum Result: Sendable, Equatable { case confirmed, reviewAgain, unconfirmed }
+    public struct Record: Sendable, Equatable, Decodable {
+        public enum Level: String, Sendable, Decodable { case read = "Read", propose = "Propose", write = "Write" }
+        public let namespace: String
+        public let access: Level
+        public let kinds: [String]?
+    }
+    public struct Service: Sendable, Equatable, Decodable {
+        public let audience: String
+        public let purposes: [String]?
+    }
+    let account: String
+    let member: String
+    let name: String
+    let since: UInt64
+    let expires: Int64?
+    let limit: Int64?
+    public let records: [Record]
+    public let services: [Service]
+    public let remaining: UInt64?
+    public let agentOptions: [Record]
+
+    public func operations(for part: String, level: Record.Level) -> [String]? {
+        agentOptions.first { $0.namespace == part && $0.access == level }?.kinds
+    }
+
+    public var latestEnd: Date? { limit.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+
+    func sameGrant(as other: Self) -> Bool {
+        account == other.account && member == other.member && name == other.name && since == other.since
+            && limit == other.limit && records == other.records && services == other.services && remaining == other.remaining
     }
 }
 
@@ -475,6 +518,16 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     public var changes: [String]
     /// The parts it may only suggest changes to: each change waits for the person (propose access).
     public var suggests: [String]
+    /// Scanning a new envelope replaces the pending pairing, even for the same member key.
+    let reviewID = UUID()
+    struct OperationScope: Sendable, Equatable {
+        let namespace: String
+        let suggests: Bool
+        let usual: [String]
+        let extra: [String]
+    }
+    var operations: [OperationScope] = []
+    var services: [ServiceTerms] = []
     /// The end of its access. Starts as the end the request asks for (nil: none); the approving screen may set an earlier
     /// one before `allow`, never a later one.
     public var ends: Date?
@@ -513,9 +566,14 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     // proposal for the same name arrives before the person answers.
     var registrationID: String?
     var destination: LibraryApp?
-    /// Whether accepting it can work: a suggestion of an app to open items with needs that app to be available.
+    // The identity and component revisions are part of the decision rechecked before signing.
+    var reviewContext: UUID?
+    var reviewedHeads: [String] = []
+    var bookReviewed = false
+    /// Whether the full change could be shown and its target is available.
     public var canAccept: Bool {
-        destination != nil || !(namespace == "library" && ["app", "default"].contains(kind))
+        if namespace == "reading.books" { return bookReviewed }
+        return destination != nil || !(namespace == "library" && ["app", "default"].contains(kind))
     }
     public init(id: String, namespace: String, from: String, kind: String, line: String?) {
         self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
@@ -571,6 +629,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var importedLibraries: LibraryPair? { get }
     var pendingClosePublication: LibraryPair? { get }
     func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan
+    /// Set up only the reviewed missing collections and return a fresh review without copying records.
+    func prepareCatalog(_ pair: LibraryPair, reviewed: CombinePlan) async throws -> CombinePlan
     /// Ask the kept library for separate, temporary import access. Does not import records.
     func requestImportAccess(_ pair: LibraryPair) async throws
     /// Bring in the items this app can write. The original library stays open.
@@ -595,6 +655,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func bringIn(_ pair: LibraryPair) async
     /// Reads both libraries again and moves `journey` to the step their history gives; resumes a confirmed bring-in.
     func refreshJourney() async
+    /// Report the request a person is actively watching. Clear it when the screen is obscured or leaves.
+    /// This affects scheduling only. It never accepts a request.
+    func showApproval(_ request: String?, on screen: UUID)
     /// Stop the bring-in on this device only: this app stops bringing the records in by itself and stays on its own
     /// library. It does not end the access the kept library already gave this device; that access ends at its own
     /// expiry, or earlier when a key of the kept library removes it. Nothing is written to either library.
@@ -696,13 +759,16 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func refuse(_ asking: DeviceAsking) async
     /// Removes a device and, when it holds one, its key of the library.
     func removeDevice(_ id: String) async
+    func renewalReview(for access: LibraryAccess) async -> LibraryRenewal?
+    func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result
     func removeAccess(_ id: String) async
     /// Gives a device, app or agent more: the parts it may read, suggest to or change (never less; remove it to give
     /// less), and its end (`nil`: none). Access that ended starts again with a new end. A library whose rules make
     /// changes wait proposes it, with a notice that says when.
-    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async
+    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal?) async
     /// What apps and agents with propose access suggested in the parts this app changes, waiting for the person.
-    func suggestions() async -> [LibrarySuggestion]
+    /// A partial local read cannot establish that no suggestions are waiting.
+    func suggestions() async -> (rows: [LibrarySuggestion], complete: Bool)
     /// Accept: the change is made, as the suggester's own. Decline: it is not. Either way it stops waiting.
     func accept(_ suggestion: LibrarySuggestion) async
     func decline(_ suggestion: LibrarySuggestion) async
@@ -787,6 +853,7 @@ public extension LibraryFlow {
     var importedLibraries: LibraryPair? { nil }
     var pendingClosePublication: LibraryPair? { nil }
     func previewCombineAside(_ pair: LibraryPair) async throws -> CombinePlan { throw SessionError.notReady }
+    func prepareCatalog(_ pair: LibraryPair, reviewed: CombinePlan) async throws -> CombinePlan { throw SessionError.notReady }
     func requestImportAccess(_ pair: LibraryPair) async throws { throw SessionError.notReady }
     func combineAside(_ pair: LibraryPair) async {}
     func closeAside(_ pair: LibraryPair) async throws { throw SessionError.notReady }
@@ -799,6 +866,7 @@ public extension LibraryFlow {
     func keepSeparate(using side: LibrarySide) async {}
     func bringIn(_ pair: LibraryPair) async {}
     func refreshJourney() async {}
+    func showApproval(_ request: String?, on screen: UUID) {}
     func stopBringingInHere() async {}
     func keptKeyRequest(named name: String) async -> String? { nil }
     var devicesAsking: [LibraryDeviceRequest] { [] }
@@ -824,9 +892,10 @@ public extension LibraryFlow {
     var ownKeyIDs: Set<String> { [] }
     var accessParts: [String] { [] }
     func finishPendingKey() async {}
-    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?) async {}
+    func renewalReview(for access: LibraryAccess) async -> LibraryRenewal? { nil }
+    func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result { .reviewAgain }
+    func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal?) async {}
     func signKeyChange(_ line: String) async -> String? { nil }
-    func suggestions() async -> [LibrarySuggestion] { [] }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}
 }

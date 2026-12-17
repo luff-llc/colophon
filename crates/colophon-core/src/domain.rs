@@ -287,7 +287,7 @@ impl dyn DomainModule + '_ {
         }
         // Built outside the lock: a module's builder may itself read the registry.
         let built: &'static [Spec] = Box::leak(self.operations().into_boxed_slice());
-        *cache
+        cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(key)
@@ -335,6 +335,27 @@ impl ModuleRegistry {
         role_allows(self.module(namespace), kind, member)
     }
 
+    /// Operations offered to agents by default at this access level (agent access §6).
+    /// Read access and unknown namespaces offer no operations. This describes a request,
+    /// never a substitute for checking what the signed grant actually permits.
+    pub fn default_agent_kinds(&self, namespace: &str, access: &str) -> Vec<String> {
+        if !matches!(access, "write" | "propose") {
+            return Vec::new();
+        }
+        self.module(namespace)
+            .into_iter()
+            .flat_map(|module| module.cached_operations())
+            .filter(|op| {
+                match self.agent_policy(namespace, &op.name, crate::model::MemberKind::Agent) {
+                    AgentPolicy::Allowed => true,
+                    AgentPolicy::ProposeOnly => access == "propose",
+                    AgentPolicy::Withheld => false,
+                }
+            })
+            .map(|op| op.name.clone())
+            .collect()
+    }
+
     /// How a module offers a kind to this member on the tool surface.
     pub fn agent_policy(
         &self,
@@ -378,6 +399,12 @@ pub trait ModuleState: Send + Sync {
 
     /// Check a write against the current state before signing.
     fn check_write(&self, _kind: &str, _payload: &Value) -> crate::Result<()> {
+        Ok(())
+    }
+
+    /// Check the pending proposals a person is about to accept, before signing. Each is the
+    /// authenticated (kind, payload) the judgement holds. Other signing checks still apply.
+    fn check_acceptance(&self, _proposals: &[(&str, &Value)]) -> crate::Result<()> {
         Ok(())
     }
 

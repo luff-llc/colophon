@@ -21,6 +21,7 @@ import Observation
 
     public private(set) var state: LibraryState
     public var session: ColophonSession? { nil }
+    public func suggestions() async -> (rows: [LibrarySuggestion], complete: Bool) { ([], true) }
     public private(set) var isWorking = false
     public private(set) var notice: LibraryNotice?
     public private(set) var protection: LibraryProtection

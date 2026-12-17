@@ -1923,13 +1923,7 @@ impl Account {
             if namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD {
                 crate::v05::names::normalize_payload(&mut payload)?;
             }
-            if kind == "colophon.accept" {
-                let targets = crate::v05::records::resolution_targets(
-                    &json!({"kind": kind, "payload": payload}),
-                )
-                .ok_or_else(|| malformed("invalid proposal targets"))?;
-                self.d.check_kind_acceptance(namespace, &targets)?;
-            } else if !kind.starts_with("colophon.") {
+            if !kind.starts_with("colophon.") {
                 self.d.check_kind_write(namespace, kind, &payload, &me)?;
             }
         } else if let Some(crate::domain::ProjectionState::Module(state)) = self
@@ -1941,6 +1935,13 @@ impl Account {
             state
                 .check_write(kind, &payload)
                 .map_err(|error| malformed(error.0))?;
+        }
+        if kind == "colophon.accept" {
+            let targets = crate::v05::records::resolution_targets(
+                &json!({"kind": kind, "payload": payload}),
+            )
+            .ok_or_else(|| malformed("invalid proposal targets"))?;
+            self.d.check_acceptance(namespace, &targets)?;
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -2013,7 +2014,7 @@ impl Account {
             seed,
         )?;
         if accept {
-            self.d.check_kind_acceptance(namespace, proposals)?;
+            self.d.check_acceptance(namespace, proposals)?;
         }
         let steps = vec![prepared.step().clone()];
         Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))
