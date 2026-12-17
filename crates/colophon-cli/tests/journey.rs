@@ -1556,3 +1556,124 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     assert_eq!(new["currentReading"]["status"], "wantToRead", "{new}");
     assert_eq!(new["extensions"]["source"]["added"], "December 1, 2026");
 }
+
+/// The grant becomes the sandbox: an agent with write on the books gets them as a writable
+/// path, a reader gets them read-only, both get exactly their listed tools at one host, and
+/// the sandbox ends with the grant. A proposed policy that narrows passes; one that widens is
+/// refused with each widening; past the end nothing compiles.
+#[test]
+fn a_grant_compiles_into_the_agents_sandbox() {
+    let rig = Rig::new();
+    rig.joined("writer", "write");
+    rig.joined("reader", "read");
+    let dir = rig.root.join("sandbox-files");
+    std::fs::create_dir_all(&dir).unwrap();
+    let profile = dir.join("profile.json");
+    std::fs::write(
+        &profile,
+        json!({
+            "sections": {NS: "/library/books", "notes": "/library/notes"},
+            "runAs": "1000",
+            "tools": {"host": "host.openshell.internal", "port": 7411,
+                      "binaries": ["/usr/bin/node"], "provider": "colophon-tools"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let profile = profile.to_str().unwrap();
+    let out = dir.join("policy.json");
+    let out = out.to_str().unwrap();
+
+    let w = rig.ok(&[
+        "--as",
+        "writer",
+        "sandbox",
+        "policy",
+        "--profile",
+        profile,
+        "--out",
+        out,
+    ]);
+    let c = &w["compiled"];
+    assert_eq!(c["mounts"][0]["mode"], "read_write");
+    assert_eq!(c["notGranted"], json!(["notes"]));
+    let policy: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+    assert_eq!(policy, c["policy"]);
+    let listed: Vec<String> = rig.ok(&["--as", "writer", "tools"])["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    let mut compiled: Vec<String> = serde_json::from_value(
+        policy["network_policies"]["colophon_tools"]["endpoints"][0]["rules"][3]["allow"]["tool"]
+            ["any"]
+            .clone(),
+    )
+    .unwrap();
+    compiled.sort();
+    let mut want = listed.clone();
+    want.sort();
+    assert_eq!(compiled, want);
+    assert_eq!(policy["network_policies"].as_object().unwrap().len(), 1);
+
+    let r = rig.ok(&["--as", "reader", "sandbox", "policy", "--profile", profile]);
+    assert_eq!(r["compiled"]["mounts"][0]["mode"], "read_only");
+    assert!(!r["compiled"]["policy"]["filesystem_policy"]["read_write"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("/library/books")));
+
+    // The writer's own policy, narrowed, passes; the reader asking for write is refused.
+    let mut narrow = policy.clone();
+    narrow["filesystem_policy"]["read_write"] = json!(["/tmp"]);
+    let p = dir.join("narrow.json");
+    std::fs::write(&p, narrow.to_string()).unwrap();
+    let ok = rig.ok(&[
+        "--as",
+        "writer",
+        "sandbox",
+        "check",
+        p.to_str().unwrap(),
+        "--profile",
+        profile,
+    ]);
+    assert_eq!(ok["widens"], json!([]));
+    let p = dir.join("wider.json");
+    std::fs::write(&p, policy.to_string()).unwrap();
+    let r = rig
+        .cli(&[
+            "--as",
+            "reader",
+            "sandbox",
+            "check",
+            p.to_str().unwrap(),
+            "--profile",
+            profile,
+        ])
+        .unwrap();
+    assert_eq!(
+        (r.exit, r.value["reason"].as_str()),
+        (2, Some("widensGrant"))
+    );
+    let at: Vec<&str> = r.value["widens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["at"].as_str().unwrap())
+        .collect();
+    // The books, writable; and the writer's write tools.
+    assert_eq!(
+        at,
+        [
+            "filesystem_policy.read_write[1]",
+            "network_policies.colophon_tools.endpoints[0]"
+        ]
+    );
+
+    // Past the grant's end, no sandbox.
+    rig.later(8 * 24 * HOUR);
+    assert!(rig
+        .cli(&["--as", "writer", "sandbox", "policy", "--profile", profile])
+        .is_err());
+}

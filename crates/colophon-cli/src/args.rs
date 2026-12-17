@@ -477,7 +477,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
         | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
-        | "mcp-status" => Command::Ext {
+        | "mcp-status" | "sandbox" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
         },

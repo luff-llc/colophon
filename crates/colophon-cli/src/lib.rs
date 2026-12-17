@@ -22,6 +22,7 @@ pub mod mcp;
 pub mod migrate;
 pub mod owner;
 pub mod relay;
+pub mod sandbox;
 pub mod saved;
 pub mod state;
 pub mod transport;

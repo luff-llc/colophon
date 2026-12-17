@@ -267,6 +267,7 @@ dependencies = [
  "colophon-law",
  "colophon-listening",
  "colophon-notes",
+ "colophon-openshell",
  "colophon-saved",
  "getrandom 0.4.3",
  "hkdf",
@@ -389,6 +390,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "colophon-openshell"
+version = "0.8.0-dev"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
