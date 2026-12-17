@@ -330,6 +330,16 @@ import os
         defer { observeOpenLibrary() }
         guard observedRevision.map({ $0.session != mark.0 || $0.revision != mark.1 }) ?? true else { return }
         observedRevision = mark
+        // The earlier library is the one the app writes to while it waits: its changes (a playing position every few
+        // seconds) say nothing about an approval or a safety period, which are the kept library's. Looking again at each
+        // one read both libraries over and over: 1.7 s of CPU a minute playing in the background (gate, Dec 17). The
+        // safety period ends on its own time, and a return to the foreground looks again.
+        if let pair = journey?.pair, session.libraryID == pair.source {
+            switch journey?.step {
+            case .approval, .waiting: return
+            default: break
+            }
+        }
         switch journey?.step {
         case .approval, .waiting, .bringing:
             let job = journeyJob, scheduler = self.scheduler
