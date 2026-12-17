@@ -125,7 +125,7 @@ rendered to 1280x720 frames and encoded with ffmpeg.
 - The host side (OpenClaw and this runner) is not confined; only the agent's workload is.
 - While `colophon mcp` serves, other commands on the same member fail with "member in use", so
   `run.sh` stops and restarts it around each one.
-- When OpenShell denies a tool call it has already opened the upstream connection, so
-  `colophon mcp` logs an empty request (`404 -`) right after it. That line names no tool.
+- When OpenShell denies a tool call it has already opened the upstream connection and then
+  drops it; `colophon mcp` logs nothing for a connection that sends no request.
 - Landlock reports one rule skipped (`rules_applied:14 skipped:1`), likely a baseline path that
   is not in the image.
