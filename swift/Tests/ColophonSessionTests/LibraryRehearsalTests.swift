@@ -113,6 +113,7 @@ import Testing
         #expect(flow.state == .open(.returning))
         let session = try #require(flow.session)
         defer { session.stopSync() }
+        #expect(session.scheduler === app.scheduler)
         #expect(session.memberID == member)
         #expect(session.libraryID == account)
         let saved = SavedStore(session: session)
@@ -127,14 +128,15 @@ import Testing
         // Only the app returns to the foreground. No socket, explicit reader sync or polling delay.
         await session.drainSync()
         await app.scheduler.setMode(.backgroundIdle)
-        try await peer.session.perform(try .saveLink(url: link.appendingPathComponent("peer"), title: "Peer"),
+        try await peer.session.perform(try .saveLink(id: "peer", url: link.appendingPathComponent("peer"), title: "Peer"),
                                        observed: peer.session.observedRevision)
         try #require(await peer.session.syncNow())
         try await relay.tick()
         #expect(try await saved.load(ItemsQuery(limit: 10)).get().total == 2)
         await app.scheduler.setMode(.foreground)
         await session.drainSync()
-        #expect(try await saved.load(ItemsQuery(limit: 10)).get().total == 3)
+        let refreshed = try await saved.load(ItemsQuery(limit: 10)).get()
+        #expect(refreshed.total == 3 && refreshed.rows.contains { $0.id == "peer" })
         #expect(!flow.canChangeKeys)
         #expect(flow.unsentItemsIfLeft == nil)
         await flow.leave()
