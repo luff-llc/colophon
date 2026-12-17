@@ -59,6 +59,13 @@ fn grant_places_each_namespace_by_its_access() {
     assert!(strings(&fs["read_only"]).contains(&"/source".to_string()));
     assert!(strings(&fs["read_write"]).contains(&"/work".to_string()));
     assert!(!strings(&fs["read_write"]).contains(&"/source".to_string()));
+    // OpenShell's baseline paths are listed, so the enforced policy is the compiled one.
+    for b in BASELINE_READ_ONLY {
+        assert!(strings(&fs["read_only"]).contains(&b.to_string()), "{b}");
+    }
+    for b in BASELINE_READ_WRITE {
+        assert!(strings(&fs["read_write"]).contains(&b.to_string()), "{b}");
+    }
     // Not granted: left out even though the profile places it.
     assert_eq!(c.not_granted, vec!["anamnesis.archive"]);
     assert!(!c.policy.to_string().contains("/archive"));
@@ -72,6 +79,7 @@ fn grant_places_each_namespace_by_its_access() {
     assert_eq!(e["protocol"], "mcp");
     assert_eq!(e["enforcement"], "enforce");
     assert_eq!(e["credential_binding"]["provider"], "colophon-tools");
+    assert_eq!(e["mcp"]["versions"], json!(MCP_VERSIONS));
     assert_eq!(
         e["rules"][3]["allow"]["tool"]["any"],
         json!(["notes.addNote", "notes.list"])

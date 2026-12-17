@@ -29,6 +29,27 @@ pub const POLICY_VERSION: u64 = 1;
 pub const TOOLS_RULE: &str = "colophon_tools";
 /// The prefix of rules for endpoints the profile adds outside the grant.
 pub const OUTSIDE_PREFIX: &str = "outside_";
+/// The paths OpenShell adds, read-only, to any policy with a network rule when the policy does
+/// not list them ([baseline paths]). Compiled in explicitly, so the policy OpenShell enforces
+/// is the one [`check`] judges, not a wider enriched copy.
+///
+/// [baseline paths]: https://docs.nvidia.com/openshell/latest/how-it-works/policies/default-policy
+pub const BASELINE_READ_ONLY: [&str; 7] = [
+    "/usr",
+    "/lib",
+    "/etc",
+    "/app",
+    "/var/log",
+    "/proc",
+    "/dev/urandom",
+];
+/// The paths OpenShell adds read-write on the same terms.
+pub const BASELINE_READ_WRITE: [&str; 2] = ["/tmp", "/dev/null"];
+/// The MCP revisions the member's tools are served in that OpenShell can inspect: every
+/// revision `colophon mcp` answers except 2024-11-05, which OpenShell does not parse. Listed
+/// so a client that sends no `MCP-Protocol-Version` header (read by OpenShell as 2025-03-26)
+/// is not refused.
+pub const MCP_VERSIONS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
 
 /// What a grant lets the member do in one namespace (`write` ⊃ `propose` ⊃ `read`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -100,6 +121,9 @@ pub struct ToolsEndpoint {
     /// The OpenShell provider holding the bearer token, so the sandbox never sees it.
     #[serde(default)]
     pub provider: Option<String>,
+    /// The MCP revisions to accept; [`MCP_VERSIONS`] when absent.
+    #[serde(default)]
+    pub mcp_versions: Option<Vec<String>>,
 }
 
 /// An endpoint the profile adds that no grant decides (a model provider, say). Compiled as the
@@ -125,7 +149,8 @@ pub struct Outside {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
-    /// System paths every process needs to run, read-only.
+    /// System paths every process needs to run, read-only. [`BASELINE_READ_ONLY`] is always
+    /// added to them, and [`BASELINE_READ_WRITE`] to `scratch`, unless a path already covers it.
     #[serde(default = "default_system")]
     pub system: Vec<String>,
     /// Scratch paths, read-write, holding nothing of the library.
@@ -145,13 +170,11 @@ pub struct Profile {
 }
 
 fn default_system() -> Vec<String> {
-    ["/usr", "/lib", "/bin", "/etc", "/proc", "/dev/urandom"]
-        .map(String::from)
-        .to_vec()
+    ["/bin"].map(String::from).to_vec()
 }
 
 fn default_scratch() -> Vec<String> {
-    ["/tmp", "/dev/null"].map(String::from).to_vec()
+    Vec::new()
 }
 
 /// One namespace placed in the sandbox.
@@ -324,13 +347,32 @@ pub fn compile(grant: &Grant, profile: &Profile, now_ms: i64) -> Result<Compiled
 
     // Every placed path, with where it came from: no two may overlap, or the wider one's mode
     // would decide the narrower one.
-    let mut placed: Vec<&str> = Vec::new();
+    let mut system = profile.system.clone();
+    let mut scratch = profile.scratch.clone();
     for p in profile.system.iter().chain(&profile.scratch) {
         if !good_path(p) {
             return Err(Refusal::BadPath { path: p.clone() });
         }
-        placed.push(p);
     }
+    // OpenShell adds a baseline path the policy does not list; list it, unless a listed path
+    // already is it or holds it (OpenShell never changes the access of a listed path).
+    let listed: Vec<String> = system
+        .iter()
+        .chain(&scratch)
+        .chain(profile.sections.values())
+        .cloned()
+        .collect();
+    for (base, into) in [
+        (&BASELINE_READ_ONLY[..], &mut system),
+        (&BASELINE_READ_WRITE[..], &mut scratch),
+    ] {
+        for b in base {
+            if !listed.iter().any(|l| within(b, l)) {
+                into.push(b.to_string());
+            }
+        }
+    }
+    let mut placed: Vec<&str> = system.iter().chain(&scratch).map(String::as_str).collect();
     placed.extend(mounts.iter().map(|m| m.path.as_str()));
     for (i, a) in placed.iter().enumerate() {
         for b in &placed[i + 1..] {
@@ -343,8 +385,8 @@ pub fn compile(grant: &Grant, profile: &Profile, now_ms: i64) -> Result<Compiled
         }
     }
 
-    let mut read_only: BTreeSet<String> = profile.system.iter().cloned().collect();
-    let mut read_write: BTreeSet<String> = profile.scratch.iter().cloned().collect();
+    let mut read_only: BTreeSet<String> = system.iter().cloned().collect();
+    let mut read_write: BTreeSet<String> = scratch.iter().cloned().collect();
     for m in &mounts {
         if m.access == Access::Write {
             read_write.insert(m.path.clone());
@@ -371,8 +413,13 @@ pub fn compile(grant: &Grant, profile: &Profile, now_ms: i64) -> Result<Compiled
         rules.push(json!({"allow": {"method": "tools/call", "tool": {"any": tool_names}}}));
     }
     let t = &profile.tools;
+    let versions: Vec<String> = match &t.mcp_versions {
+        Some(v) if !v.is_empty() => v.clone(),
+        _ => MCP_VERSIONS.map(String::from).to_vec(),
+    };
     let mut endpoint = json!({
         "host": t.host, "port": t.port, "protocol": "mcp", "enforcement": "enforce",
+        "mcp": { "versions": versions },
         "rules": rules,
     });
     if let Some(p) = &t.provider {

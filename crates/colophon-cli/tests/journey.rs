@@ -1616,6 +1616,10 @@ fn a_grant_compiles_into_the_agents_sandbox() {
     want.sort();
     assert_eq!(compiled, want);
     assert_eq!(policy["network_policies"].as_object().unwrap().len(), 1);
+    // Every MCP revision the sandbox accepts is one `colophon mcp` answers.
+    for v in colophon_openshell::MCP_VERSIONS {
+        assert!(colophon_core::gateway::mcp::PROTOCOL_VERSIONS.contains(&v), "{v}");
+    }
 
     let r = rig.ok(&["--as", "reader", "sandbox", "policy", "--profile", profile]);
     assert_eq!(r["compiled"]["mounts"][0]["mode"], "read_only");

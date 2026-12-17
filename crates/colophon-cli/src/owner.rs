@@ -1352,7 +1352,18 @@ pub fn approval_terms(
 }
 
 fn describe(terms: &Value) -> String {
-    let mut parts: Vec<String> = terms["records"]
+    let mut parts = describe_records(terms);
+    parts.push(match terms["expires"].as_str() {
+        Some(e) => format!("until {e}"),
+        None => "with no end".into(),
+    });
+    parts.join(", ")
+}
+
+/// The namespaces and levels of `terms`, without its end: what `access` changes when it
+/// leaves the end as it is.
+fn describe_records(terms: &Value) -> Vec<String> {
+    terms["records"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1363,12 +1374,7 @@ fn describe(terms: &Value) -> String {
                 e["namespace"].as_str().unwrap_or("?")
             )
         })
-        .collect();
-    parts.push(match terms["expires"].as_str() {
-        Some(e) => format!("until {e}"),
-        None => "with no end".into(),
-    });
-    parts.join(", ")
+        .collect()
 }
 
 fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -2297,7 +2303,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     }
     let mut said = Vec::new();
     if !records.is_empty() {
-        said.push(describe(&json!({"records": records})));
+        said.push(describe_records(&json!({"records": records})).join(", "));
     }
     if let Some(at) = end_ms {
         said.push(if at == LAST_MS {
