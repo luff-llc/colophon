@@ -180,6 +180,7 @@ extension ColophonSession {
         do {
             if observed != nil { try Task.checkCancellation() }
             try await perform(command, observed: observed ?? observedRevision)
+            DeviceLibraryFlow.trace("device record \(id) written in \(libraryID ?? "-")")
             return true
         } catch {
             DeviceLibraryFlow.trace("device record \(kind) not kept: \(DeviceLibraryFlow.kind(of: error))")

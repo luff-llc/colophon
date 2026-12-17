@@ -2695,7 +2695,12 @@ import ColophonHosts
             let working = try #require(flow.session)
             #expect(working.libraryID == earlier)
             let url = try #require(URL(string: "https://example.org/\(path)"))
-            _ = try await working.perform(.saveLink(url: url, title: title), observed: working.observedRevision)
+            // The device's own journey record can land in the earlier library just before: a person's save looks again
+            // and goes on, as the app's outbox does.
+            do { _ = try await working.perform(.saveLink(url: url, title: title), observed: working.observedRevision) }
+            catch SessionError.staleRevision {
+                _ = try await working.perform(.saveLink(url: url, title: title), observed: working.observedRevision)
+            }
         }
         try await save("Saved while waiting", at: "during")
         await flow.session?.lock()

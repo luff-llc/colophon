@@ -1383,6 +1383,12 @@ import os
         }
         settleFoundCheck(pair)
         Self.trace("bring-in: starts (journey step \(journey.map { "\($0.step)" } ?? "-"), automatic \(automatic))")
+        // A bring-in that already switched to the kept library has nothing left to copy: a second run (a refresh behind
+        // the one that finished) would only fail on the moved libraries and take the journey off Brought In.
+        if journey?.pair == pair, journey?.step == .broughtIn, session?.libraryID == pair.kept {
+            Self.trace("bring-in: already brought in; nothing to start")
+            return
+        }
         isWorking = true
         defer { isWorking = false }
         combineState = .running(progress: nil)
