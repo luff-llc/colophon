@@ -1918,6 +1918,10 @@ verified as §8.7 says (the home's key in the state before the activation, fresh
   after its high-water seq, checks the first one's `previous` against its persisted digest, and
   verifies each under §8. A verifier with no persisted state MUST fetch and verify the complete
   history from seq 1, in pages; it MUST NOT accept a suffix it can't link to a state it verified.
+  If an authenticated head ahead of the cursor names a competing recording, the reader
+  verifies the entries before that sequence and fetches the missing body from the homes.
+  The signed digest alone cannot resolve the dispute. The reader checks the candidates
+  with the same predecessor together under §8.6 before advancing through that sequence.
 - **Quorum.** Heads from different homes are compared by ancestry: a lower seq is behind, not
   wrong; divergent histories are a fork.
 - **Equivocation.** A verifier holding proof that a home misbehaved MUST keep an evidence object,
@@ -2078,7 +2082,7 @@ A home is a relay (0.3 §8) whose `GET {base}` response adds `"home":{"member":"
 | Request | Response |
 | --- | --- |
 | `GET {base}/head` | 200 latest head envelope; 404 if none. Public, `no-store`. |
-| `GET {base}/authority?after={seq}&limit={n}` | 200 `{"entries":[…],"receipts":[…],"more":bool}`, 1–64 entries from `after + 1`, under §13.4. `receipts` holds only receipts embedded in no entry: those of a successor genesis (§15.1). |
+| `GET {base}/authority?after={seq}&limit={n}` | 200 `{"entries":[…],"receipts":[…],"more":bool,"displaced"?:[…]}`, 1–64 entries from `after + 1`, under §13.4. `receipts` holds only receipts of a successor genesis (§15.1) embedded in no entry. For the sequences on this page, `displaced` may carry up to 64 unsigned `activate`, `vetoed` or `final` recordings displaced under §8.6 rule 1. Each must share a sequence and predecessor with a page entry and have a distinct body digest across both lists. The reader verifies all candidates together. Only the chosen branch advances the cursor. |
 | `POST {base}/authority` | `{"from":<seq>,"entries":[…],"receipts":[…]}`, 1–64 contiguous entries; `receipts` holds receipt envelopes only (at most 64), admitted as in `POST {base}/pending`, and any other object there is `malformed` and nothing of the request is admitted. 200 `{"head":…,"receipts":[…]}`; 409 with the current head envelope, or `null` when the home has signed none, if `from` overlaps different bytes or leaves a gap; 422 `{"result":"<§1 result>"}`; a non-primary home answers 421 `{"endpoints":[…]}`, the primary's, for an entry no primary head covers. No other authorization is needed. |
 | `GET {base}/pending?after={cursor}&limit={n}` | 200 `{"objects":[{"seq":<cursor>,"digest","kind","envelope"}…],"more":bool}`: 1–64 pending objects in the order the home first stored them, after `cursor` (0 to start). `kind` is `transition`, `veto` or `receipt` (a receipt by any current home). Cursors are the home's own increasing integers and never reused. Under §13.4. |
 | `GET {base}/pending/{digest}` | 200 `{"envelope","receipts":[…]}` for a pending transition or veto with every receipt the home holds for it; 404 otherwise. Under §13.4. |

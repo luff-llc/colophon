@@ -386,8 +386,11 @@ fn a_checkpoint_of_another_account_or_identity_is_ignored() {
     let _ = e;
 }
 
+/// An immutable record's signature is checked once. A provider token that changes later (a pack moved it, a backup
+/// restored it) over the same bytes is not a reason to check it again; different bytes are judged again
+/// (`check_resume_judges_again_a_covered_path_whose_bytes_changed`).
 #[test]
-fn a_changed_provider_version_makes_that_record_be_verified_again() {
+fn a_changed_provider_version_over_the_same_bytes_is_not_checked_again() {
     let mut w = world(0);
     w.src.store_account(&w.f.account);
     let src = MemSource::versioned();
@@ -411,10 +414,10 @@ fn a_changed_provider_version_makes_that_record_be_verified_again() {
     assert_eq!(*e2.open_mode(), OpenMode::Resumed);
     assert_eq!(
         e2.stats().signatures_verified,
-        1,
-        "the token changed: checked again, even though the bytes are the same"
+        0,
+        "the token changed, the record is not checked again"
     );
-    assert_eq!(e2.stats().payloads_decrypted, 1);
+    assert_eq!(e2.stats().payloads_decrypted, 0);
 }
 
 #[test]
@@ -684,6 +687,8 @@ fn a_resume_from_any_point_of_a_shuffled_arrival_equals_a_cold_open() {
         let mut e = open(&w, &src, src.listing(), None);
         let order = shuffled(&records, seed);
         let mut i = 0;
+        // What the device keeps: each save's new parts over the ones it names from before.
+        let mut held: Option<Saved> = None;
         while i < order.len() {
             let end = (i + 5).min(order.len());
             for (p, b) in &order[i..end] {
@@ -692,7 +697,12 @@ fn a_resume_from_any_point_of_a_shuffled_arrival_equals_a_cold_open() {
             e.refresh(src.listing()).unwrap();
             // Restart from the sealed state, as a device would, and compare with a cold open
             // of exactly what the source holds now.
-            let saved = e.save([seed as u8; 32]).unwrap();
+            let new = e.save([seed as u8; 32]).unwrap();
+            let saved = match &held {
+                Some(previous) => new.over(previous),
+                None => new,
+            };
+            held = Some(saved.clone());
             let resumed = open(&w, &src, src.listing(), Some(&saved));
             let cold_now = open(&w, &src, src.listing(), None);
             assert_eq!(*resumed.open_mode(), OpenMode::Resumed);
@@ -772,6 +782,15 @@ fn the_bounds_hold_for_a_hostile_listing_and_hostile_bytes() {
     src.put(&victim, vec![0xff; 64]);
     let e = open(&w, &src, src.listing(), None);
     assert_eq!(ids(&view(&e)).len(), 1);
+    // The record limit is larger than the authority limit. A failed read must still
+    // prevent approval even when the engine has moved past that path.
+    use colophon_core::v05::engine::{MAX_OBJECT, MAX_RECORD};
+    for (size, skipped) in [(MAX_OBJECT + 1, false), (MAX_RECORD + 1, true)] {
+        src.put(&victim, vec![0xff; size]);
+        let e = open(&w, &src, src.listing(), None);
+        assert_eq!(e.stats().skipped_reads != 0, skipped);
+        assert_eq!(e.check_final_sync_reads().is_err(), skipped);
+    }
     let _ = Objects::default();
     let _ = Admission::Admitted;
 }
@@ -899,7 +918,11 @@ fn a_resumed_open_with_nothing_new_does_no_signature_check_decryption_or_fold() 
     assert_eq!(e.stats().folds_applied_last, 40);
     let want = view(&e);
     let saved = e.save([2; 32]).unwrap();
-    assert_eq!(saved.parts.len(), 1, "one sealed part per namespace");
+    assert_eq!(
+        saved.parts.len(),
+        2,
+        "one fold part and one record chunk per namespace"
+    );
     let r = open(&w, &w.src, w.src.listing(), Some(&saved));
     assert_eq!(*r.open_mode(), OpenMode::Resumed);
     let st = r.stats();
@@ -913,7 +936,13 @@ fn a_resumed_open_with_nothing_new_does_no_signature_check_decryption_or_fold() 
     assert_eq!(r.revision("notes"), e.revision("notes"));
     // One new record is the only fold; a part that fails its seal opens that namespace cold and says so.
     let mut bad = saved.clone();
-    let part = bad.parts.get_mut("notes").unwrap();
+    let fold = bad
+        .parts
+        .keys()
+        .find(|n| n.starts_with("notes/fold/"))
+        .cloned()
+        .unwrap();
+    let part = bad.parts.get_mut(&fold).unwrap();
     let n = part.len() - 3;
     part[n] ^= 1;
     let c = open(&w, &w.src, w.src.listing(), Some(&bad));
@@ -924,4 +953,192 @@ fn a_resumed_open_with_nothing_new_does_no_signature_check_decryption_or_fold() 
     );
     assert_eq!(c.stats().folds_applied_last, 40);
     assert_eq!(view(&c), want);
+}
+
+/// A fast open: the keys open, the first rows come from the saved fold, and the records load when something needs
+/// them. The rows before the load are the rows after it; writes and record reads wait for the load.
+#[test]
+fn the_first_rows_come_from_the_saved_fold_and_the_load_runs_when_needed() {
+    let w = world(12);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let want = e.query("notes", "notebooks", json!({})).unwrap();
+    let saved = e.save([5; 32]).unwrap();
+    let mut r = Engine::open(
+        w.src.clone(),
+        w.src.listing(),
+        Identity::Member(w.member.clone()),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
+        Some(&saved),
+        w.f.account.now_ms(),
+    )
+    .unwrap();
+    let steps = r.begin_unlock_epochs();
+    r.unlock_epochs_before_load(w.f.host.answer_epochs(&w.member, steps))
+        .unwrap();
+    assert!(r.is_load_deferred());
+    assert!(r.query("notes", "notebooks", json!({})).is_err(), "records not loaded yet");
+    let early = r.query_saved("notes", "notebooks", json!({})).unwrap();
+    assert_eq!(early, want);
+    let reader = r.saved_reader().expect("a reader apart from the engine");
+    assert_eq!(reader.query("notes", "notebooks", &json!({})).unwrap().unwrap(), want);
+    assert_eq!(r.revisions(), e.revisions(), "the revisions the saved state recorded");
+    r.ensure_loaded().unwrap();
+    assert!(!r.is_load_deferred());
+    assert!(r.take_load_changes().is_some());
+    assert!(r.saved_reader().is_none(), "loaded: no saved reader");
+    assert!(r.take_load_changes().is_none(), "taken once");
+    assert_eq!(r.query("notes", "notebooks", json!({})).unwrap(), want);
+    assert_eq!(r.stats().signatures_verified, 0);
+}
+
+fn open_before_load(w: &World, saved: &Saved) -> Engine<MemSource> {
+    let mut r = Engine::open(
+        w.src.clone(),
+        w.src.listing(),
+        Identity::Member(w.member.clone()),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
+        Some(saved),
+        w.f.account.now_ms(),
+    )
+    .unwrap();
+    let steps = r.begin_unlock_epochs();
+    r.unlock_epochs_before_load(w.f.host.answer_epochs(&w.member, steps))
+        .unwrap();
+    r
+}
+
+/// The saved fold answers only for exactly what it folded: a record another device put in the folder since, or a
+/// fold part left behind by an ordinary save, sends the query to the load. A save for the next open seals the fold
+/// where it stands, and the first rows come from it again.
+#[test]
+fn the_saved_fold_does_not_answer_for_records_it_never_folded() {
+    let mut w = world(6);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let saved = e.save([6; 32]).unwrap();
+    write_one(&mut w, "late", "Late");
+    let mut r = open_before_load(&w, &saved);
+    assert!(
+        r.query_saved("notes", "notebooks", json!({})).is_err(),
+        "the folder holds a record the saved fold never folded"
+    );
+    assert!(r.saved_reader().is_none());
+    r.ensure_loaded().unwrap();
+    let want = r.query("notes", "notebooks", json!({})).unwrap();
+    // An ordinary save after the new record leaves the fold part behind (it is sealed again only past a tail).
+    let behind = r.save([7; 32]).unwrap();
+    let b = open_before_load(&w, &behind);
+    assert!(b.query_saved("notes", "notebooks", json!({})).is_err(), "the part is behind the fold");
+    let fresh = r.save_for_next_open([8; 32]).unwrap();
+    let f = open_before_load(&w, &fresh);
+    assert_eq!(f.query_saved("notes", "notebooks", json!({})).unwrap(), want);
+}
+
+/// A namespace that holds no operation yet (a library with no pair has no `library.devices` record) answers from its
+/// saved fold too: "nothing" before the load, never a wait behind it.
+#[test]
+fn an_empty_namespace_answers_from_its_saved_fold() {
+    let w = world(0);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let want = e.query("notes", "notebooks", json!({})).unwrap();
+    let saved = e.save([9; 32]).unwrap();
+    let r = open_before_load(&w, &saved);
+    assert!(r.is_load_deferred());
+    assert_eq!(r.query_saved("notes", "notebooks", json!({})).unwrap(), want);
+    assert!(r.saved_reader().is_some_and(|s| s.namespaces().iter().any(|n| n == "notes")));
+}
+
+/// A part is named by what it holds and everything it is sealed under: the same fold saved by an open that reads one
+/// namespace and by one that reads more is two names, so a host that writes only names it lacks never keeps a part a
+/// later open cannot unseal (found on a device: the first rows waited for the load, silently).
+#[test]
+fn a_part_sealed_under_another_scope_is_another_name() {
+    let w = world(4);
+    let opened = |namespaces: Vec<String>, saved: Option<&Saved>| {
+        let mut o = EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry());
+        o.namespaces = namespaces;
+        let mut e = Engine::open(w.src.clone(), w.src.listing(), Identity::Member(w.member.clone()), o, saved,
+            w.f.account.now_ms()).unwrap();
+        let steps = e.begin_unlock_epochs();
+        e.finish_unlock_epochs(w.f.host.answer_epochs(&w.member, steps)).unwrap();
+        e
+    };
+    let mut narrow = opened(vec!["notes".into()], None);
+    let a = narrow.save_for_next_open([1; 32]).unwrap();
+    let mut wide = opened(vec!["notes".into(), "library.devices".into()], None);
+    let b = wide.save_for_next_open([2; 32]).unwrap();
+    let names = |s: &Saved| s.parts.keys().cloned().collect::<std::collections::BTreeSet<_>>();
+    assert!(names(&a).is_disjoint(&names(&b)), "{:?} / {:?}", names(&a), names(&b));
+    // A host that kept the narrow scope's files too: the header names only its own parts, so the others are not read.
+    let mut held = b.clone();
+    held.parts.extend(a.parts.clone());
+    let reopened = opened(vec!["notes".into(), "library.devices".into()], Some(&held));
+    assert_eq!(reopened.stats().refused_parts, 0);
+    assert_eq!(*reopened.open_mode(), OpenMode::Resumed);
+}
+
+/// A save hands back only the parts it made and names the ones it keeps; the header names every part with the
+/// digest of its sealed bytes. A kept part that is missing or changed between saves is never trusted: what it
+/// covered opens cold once, and the next save writes it again.
+#[test]
+fn a_kept_part_that_is_missing_or_changed_opens_cold_once_and_is_written_again() {
+    let mut w = world(8);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let first = e.save_for_next_open([1; 32]).unwrap();
+    assert!(first.kept.is_empty(), "nothing before it");
+    write_one(&mut w, "late", "Late");
+    e.refresh(w.src.listing()).unwrap();
+    let second = e.save([2; 32]).unwrap();
+    assert!(!second.kept.is_empty(), "the parts from before stay where the host keeps them");
+    assert!(second.kept.iter().all(|n| first.parts.contains_key(n)));
+    let held = second.clone().over(&first);
+    let want = open(&w, &w.src, w.src.listing(), Some(&held));
+    assert_eq!(*want.open_mode(), OpenMode::Resumed);
+    assert_eq!(want.stats().refused_parts, 0);
+    let rows = view(&want);
+    for damage in ["missing", "changed", "changed inside"] {
+        let mut bad = held.clone();
+        let victim = second.kept.iter().next().cloned().expect("a kept part");
+        match damage {
+            "missing" => {
+                bad.parts.remove(&victim);
+            }
+            // The tag at the end (the header names another sealing) or a byte inside (the seal does not open).
+            _ => {
+                let bytes = bad.parts.get_mut(&victim).unwrap();
+                let n = if damage == "changed" { bytes.len() - 1 } else { bytes.len() / 2 };
+                bytes[n] ^= 1;
+            }
+        }
+        let mut r = open(&w, &w.src, w.src.listing(), Some(&bad));
+        assert_eq!(r.stats().refused_parts, 1, "{damage}");
+        assert!(matches!(r.open_mode(), OpenMode::Invalidated(_)), "{damage}");
+        assert_eq!(view(&r), rows, "{damage}: opened cold, the same rows");
+        let healed = r.save([3; 32]).unwrap();
+        assert!(healed.parts.keys().any(|n| n.split_once('/').map(|x| x.0) == victim.split_once('/').map(|x| x.0)),
+            "{damage}: a part for that namespace is written again");
+        let again = open(&w, &w.src, w.src.listing(), Some(&healed.over(&bad)));
+        assert_eq!(again.stats().refused_parts, 0, "{damage}");
+        assert_eq!(*again.open_mode(), OpenMode::Resumed, "{damage}");
+    }
+}
+
+/// Saving, sealing for the next open and compacting change what is stored, never what the library is: the revisions a
+/// caller observed stay current across them (a write fenced on them is not stale). A library with nothing saved yet
+/// does not want a compaction.
+#[test]
+fn saving_and_compacting_never_move_the_revisions() {
+    let w = world(6);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    assert!(!e.wants_compaction(), "nothing saved yet is no tail");
+    let seen = e.revisions();
+    let _ = e.save([3; 32]).unwrap();
+    let _ = e.save_for_next_open([4; 32]).unwrap();
+    let saved = e.compact([5; 32]).unwrap();
+    assert_eq!(e.revisions(), seen);
+    assert!(!e.wants_compaction());
+    let r = open_before_load(&w, &saved);
+    assert_eq!(r.revisions(), seen, "the saved revisions are the ones the load derives");
 }

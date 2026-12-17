@@ -401,6 +401,18 @@ fn result_of(body: &[u8]) -> Option<String> {
         .map(str::to_string)
 }
 
+fn upgrade_revoked(r: &Response) -> bool {
+    if !r.body.is_empty() {
+        return result_of(&r.body).as_deref() == Some("refused:revoked");
+    }
+    // Some sockets expose only headers. Accept exactly one value, never a list.
+    r.headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("colophon-result"))
+        .map(|(_, value)| value.as_str())
+        .eq(["refused:revoked"])
+}
+
 fn retry_after(r: &Response) -> Option<i64> {
     r.headers
         .iter()
@@ -825,11 +837,10 @@ impl HomeStream {
         if !matches!(self.conn, Conn::Opening(_)) {
             return Vec::new();
         }
-        let result = result_of(&response.body);
-        match (response.status, result.as_deref()) {
-            (403, Some("refused:revoked")) => self.block(Blocked::AccessEnded),
-            (404, _) => self.block(Blocked::Unsupported),
-            (429, _) | (503, _) => self.down(now, retry_after(response)),
+        match response.status {
+            403 if upgrade_revoked(response) => self.block(Blocked::AccessEnded),
+            404 => self.block(Blocked::Unsupported),
+            429 | 503 => self.down(now, retry_after(response)),
             // An unknown, used or expired ticket, or anything else: mint another, backing off.
             _ => self.down(now, None),
         }

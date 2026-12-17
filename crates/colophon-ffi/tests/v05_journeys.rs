@@ -77,6 +77,7 @@ fn open_engine(src: &MemSource, identity: &str, account: &str) -> Arc<AccountEng
             verifier: vec![],
             checkpoint: vec![],
             parts: vec![],
+            kept: vec![],
         },
         DEVICE_KEY.to_vec(),
         NOW,
@@ -1274,9 +1275,11 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
     assert!(eb.set_read_scope(vec!["notes".into()]).is_ok());
     assert_eq!(notes(&eb).len(), 2, "still readable in scope");
     assert!(eb.source_faults().unwrap().is_empty());
+    // Only live slots and head marks are compared by version; immutable records by their bytes.
     let want = eb.version_paths(vec!["ops/x".into()]).unwrap();
     assert!(
-        want.contains(&"ops/x".to_string()) && want.iter().any(|p| p.starts_with("authority/"))
+        want.iter().all(|p| p.starts_with("state/") || p.starts_with("heads/")),
+        "{want:?}"
     );
     let aborted = eb.exchange_abort(home_id.clone()).unwrap();
     assert!(aborted.faults.is_empty());
@@ -1484,7 +1487,7 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
             SavedState {
                 verifier: vec![],
                 checkpoint: vec![],
-                parts: vec![]
+                parts: vec![], kept: vec![]
             },
             DEVICE_KEY.to_vec(),
             NOW
@@ -1551,7 +1554,7 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             SavedState {
                 verifier: vec![],
                 checkpoint: vec![],
-                parts: vec![],
+                parts: vec![], kept: vec![],
             },
             DEVICE_KEY.to_vec(),
             NOW,
@@ -1577,6 +1580,7 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
         verifier: vec![],
         checkpoint: vec![],
         parts: vec![],
+        kept: vec![],
     };
     let bad = |key: Vec<u8>, listing: Vec<ListedPath>| {
         AccountEngine::open(
@@ -1589,7 +1593,7 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             SavedState {
                 verifier: vec![],
                 checkpoint: vec![],
-                parts: vec![],
+                parts: vec![], kept: vec![],
             },
             key,
             NOW,
@@ -1617,6 +1621,15 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
     }
     use std::sync::Mutex;
     impl HostSource for Reenter {
+        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                })
+                .collect())
+        }
         fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
             if let Some(e) = self.engine.lock().unwrap().as_ref() {
                 if let Err(err) = e.status() {
@@ -1631,6 +1644,15 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
     }
     struct Shared(Arc<Reenter>);
     impl HostSource for Shared {
+        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                })
+                .collect())
+        }
         fn read(&self, p: String) -> Result<Vec<u8>, AccountError> {
             self.0.read(p)
         }
@@ -1654,6 +1676,7 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             verifier: vec![],
             checkpoint: vec![],
             parts: vec![],
+            kept: vec![],
         },
         DEVICE_KEY.to_vec(),
         NOW,

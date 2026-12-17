@@ -19,10 +19,12 @@ Reads the symbol graphs `swift package dump-symbol-graph --minimum-access-level 
 """
 import json
 import pathlib
+import re
 import sys
 
 FORBIDDEN_TYPES = {"AccountEngine", "ColophonEngine", "SessionEndpoint", "HomeStream", "SessionAccountView",
                    "SessionHostAccess", "SessionHostAccount", "HostAccount"}
+PLAIN_DATA = re.compile(r"^(let|var) \w+: (String|Bool|Int|UInt64|Date)\??( \{ get \})?$")
 FORBIDDEN_NAMES = {"signRaw(_:)", "engine()", "streamCall(home:)", "current", "source", "hostAccess", "SessionHostAccess"}
 
 
@@ -48,6 +50,16 @@ def types_named(symbol):
     return names
 
 
+def sdk_synthesized(symbol):
+    """A member the compiler adds from another module's default implementation (the macOS 27 SDK's CoreVideo gives
+    every RawRepresentable `rawAttachmentValueRepresentation`): not part of this package's surface, and it moves with
+    the SDK, not with Colophon."""
+    if "::SYNTHESIZED::" not in symbol["identifier"]["precise"]:
+        return False
+    origin = (symbol.get("sourceOrigin") or {}).get("identifier", "")
+    return not origin.startswith(("s:12ColophonHosts", "s:15ColophonSession", "s:11ColophonKit"))
+
+
 def returns(symbol):
     return {f["spelling"] for f in (symbol.get("functionSignature") or {}).get("returns", []) if f.get("kind") == "typeIdentifier"}
 
@@ -67,6 +79,8 @@ def main():
     for path in host_files:
         graph = load(path)
         for s in graph["symbols"]:
+            if sdk_synthesized(s):
+                continue
             by_id[s["identifier"]["precise"]] = ".".join(s["pathComponents"])
             where = ".".join(s["pathComponents"])
             if s.get("spi"):
@@ -93,7 +107,9 @@ def main():
             problems.append(f"SPI symbol in ColophonSession: {where}")
         if not own:
             continue
-        if s["pathComponents"][-1] in FORBIDDEN_NAMES or "SessionHostAccess" in types_named(s):
+        # A name alone is not host access when it is plain data (`LibraryPair.source`, a library ID).
+        named = s["pathComponents"][-1] in FORBIDDEN_NAMES and not PLAIN_DATA.search(declaration(s))
+        if named or "SessionHostAccess" in types_named(s):
             problems.append(f"ColophonSession.{where} exposes the hosts' access: {declaration(s)}")
         hit = returns(s) & FORBIDDEN_TYPES
         if hit:

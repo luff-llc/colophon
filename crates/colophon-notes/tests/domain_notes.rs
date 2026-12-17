@@ -913,6 +913,8 @@ fn import_nested_pointers_component_revisions_and_absent_tombstone() {
         "Native title"
     );
     assert_eq!(read(&s)["conflicts"].as_array().unwrap().len(), 1);
+    // A bring-in's preview counts without building the read view: the same number.
+    assert_eq!(colophon_core::domain::ModuleState::conflict_count(&s), 1);
 }
 #[test]
 fn every_collection_pages_and_empty_or_oversize_queries_are_explicit() {

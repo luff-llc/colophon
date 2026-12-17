@@ -235,6 +235,10 @@ fn independent_heads_conflicts_tombstones_and_extensions() {
         "New"
     );
     assert_eq!(q(&s, "conflicts", json!({"object":"item"}))["total"], 4);
+    // A bring-in's preview counts without building the read view: the same number.
+    let listed = colophon_core::domain::conflicts_in(&ReadingSaved.query(&s, "read", &json!({})).unwrap());
+    assert_eq!(colophon_core::domain::ModuleState::conflict_count(&s), listed);
+    assert!(listed >= 4);
     assert_eq!(q(&s, "items", json!({}))["total"], 0);
     assert_eq!(q(&s, "readingCounts", json!({}))["deleted"], 1);
 }

@@ -1,0 +1,339 @@
+[
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "offline",
+      "retryAtMs": 1800000000000
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "waitsByItself",
+      "retryAtMs": 1800000000000
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "homeBusy",
+      "retryAtMs": 1800000000000
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "waitsByItself",
+      "retryAtMs": 1800000000000
+    }
+  },
+  {
+    "bug": false,
+    "quiet": true,
+    "reason": {
+      "code": "notSyncing"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "waitsByItself",
+      "retryAtMs": null
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "homeRefusedChanges",
+      "refusal": "full"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "seeHome"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "homeRefusedChanges",
+      "refusal": "accessEnded"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "seeHome"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "homeRefusedChanges",
+      "refusal": "needsAccess"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "seeHome"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "homeRefusedChanges",
+      "refusal": "unnamed"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "tryAgain"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "updateRequired"
+    },
+    "stillWorks": "readingOnDevice",
+    "wayOn": {
+      "kind": "update"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "keysUnavailable"
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "unlockDevice"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "deviceFull"
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "freeSpace"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "storageUnavailable"
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "tryAgain"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "homeGone"
+    },
+    "stillWorks": "readingOnDevice",
+    "wayOn": {
+      "kind": "leaveLibrary"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "testLibraryEnded",
+      "endedMs": 1800000000000
+    },
+    "stillWorks": "readingOnDevice",
+    "wayOn": {
+      "kind": "leaveLibrary"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "canStillRead": true,
+      "code": "removed",
+      "sinceMs": 1800000000000
+    },
+    "stillWorks": "readingOnDevice",
+    "wayOn": {
+      "kind": "askKeyHolder"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "canStillRead": false,
+      "code": "removed",
+      "sinceMs": null
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "askKeyHolder"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "libraryChanged"
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "tryAgain"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "passkeyCancelledMadeLibrary"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "useExistingLibrary"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "passkeyLibraryNotReached"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "useExistingLibrary"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "passkeyNotForLibrary"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "useExistingLibrary"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "passkeyForAnotherLibrary"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "useExistingLibrary"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "earlierHomeUnreachable"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "waitsByItself",
+      "retryAtMs": null
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "keptHomeUnreachable"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "waitsByItself",
+      "retryAtMs": null
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "bringInStopped"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "tryAgain"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "writeRefused"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "askKeyHolder"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "changedSinceSeen"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "tryAgain"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "forAnotherLibrary"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "nothing"
+    }
+  },
+  {
+    "bug": true,
+    "quiet": false,
+    "reason": {
+      "code": "invalidChange"
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "tryAgain"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "tooManyWaiting"
+    },
+    "stillWorks": "readingOnDevice",
+    "wayOn": {
+      "kind": "waitsByItself",
+      "retryAtMs": null
+    }
+  },
+  {
+    "bug": true,
+    "quiet": false,
+    "reason": {
+      "code": "unexpected",
+      "typeName": "SomeError"
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "tryAgain"
+    }
+  }
+]

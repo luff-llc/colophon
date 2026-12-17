@@ -37,7 +37,7 @@ free_fn! {
     }
 }
 free_fn! {
-    /// One page of `GET {base}/authority`: its entries as canonical bytes (at most 64) and
+    /// One page of `GET {base}/authority`: up to 64 entries, their recording receipts and
     /// whether more follow. `malformed` for anything else.
     pub fn account_history_page(body: Vec<u8>) -> Result<HistoryPage, AccountError> {
         guard(|| {
@@ -45,12 +45,13 @@ free_fn! {
             let page = parse_history_page(&body)?;
             Ok(HistoryPage {
                 entries: page.entries.into_iter().map(|bytes| ByteString { bytes }).collect(),
+                receipts: page.receipts.into_iter().map(|bytes| ByteString { bytes }).collect(),
                 more: page.more,
             })
         })
     }
 }
-/// The entries, moved (never copied), after the joining device's bounds (core `v05::join`): each
+/// Entries and signed receipts, moved after the joining device's bounds (core `v05::join`): each
 /// at most the authority envelope bound, together at most 2^18 entries and 256 MiB.
 fn entry_bytes(entries: Vec<ByteString>) -> R<Vec<Vec<u8>>> {
     let mut total = 0usize;

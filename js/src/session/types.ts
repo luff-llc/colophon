@@ -257,12 +257,18 @@ export interface SessionState {
   homeIssues: HomeIssue[];
   /** This device created the account and its first setup was interrupted: `retry()` finishes it. */
   setupPending: boolean;
+  /**
+   * The signed end of a test library (`colophon create --expires`, a rehearsal copy), in milliseconds since the epoch;
+   * absent for a lasting library. From the history this device verified, never from a home's word.
+   */
+  testLibraryEndsMs?: number;
 }
 
 /** What the worker hands the facade after each operation. */
 export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;
   members: AccountMember[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
+  testLibraryEndsMs?: number;
 }
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
 export class SessionRefusal extends Error {

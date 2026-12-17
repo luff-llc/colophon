@@ -11,11 +11,33 @@ import Observation
 @Observable @MainActor public final class ColophonSession {
     public private(set) var phase: SessionPhase = .opening
     public private(set) var revision: UInt64 = 0
+    /// A reason to reread suggestions. Pending proposals and declines need not change a document.
+    /// This signal is separate from the revision used when authorizing a write.
+    public private(set) var suggestionUpdates: UInt64 = 0
+    /// An incomplete exchange does not prevent reading local suggestions.
+    public var suggestionsMayBeOutOfDate: Bool {
+        hasConfiguredHomes && (lastSynced == nil || settledSyncState != .idle
+            || !homeIssues.isEmpty || !homeFaults.isEmpty)
+    }
     public private(set) var namespaceRevisions: [String: UInt64] = [:]
+    /// Device records (pair decisions, the passkey nudge) shaped before `library.devices` was declared here, by record
+    /// id, the latest last. Written once the declaration lands (`apply`), so a choice made early isn't only in memory.
+    @ObservationIgnored var pendingDeviceRecords: [String: String] = [:]
     public private(set) var libraryID: String?
     public private(set) var memberID: String?
     public private(set) var members: [AccountMember] = []
     private(set) var combinedInto: LibrarySuccessor?
+    /// The namespaces this device's key writes as an everyday act of an app the library granted them to. The law puts
+    /// those writes at its use level: nothing there asks for a person.
+    public private(set) var everydayNamespaces: [String] = []
+    /// Whether everything this session works in is everyday for its key. The library granted an app these namespaces
+    /// for ordinary use, so the host has no reason to lock the session when it leaves the foreground: a listening
+    /// position or a reading mark is written without an unlock. False for a plain device member and for any session
+    /// that works in a namespace the law holds back.
+    public var staysOpen: Bool {
+        let spaces = worker.configuration.namespaces.filter { $0 != Self.deviceNamespace }
+        return !spaces.isEmpty && Set(spaces).isSubset(of: everydayNamespaces)
+    }
     private(set) var libraryKeys: [Controller] = []
     /// The library's current passkeys that can change its keys, as verified history names them: cosigners for
     /// `addController(cosigners:)` (`PasskeyProvider(descriptor: KeyDescriptor(passkey:))`).
@@ -54,22 +76,42 @@ import Observation
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
     @ObservationIgnored private(set) var watchTask: Task<Void, Never>?
     @ObservationIgnored private(set) var batchTask: Task<Void, Never>?
-    @ObservationIgnored private(set) var syncTask: Task<Void, Never>?
-    @ObservationIgnored private(set) var dueTask: Task<Void, Never>?
-    @ObservationIgnored private var stoppedSyncTask: Task<Void, Never>?
-    @ObservationIgnored private var stoppedDueTask: Task<Void, Never>?
-    @ObservationIgnored private var dueWork: Task<Void, Never>?
+    /// The exchange with the homes and the recording of transitions that came due: two jobs of the process's scheduler
+    /// (`LibraryScheduler`), never loops of their own. `syncOn`/`dueOn` say whether each takes triggers now.
+    @ObservationIgnored let syncJob = JobID("sync")
+    @ObservationIgnored let dueJob = JobID("due")
+    /// Moves settled records into a few pack files (`FolderMedium.pack`) and compacts the saved state when the engine asks:
+    /// on coming to the foreground (never per write: it lists the folder), within the scheduler's budget.
+    @ObservationIgnored let packJob = JobID("storage.pack")
+    /// Loads the records behind the first rows (`SessionWorker.finishDeferredLoad`): an open answers from the folds it
+    /// saved, then this job loads the rest. Fired once the library is open; anything that needs records loads sooner.
+    @ObservationIgnored let loadJob = JobID("library.load")
+    /// Reseals the saved folds that fell behind (`saveForNextOpen`), so the next open answers its first rows without
+    /// loading: about 2 s after the last change, a write or a sync pass that landed records, within the budget.
+    @ObservationIgnored let resealJob = JobID("library.reseal")
+    nonisolated static let resealDelay: Duration = .seconds(2)
+    @ObservationIgnored private(set) var syncOn = false
+    @ObservationIgnored private(set) var dueOn = false
+    @ObservationIgnored private var syncFailures = 0
+    @ObservationIgnored private var plannedDue: Int64?
+    /// Scheduler calls in the order the session made them (a start then a stop never arrive reversed).
+    @ObservationIgnored private var schedulerChain: Task<Void, Never>?
+    /// Whether every home this session exchanges with has a live stream (`SessionStreams`): then a home tells the
+    /// session when something changed, and nothing polls.
+    @ObservationIgnored package var homesLive = false
+    var scheduler: LibraryScheduler { worker.configuration.scheduler }
     @ObservationIgnored private var refreshWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     @ObservationIgnored private var batchNeedsRefresh = false
     @ObservationIgnored private var syncPaused = false
     private var suspended = false
+    /// True while the background exchange is stopped (`stopSync()`), for tests.
+    var isSyncPaused: Bool { syncPaused }
     @ObservationIgnored private var lockTask: Task<Void, Never>?
     @ObservationIgnored private var lockGeneration: UInt64 = 0
     @ObservationIgnored private(set) var checkpointTask: Task<Void, Never>?
     @ObservationIgnored private var usable = false
     @ObservationIgnored private var caches: [UUID: @MainActor (Set<String>, Bool) -> Void] = [:]
-    @ObservationIgnored private var homesConfigured: Bool
-    @ObservationIgnored private let syncSignal = SyncSignal()
+    @ObservationIgnored private(set) var homesConfigured: Bool
     @ObservationIgnored private var commandFailureRevision: UInt64 = 0
     /// Counts the refreshes that moved `ready` to `refreshing`; only the latest such refresh puts `ready` back.
     @ObservationIgnored private var refreshMark: UInt64 = 0
@@ -85,17 +127,60 @@ import Observation
     init(configuration: SessionConfiguration, expectedAccount: String?, deviceKeychain: DeviceKeychain? = nil) {
         worker = SessionWorker(configuration: configuration, expectedAccount: expectedAccount, deviceKeychain: deviceKeychain); homesConfigured = !configuration.homes.isEmpty
         if homesConfigured { syncState = .idle }
+        let syncJob = syncJob, dueJob = dueJob, packJob = packJob, loadJob = loadJob, resealJob = resealJob
+        let sync: @Sendable () async -> JobNext = { [weak self] in await self?.syncPass() ?? .idle }
+        let due: @Sendable () async -> JobNext = { [weak self] in await self?.duePass() ?? .idle }
+        let worker = worker
+        let pack: @Sendable () async -> JobNext = { await worker.packRecords(); return .idle }
+        let load: @Sendable () async -> JobNext = { [weak self] in
+            let loaded = await worker.finishDeferredLoad()
+            let finished = ContinuousClock.now
+            await self?.deferredLoadFinished(loaded)
+            OpenTiming.note("library.load.after", since: finished)
+            return .idle
+        }
+        let reseal: @Sendable () async -> JobNext = { await worker.saveForNextOpen(); return .idle }
+        schedule { scheduler in
+            await scheduler.register(syncJob, on: [.foreground, .homeEvent, .networkChange], paused: true, run: sync)
+            await scheduler.register(dueJob, on: [.foreground], paused: true, run: due)
+            await scheduler.register(packJob, on: [.foreground], run: pack)
+            await scheduler.register(loadJob, on: [.foreground], run: load)
+            await scheduler.register(resealJob, on: [], run: reseal)
+        }
     }
-    deinit { checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel(); syncTask?.cancel(); dueTask?.cancel() }
+    deinit {
+        checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel()
+        let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob, packJob, loadJob, resealJob], previous = schedulerChain
+        Task { await previous?.value; for job in jobs { await scheduler.remove(job) } }
+    }
+
+    /// Runs `step` on the scheduler after every step asked before it.
+    private func schedule(_ step: @escaping @Sendable (LibraryScheduler) async -> Void) {
+        let previous = schedulerChain, scheduler = self.scheduler
+        schedulerChain = Task { await previous?.value; await step(scheduler) }
+    }
     var relayConfigured: Bool { homesConfigured }
 
     private func scheduleCheckpoint() {
         guard !suspended else { return }
         checkpointTask?.cancel()
         checkpointTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(1)); try await self?.worker.saveCheckpoint() }
-            catch is CancellationError {}
-            catch { self?.lastError = error.localizedDescription }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { try? await self?.checkpoint() }
+        }
+    }
+
+    private func checkpoint() async throws {
+        let lease = context, generation = lockGeneration
+        do { try await worker.saveCheckpoint() }
+        catch {
+            if canPublish(lease, generation) {
+                // Cancellation cannot restore an engine the audit already discarded.
+                if case ColophonError.integrity = error, phase == .ready { fail(error) }
+                else if !Task.isCancelled, !(error is CancellationError),
+                        !(error as? StorageError == .busy && LockActivity.isStopping) { lastError = error.localizedDescription }
+            }
+            throw error
         }
     }
 
@@ -114,6 +199,14 @@ import Observation
                 apply(snapshot)
             } catch { if canPublish(lease, generation) { fail(error) } }
             startSyncLoop(); startDueLoop()
+            // The first rows answer from the saved folds off the engine's queue (`querySavedEarly`); the rest loads now.
+            if await worker.hasDeferredLoad { let loadJob = loadJob; schedule { await $0.fire(loadJob, .foreground) } }
+            // The scheduler starts in the foreground and fires its foreground jobs only on a change of mode: a cold
+            // launch would never pack, and 40,000 loose records stay loose (each launch lists them several times). Once
+            // per open, and never beside the deferred load (two whole-library passes at once doubled the peak memory):
+            // after it (`deferredLoadFinished`), or now when nothing was deferred. Not a timed run: the budget would
+            // defer it behind the load and the sync for as long as the app is open.
+            if await !worker.hasDeferredLoad { let packJob = packJob; schedule { await $0.fire(packJob, .foreground) } }
         }
         restoreTask = task
         await task.value
@@ -159,6 +252,7 @@ import Observation
             guard let snapshot = fresh else { return }
             if snapshot.phase == .ready, failureHoldsPhase { return }
             apply(snapshot)
+            suggestionUpdates &+= 1
             await startWatching()
         } catch { if current, !Task.isCancelled, !failureHoldsPhase { fail(error) } }
     }
@@ -333,6 +427,15 @@ import Observation
         return SessionWorker.base64url(try await worker.signCall(audience: audience, purpose: purpose, argsJSON: argsJSON))
     }
 
+    /// The `Authorization` value for the home's inbox of join requests (`HomeInbox.list` and `decline`): a fresh
+    /// `colophon.home.read` call for `method path` by this device's member key, `Colophon <call>`, and the library's place
+    /// at the home it is for (pass it as their `base`). A session with no home, or a path outside `/requests`, throws.
+    public func inboxCall(method: String, path: String) async throws -> (authorization: String, home: URL) {
+        await restore()
+        let signed = try await worker.inboxCall(method: method, path: path)
+        return ("Colophon " + SessionWorker.base64url(signed.call), signed.home)
+    }
+
     /// Provisions a slot at a home's door by this member's grant (the reference home's gate `"grant"`, relay/README.md):
     /// signs a fresh call for `audience` with purpose `home.provision` and args exactly the body
     /// `{"account","base","slot"}`, POSTs the body to `door` with `Content-Type: application/json`, its `Content-Length`
@@ -388,12 +491,28 @@ import Observation
     /// changes until a person with write access accepts it (`suggestions(in:)`, `resolve`). Refused like `perform` before
     /// it signs (`destinationChanged`, `notReady`, `staleRevision`, `invalidCommand` for a namespace it may not propose in).
     @discardableResult public func propose(_ command: DomainCommand, observed: ObservedRevision) async throws -> WriteReceipt {
+        guard case .operation(let id) = try await propose(command, observed: observed, chat: nil) else {
+            throw SessionError.invalidCommand
+        }
+        return .saved(operationID: id)
+    }
+
+    /// The collections this library declares, read from its verified history. It throws when the read fails (the library
+    /// isn't open, or its answer doesn't parse), so a caller can tell a library that verifiably lacks a collection (an empty
+    /// or partial set) from one it couldn't read (a thrown error: show the failed lookup and Retry, never a fallback).
+    public func declaredNamespaces() async throws -> Set<String> {
+        await restore()
+        return try await worker.declaredNamespaces()
+    }
+
+    func propose(_ command: DomainCommand, observed: ObservedRevision, chat: ChatProposal?) async throws -> ProposalReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {
-            let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision, namespaces: observed.namespaces)
+            let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision, namespaces: observed.namespaces, chat: chat)
             guard observed.context == context else { throw SessionError.destinationChanged }
             apply(snapshot)
+            suggestionUpdates &+= 1
             if homesConfigured { requestSync() }
             return receipt
         } catch let refusal as SessionRefusal {
@@ -421,6 +540,7 @@ import Observation
                                                     observed: observed.revision, namespaces: observed.namespaces)
             guard observed.context == context else { throw SessionError.destinationChanged }
             apply(snapshot)
+            suggestionUpdates &+= 1
             if homesConfigured { requestSync() }
         } catch let refusal as SessionRefusal {
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
@@ -430,11 +550,84 @@ import Observation
             throw error
         }
     }
-    public func revoke(memberID: String) async throws {
+    /// What one named act of the library's law would change, before anyone signs: the keys that gain or lose something,
+    /// what doing it needs, and its warnings, as the core words them. `arguments` is the act's one JSON object, for
+    /// example `app.add` with `{"keys": [...], "nonce": "...", "scope": {"reading.books": "write"}}`.
+    public func previewAct(_ act: String, arguments: Data) async throws -> Data {
         await restore()
-        let lease = context
-        do { let snapshot = try await worker.revoke(memberID); if lease == context { apply(snapshot) } }
-        catch { if lease == context { handleCommandError(error) }; throw error }
+        return try await worker.previewAct(act, arguments: arguments)
+    }
+    /// When an app loses writing access, show the owner the supplied preview and ask to sync
+    /// one last time. Edits still offline elsewhere will be excluded. Declining throws
+    /// `SessionError.finalSyncDeclined`. A completed act remains successful if the session changes.
+    public func performAct(_ act: String, arguments: Data,
+                           confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
+        try await applyAct(act, arguments: arguments, confirmFinalSync: confirmFinalSync)
+    }
+    /// Hosted libraries must reach every home to collect the member’s work before signing.
+    /// By default the signed removal is sent on the next exchange. Set publish to wait
+    /// for every home to receive it. A library with a delay needs an explicit law proposal.
+    public func revoke(memberID: String, publish: Bool = false) async throws {
+        try await removeMember(memberID, mode: publish ? .revokeAndPublish : .revokeLocally)
+    }
+    /// Gives `memberID` a new end for its access (`renew`): later than it had, or again after it ended.
+    public func renewAccess(memberID: String, until end: Date, reviewed: LibraryRenewal? = nil,
+                            extendingActive: Bool = false) async throws {
+        await restore()
+        let lease = context, generation = lockGeneration
+        do {
+            let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded()),
+                                                  reviewed: reviewed, extendingActive: extendingActive)
+            if canPublish(lease, generation) { apply(snapshot) }
+        } catch {
+            if canPublish(lease, generation) { handleCommandError(error) }
+            throw error
+        }
+    }
+    /// When the first waiting change of the library's rules takes effect; nil when none waits.
+    func lawWaitingDue() async -> Date? {
+        await restore()
+        return try? await worker.lawWaitingDue()
+    }
+    /// How long this library's rules make a change wait before it takes effect; zero when changes take effect at once.
+    public func changeDelay() async -> TimeInterval {
+        await restore()
+        return (try? await worker.lawDelay()) ?? 0
+    }
+    func removeMember(_ memberID: String, mode: SessionWorker.ActMode) async throws {
+        let arguments = try JSONEncoder().encode(["key": memberID])
+        try await applyAct("device.remove", arguments: arguments, mode: mode)
+    }
+    func editAccess(arguments: Data, reviewed: LibraryRenewal?) async throws {
+        try await applyAct("member.access", arguments: arguments, reviewed: reviewed)
+    }
+
+    private func applyAct(_ act: String, arguments: Data, mode: SessionWorker.ActMode = .law,
+                          reviewed: LibraryRenewal? = nil,
+                          confirmFinalSync: (@MainActor @Sendable (Data) async throws -> Bool)? = nil) async throws {
+        await restore()
+        let lease = context, generation = lockGeneration
+        do {
+            let snapshot = try await worker.performAct(act, arguments: arguments, mode: mode, reviewed: reviewed,
+                                                       confirmFinalSync: confirmFinalSync)
+            if canPublish(lease, generation) { apply(snapshot) }
+        } catch SessionError.finalSyncDeclined {
+            throw SessionError.finalSyncDeclined
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // A signed change is already local. Show it even when a home did not
+            // acknowledge it, so the next step is a sync rather than a second signature.
+            if error is SessionWorker.PendingRetirement {
+                guard canPublish(lease, generation) else { throw SessionError.publicationUncertain }
+                await refresh()
+                guard canPublish(lease, generation) else { throw SessionError.publicationUncertain }
+                throw error
+            }
+            if case SessionError.publicationUncertain = error, canPublish(lease, generation) { await refresh() }
+            if canPublish(lease, generation) { handleCommandError(error) }
+            throw error
+        }
     }
     /// Declares Colophon's shared catalog (`LibraryCatalog`) in a library that lacks part of it, and gives this device
     /// write access to it, when this device holds the library's own key as a device key. A passkey owner is never asked:
@@ -447,10 +640,11 @@ import Observation
         guard let snapshot = try await worker.ensureCatalog(catalog) else { return }
         if lease == context { apply(snapshot) }
     }
-    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
+    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = [],
+                          forBringIn: Bool = false) async throws {
         await restore()
         let lease = context
-        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys)
+        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys, forBringIn: forBringIn)
         guard lease == context else { throw SessionError.destinationChanged }
         apply(snapshot)
     }
@@ -565,6 +759,10 @@ import Observation
     /// for approval. The read waits for initial restoration and does not refresh the record store.
     /// Throws if this verifier is stopped, has seen an authority reorganization, or cannot vouch
     /// for the current branch.
+    /// When this test library ends, as its own signed history says; nil for a library that lasts. A library past its
+    /// end no longer syncs: its home lets the place go.
+    public func testLibraryEnd() async -> Date? { await worker.testLibraryEnd() }
+
     public func acceptedAuthorityHead() async throws -> (account: String, sequence: UInt64, digest: String) {
         try Task.checkCancellation()
         let lease = context
@@ -688,11 +886,21 @@ import Observation
         do { apply(try await worker.keepFollowUp(seq: seq)) } catch { handleCommandError(error); throw error }
     }
     /// One call to veto a pending transition (§17.5): signs with the keys this device holds, stores the
-    /// veto, and submits it to every home, retrying until each has receipted it or 300 s have passed.
+    /// veto, and submits it to every home until all acknowledge it, the change settles or 300 s pass.
     public func veto(_ transition: String) async throws {
         await restore()
-        do { apply(try await worker.veto(transition)) } catch { handleCommandError(error); throw error }
-        await submitUntilReceipted(transition, kind: .veto)
+        let lease = context, generation = lockGeneration
+        let digest: String
+        do {
+            let (id, snapshot) = try await worker.veto(transition)
+            guard canPublish(lease, generation) else { throw SessionError.staleRevision }
+            apply(snapshot)
+            digest = id
+        } catch {
+            if canPublish(lease, generation) { handleCommandError(error) }
+            throw error
+        }
+        await submitUntilReceipted(digest, kind: .veto, vetoOf: transition)
     }
     /// Proposes a change to the account (spec §8.7: homes, keyring, policy), signed with the owner's keys, and submits it
     /// to every current home, retrying until each has receipted it or 300 s have passed (`duties.submissions`).
@@ -730,26 +938,29 @@ import Observation
     public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
 
     /// §17.5 submission: an exchange with every home (which submits pending objects to each directly), repeated until
-    /// each home has receipted the object or `deadline` has passed. The outcome is published in `duties.submissions`.
-    func submitUntilReceipted(_ object: String, kind: Submission.Kind, deadline: Duration = .seconds(300)) async {
+    /// all homes acknowledge it, the change settles or the deadline passes. The outcome is published in `duties.submissions`.
+    func submitUntilReceipted(_ object: String, kind: Submission.Kind, vetoOf transition: String? = nil,
+                              deadline: Duration = .seconds(300)) async {
         guard homesConfigured, !object.isEmpty else { return }
+        let lease = context, generation = lockGeneration
         let end = ContinuousClock.now + deadline
         var delay = 0.5
         var last = Submission(object: object, kind: kind, receipted: 0, homes: homes.count, finished: false)
         record(last)
-        while ContinuousClock.now < end, !Task.isCancelled {
+        while ContinuousClock.now < end, !Task.isCancelled, canPublish(lease, generation) {
             _ = await syncNow()
-            if let counts = try? await worker.receipts(for: object) {
-                // A transition (or the transition a veto stops) that a home receipted and that is no longer pending is
-                // settled in the history every home holds: done, even when a home it appointed never saw it pending and
-                // so never receipts it.
-                let settled = kind != .suspend && counts.receipted > 0 && !counts.pending
-                last = Submission(object: object, kind: kind, receipted: settled ? counts.homes : counts.receipted, homes: counts.homes, finished: false)
+            if let counts = try? await worker.receipts(for: object, vetoOf: transition) {
+                guard canPublish(lease, generation) else { return }
+                // Once recorded, the other homes may have nothing left to receipt.
+                let settled = !counts.pending && (transition != nil || (kind == .transition && counts.receipted > 0))
+                last = Submission(object: object, kind: kind, receipted: counts.receipted, homes: counts.homes, finished: false)
                 record(last)
-                if counts.homes == 0 || last.receipted >= counts.homes { break }
+                if counts.homes == 0 || last.complete || settled { break }
             }
-            try? await Task.sleep(for: .seconds(delay)); delay = min(delay * 2, 15)
+            try? await Task.sleep(until: min(end, ContinuousClock.now + .seconds(delay)), clock: .continuous)
+            delay = min(delay * 2, 15)
         }
+        guard canPublish(lease, generation) else { return }
         record(Submission(object: object, kind: kind, receipted: last.receipted, homes: last.homes, finished: true))
     }
     private func record(_ submission: Submission) {
@@ -758,6 +969,15 @@ import Observation
     }
 
     // MARK: Lock
+
+    private func deferredLoadFinished(_ loaded: Bool) async {
+        if loaded { await refresh() }
+        let packJob = packJob
+        schedule { await $0.fire(packJob, .foreground) }
+    }
+
+    /// Seals the saved state so the next open shows its first rows from it: when the app leaves the foreground.
+    public func saveForNextOpen() async { await worker.saveForNextOpen() }
 
     /// Hides the content and drops every secret the engine holds: call it when the app enters the background.
     /// `unlock()` opens it again (`LibraryGate` calls it on foreground entry); `restore()` and `refresh()` leave a locked session locked.
@@ -768,6 +988,10 @@ import Observation
         if syncState == .syncing { syncState = .idle }
         let watch = watchTask, checkpoint = checkpointTask
         stopSyncLoops()
+        // A pass waiting on a home that doesn't answer would hold lock() until its request times out, and the app's
+        // background time with it: locking cancels the passes (their requests end with CancellationError). Nothing a
+        // cancelled pass fetched is published (the lock generation moved); the next pass after unlock starts over.
+        syncChain?.cancel()
         watch?.cancel(); watchTask = nil
         batchTask?.cancel(); batchNeedsRefresh = false
         checkpoint?.cancel(); checkpointTask = nil
@@ -794,7 +1018,10 @@ import Observation
         do {
             let snapshot = try await worker.unlock()
             guard lease == context, generation == lockGeneration else { return }
-            suspended = false; apply(snapshot); await startWatching()
+            suspended = false
+            apply(snapshot)
+            suggestionUpdates &+= 1
+            await startWatching()
             startSyncLoop(); startDueLoop()
         } catch {
             if lease == context, generation == lockGeneration { suspended = false; fail(error) }
@@ -807,14 +1034,18 @@ import Observation
 
     // MARK: Exchange with the homes
 
+    @ObservationIgnored var onVerifiedRemoval: (@MainActor () -> Void)?
+
     /// Runs after an attempted exchange has settled, including any refresh it owed.
     @ObservationIgnored package var onPass: (@MainActor () -> Void)?
+    /// A pass finished with every home (it sets `lastSynced`). The device flow keeps the time for the next launch.
+    @ObservationIgnored package var onSynced: (@MainActor () -> Void)?
 
     /// Shortens the successful-pass interval while a home has no live stream.
     package var livePollCeiling: Duration? = nil {
         didSet {
             // A loss of the stream can happen during a wait of several hours. Wake that wait when tightening it.
-            if let ceiling = livePollCeiling, ceiling < (oldValue ?? duties.pollInterval) { requestSync() }
+            if let ceiling = livePollCeiling, ceiling < (oldValue ?? duties.pollInterval) { requestSync(.homeEvent) }
         }
     }
 
@@ -826,7 +1057,7 @@ import Observation
         if syncState == .disabled, !phase.isStopped { syncState = .idle }
         if !suspended, !syncPaused, !phase.isStopped {
             startSyncLoop()
-            Task { [syncSignal] in await syncSignal.fire() }
+            requestSync()
         }
     }
 
@@ -836,8 +1067,9 @@ import Observation
         // Passes never overlap: a caller waits for the pass in flight, then runs its own.
         let previous = syncChain
         let task = Task { [weak self] () -> Bool in
-            _ = await previous?.value
-            guard let self else { return false }
+            // Cancelling the newest pass (lock() does) cancels the one it waits behind, so the chain ends together.
+            _ = await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
+            guard let self, !Task.isCancelled else { return false }
             let ok = await self.runSync()
             await self.finishWaitingSlots()
             return ok
@@ -852,7 +1084,7 @@ import Observation
         guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return false }
         // With no library there is nothing to exchange. A pass here would refresh to `noLibrary` and erase what a failed
         // `create()` just published (its `failed` phase and error), which an app would see as a missing error.
-        guard libraryID != nil else { return false }
+        guard libraryID != nil, phase != .locked else { return false }
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
         if phase.isStopped { syncState = .disabled; return true }
         defer {
@@ -865,25 +1097,30 @@ import Observation
         do {
             let result = try await worker.exchange()
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
-            if result.unauthorized || result.failed || result.homeUnavailable {
-                DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(result.homeUnavailable) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
+            let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable }
+            if result.unauthorized || result.failed || offline {
+                DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
             homeFaults = result.faults; homeIssues = result.issues
-            lastSynced = .now
             if result.stopped { syncState = .disabled; await refresh(); return true }
-            // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as
-            // this device being stopped, which only its own verified history decides).
-            if result.homeUnavailable, !result.changed {
-                syncState = .offline(reason: HomeWords.unavailable)
-                if result.owesRefresh { await refresh(coalescing: true) }
-                return false
+            // A reachable home can supply new records even when the whole sync must retry.
+            if result.unauthorized { syncState = .unauthorized }
+            else if result.failed { syncState = .error(reason: "A home exchange could not finish.") }
+            else if offline { syncState = .offline(reason: HomeWords.unavailable) }
+            else {
+                syncState = .idle
+                // A home that refused this device's changes did not sync them: the last sync stays when it was.
+                let refused = result.issues.contains { if case .remoteCallRefused(_, nil) = $0.problem { true } else { false } }
+                if !refused { lastSynced = .now; onSynced?() }
             }
-            syncState = result.unauthorized ? .unauthorized : result.failed ? .error(reason: "a pass could not finish: the engine was still waiting") : .idle
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
             if phase != .ready { await refresh() }
             else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
             else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot) }
-            return !result.unauthorized && !result.failed
+            return !result.unauthorized && !result.failed && !offline
+        } catch SessionError.notReady {
+            if canPublish(lease, generation) { syncState = stateBeforeExchange }
+            return false
         } catch is CancellationError {
             return false
         } catch let error as HomeTransportError {
@@ -911,8 +1148,13 @@ import Observation
         if await worker.owesRefresh { await refresh(coalescing: true) }
     }
 
-    /// Wakes the background exchange loop, for example after a host learns the network returned.
-    public func requestSync() { Task { await syncSignal.fire() } }
+    /// Asks for an exchange: after a change on this device by default, or for another reason a host learned (the network
+    /// returned, a home said something changed). The scheduler runs it; nothing runs while the exchange is stopped.
+    public func requestSync(_ reason: JobTrigger = .write) {
+        guard syncOn else { return }
+        let job = syncJob
+        schedule { await $0.fire(job, reason) }
+    }
     /// Stops the background exchange. Local storage and the session keep working.
     public func stopSync() {
         syncPaused = true
@@ -920,14 +1162,12 @@ import Observation
     }
 
     private func stopSyncLoops() {
-        if let syncTask { stoppedSyncTask = syncTask }
-        if let dueTask { stoppedDueTask = dueTask }
-        syncTask?.cancel(); syncTask = nil
-        dueTask?.cancel(); dueTask = nil
-        dueWork?.cancel()
+        syncOn = false; dueOn = false
+        let syncJob = syncJob, dueJob = dueJob
+        schedule { await $0.pause(syncJob); await $0.pause(dueJob) }
     }
 
-    /// Restarts periodic exchange and due work for an active session.
+    /// Restarts the exchange and due work for an active session.
     public func startSync() {
         guard !suspended, homesConfigured || libraryID != nil else { return }
         syncPaused = false
@@ -937,9 +1177,9 @@ import Observation
     /// Waits for the current exchanges, refreshes and due work. A running loop's next timer is outside this barrier.
     public func drainSync() async {
         let sync = syncChain, batch = batchTask
-        let refreshes = Array(refreshWaiters.keys), due = dueWork
+        let refreshes = Array(refreshWaiters.keys)
         let refusal = refusalRefresh
-        let stoppedSync = stoppedSyncTask, stoppedDue = stoppedDueTask
+        let chain = schedulerChain, scheduler = self.scheduler
         _ = await sync?.value
         await batch?.value
         for id in refreshes {
@@ -949,58 +1189,66 @@ import Observation
             }
         }
         await refusal?.value
-        await due?.value
-        await stoppedSync?.value
-        await stoppedDue?.value
+        await chain?.value
+        await scheduler.settled(dueJob)
+        await scheduler.settled(syncJob)
     }
 
+    /// Puts the exchange in the scheduler's hands and runs a first pass, as opening always did. A pass ends by naming
+    /// when it wants the next one (`syncPass`); triggers bring it sooner.
     private func startSyncLoop() {
-        guard homesConfigured, !syncPaused, !suspended, syncTask == nil else { return }
-        syncTask = Task { [weak self, previous = stoppedSyncTask] in
-            await previous?.value
-            var failures = 0
-            while !Task.isCancelled {
-                guard let self else { return }
-                let ok = await self.syncNow()
-                guard !Task.isCancelled else { return }
-                // Stopped: no timer and no backoff. Only an event (a refresh, lock, unlock, an explicit `requestSync`) wakes the
-                // loop, and each pass returns at once without contacting a home.
-                if self.phase.isStopped { await self.syncSignal.wait(); continue }
-                failures = ok ? 0 : failures + 1
-                let signal = self.syncSignal
-                // Success: observe the duties interval and the stream fallback ceiling. Failure: capped, jittered backoff.
-                let poll = self.duties.pollInterval
-                let wait = ok
-                    ? min(poll, self.livePollCeiling ?? poll)
-                    : .seconds(min(60.0, pow(2.0, Double(max(0, failures - 1)))) * Double.random(in: 0.5...1.0))
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { await signal.wait() }
-                    group.addTask { try? await Task.sleep(for: wait) }
-                    await group.next(); group.cancelAll()
-                }
-            }
-        }
+        guard homesConfigured, !syncPaused, !suspended, !syncOn else { return }
+        syncOn = true
+        let job = syncJob
+        schedule { await $0.resume(job); await $0.fire(job, .foreground) }
     }
-    /// `record_due` on a schedule: transitions that came due are recorded without waiting for a pass.
-    private func startDueLoop() {
-        guard !syncPaused, !suspended, dueTask == nil else { return }
-        dueTask = Task { [weak self, previous = stoppedDueTask] in
-            await previous?.value
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                guard let self, !Task.isCancelled else { return }
-                guard phase == .ready, !suspended else { continue }
-                let lease = context, generation = lockGeneration
-                let work = Task {
-                    if let snapshot = try? await worker.recordDue(), canPublish(lease, generation), !Task.isCancelled {
-                        apply(snapshot)
-                    }
-                }
-                dueWork = work
-                await work.value
-                dueWork = nil
-            }
+
+    /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
+    /// home says when something changed. Without one, the fallback poll, in the foreground only. A failure backs off
+    /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again.
+    func syncPass() async -> JobNext {
+        guard syncOn, homesConfigured, !suspended else { return .idle }
+        let ok = await syncNow()
+        guard syncOn else { return .idle }
+        if phase.isStopped { syncFailures = 0; return .idle }
+        syncFailures = ok ? 0 : syncFailures + 1
+        if ok {
+            if homesLive { return .idle }
+            let poll = duties.pollInterval
+            return .after(min(poll, livePollCeiling ?? poll), inBackground: false)
         }
+        let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
+        return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)
+    }
+
+    /// `record_due` when a transition comes due: the scheduler wakes the session at the soonest due time the notices
+    /// name, in any mode, and on a return to the foreground. Nothing wakes it while nothing is due.
+    private func startDueLoop() {
+        guard !syncPaused, !suspended, !dueOn else { return }
+        dueOn = true
+        plannedDue = nil
+        let job = dueJob
+        schedule { await $0.resume(job); await $0.fire(job, .time) }
+    }
+
+    func duePass() async -> JobNext {
+        guard dueOn, !suspended else { return .idle }
+        if phase == .ready {
+            let lease = context, generation = lockGeneration
+            if let snapshot = try? await worker.recordDue(), canPublish(lease, generation) { apply(snapshot) }
+        }
+        return nextDue()
+    }
+
+    private var soonestDue: Int64? { notices.pending.compactMap(\.dueMs).min() }
+
+    private func nextDue() -> JobNext {
+        plannedDue = soonestDue
+        guard dueOn, let due = plannedDue else { return .idle }
+        let wait = Double(due) / 1_000 - worker.configuration.now().timeIntervalSince1970
+        // Already due but not recordable yet (a home has not receipted it): look again gently, while the person is here.
+        guard wait > 0 else { return .after(.seconds(60), inBackground: false) }
+        return .after(.milliseconds(Int64(wait * 1_000) + 50), inBackground: true)
     }
 
     /// Returns per-envelope outcomes; invalid items stay queued for user review, never acknowledged.
@@ -1076,20 +1324,39 @@ import Observation
 
     private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false) {
         guard !suspended || whileSuspended, snapshot.revision >= revision else { return }
-        if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { Task { [syncSignal] in await syncSignal.fire() } }
+        if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync() }
         let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
         let lost = !snapshot.usable
+        let revisionBefore = revision
+        let gainedDeviceRecords = namespaceRevisions[Self.deviceNamespace] == nil
+            && snapshot.namespaceRevisions[Self.deviceNamespace] != nil
         phase = snapshot.phase; revision = snapshot.revision; namespaceRevisions = snapshot.namespaceRevisions
+        if gainedDeviceRecords, !pendingDeviceRecords.isEmpty { Task { await self.writePendingDeviceRecords() } }
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
         combinedInto = snapshot.combinedInto
+        if snapshot.usable { everydayNamespaces = snapshot.everyday }
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
         usable = !lost
         if !lost { scheduleCheckpoint() }
+        if !lost, snapshot.revision != revisionBefore {
+            let resealJob = resealJob
+            schedule { await $0.wake(resealJob, after: Self.resealDelay) }
+        }
         for invalidate in caches.values { invalidate(changed, lost) }
         lastError = nil
+        if dueOn, soonestDue != plannedDue {
+            plannedDue = soonestDue
+            let job = dueJob
+            schedule { await $0.fire(job, .time) }
+        }
+        // A transport refusal, expiry or a signed successor alone does not mean removal.
+        if phase == .denied, combinedInto == nil, let memberID,
+           members.contains(where: { $0.id == memberID && $0.revokedAt != nil }) {
+            onVerifiedRemoval?()
+        }
     }
     private func invalidateContext() {
         context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
@@ -1121,6 +1388,9 @@ import Observation
     }
     private func fail(_ error: any Error) {
         if suspended || error is CancellationError { return }
+        // The app is being suspended and refused the lock: nothing failed. The content stays, and the next foreground
+        // entry (`unlock()`) or refresh redoes the work.
+        if error as? StorageError == .busy, LockActivity.isStopping { return }
         // A stopped account refuses every write (`newerFormat`) and every call (`unavailable`): that is the stopped phase
         // the person already sees, not a new fault, so the phase and the readable content stay.
         if phase.isStopped, let colophon = error as? ColophonError, colophon.isNewerFormat || colophon.code.hasPrefix("unavailable") { return }
@@ -1152,25 +1422,6 @@ import Observation
         let id = UUID(); caches[id] = callback; return id
     }
     func unregisterCache(_ id: UUID) { caches[id] = nil }
-    func projection(namespace: String) async throws -> Data {
-        try await query(namespace: namespace, name: "read", arguments: Data("{}".utf8))
-    }
     /// Persist acceleration state in the private cache, after durable publication.
-    public func flushCheckpoint() async throws { checkpointTask?.cancel(); checkpointTask = nil; try await worker.saveCheckpoint() }
-}
-
-/// A one-shot wake-up for the sync loop. Firing while nobody waits is remembered once.
-actor SyncSignal {
-    private var pending = false
-    private var waiter: CheckedContinuation<Void, Never>?
-    func fire() { if let waiter { self.waiter = nil; waiter.resume() } else { pending = true } }
-    func wait() async {
-        if pending { pending = false; return }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if Task.isCancelled || pending { pending = false; continuation.resume() } else { waiter?.resume(); waiter = continuation }
-            }
-        } onCancel: { Task { await self.cancelWait() } }
-    }
-    private func cancelWait() { waiter?.resume(); waiter = nil }
+    public func flushCheckpoint() async throws { checkpointTask?.cancel(); checkpointTask = nil; try await checkpoint() }
 }

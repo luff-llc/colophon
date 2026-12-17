@@ -20,6 +20,32 @@ pub struct Reply {
     pub exit: i32,
 }
 
+/// What a read of the library finds (`homes`, `changes`, `requests`, `purchases`, `conflicts`):
+/// the facts for a script and the words for a person. The CLI prints it as a [`Reply`]; the MCP
+/// server's `library_*` tools return the facts with the words as `detail`.
+pub(crate) struct Report {
+    pub value: Value,
+    pub text: String,
+}
+
+impl Report {
+    /// The facts, with the words as `detail` (an MCP tool's answer).
+    pub(crate) fn detailed(mut self) -> Value {
+        self.value["detail"] = Value::String(self.text);
+        self.value
+    }
+}
+
+impl From<Report> for Reply {
+    fn from(r: Report) -> Self {
+        ok(r.value, r.text)
+    }
+}
+
+pub(crate) fn ok(value: Value, text: String) -> Reply {
+    Reply::ok(value).with_text(text)
+}
+
 impl Reply {
     fn ok(value: Value) -> Self {
         Self {
@@ -88,13 +114,12 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                 })
             } else {
                 let text = format!(
-                    "Joined as {} ({}).",
-                    j.value["member"].as_str().unwrap_or(""),
-                    j.value["memberId"].as_str().unwrap_or("")
+                    "Let in: this computer opens the library as `{}`.",
+                    j.value["member"].as_str().unwrap_or("")
                 );
                 if let Some(e) = &j.failed {
                     // Joined, but the sync after it failed: say so and fail with it.
-                    env.say(&format!("joined, but the sync failed: {}", e.detail()));
+                    env.say(&format!("Let in, but catching up with the home failed: {}", e.detail()));
                     return Ok(Reply {
                         value: j.value,
                         text: Some(text),
@@ -135,13 +160,18 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             if !no_sync {
                 s.sync(env)?;
             }
-            let tool = resolve_tool(&s, tool)?;
-            if *read_only && s.effect_of(&tool).is_some_and(|e| e != Effect::Read) {
+            let (tool, effect) = if tool.contains("__") {
+                let effect = if *read_only { s.effect_of(tool) } else { None };
+                (tool.clone(), effect)
+            } else {
+                resolve_short_tool(&s, tool)?
+            };
+            if *read_only && effect.is_some_and(|e| e != Effect::Read) {
                 return Err(CliError::Usage(format!(
                     "`{tool}` is not a read tool: use `colophon call`"
                 )));
             }
-            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync)
+            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, None)
         }
         // Served by `crate::mcp::serve` over the process's standard streams (`main.rs`); a
         // caller that reaches here has no streams to serve on.
@@ -150,22 +180,18 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
         )),
         Command::Sync => {
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
-            let synced = s.sync(env)?;
-            if let Some(detail) = synced.stopped {
-                return Err(CliError::refused("newerFormat", &detail));
-            }
+            let synced = s.sync_active(env)?;
             for f in &synced.faults {
                 env.say(f);
             }
-            let text = format!(
-                "Synced: {} object(s) stored{}.",
-                synced.stored,
-                if synced.changed.is_empty() {
-                    String::new()
-                } else {
-                    format!(", changed {}", synced.changed.join(", "))
-                }
-            );
+            let text = if synced.changed.is_empty() {
+                "Up to date with the library's home.".to_string()
+            } else {
+                format!(
+                    "Caught up with the library's home: new changes in {}.",
+                    crate::words::parts(&synced.changed)
+                )
+            };
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
                 "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
@@ -228,85 +254,168 @@ pub fn call_tool(
     input: Value,
     request_id: Option<&str>,
     publish: bool,
+    pairing: Option<&str>,
 ) -> CliResult<Reply> {
-    let result = s.call(tool, input, request_id).map_err(|e| {
+    let result = s.call(tool, input, request_id, pairing).map_err(|e| {
         if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
-            CliError::refused("outOfScope", "This tool is not offered to this member")
+            CliError::refused("outOfScope", "That tool isn't part of the access this key was given.")
         } else {
             e
         }
     })?;
-    let mut value = json!({"ok": true, "tool": tool, "result": result});
+    let value = json!({"ok": true, "tool": tool, "result": result});
     let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
     if wrote && publish {
-        if let Err(e) = s.sync(env) {
-            // Stored locally and committed; the next sync publishes it.
-            env.say(&format!(
-                "written on this machine, not yet published: {}",
-                e.detail()
-            ));
-            value["published"] = json!(false);
-            value["sync"] = e.to_json();
-            return Ok(Reply {
-                value,
-                text: None,
-                exit: e.exit_code(),
-            });
-        }
-        value["published"] = json!(true);
+        return Ok(publish_write(env, s, value));
     }
     Ok(Reply::ok(value))
 }
 
-/// A tool by its full name, or by its name alone when one listed tool has it.
-fn resolve_tool(s: &Session, tool: &str) -> CliResult<String> {
-    if tool.contains("__") {
-        return Ok(tool.to_string());
-    }
-    let suffix = format!("__{tool}");
-    let found: Vec<String> = s
-        .tools()
-        .into_iter()
-        .map(|t| t.name)
-        .filter(|n| n.ends_with(&suffix))
-        .collect();
-    match found.as_slice() {
-        [one] => Ok(one.clone()),
-        [] => Ok(tool.to_string()),
-        _ => Err(CliError::Usage(format!(
-            "`{tool}` names several tools: {}",
-            found.join(", ")
-        ))),
-    }
+/// The local write is durable even when its publication fails. Keep the receipt
+/// and report the sync error separately for write, call and MCP.
+pub(crate) fn publish_write(env: &mut Env, s: &mut Session, value: Value) -> Reply {
+    let result = s.sync_active(env);
+    publication_result(env, value, result)
 }
 
-fn status(env: &Env) -> CliResult<Reply> {
+/// Report the completed exchange without starting another one after a refusal.
+pub(crate) fn publication_result<T>(env: &mut Env, mut value: Value, result: CliResult<T>) -> Reply {
+    value["published"] = json!(result.is_ok());
+    let mut reply = Reply::ok(value);
+    if let Err(e) = result {
+        env.say(&format!(
+            "Saved on this computer, but not yet at the library's home: {} The next sync sends it.",
+            e.detail()
+        ));
+        reply.value["sync"] = e.to_json();
+        reply.exit = e.exit_code();
+    }
+    reply
+}
+
+/// Resolve a short name and its effect from the same member tool list.
+fn resolve_short_tool(s: &Session, tool: &str) -> CliResult<(String, Option<Effect>)> {
+    let suffix = format!("__{tool}");
+    let mut matches = s.tools().into_iter().filter(|t| t.name.ends_with(&suffix));
+    let Some(first) = matches.next() else {
+        return Ok((tool.to_string(), None));
+    };
+    let Some(second) = matches.next() else {
+        return Ok((first.name, first.effect));
+    };
+    let mut names = vec![first.name, second.name];
+    names.extend(matches.map(|t| t.name));
+    Err(CliError::Usage(format!(
+        "`{tool}` names several tools: {}",
+        names.join(", ")
+    )))
+}
+
+/// Where one key on this computer stands, in a state code (for `--json`) and a sentence:
+/// what it may do and until when, or what it waits for and where, or why it ended.
+pub(crate) fn access_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (&'static str, String) {
+    use crate::words::when;
+    if !m.joined {
+        return ("awaitingApproval", crate::join::awaiting_text(m));
+    }
+    if m.controller {
+        return (
+            "joined",
+            format!("\"{}\" is the library's own key: it can let others in and change keys and homes.", m.label),
+        );
+    }
+    let standing = st.standing.clone().unwrap_or(Value::Null);
+    let row = match serde_json::from_value::<colophon_core::v05::account::MemberInfo>(standing) {
+        Ok(row) if row.member.id == m.member => row,
+        _ => {
+            return (
+                "unknown",
+                format!("Current access for \"{}\" could not be verified. Sync again.", m.label),
+            );
+        }
+    };
+    if row.member.revoked_at.is_some() {
+        return (
+            "revoked",
+            format!(
+                "\"{}\" was removed from the library. Ask the person who keeps the library to let \
+                 it in again (`colophon request`), or delete this key with `colophon leave`.",
+                m.label
+            ),
+        );
+    }
+    if row.provisional {
+        return ("awaitingApproval", format!("\"{}\" is waiting to be let in.", m.label));
+    }
+    let expires = row.expires_ms;
+    if let Some(end) = expires.filter(|e| *e < now) {
+        return (
+            "expired",
+            format!(
+                "Access for \"{}\" ended {}. Ask the person who keeps the library to give it a \
+                 later end: `colophon access {} --expires 30d` on their computer.",
+                m.label,
+                when(end),
+                &m.member[..m.member.len().min(16)]
+            ),
+        );
+    }
+    let scope = crate::owner::effective_scope(&row);
+    let access = if scope.is_empty() {
+        "has no current access to records".to_string()
+    } else {
+        format!("can {}", crate::owner::scope_words(&scope))
+    };
+    let mut text = format!(
+        "\"{}\" {access}{}.",
+        m.label,
+        match expires {
+            Some(end) => format!(" until {}", when(end)),
+            None => String::new(),
+        }
+    );
+    if let Some(budget) = row.member.grant.as_ref().and_then(|g| g.write_budget) {
+        let left = budget.saturating_sub(row.member.writes);
+        text.push_str(&format!(" {left} of its {budget} changes are left."));
+    }
+    match st.last_sync_ms {
+        Some(at) => text.push_str(&format!(" Last caught up {}.", when(at))),
+        None => text.push_str(" It hasn't caught up with the library's home yet."),
+    }
+    if let Some(until) = st.backoff_until_ms.filter(|u| *u > now) {
+        text.push_str(&format!(" The home asked it to wait until {}.", when(until)));
+    }
+    ("joined", text)
+}
+
+fn status(env: &mut Env) -> CliResult<Reply> {
     let mut members = Vec::new();
     let mut lines = Vec::new();
     for d in list_members(&env.root)? {
-        let Ok(m) = MemberFile::load(&d) else {
+        let Ok(mut m) = MemberFile::load(&d) else {
             members.push(json!({"member": d.name, "account": d.account, "damaged": true}));
+            lines.push(format!(
+                "`{}`: this computer's files for it are damaged; delete them with `colophon leave --as {}/{}`.",
+                d.name, d.account, d.name
+            ));
             continue;
         };
+        if !m.joined {
+            // Let in since the last command? Look, quietly: status still answers offline.
+            if crate::join::open(env, d.clone()).is_ok() {
+                m = MemberFile::load(&d)?;
+            }
+        }
         let st = state::load(&d).unwrap_or_default();
         let standing = st.standing.clone().unwrap_or(Value::Null);
         let expires = standing["expires_ms"].as_i64();
-        let state_word = if !m.joined {
-            "awaitingApproval"
-        } else if standing["member"]["revokedAt"].is_u64() {
-            "revoked"
-        } else if expires.is_some_and(|e| e < env.now()) {
-            "expired"
-        } else {
-            "joined"
-        };
+        let (state_word, sentence) = access_words(&m, &st, env.now());
         lines.push(format!(
-            "{}/{}  {}  \"{}\"  {}",
+            "{} (library {}, `{}`):\n  {}",
+            m.label,
             &m.account[..8],
             m.name,
-            state_word,
-            m.label,
-            m.home
+            sentence.replace('\n', "\n  ")
         ));
         members.push(json!({
             "member": m.name, "memberId": m.member, "account": m.account, "home": m.home,
@@ -320,7 +429,9 @@ fn status(env: &Env) -> CliResult<Reply> {
         }));
     }
     let text = if lines.is_empty() {
-        "No members on this machine.".to_string()
+        "This computer has no keys for any library yet. Ask to be let in with `colophon request`, \
+         or make a library with `colophon create`."
+            .to_string()
     } else {
         lines.join("\n")
     };
@@ -335,11 +446,11 @@ fn leave(env: &mut Env, wanted: Option<&str>, yes: bool) -> CliResult<Reply> {
     if !yes {
         if !std::io::stdin().is_terminal() {
             return Err(CliError::Usage(
-                "leave deletes this member's key: pass --yes".into(),
+                "leave deletes this computer's key for the library: pass --yes".into(),
             ));
         }
         eprint!(
-            "Delete the key and replica of `{}`? Type its name: ",
+            "Delete this computer's key and copy of the library for `{}`? Type its name: ",
             d.name
         );
         let mut line = String::new();
@@ -355,13 +466,16 @@ fn leave(env: &mut Env, wanted: Option<&str>, yes: bool) -> CliResult<Reply> {
         let _ = std::fs::remove_dir(parent);
     }
     let next = format!(
-        "A device of the account must still revoke member {} (\"{}\") to end its access.",
-        m.member, m.label
+        "The library still lets \"{}\" in until its owner ends that: on a device that has the \
+         library, Settings > Library > Access, or `colophon revoke {}` on the computer that keeps \
+         the library's key.",
+        m.label,
+        &m.member[..m.member.len().min(16)]
     );
     env.say(&next);
     Ok(Reply::ok(json!({
         "ok": true, "left": d.name, "memberId": m.member, "account": m.account,
         "revoke": next,
     }))
-    .with_text(format!("Deleted the key and replica of `{}`.", d.name)))
+    .with_text(format!("Deleted this computer's key and copy of the library for `{}`.", d.name)))
 }

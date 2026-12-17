@@ -64,12 +64,25 @@ import Testing
         #expect(pending.signers.first?.label == "Laptop")
         #expect(pending.vetoable)
         #expect(pending.vetoDeadlineMs != nil, "the veto deadline is shown")
-        #expect(NoticeWords.vetoDeadline(pending.vetoDeadlineMs).hasPrefix("You can say no until"))
+        #expect(NoticeWords.vetoDeadline(pending.vetoDeadlineMs).hasPrefix("If this wasn’t you, tap Stop This Change before "))
         try await device.session.veto(pending.digest)
         #expect(device.medium.snapshot().keys.contains { $0.hasPrefix("vetoes/") }, "the veto is stored")
         await device.session.refresh()
         #expect(device.session.notices.pending.isEmpty, "a vetoed change is no longer pending")
         #expect(home.pendingObjects.count >= 2, "the veto reaches the home")
+        // A retried pending upload must not issue a second receipt or advance the feed.
+        let read = HttpRequest(ticket: 1, home: home.id, method: .get, url: home.base + "/pending", headers: [], body: Data())
+        let before = try await home.send(read)
+        try #require(before.status == 200)
+        for object in [try #require(home.pendingObjects.first), try #require(home.pendingObjects.last)] {
+            let body = Data(#"{"objects":["#.utf8) + object + Data("]}".utf8)
+            let post = HttpRequest(ticket: 2, home: home.id, method: .post, url: read.url, headers: [], body: body)
+            let retry = try await home.send(post)
+            #expect(retry.status == 200)
+            #expect(retry.body == Data(#"{"receipts":[]}"#.utf8))
+        }
+        let after = try await home.send(read)
+        #expect(before.body == after.body)
     }
 
     @Test func vetoingSomethingThatIsNotPendingIsRefusedWithATypedError() async throws {

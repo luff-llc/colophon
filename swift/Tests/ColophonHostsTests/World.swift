@@ -19,7 +19,7 @@ func nowMs() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_00
 final class Relay: Sendable {
     struct Missing: Error, CustomStringConvertible { let description: String }
     let base: String
-    let port: Int
+    private let boundPort = OSAllocatedUnfairLock<UInt16>(initialState: 0)
     private let key = P256.Signing.PrivateKey()
     private let agreement = P256.KeyAgreement.PrivateKey()
     private let dir: URL
@@ -28,7 +28,6 @@ final class Relay: Sendable {
 
     init(base: String) {
         self.base = base
-        port = Self.freePort()
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("colophon-swift-hosts-relay-\(UUID().uuidString)")
     }
     deinit { stop() }
@@ -48,17 +47,12 @@ final class Relay: Sendable {
         }
         return URL(fileURLWithPath: path)
     }
-    static func freePort() -> Int {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        defer { close(fd) }
-        var addr = sockaddr_in(); addr.sin_family = sa_family_t(AF_INET); addr.sin_port = 0; addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) } }
-        _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
-        return Int(UInt16(bigEndian: addr.sin_port))
-    }
     /// Where the account's `https` name is served on loopback.
-    var local: String { "127.0.0.1:\(port)/v1/libraries/home" }
+    var local: String {
+        let port = boundPort.withLock { $0 }
+        precondition(port > 0, "start the relay before using its address")
+        return "127.0.0.1:\(port)/v1/libraries/home"
+    }
     private var clockFile: URL { dir.appendingPathComponent("clock") }
     func touch() { try? String(Int64(Date().timeIntervalSince1970 * 1000)).write(to: clockFile, atomically: true, encoding: .utf8) }
 
@@ -77,7 +71,7 @@ final class Relay: Sendable {
         p.executableURL = bun
         p.arguments = [Self.repository.appendingPathComponent("relay/server.js").path, "--test-clock", "--config", config.path]
         var env = ProcessInfo.processInfo.environment
-        env["COLOPHON_RELAY_PORT"] = String(port)
+        env["COLOPHON_RELAY_PORT"] = String(boundPort.withLock { $0 })
         env["COLOPHON_RELAY_DATA"] = dir.appendingPathComponent("data").path
         env["COLOPHON_RELAY_HOME_SLOTS"] = "home=\(account)@\(base)"
         env["COLOPHON_HOME_KEY"] = jwk
@@ -97,7 +91,12 @@ final class Relay: Sendable {
             if chunk.isEmpty { throw Missing(description: "the relay did not start: \(String(decoding: line, as: UTF8.self))") }
             line.append(chunk)
         }
-        guard String(decoding: line, as: UTF8.self).contains("\"listening\"") else { throw Missing(description: "the relay did not start") }
+        guard let end = line.firstIndex(of: 0x0a),
+              let message = try JSONSerialization.jsonObject(with: line[..<end]) as? [String: [String: Any]],
+              let port = message["listening"]?["port"] as? UInt16, port > 0 else {
+            throw Missing(description: "the relay did not report a port")
+        }
+        boundPort.withLock { $0 = port }
         let ticking = Task { [weak self] in
             while !Task.isCancelled { self?.touch(); try? await Task.sleep(for: .milliseconds(20)) }
         }

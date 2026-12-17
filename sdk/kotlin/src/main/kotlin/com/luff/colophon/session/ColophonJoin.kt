@@ -14,6 +14,7 @@ import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountHistoryPage
 import com.luff.colophon.accountHistoryPagePath
 import com.luff.colophon.accountPasskeyPoints
+import com.luff.colophon.accountRequestInfo
 import com.luff.colophon.accountVerifyAtHead
 import com.luff.colophon.accountVerifyWithPasskey
 import com.luff.colophon.PasskeyControllerView
@@ -36,8 +37,10 @@ sealed class JoinHistory {
      * [ColophonJoin.fetchHistory] makes one, after every acceptance condition held: the constructor is private and its
      * factory hidden from Java.
      */
-    class Admitted private constructor(files: Map<String, ByteArray>) : JoinHistory() {
+    class Admitted private constructor(files: Map<String, ByteArray>, request: ByteArray) : JoinHistory() {
         private val held: Map<String, ByteArray> = files.mapValues { it.value.copyOf() }
+        private val verifiedRequest = request.copyOf()
+        internal val request: ByteArray get() = verifiedRequest.copyOf()
         /** The files to store (`authority/<seq, eight digits>.json`) before the session is opened (copies). */
         val files: Map<String, ByteArray> get() = held.mapValues { it.value.copyOf() }
 
@@ -46,12 +49,13 @@ sealed class JoinHistory {
          * removed, provisional, suspended or raw controller, or one the keyring does not hold.
          */
         fun ownerDescriptor(keyId: String, nowMs: Long = System.currentTimeMillis()): OwnerPasskey? {
-            val entries = held.filterKeys { it.startsWith("authority/") }.toSortedMap().values.map { ByteString(it.copyOf()) }
+            val entries = held.filterKeys { it.startsWith("authority/") || it.startsWith("receipts/") }
+                .toSortedMap().values.map { ByteString(it.copyOf()) }
             return accountCurrentWebauthnController(entries, keyId, nowMs)?.let { OwnerPasskey.of(it) }
         }
 
         internal companion object {
-            @JvmSynthetic internal fun accepted(files: Map<String, ByteArray>) = Admitted(files)
+            @JvmSynthetic internal fun accepted(files: Map<String, ByteArray>, request: ByteArray) = Admitted(files, request)
         }
     }
 }
@@ -194,41 +198,80 @@ class ColophonJoin(
      * `refused:rollback`: beyond what was served) is read again, at most [ATTEMPTS] times in all; a home that keeps
      * serving less than it signed then fails with `refused:rollback`.
      */
-    suspend fun fetchHistory(): JoinHistory = withContext(Dispatchers.IO) { fetch() }
+    suspend fun fetchHistory(): JoinHistory = withContext(Dispatchers.IO) { fetch(request()) }
 
-    private suspend fun fetch(): JoinHistory {
-        val request = request()
+    /** A previously admitted key can recover the exact request the library accepted. */
+    internal suspend fun fetchDeviceHistory(): JoinHistory = withContext(Dispatchers.IO) {
+        val path = OwnRequest.path(memberId())
+        val local = if (configuration.medium.listing().any { it.path == path }) request() else null
+        fetch(local)
+    }
+
+    private suspend fun fetch(original: ByteArray?): JoinHistory {
         val member = memberId()
         var attempt = 0
         while (true) {
             attempt++
             val entries = when (val read = readHistory()) {
-                null -> return JoinHistory.NotAdmitted
+                null -> {
+                    if (original == null) request()
+                    return JoinHistory.NotAdmitted
+                }
                 else -> read
             }
             val signedHead = get("/head", null)
-            if (signedHead.status.toInt() != 200) throw refused(signedHead)
+            // A former home can serve a signed successor and freeze, but no current head.
+            // The core checks the terminal history, home and original request in that case.
+            val headBytes = if (signedHead.status.toInt() == 200) signedHead.body else ByteArray(0)
+            val request = original ?: grantedRequest(entries, member) ?: request()
             val verdict = try {
-                accountVerifyAtHead(account, seq.toULong(), head, member, request, base, signedHead.body, entries, now)
+                accountVerifyAtHead(account, seq.toULong(), head, member, request, base, headBytes, entries, now)
             } catch (e: com.luff.colophon.AccountException) {
+                if (signedHead.status.toInt() != 200) throw refused(signedHead)
                 if ((e.code == "unavailable" || e.code == "refused:rollback") && attempt < ATTEMPTS) continue
                 throw JoinError.Rejected(e.code, e.message ?: "")
             }
             if (!verdict.admitted) return JoinHistory.NotAdmitted
-            return JoinHistory.Admitted.accepted(verdict.stores.associate { it.path to it.bytes })
+            return JoinHistory.Admitted.accepted(verdict.stores.associate { it.path to it.bytes }, request)
         }
+    }
+
+    // This only selects a candidate. The core binds it to the key and verified history at the head.
+    private fun grantedRequest(entries: List<ByteString>, member: String): ByteArray? {
+        fun decode(text: Any?): ByteArray? = (text as? String)?.let {
+            try { java.util.Base64.getDecoder().decode(it) } catch (_: IllegalArgumentException) { null }
+        }
+        fun body(bytes: ByteArray): Map<String, Any?>? {
+            val envelope = Json.obj(bytes.toString(Charsets.UTF_8)) ?: return null
+            return decode(envelope["body"])?.let { Json.obj(it.toString(Charsets.UTF_8)) }
+        }
+        fun candidate(text: Any?): ByteArray? {
+            val raw = decode(text) ?: return null
+            return try { raw.takeIf { accountRequestInfo(it).member == member } }
+            catch (_: com.luff.colophon.AccountException) { null }
+        }
+        for (entry in entries.asReversed()) {
+            val fields = body(entry.bytes) ?: continue
+            when (fields.string("kind")) {
+                "grant" -> candidate(fields["request"])?.let { return it }
+                "law" -> for (row in fields.list("members").orEmpty()) {
+                    candidate((row as? Map<*, *>)?.get("request"))?.let { return it }
+                }
+                "activate" -> {
+                    val change = decode(fields["transition"])?.let(::body)?.obj("change")
+                    candidate(change?.obj("grant")?.get("request"))?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     /** Every page of the history, or null when the home refuses the read as from a non-member. */
     private suspend fun readHistory(): List<ByteString>? {
         val signing = keys.publicKeys().signing
-        val entries = ArrayList<ByteString>()
-        var after = 0uL
-        var pages = 0
-        var bytes = 0L
+        val history = HistoryPages()
         while (true) {
-            if (++pages > MAX_PAGES) throw JoinError.Rejected("malformed", "the history has too many pages")
-            val path = accountHistoryPagePath(after)
+            val path = history.nextPath()
             val call = withEntropy(32) { id ->
                 AccountHistoryRead.prepare(HistoryReadSpec(account, seq.toULong(), head, signing, base, path, id.copyOf(), accountFormatDate(now)))
             }.use { prepared -> prepared.finish(Signature(keys.sign(prepared.step().body), null, null)) }
@@ -236,14 +279,7 @@ class ColophonJoin(
             val status = answer.status.toInt()
             if (status == 403 && HomeRefusal.result(answer.body) == WAITING_CODE) return null
             if (status != 200) throw refused(answer)
-            val page = try { accountHistoryPage(answer.body) } catch (e: com.luff.colophon.AccountException) {
-                throw JoinError.Rejected(e.code, e.message ?: "")
-            }
-            if (page.more && page.entries.isEmpty()) throw JoinError.Rejected("malformed", "a history page made no progress")
-            bytes = bounded(bytes, entries.size, page.entries, MAX_HISTORY_BYTES, MAX_ENTRIES)
-            entries.addAll(page.entries)
-            after += page.entries.size.toULong()
-            if (!page.more) return entries
+            if (history.append(answer.body)) return history.objects
         }
     }
 
@@ -331,6 +367,7 @@ class ColophonJoin(
         }
         val requestPath = OwnRequest.path(member)
         if (requestPath !in held) writes.add(MediumWrite(requestPath, request))
+        else if (!medium.read(requestPath).contentEquals(request)) throw SessionError.DestinationChanged()
         if (writes.isNotEmpty()) medium.write(writes)
     }
 
@@ -378,13 +415,9 @@ class ColophonJoin(
     private suspend fun passkeyPages(passkey: PasskeyAuthenticator, credential: ByteArray, candidates: List<ByteArray>): Pair<ByteArray, List<ByteString>> {
         var point = candidates.first()
         var known = candidates.size == 1
-        val entries = ArrayList<ByteString>()
-        var after = 0uL
-        var pages = 0
-        var bytes = 0L
+        val history = HistoryPages()
         while (true) {
-            if (++pages > MAX_PAGES) throw JoinError.Rejected("malformed", "the history has too many pages")
-            val path = accountHistoryPagePath(after)
+            val path = history.nextPath()
             var call: com.luff.colophon.HistoryReadCall? = null
             while (call == null) {
                 val prepared = withEntropy(32) { id ->
@@ -409,14 +442,33 @@ class ColophonJoin(
             }
             val answer = get(path, call.authorization)
             if (answer.status.toInt() != 200) throw refused(answer)
-            val page = try { accountHistoryPage(answer.body) } catch (e: com.luff.colophon.AccountException) {
+            if (history.append(answer.body)) return point to history.objects
+        }
+    }
+
+    // Only authority entries advance the cursor. Signed receipts travel with
+    // those entries and share their download budget.
+    private class HistoryPages {
+        val objects = ArrayList<ByteString>()
+        private var after = 0uL
+        private var pages = 0
+        private var bytes = 0L
+
+        fun nextPath(): String {
+            if (++pages > MAX_PAGES) throw JoinError.Rejected("malformed", "the history has too many pages")
+            return accountHistoryPagePath(after)
+        }
+
+        fun append(body: ByteArray): Boolean {
+            val page = try { accountHistoryPage(body) } catch (e: com.luff.colophon.AccountException) {
                 throw JoinError.Rejected(e.code, e.message ?: "")
             }
             if (page.more && page.entries.isEmpty()) throw JoinError.Rejected("malformed", "a history page made no progress")
-            bytes = bounded(bytes, entries.size, page.entries, MAX_HISTORY_BYTES, MAX_ENTRIES)
-            entries.addAll(page.entries)
+            val incoming = page.entries + page.receipts
+            bytes = bounded(bytes, objects.size, incoming, MAX_HISTORY_BYTES, MAX_ENTRIES)
+            objects.addAll(incoming)
             after += page.entries.size.toULong()
-            if (!page.more) return point to entries
+            return !page.more
         }
     }
 

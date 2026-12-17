@@ -2,7 +2,7 @@ import { HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageE
 import { ColophonEngine, listed, type Identity } from './engine.js';
 import { descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
-import { SavedStateCache, SessionJournal, type SavedStateData } from './private.js';
+import { SavedStateCache, SessionJournal, type SavedUpdate } from './private.js';
 import type {
   AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, Notices, Policy,
   PrfRequest, RemovalFollowUp, Report, RequestInfo, SealedSeed, SigningStep, SlotInfo, Standing, Status, Store, UnlockInput, Written, NamespaceRevision,
@@ -23,6 +23,30 @@ const base = (text: string): string => text.endsWith('/') ? text.slice(0, -1) : 
 const trimSlashes = (text: string): string => text.replace(/^\/+|\/+$/g, '');
 const keepEverything = (): glue.RevokeKeep => new glue.RevokeKeep(glue.KeepMode.Everything, [], []);
 
+/** Receipt envelopes count toward the download budget, never the page cursor. */
+class HistoryPages {
+  private after = 0;
+  private bytes = 0;
+  private readonly objects: Uint8Array[] = [];
+
+  path(): string { return glue.account_history_page_path(BigInt(this.after)); }
+
+  append(body: Uint8Array): boolean {
+    type Envelope = { bytes: Uint8Array };
+    const page = plain<{ entries: Envelope[]; receipts: Envelope[]; more: boolean }>(glue.account_history_page(body));
+    if (page.more && !page.entries.length) throw makeFault('Malformed', 'malformed', 'The history page made no progress.');
+    for (const entry of [...page.entries, ...page.receipts]) {
+      this.bytes += entry.bytes.length;
+      if (this.objects.length >= 2 ** 18 || this.bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', 'The history exceeds the download bounds.');
+      this.objects.push(entry.bytes);
+    }
+    this.after += page.entries.length;
+    return !page.more;
+  }
+
+  envelopes(): glue.ByteString[] { return this.objects.map(bytes => new glue.ByteString(bytes)); }
+}
+
 /** One operation at a time, in arrival order, across awaits. */
 class Gate {
   private tail: Promise<void> = Promise.resolve();
@@ -37,14 +61,16 @@ class HomeProblemError extends Error {
   constructor(readonly problem: HomeProblem) { super(problem.kind); this.name = 'HomeProblemError'; }
 }
 
+interface OwnerSweep { engine: ColophonEngine; custody: KeyCustody; id: string; settled: Set<string> }
+
 export interface ExchangeResult {
   passes: number; faults: HomeFault[]; issues: HomeIssue[]; changed: boolean; unauthorized: boolean;
-  /** A pass that did not finish (the engine still waited after its one recovery): the exchange failed. */
+  /** A pass could not finish because of a bound, routing failure or outstanding request. */
   failed: boolean;
   /** The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that
    *  brought the stop in ended there. Not a failure. */
   stopped?: boolean;
-  /** A home answered `503 {"result":"unavailable"}`: the home is not available. Retried with backoff; not about this device. */
+  /** A transport was offline, a home was unavailable or it asked us to retry later. */
   homeUnavailable?: boolean;
 }
 
@@ -252,7 +278,7 @@ export class SessionWorker {
   /** Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a floor. */
   private async persistSaved(engine: ColophonEngine, account: string): Promise<void> {
     plain(engine.run(e => e.verify_batch(128n)));
-    const state = plain<SavedStateData>(engine.run(e => withEntropy(32, seed => e.save(seed))));
+    const state = plain<SavedUpdate>(engine.run(e => withEntropy(32, seed => e.save(seed))));
     await this.cache.save(account, state);
   }
   saveCheckpoint(): Promise<void> {
@@ -273,7 +299,13 @@ export class SessionWorker {
     this.lastPhase = phase; this.lastRevisions = revisions;
     return { phase, revision: this.revision, namespaceRevisions: revisions, libraryId: this.accountId, memberId: this.memberId,
       members: more.members ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
-      setupPending: this.journal.setupPending };
+      setupPending: this.journal.setupPending, testLibraryEndsMs: more.testLibraryEndsMs };
+  }
+
+  /** The signed end of a test library in the history `engine` verified (core `test_copy_expiry`), if it has one. */
+  private testLibraryEnd(engine: ColophonEngine): number | undefined {
+    const ms = engine.run(e => e.test_copy_expiry_ms());
+    return ms === undefined ? undefined : Number(ms);
   }
 
   /**
@@ -294,7 +326,7 @@ export class SessionWorker {
       if (Object.keys(revisions).length > 0) revisions['colophon.authority'] = engine.run(e => e.head_seq());
     }
     const phase: SessionPhase = stop.layout === undefined ? { kind: 'stopped', seq: Number(stop.seq) } : { kind: 'stopped', seq: Number(stop.seq), layout: Number(stop.layout) };
-    return this.snapshot(phase, { members, namespaceRevisions: revisions, homes });
+    return this.snapshot(phase, { members, namespaceRevisions: revisions, homes, testLibraryEndsMs: this.testLibraryEnd(engine) });
   }
 
   private async build(): Promise<SessionSnapshot> {
@@ -332,7 +364,7 @@ export class SessionWorker {
     }
     const notices = await this.currentNotices();
     const duties = await this.hostDuties(notices, homes);
-    return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties });
+    return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties, testLibraryEndsMs: this.testLibraryEnd(engine) });
   }
 
   private async ownerId(): Promise<string | undefined> {
@@ -580,21 +612,16 @@ export class SessionWorker {
         return this.snapshot({ kind: 'waitingForApproval' });
       };
       retry: for (let attempt = 1; ; attempt++) {
-        const entries: Uint8Array[] = [];
-        let bytes = 0;
+        const history = new HistoryPages();
         for (;;) {
-          const answer = await read(glue.account_history_page_path(BigInt(entries.length)));
+          const answer = await read(history.path());
           if (answer.status === 403 && homeRefusal(answer)?.code === 'refused:revoked') return pending();
-          const page = plain<{ entries: { bytes: Uint8Array }[]; more: boolean }>(glue.account_history_page(check(answer)));
-          if (page.more && page.entries.length === 0) throw makeFault('Malformed', 'malformed', 'The history page made no progress.');
-          for (const entry of page.entries) { entries.push(entry.bytes); bytes += entry.bytes.length; }
-          if (entries.length > 2 ** 18 || bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', 'The history exceeds the download bounds.');
-          if (page.more) continue;
+          if (!history.append(check(answer))) continue;
           let result: { admitted: boolean; stores: Store[] };
           try {
             const head = check(await get('/head'));
             result = plain(glue.account_verify_at_head(account, 1n, account, member, request, endpoint, head,
-              entries.map(entry => new glue.ByteString(entry)), BigInt(this.nowMs)));
+              history.envelopes(), BigInt(this.nowMs)));
           } catch (error) {
             if (attempt < 3 && isAccountFault(error) && ['unavailable', 'refused:rollback'].includes(error.code)) continue retry;
             throw error;
@@ -819,11 +846,115 @@ export class SessionWorker {
       if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
     });
   }
-  revoke(member: string, signal?: AbortSignal): Promise<SessionSnapshot> {
-    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
-      const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_revoke(member, keepEverything(), signers, entropy)), this.persistOn(owner), waiting);
+  /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
+  previewAct(act: string, args: unknown): string {
+    return this.requireEngine().run(e => e.law_preview_json(JSON.stringify({ act, args })));
+  }
+  /** Does one named act (`device.add`, `app.add`, `agent.add`, `home.main` …): the owner key signs the statement, then the entry. */
+  async performAct(act: string, args: unknown, signal?: AbortSignal, immediate = false): Promise<SessionSnapshot> {
+    const change = JSON.stringify({ operation: 'do', act, args });
+    const preview = (engine: ColophonEngine) => {
+      const plan = JSON.parse(engine.run(e => e.law_preview_json(change))) as {
+        held: boolean; endsReading: string[]; endsMembership: boolean; endsWriting: unknown[];
+      };
+      if (typeof plan.endsMembership !== 'boolean' || typeof plan.held !== 'boolean' ||
+          !Array.isArray(plan.endsWriting) || !Array.isArray(plan.endsReading)) throw new SessionError('invalidCommand');
+      if (plan.endsWriting.length) throw new SessionError('invalidCommand', { message: 'Use a client that can confirm a final sync before reducing write access.' });
+      if (immediate && (plan.held || !plan.endsMembership)) throw new SessionError('invalidCommand');
+      return plan;
+    };
+    const review = await this.gated(async () => {
+      // A sibling may have written new authority to the shared folder.
+      await this.reconcile(signal);
+      const device = this.requireEngine();
+      if (!preview(device).endsMembership) return;
+      const homes = plain<Home[]>(device.run(e => e.exchange_homes()));
+      if (homes.some(h => h.status !== glue.HomeStatus.Home || !this.transportFor(h)?.isAllowed || this.retryFor(h.id))) {
+        throw new SessionError('notReady', { message: 'Sync with every home before removing a member.' });
+      }
+      return { device, head: this.removalHead(device), homes: new Set(homes.map(h => h.id)) };
     });
+
+    let inputs = review?.homes.size === 0 ? this.signingInputs() : undefined;
+    const sign = async (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => {
+      const plan = preview(owner);
+      if (plan.endsMembership !== !!review) throw new SessionError('staleRevision');
+      const checkInputs = () => {
+        throwIfAborted(waiting);
+        if (inputs !== undefined && inputs !== this.signingInputs()) throw new SessionError('staleRevision');
+      };
+      if (review) {
+        if (this.engine !== review.device || this.removalHead(review.device) !== review.head || this.removalHead(owner) !== review.head) {
+          throw new SessionError('staleRevision');
+        }
+        const homes = plain<Home[]>(owner.run(e => e.exchange_homes()));
+        if (homes.length !== review.homes.size || homes.some(h => h.status !== glue.HomeStatus.Home || !review.homes.has(h.id))) {
+          throw new SessionError('staleRevision');
+        }
+        const stats = plain<{ unreadPaths: bigint; skippedReads: bigint }>(owner.run(e => e.stats()));
+        if (stats.unreadPaths !== 0n || stats.skippedReads !== 0n || owner.run(e => e.missing_covered()).length ||
+            plain<unknown[]>(owner.run(e => e.source_faults())).length) throw new SessionError('notReady');
+        checkInputs();
+      }
+      const statement = owner.run(e => e.law_statement(change, [], [ownerId]));
+      const proof = await raceAbort(custody.provider(ownerId).sign(statement, waiting), waiting);
+      checkInputs();
+      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_law(change, [], [ownerId], [new glue.Signature(proof, undefined, undefined)], entropy)),
+        written => { checkInputs(); return this.persist(written.stores, owner); }, waiting);
+      // A law with a delay holds the act: nothing follows until it is enacted.
+      if (plan.held) return;
+      // The read binding, both ways: a key the act lets read is sealed the keys it is owed, and the namespaces a
+      // reader left get a new key, so it cannot open what is written next.
+      const owed = [...new Set(plain<{ member: string; provisional: boolean }[]>(owner.run(e => e.owed_shares())).filter(o => !o.provisional).map(o => o.member))].sort();
+      for (const member of owed) {
+        await owner.execute(custody, e => withEntropy(32, entropy => e.begin_renew_shares(member, [ownerId], entropy)), this.persistOn(owner), waiting);
+      }
+      const ends = plan.endsReading;
+      if (ends.length > 0) {
+        await owner.execute(custody, e => withEntropy(32, entropy => e.begin_rekey(ends, [ownerId], entropy)), this.persistOn(owner), waiting);
+      }
+    };
+    if (!review?.homes.size) return this.ownerOperation(signal, sign);
+
+    // The owner can read namespaces this device's ordinary member grant cannot. Run the existing
+    // exchange outside the gate, then keep the final check and the signature in one gated step.
+    return this.withOwner(signal, async (owner, custody, ownerId, waiting) => {
+      if (this.removalHead(owner) !== review.head) throw new SessionError('staleRevision');
+      for (let pass = 0; pass < HomeLimits.passes; pass++) {
+        const before = this.signingInputs();
+        const settled = new Set<string>();
+        const sweep = await this.exchange(waiting, 1, undefined, { engine: owner, custody, id: ownerId, settled });
+        if (sweep.failed || sweep.stopped || sweep.unauthorized || sweep.homeUnavailable || sweep.faults.length || sweep.issues.length) break;
+        if (this.removalHead(owner) !== review.head) throw new SessionError('staleRevision');
+        // A later home may have supplied work that the first home has not seen yet.
+        if (settled.size === review.homes.size && [...settled].every(id => review.homes.has(id)) && before === this.signingInputs()) {
+          inputs = before;
+          return this.gated(async () => {
+            await sign(owner, custody, ownerId, waiting);
+            return this.reconcile(waiting);
+          });
+        }
+      }
+      throw new SessionError('notReady', { message: 'Sync with every home before removing a member.' });
+    });
+  }
+
+  private removalHead(engine: ColophonEngine): string {
+    const status = plain<Status>(engine.run(e => e.status()));
+    const digest = engine.run(e => e.head_digest());
+    if (!digest || status.kind !== glue.StatusKind.Ok || status.rollback || status.stopped) throw new SessionError('staleRevision');
+    return digest;
+  }
+
+  private signingInputs(): string {
+    return JSON.stringify(this.storage.listing().filter(entry => {
+      if (entry.path.startsWith('state/') && entry.version === undefined) throw new SessionError('notReady');
+      return /^(state|ops|authority)\//.test(entry.path);
+    }).map(e => [e.path, e.version]).sort());
+  }
+  /** Removes a member: a change of law (`device.remove`). The namespaces it read get a new key; what it wrote stays. */
+  revoke(member: string, signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.performAct('device.remove', { key: member }, signal, true);
   }
   /** The removal follow-up's one action (§17.5): revokes the members and removes the controllers a removed key admitted. */
   removeFollowUp(seq: bigint, signal?: AbortSignal): Promise<SessionSnapshot> {
@@ -1116,19 +1247,12 @@ export class SessionWorker {
       if (answer.status !== 200) throw makeFault('Unavailable', homeRefusal(answer)?.code ?? 'unavailable', `Person's home returned HTTP ${answer.status}.`);
       return answer.body;
     };
-    const entries: Uint8Array[] = [];
-    let bytes = 0;
+    const history = new HistoryPages();
     for (;;) {
-      const page = plain<{ entries: { bytes: Uint8Array }[]; more: boolean }>(
-        glue.account_history_page(await get(glue.account_history_page_path(BigInt(entries.length)))),
-      );
-      if (page.more && !page.entries.length) throw makeFault('Malformed', 'malformed', "The person's history page made no progress.");
-      for (const entry of page.entries) { entries.push(entry.bytes); bytes += entry.bytes.length; }
-      if (entries.length > 2 ** 18 || bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', "The person's history exceeds the download bounds.");
-      if (!page.more) break;
+      if (history.append(await get(history.path()))) break;
     }
     const head = await get('/head');
-    glue.account_verify_member_link(proof, head, entries.map(bytes => new glue.ByteString(bytes)), BigInt(this.nowMs));
+    glue.account_verify_member_link(proof, head, history.envelopes(), BigInt(this.nowMs));
   }
 
   /** Every declared namespace with its kind documents, from the verified history (`namespaces_json`). */
@@ -1206,20 +1330,46 @@ export class SessionWorker {
    */
   /** Tests only: answers `exchange_next` for a home instead of the engine when it returns a step. */
   nextStepOverride?: (home: string) => ExchangeStep | undefined;
-  /** Per home, the clock time (ms) before which it is not contacted again (a `Retry-After` it sent with a result). */
-  private readonly notBefore = new Map<string, number>();
-  /** Per home, the refusal that came with its `Retry-After`, shown again while the home is not contacted. */
-  private readonly waitingIssue = new Map<string, HomeIssue>();
+  /** Keep the deadline and the reason for waiting together, including a declined signed call. */
+  private readonly retry = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
+  private retryFor(home: string) {
+    const entry = this.retry.get(home);
+    if (entry && this.nowMs >= entry.until) { this.retry.delete(home); return; }
+    return entry;
+  }
   private isStopped(engine: ColophonEngine): boolean {
     try { return plain<Status>(engine.run(e => e.status())).stopped !== undefined; } catch { return false; }
   }
 
-  async exchange(caller?: AbortSignal, maxPasses?: number, reportMore?: () => void): Promise<ExchangeResult> {
+  async exchange(caller?: AbortSignal, maxPasses?: number, reportMore?: () => void, owner?: OwnerSweep): Promise<ExchangeResult> {
     // Locking the session ends the pass in flight, as a cancelled caller does.
     const signal = this.waiting(caller);
     await this.gated(async () => { if (!this.engine) await this.reconcile(signal); });
     const result: ExchangeResult = { passes: 0, faults: [], issues: [], changed: false, unauthorized: false, failed: false };
-    const engine = this.engine;
+    const record = (home: string, problem: HomeProblem) => {
+      switch (problem.kind) {
+        case 'offline': case 'tooSlow': case 'homeUnavailable':
+          result.homeUnavailable = true; break;
+        case 'stillWaiting': case 'tooManySteps': case 'responseTooLarge':
+        case 'redirected': case 'insecureEndpoint': case 'callNotBound':
+          result.failed = true; break;
+      }
+      if (!result.issues.some(i => i.home === home && JSON.stringify(i.problem) === JSON.stringify(problem))) result.issues.push({ home, problem });
+    };
+    const pause = (home: string, seconds: number, problem: HomeProblem, denied = false) => {
+      result.homeUnavailable = true;
+      this.retry.set(home, { until: this.nowMs + seconds * 1000, problem, denied });
+    };
+    const deferred = (home: string) => {
+      const entry = this.retryFor(home);
+      if (!entry) return;
+      result.homeUnavailable = true;
+      if (entry.denied) result.unauthorized = true;
+      return entry.problem;
+    };
+    // No HTTP reply. Only an anonymous peer head can be skipped this way, never an owner's final read.
+    const noPeerHead: HomeAnswer = { status: 0, headers: [], body: NOTHING };
+    const engine = owner?.engine ?? this.engine;
     if (!engine) return result;
     const passLimit = Math.min(maxPasses ?? HomeLimits.passes, HomeLimits.passes);
     const homes = plain<Home[]>(engine.run(e => e.exchange_homes()));
@@ -1230,21 +1380,16 @@ export class SessionWorker {
       throwIfAborted(signal);
       const configured = this.transportFor(home);
       if (!configured) continue;
-      // The home asked for time (`Retry-After`): it is not contacted again before then.
-      // What it said stays shown until then.
-      const until = this.notBefore.get(home.id);
-      if (until !== undefined && this.nowMs < until) {
-        const said = this.waitingIssue.get(home.id);
-        if (said) { result.issues.push(said); if (said.problem.kind === 'homeUnavailable') result.homeUnavailable = true; }
-        continue;
-      }
-      this.waitingIssue.delete(home.id);
-      if (!configured.isAllowed) { result.issues.push({ home: home.id, problem: { kind: 'insecureEndpoint', url: configured.endpoint } }); continue; }
+      const waiting = deferred(home.id);
+      if (waiting) { record(home.id, waiting); continue; }
+      if (!configured.isAllowed) { record(home.id, { kind: 'insecureEndpoint', url: configured.endpoint }); continue; }
       // The pass starts from fresh local state.
       await this.gated(async () => {
         plain(engine.run(e => e.advance(BigInt(this.nowMs))));
         plain(engine.run(e => e.refresh(listed(this.storage.listing()))));
-        await this.unlockIfPossible(signal);
+        if (owner) {
+          for (const due of plain<Written[]>(engine.run(e => e.record_due()))) await this.persist(due.stores, engine);
+        } else await this.unlockIfPossible(signal);
       });
       // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
       if (this.isStopped(engine)) { result.stopped = true; break; }
@@ -1253,8 +1398,7 @@ export class SessionWorker {
       const tooSlow = (): HomeProblem => ({ kind: 'tooSlow', seconds: Math.round(this.exchangeTimeMs / 1000) });
       let stopped: HomeProblem | undefined;
       let finished = false;
-      // The pass was left for a `Retry-After`: the answer was not given to the engine, so its request is abandoned.
-      let abandon = false;
+      let destination = home.id;
       try {
         let progress = true; let passIndex = 0; let recovered = false;
         let followUp = false;
@@ -1264,10 +1408,14 @@ export class SessionWorker {
           progress = false; followUp = false; passIndex++;
           for (let steps = 1; ; steps++) {
             throwIfAborted(signal);
+            destination = home.id;
             if (steps > HomeLimits.stepsPerPass) { stopped = { kind: 'tooManySteps', steps: HomeLimits.stepsPerPass }; break homeLoop; }
             if (elapsed() > this.exchangeTimeMs) { stopped = tooSlow(); break homeLoop; }
             const step = await this.gated(async () => this.nextStepOverride?.(home.id) ?? plain<ExchangeStep>(engine.run(e => e.exchange_next(home.id))));
-            if (step.kind === glue.ExchangeStepKind.Done) break;
+            if (step.kind === glue.ExchangeStepKind.Done) {
+              if (!progress && !followUp) owner?.settled.add(home.id);
+              break;
+            }
             if (step.kind === glue.ExchangeStepKind.Waiting) {
               // This loop answers every request it is given, so an outstanding one belongs to a pass that was
               // interrupted: abandon it and run the pass again, once. A second `Waiting` after that recovery means the pass
@@ -1279,7 +1427,7 @@ export class SessionWorker {
             }
             if (step.kind === glue.ExchangeStepKind.NeedCall) {
               if (!step.need) break;
-              try { await this.provideCall(step.need, home, configured, signal); } catch (error) {
+              try { await this.provideCall(step.need, home, configured, signal, owner); } catch (error) {
                 if (error instanceof HomeProblemError) { stopped = error.problem.kind === 'callRefused' && error.problem.code === 'refused:revoked' && awaitingApproval ? { kind: 'waitingForApproval' } : error.problem; break homeLoop; }
                 throw error;
               }
@@ -1293,9 +1441,16 @@ export class SessionWorker {
             if (!request.url.startsWith(base(configured.endpoint) + '/')) {
               const other = this.homes.find(h => request.url === base(h.endpoint) + '/head');
               const publicHead = request.method === glue.HttpMethod.Get && !request.headers.some(h => h.name.toLowerCase() === 'authorization');
-              if (!other || !other.isAllowed || !publicHead) { stopped = { kind: 'callNotBound', why: 'a request for another host than the configured home' }; break homeLoop; }
+              const peer = homes.find(h => h.endpoints.some(endpoint => request.url === base(endpoint) + '/head'));
+              if (!peer || peer.id === home.id || request.home !== home.id || !other?.isAllowed || !publicHead) {
+                stopped = { kind: 'callNotBound', why: 'a request for another host than the configured home' }; break homeLoop;
+              }
+              destination = peer.id;
               target = other;
             }
+            const optionalPeer = !owner && destination !== home.id;
+            const delayed = destination !== home.id ? deferred(destination) : undefined;
+            if (delayed && !optionalPeer) { stopped = delayed; break homeLoop; }
             // The exchange deadline covers the transport, whatever the transport does with its signal.
             const deadline = new AbortController();
             const timer = setTimeout(() => deadline.abort(), Math.max(1, this.exchangeTimeMs - elapsed()));
@@ -1303,16 +1458,22 @@ export class SessionWorker {
             const outgoing: HomeRequest = { method: methodName(request.method), url: request.url, headers: request.headers, body: request.body };
             let answer: HomeAnswer;
             try {
-              answer = await raceAbort(target.transport.send(outgoing, sending), sending);
+              if (delayed) { record(destination, delayed); answer = noPeerHead; }
+              else answer = await raceAbort(target.transport.send(outgoing, sending), sending);
             } catch (error) {
-              if (deadline.signal.aborted && !signal.aborted) { stopped = tooSlow(); break homeLoop; }
-              if (error instanceof HomeTransportError) {
-                if (error.reason === 'responseTooLarge') { stopped = { kind: 'responseTooLarge', limit: error.limit ?? 0 }; break homeLoop; }
-                if (error.reason === 'insecureEndpoint') { stopped = { kind: 'insecureEndpoint', url: request.url }; break homeLoop; }
-                if (error.reason === 'redirected') { stopped = { kind: 'redirected' }; break homeLoop; }
-                if (error.reason === 'timeout') { stopped = tooSlow(); break homeLoop; }
-              }
-              throw error;
+              throwIfAborted(signal);
+              if (deadline.signal.aborted) { stopped = tooSlow(); break homeLoop; }
+              if (!(error instanceof HomeTransportError)) throw error;
+              if (error.reason === 'responseTooLarge') { stopped = { kind: 'responseTooLarge', limit: error.limit ?? 0 }; break homeLoop; }
+              if (error.reason === 'insecureEndpoint') { stopped = { kind: 'insecureEndpoint', url: request.url }; break homeLoop; }
+              if (error.reason === 'redirected') { stopped = { kind: 'redirected' }; break homeLoop; }
+              let missing: HomeProblem;
+              if (error.reason === 'timeout') missing = tooSlow();
+              else if (!owner && homes.length > 1 && error.reason === 'offline') missing = { kind: 'offline' };
+              else throw error;
+              if (!optionalPeer) { stopped = missing; break homeLoop; }
+              record(destination, missing);
+              answer = noPeerHead;
             } finally { clearTimeout(timer); }
             const limit = HomeLimits.responseBytes(request.url);
             if (answer.body.length > limit) { stopped = { kind: 'responseTooLarge', limit }; break homeLoop; }
@@ -1320,47 +1481,39 @@ export class SessionWorker {
             // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated against the result
             // grammar and bounded (`homeRefusal`), never any other byte of the body. It is the home's word about one
             // request, not a verified state of the account.
-            let refusedCall: HomeProblem | undefined;
+            let pendingRefusal: HomeProblem | undefined;
+            // A peer head changes the destination, but the engine still labels the request with the pass owner.
             const refusal = request.home === home.id ? homeRefusal(answer) : undefined;
-            const authorityUpload = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority';
-            if (refusal && !(authorityUpload && (refusal.status === 422 || refusal.status === 403))) {
-              if (refusal.retryAfterSeconds !== undefined) this.notBefore.set(home.id, this.nowMs + refusal.retryAfterSeconds * 1000);
-              const retry = refusal.retryAfterSeconds !== undefined ? { retryAfterSeconds: refusal.retryAfterSeconds } : {};
-              if (refusal.status === 503 && refusal.code === 'unavailable') {
-                // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not available. The pass
-                // stops and the session retries with backoff; it says nothing about this device.
-                stopped = { kind: 'homeUnavailable', ...retry };
-                if (refusal.retryAfterSeconds !== undefined) this.waitingIssue.set(home.id, { home: home.id, problem: stopped });
-                result.homeUnavailable = true;
-                break homeLoop;
-              }
-              const code = refusal.code;
+            const authorityReply = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority' &&
+              (answer.status === 403 || answer.status === 422);
+            const wait = refusal?.retryAfterSeconds;
+            if (refusal && (!authorityReply || wait !== undefined)) {
+              const { code } = refusal;
+              const retry = wait === undefined ? {} : { retryAfterSeconds: wait };
+              let problem: HomeProblem | undefined;
               if (code !== undefined && code.startsWith('refused:')) {
-                // A device that asked to join and holds no grant for itself sees `refused:revoked` for its own call (0.5
-                // keeps that result; `refused:notGranted` is reserved): it is waiting for approval.
-                const problem: HomeProblem = code === 'refused:revoked' && awaitingApproval
+                problem = code === 'refused:revoked' && awaitingApproval
                   ? { kind: 'waitingForApproval' } : { kind: 'remoteCallRefused', code, ...retry };
-                const signed = request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon '));
-                if (answer.status === 401) {
-                  // The challenge for a call: the engine asks for one.
-                } else if (answer.status === 403 && signed && request.method !== glue.HttpMethod.Put) {
-                  // This device's signed call was refused: the engine is told, then the pass ends with the home's word.
-                  refusedCall = problem;
+              } else if ((refusal.status === 503 && code === 'unavailable') || wait !== undefined) {
+                problem = { kind: 'homeUnavailable', ...retry };
+              }
+              if (problem) {
+                // The core decides which authority uploads need an upgrade and which signed refusals deny this device.
+                if (authorityReply || (answer.status === 403 && request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon ')))) {
+                  pendingRefusal = problem;
                 } else {
-                  // Any other refusal refuses only that request (an unknown or reserved name included) and the pass goes
-                  // on, unless the home asked for time (`Retry-After`).
-                  const issue = { home: home.id, problem };
-                  if (!result.issues.some(i => i.home === home.id && JSON.stringify(i.problem) === JSON.stringify(problem))) result.issues.push(issue);
-                  if (refusal.retryAfterSeconds !== undefined) { this.waitingIssue.set(home.id, issue); abandon = true; break homeLoop; }
+                  if (wait !== undefined) pause(destination, wait, problem);
+                  if (!optionalPeer && (wait !== undefined || problem.kind === 'homeUnavailable')) { stopped = problem; break homeLoop; }
+                  if (wait !== undefined || answer.status !== 401) record(destination, problem);
                 }
-              } else if (refusal.retryAfterSeconds !== undefined) { abandon = true; break homeLoop; }
+              }
             }
             throwIfAborted(signal);
             // The answer and the persistence of its stores are one step: never abandoned half way.
             const report = await this.gated(async () => {
               const headers = answer.headers.slice(0, 256).map(h => new glue.Header(h.name, h.value));
               const r = plain<Report>(engine.run(e => e.exchange_answer(home.id, request.ticket, new glue.HttpAnswer(answer.status, headers, answer.body))));
-              await this.persist(r.store);
+              await this.persist(r.store, engine);
               return r;
             });
             if (request.method === glue.HttpMethod.Put) {
@@ -1372,26 +1525,30 @@ export class SessionWorker {
               }
             }
             for (const fault of report.faults) {
+              if (answer === noPeerHead && fault.kind === glue.ExchangeFaultKind.Status && fault.status === 0) continue;
               if (fault.code === 'newerFormat' && fault.what === 'authority' && fault.why) {
-                const warning = fault.why;
-                if (!result.issues.some(i => i.home === home.id && i.problem.kind === 'authorityDeferred' && i.problem.warning === warning)) {
-                  result.issues.push({ home: home.id, problem: { kind: 'authorityDeferred', warning } });
-                }
+                if (authorityReply && answer.status === 422) pendingRefusal = undefined;
+                record(home.id, { kind: 'authorityDeferred', warning: fault.why });
                 continue;
               }
-              result.faults.push({ home: home.id, fault });
+              result.faults.push({ home: destination === home.id ? fault.home : destination, fault });
               if (fault.kind === glue.ExchangeFaultKind.Unauthorized) result.unauthorized = true;
               if (fault.kind === glue.ExchangeFaultKind.More) followUp = true;
             }
-            if (report.store.length > 0 || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
+            if (report.store.length > 0 || report.changes.reorganized || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
               result.changed = true; progress = true; followUp = true;
             }
-            if (refusedCall) { stopped = refusedCall; result.unauthorized = true; break homeLoop; }
+            if (pendingRefusal) {
+              const denied = report.faults.some(f => f.kind === glue.ExchangeFaultKind.Unauthorized);
+              if (wait !== undefined) pause(destination, wait, pendingRefusal, denied);
+              if (denied || wait !== undefined) { stopped = pendingRefusal; break homeLoop; }
+              record(destination, pendingRefusal);
+            }
           }
           result.passes++;
           if (maxPasses !== undefined && followUp) progress = true;
         }
-        finished = stopped === undefined && !abandon;
+        finished = stopped === undefined;
         // Publish each capped home's result before a later home can throw or stop the exchange.
         if (maxPasses !== undefined && finished && followUp && passIndex === passLimit) reportMore?.();
       } catch (error) {
@@ -1404,10 +1561,7 @@ export class SessionWorker {
         if (!finished) await this.abortPass(engine, home.id);
       }
       if (result.stopped) break;
-      if (stopped) {
-        result.issues.push({ home: home.id, problem: stopped });
-        if (stopped.kind === 'stillWaiting') result.failed = true;
-      }
+      if (stopped) record(destination, stopped);
     }
     return result;
   }
@@ -1417,18 +1571,18 @@ export class SessionWorker {
     try {
       await this.gated(async () => {
         if (engine.isLocked) return;
-        await this.persist(plain<Report>(engine.run(e => e.exchange_abort(home))).store);
+        await this.persist(plain<Report>(engine.run(e => e.exchange_abort(home))).store, engine);
       });
     } catch { /* the engine is gone or the store refused: the next open starts clean */ }
   }
 
   /**
-   * The call a `NeedCall` asked for, built by the engine for exactly the request it will send, signed by this device's
-   * member key and judged by the core with the home's own rule before it is returned. A need for another home or
-   * audience is not signed (`callNotBound`); a call the core's own check refuses is `callRefused`.
+   * The engine binds the call to its request. The member signs ordinary calls and the owner signs the final
+   * exchange before removal. A need for another home or audience is not signed (`callNotBound`); a call the
+   * core's own check refuses is `callRefused`.
    */
-  private async provideCall(need: CallNeed, home: Home, configured: ConfiguredHome, signal?: AbortSignal): Promise<void> {
-    const engine = this.engine; const custody = this.memberCustody; const id = this.memberId;
+  private async provideCall(need: CallNeed, home: Home, configured: ConfiguredHome, signal?: AbortSignal, owner?: OwnerSweep): Promise<void> {
+    const engine = owner?.engine ?? this.engine; const custody = owner?.custody ?? this.memberCustody; const id = owner?.id ?? this.memberId;
     if (!engine || !custody || id === undefined) throw new SessionError('notReady');
     if (need.home !== home.id || base(need.audience) !== base(configured.endpoint) || need.url !== base(need.audience) + need.path) {
       throw new HomeProblemError({ kind: 'callNotBound', why: 'the engine asked a call for another home than the configured one' });

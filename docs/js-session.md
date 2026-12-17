@@ -20,7 +20,9 @@ the engine's; the session only chooses what to show and what to call next.
 | `transport.ts` | `HomeTransport`, `FetchHomeTransport`, `HomeLimits`. |
 | `engine.ts`, `worker.ts`, `session.ts` | One `AccountEngine` with its lifecycle; the worker that runs every operation; the facade that publishes state. |
 | `blobs.ts` | `putBlob`, `blobAvailability`, `blobData`, `prefetchBlob`, `downloadRequiredBlobs`, `setBlobReference`. |
-| `gate.ts` | `gateContent` (what a library screen shows for each phase), `attachPageLifecycle` (lock when the page is hidden). |
+| `gate.ts` | `gateContent` (what a library screen shows for each phase), `GateActionWords` (each action's button), `attachPageLifecycle` (lock when the page is hidden). A screen's `message` is always the SDK's words; the engine's own text is only in `detail`. |
+| `address.ts` | `parseAddress`, `parseHome`, `libraryAddress`: a library address (`<library ID> <home>`) by the same rule as Swift and the CLI; a home given as its origin is `<origin>/v1/libraries/<library ID>`. |
+| `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it and when it was asked, waiting, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
 
 ## Configuration
 

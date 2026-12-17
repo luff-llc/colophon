@@ -27,8 +27,8 @@ p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "ec
 aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc", "zeroize"] }
 hkdf = { version = "=0.12.4", default-features = false }
 sha2 = { version = "=0.10.9", default-features = false }
-serde = { version = "=1.0.228", default-features = false, features = ["derive", "std"] }
-serde_json = { version = "=1.0.145", default-features = false, features = ["std", "float_roundtrip"] }
+serde = { version = "=1.0.228", default-features = false, features = ["derive", "std", "rc"] }
+serde_json = { version = "=1.0.145", default-features = false, features = ["std", "float_roundtrip", "raw_value"] }
 x25519-dalek = { version = "=2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
 hmac = { version = "=0.12.1", default-features = false }
 base64 = { version = "=0.22.1", default-features = false, features = ["std"] }

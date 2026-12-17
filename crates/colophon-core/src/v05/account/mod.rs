@@ -134,6 +134,8 @@
 //! | (new) proposals (§11.6) | [`Account::proposals`], [`Account::begin_propose`], [`Account::begin_resolution`] |
 mod action;
 mod combine;
+pub(crate) mod take_back;
+pub use combine::{CloseAsideHost, CloseAsideKeys, CloseAsideReason};
 #[path = "../../imports.rs"]
 pub mod imports;
 pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportDestination, ImportIssue, ImportReport};
@@ -160,7 +162,7 @@ pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgre
 pub use read::Standing;
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
-    ProposalInfo, RemovalFollowUp, SeenActivation,
+    ProposalInfo, RemovalFollowUp, SeenActivation, WaitingLaw,
 };
 pub use tool_call::{
     CallResult, PendingToolCall, ToolCall, ToolFinished, ToolLedgerEntry, ToolLedgerState,
@@ -325,6 +327,17 @@ pub struct Work {
     pub fold_applied: u64,
 }
 
+/// A [`FoldSnapshot`] as a save writes it: the state as JSON text written straight from the fold, the order borrowed.
+#[derive(Serialize)]
+pub(crate) struct FoldOut<'a> {
+    pub namespace: &'a str,
+    pub print: String,
+    pub state: Box<serde_json::value::RawValue>,
+    pub order: &'a [String],
+    pub clock: u64,
+    pub applied: u64,
+}
+
 /// One namespace's fold, as a sealed checkpoint carries it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FoldSnapshot {
@@ -340,7 +353,9 @@ pub struct FoldSnapshot {
     pub clock: u64,
     /// Operations applied.
     pub applied: u64,
-    /// The admitted operations.
+    /// The admitted operations. Not stored: they are the views of the operations folded, which the judgement
+    /// gives again at open.
+    #[serde(skip)]
     pub admitted: Vec<crate::model::OperationView>,
 }
 
@@ -571,12 +586,7 @@ fn prune_heads(objects: &mut Objects, state: &crate::v05::history::State, now_ms
     // unknown fields, a current unexpired home's signature, the clock) with the held history
     // reaching it and agreeing with it. Fork evidence and heads ahead of the history are not
     // settled, so they are all kept.
-    let homes: Vec<(String, Vec<u8>)> = state
-        .current_homes()
-        .iter()
-        .filter(|m| m.expires_ms.is_none_or(|e| now_ms <= e))
-        .map(|m| (m.request.member_id(), m.request.signing.clone()))
-        .collect();
+    let homes = state.current_home_keys(now_ms);
     let ctx = crate::v05::heads::HeadContext {
         account: state.account(),
         history: state.history(),
@@ -1038,7 +1048,7 @@ impl Account {
             .records
             .binary_search_by(|r| (r.path.as_str(), r.bytes.as_slice()).cmp(&(path, bytes)))
             .ok()?;
-        self.d.judgement.records.get(i)
+        self.d.judgement.records.get(i).map(|r| &**r)
     }
 
     /// What changed when `before` (namespace revisions) became what the derivation holds, the
@@ -1435,7 +1445,7 @@ impl Account {
                 .checkpoint()
                 .map_err(|e| crate::v05::malformed(e.0))?;
             require(
-                state == overlay_state && admitted == serde_json::to_string(&all).unwrap_or_default(),
+                state.get() == overlay_state.get() && admitted == serde_json::to_string(&all).unwrap_or_default(),
                 "the live overlay differs from a fold of the merged order",
             )?;
         }
@@ -1476,22 +1486,52 @@ impl Account {
     pub(crate) fn checkpoint_verifier(&mut self) {
         self.persisted = Persisted::checkpoint_exact(&self.objects, &self.persisted, self.now_ms);
     }
-    /// What this device may remember of the held records' crypto, for the engine's sealed
-    /// checkpoint (crate-private: a caller could not tell it from verified state).
-    pub(crate) fn export_judge_memo(&self) -> Vec<crate::v05::records::RecordMemo> {
+    /// What this device may remember of the crypto of the held records `keep` takes, for the engine's sealed
+    /// state (crate-private: a caller could not tell it from verified state). A save seals the memo of what arrived
+    /// since.
+    pub(crate) fn export_judge_memo_where(
+        &self,
+        keep: impl Fn(&HeldRecord) -> bool,
+    ) -> Vec<crate::v05::records::RecordMemo> {
         self.d
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .export_memo(&self.records)
+            .export_memo(self.records.iter().filter(|r| keep(r)))
+    }
+    /// The namespaces folded, each with the number of operations folded.
+    pub(crate) fn fold_lengths(&self) -> BTreeMap<String, usize> {
+        self.d.folded.iter().map(|(ns, f)| (ns.clone(), f.fold.order.len())).collect()
+    }
+    /// The rolling hash of the first `n` operations a namespace folds, when it folds that many.
+    pub(crate) fn fold_prefix(&self, namespace: &str, n: usize) -> Option<[u8; 32]> {
+        self.d.folded.get(namespace)?.fold.hashes.get(n).copied()
+    }
+    /// The print of the verified standing the folds were made under, hex.
+    /// Lets go of the folds a saved state restored, once the records are loaded: the derived folds have taken over
+    /// from them (a whole second copy of each namespace's state otherwise).
+    pub(crate) fn drop_fold_seed(&mut self) {
+        self.fold_seed.clear();
+    }
+    /// The fold a saved state restored for `namespace`, when it was made under the standing held now.
+    pub(crate) fn saved_fold(&self, namespace: &str) -> Option<&crate::engine::Namespace> {
+        let print = crate::v05::engine::hex(&self.d.print);
+        self.fold_seed
+            .get(namespace)
+            .filter(|(p, _)| *p == print)
+            .map(|(_, f)| &f.fold)
+    }
+    pub(crate) fn fold_print(&self) -> String {
+        crate::v05::engine::hex(&self.d.print)
     }
     /// Take a memo back from a checkpoint whose seal verified.
     pub(crate) fn import_judge_memo(&mut self, memo: Vec<crate::v05::records::RecordMemo>) {
+        let account = self.d.auth.account().clone();
         self.d
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .import_memo(memo);
+            .import_memo(memo, &account);
     }
     /// The live candidates held (sorted by path and bytes): what is left after each is judged
     /// and what can no longer matter is dropped. A merge of exactly these into an account with
@@ -1979,29 +2019,24 @@ impl Account {
     }
     /// The namespace folds, for the engine's sealed checkpoint: what a resumed open reuses
     /// instead of folding every operation again. Crate-private (it holds plaintext state).
-    pub(crate) fn export_folds(&self) -> Vec<FoldSnapshot> {
-        let print = crate::v05::engine::hex(&self.d.print);
-        self.d
-            .folded
-            .iter()
-            .filter_map(|(ns, f)| {
-                Some(FoldSnapshot {
-                    namespace: ns.clone(),
-                    print: print.clone(),
-                    state: f.fold.state.checkpoint().ok()?,
-                    order: f.fold.order.clone(),
-                    clock: f.fold.clock,
-                    applied: f.fold.applied,
-                    admitted: f.admitted.clone(),
-                })
-            })
-            .collect()
+    pub(crate) fn export_fold<'a>(&'a self, namespace: &'a str) -> Option<FoldOut<'a>> {
+        let f = self.d.folded.get(namespace)?;
+        Some(FoldOut {
+            namespace,
+            print: crate::v05::encoding::hex(&self.d.print),
+            state: f.fold.state.checkpoint().ok()?,
+            order: &f.fold.order,
+            clock: f.fold.clock,
+            applied: f.fold.applied,
+        })
     }
     /// Take namespace folds back from a checkpoint whose seal verified. They are used only
     /// when the verified standing they were made under (the print) and the operations folded
     /// are exactly those the judgement now yields, as a prefix.
-    pub(crate) fn import_folds(&mut self, snaps: Vec<FoldSnapshot>) {
-        for s in snaps {
+    /// Takes back the folds of a saved state. `saved` is the state's JSON as the part held it: kept as the fold's
+    /// snapshot at its length, so a late record rewinds there and resuming serializes nothing.
+    pub(crate) fn import_folds(&mut self, snaps: Vec<(FoldSnapshot, std::sync::Arc<[u8]>)>) {
+        for (s, saved) in snaps {
             let Ok(state) = crate::domain::State::restore(
                 &s.namespace,
                 self.d.auth.kinds(&s.namespace),
@@ -2011,12 +2046,17 @@ impl Account {
                 continue;
             };
             let hashes = crate::engine::prefix_hashes(&s.order);
+            let at = crate::engine::Snapshot {
+                position: s.order.len(),
+                digest: hashes.last().copied().unwrap_or([0; 32]),
+                state: saved,
+            };
             let fold = crate::engine::Namespace {
                 state,
                 order: s.order,
                 hashes,
                 clock: s.clock,
-                checkpoints: Vec::new(),
+                checkpoints: vec![at],
                 applied: s.applied,
             };
             self.fold_seed.insert(
@@ -2037,6 +2077,21 @@ impl Account {
     /// no secret, but the engine must not take verified state from a caller, so it reads this).
     pub(crate) fn record_authority(&self) -> &crate::v05::records::RecordAuthority {
         &self.d.auth
+    }
+
+    /// A home can omit losing branches after a verified resolve (§8.6).
+    /// Preview only a disputed page, using the same authority as intake.
+    pub(crate) fn first_unresolved(
+        &self,
+        page: &Objects,
+        mut missing: impl Iterator<Item = u64>,
+    ) -> Result<Option<u64>> {
+        check_bounds(&self.objects, &[], page, &[])?;
+        let mut combined = self.objects.clone();
+        union(&mut combined, page);
+        let verdict = crate::v05::history::verify_history(&combined, &self.persisted, self.now_ms);
+        let state = intake::verified_state(&verdict)?;
+        Ok(missing.find(|seq| !state.resolved_forks().iter().any(|(at, _)| at == seq)))
     }
 
     /// Refusal handling compares law standing against the prefix the home acknowledged.

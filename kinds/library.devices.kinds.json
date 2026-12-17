@@ -1,0 +1,52 @@
+[
+  {
+    "name": "pair",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "earlier": {
+        "type": "string",
+        "max": 200
+      },
+      "choice": {
+        "type": "string",
+        "max": 16
+      },
+      "bringing": {
+        "type": "boolean"
+      },
+      "broughtIn": {
+        "type": "boolean"
+      },
+      "working": {
+        "type": "string",
+        "max": 8
+      },
+      "closed": {
+        "type": "string",
+        "max": 128
+      }
+    },
+    "required": [
+      "earlier"
+    ],
+    "maxBytes": 2048
+  },
+  {
+    "name": "nudge",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "count": {
+        "type": "integer"
+      },
+      "lastMs": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "count"
+    ],
+    "maxBytes": 1024
+  }
+]

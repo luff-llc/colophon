@@ -186,7 +186,7 @@ describe("a home's refusals", () => {
   }
 
   test('an owner-signed namespace.add.v2 leaves record sync running and is retried after the home upgrades', async () => {
-    const { relay, transport, answer } = await world();
+    const { relay, transport, answer, sent } = await world();
     let clockOffset = 0;
     const homes: HomeConfiguration[] = [{
       endpoint: `${relay.base}/`, transport,
@@ -211,6 +211,7 @@ describe("a home's refusals", () => {
     const uploads: string[] = [];
     const records = new Set<string>();
     let oldHome = true;
+    let refusal: number | undefined;
     answer.fn = request => {
       if (request.method === 'PUT' && request.url.includes('/records/ops/')) records.add(request.url);
       if (request.method !== 'POST' || !request.url.endsWith('/authority')) return;
@@ -218,6 +219,10 @@ describe("a home's refusals", () => {
       const entry = entries.find(e => JSON.parse(atob(e.body)).kind === 'namespace.add.v2');
       if (!entry) return;
       uploads.push(entry.body);
+      if (refusal) return {
+        status: refusal, headers: [{ name: 'Retry-After', value: '5' }],
+        body: refusalBody('refused:conflict'),
+      };
       if (oldHome) return {
         status: 422, headers: [{ name: 'Retry-After', value: '10' }],
         body: refusalBody('newerFormat'),
@@ -249,9 +254,23 @@ describe("a home's refusals", () => {
     expect(uploads.length).toBe(1);
     const refusedEntry = uploads.at(-1);
     expect(refusedEntry).toBeDefined();
-    const beforeUpgrade = uploads.length;
     oldHome = false;
     clockOffset += 10_000;
+    // Only newerFormat defers one upload. Other authority refusals pause contact with the home.
+    for (const status of [403, 422]) {
+      refusal = status;
+      expect(await device.session.syncNow()).toBe(false);
+      expect(device.session.homeIssues).toEqual([{
+        home: relay.id, problem: { kind: 'remoteCallRefused', code: 'refused:conflict', retryAfterSeconds: 5 },
+      }]);
+      expect(device.session.homeFaults.some(f => f.fault.kind === glue.ExchangeFaultKind.Refused)).toBe(true);
+      const requests = sent.n;
+      expect(await device.session.syncNow()).toBe(false);
+      expect(sent.n).toBe(requests);
+      clockOffset += 5_001;
+    }
+    refusal = undefined;
+    const beforeUpgrade = uploads.length;
     expect(await device.session.syncNow()).toBe(true);
     expect(uploads[beforeUpgrade]).toBe(refusedEntry);
     expect(device.session.homeIssues).toEqual([]);
@@ -268,8 +287,9 @@ describe("a home's refusals", () => {
 
   test('unknown and reserved names refuse only that request; Retry-After is honoured; a 503 is an unavailable home', async () => {
     const { relay, transport, answer, sent } = await world();
+    let clockOffset = 0;
     const homes: HomeConfiguration[] = [{ endpoint: `${relay.base}/`, transport, request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }];
-    const device = await Device.make({ homes, history: 'public' });
+    const device = await Device.make({ homes, history: 'public', now: () => Date.now() + clockOffset });
     await device.session.create();
     device.session.stopSync();
     expect(await device.session.syncNow()).toBe(true);
@@ -295,18 +315,46 @@ describe("a home's refusals", () => {
     expect(device.session.homeIssues.some(i => i.problem.kind === 'homeUnavailable')).toBe(true);
     expect(device.session.phase.kind).not.toBe('stopped');
     expect(device.session.hasUsableContent).toBe(true);
-    // `Retry-After` is honoured: not contacted again before then.
-    answer.fn = () => ({ status: 429, headers: [{ name: 'Retry-After', value: '120' }], body: refusalBody('refused:window') });
-    await device.session.syncNow();
-    expect(device.session.homeIssues.some(i => JSON.stringify(i.problem) === JSON.stringify({ kind: 'remoteCallRefused', code: 'refused:window', retryAfterSeconds: 120 }))).toBe(true);
-    const count = sent.n;
-    await device.session.syncNow(); await device.session.syncNow();
-    expect(sent.n).toBe(count);
+    // A named refusal of one signed write does not deny the signed reads.
+    await note(device.session, 'signed-put');
+    for (const [method, code, state] of [['PUT', 'refused:subscriptionLapsed', 'offline'], ['GET', 'refused:revoked', 'unauthorized']] as const) {
+      answer.fn = r => r.method === method && r.headers.some(h => h.name.toLowerCase() === 'authorization')
+        ? { status: 403, headers: [{ name: 'Retry-After', value: '10' }], body: refusalBody(code) } : undefined;
+      const previous = device.session.state.lastSyncedMs;
+      expect(await device.session.syncNow()).toBe(false);
+      const requests = sent.n;
+      expect(device.session.state.syncState.kind).toBe(state);
+      expect(await device.session.syncNow()).toBe(false);
+      expect(device.session.state.syncState.kind).toBe(state);
+      expect(device.session.state.lastSyncedMs).toBe(previous);
+      expect(device.session.homeIssues).toEqual([{ home: relay.id, problem: { kind: 'remoteCallRefused', code, retryAfterSeconds: 10 } }]);
+      expect(sent.n).toBe(requests);
+      clockOffset += 10_001;
+    }
+    answer.fn = undefined;
+    expect(await settle(device)).toBe(true);
+    // The relay's rate limit sends a bare 429. A deadline also defers a named 401 challenge.
+    const last = device.session.state.lastSyncedMs;
+    for (const [status, named] of [[429, false], [503, false], [401, true], [429, true]] as const) {
+      const body = named ? refusalBody('refused:window') : new Uint8Array();
+      answer.fn = () => ({ status, headers: [{ name: 'Retry-After', value: '120' }], body });
+      const problem = named ? { kind: 'remoteCallRefused', code: 'refused:window', retryAfterSeconds: 120 }
+        : { kind: 'homeUnavailable', retryAfterSeconds: 120 };
+      const before = sent.n;
+      for (let i = 0; i < 2; i++) {
+        expect(await device.session.syncNow()).toBe(false);
+        expect(device.session.homeIssues).toEqual([{ home: relay.id, problem }]);
+        expect(device.session.state.syncState.kind).toBe('offline');
+        expect(device.session.state.lastSyncedMs).toBe(last);
+        expect(sent.n).toBe(before + 1);
+      }
+      clockOffset += 120_001;
+    }
     device.close();
   });
 
   test('a joining device is waiting for approval, not revoked; an approved one sees the refusal as received', async () => {
-    const { relay, transport, answer } = await world();
+    const { relay, transport, answer, sent } = await world();
     const creator: HomeConfiguration[] = [{ endpoint: `${relay.base}/`, transport, request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }];
     const first = await Device.make({ homes: creator, history: 'public' });
     await first.session.create();
@@ -323,6 +371,16 @@ describe("a home's refusals", () => {
     await first.session.syncNow();
     expect(first.session.homeIssues.some(i => i.problem.kind === 'remoteCallRefused' && i.problem.code === 'refused:revoked')).toBe(true);
     expect(first.session.phase.kind).toBe('ready');
+    // A delayed challenge does not change the joining device's standing or deny a signed request.
+    answer.fn = () => ({ status: 401, headers: [{ name: 'Retry-After', value: '30' }], body: refusalBody('refused:revoked') });
+    const before = sent.n;
+    for (let i = 0; i < 2; i++) {
+      expect(await joining.session.syncNow()).toBe(false);
+      expect(joining.session.state.syncState.kind).toBe('offline');
+      expect(joining.session.phase.kind).toBe('waitingForApproval');
+      expect(joining.session.homeIssues).toEqual([{ home: relay.id, problem: { kind: 'waitingForApproval' } }]);
+      expect(sent.n).toBe(before + 1);
+    }
     joining.close(); first.close();
   });
 });

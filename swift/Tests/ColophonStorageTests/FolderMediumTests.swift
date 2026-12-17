@@ -30,6 +30,24 @@ struct FolderMediumTests {
         #expect(try medium.listing().first { $0.path == "authority/00000001.json" }?.version == before)
     }
 
+    @Test func packedRecordsListAndReadAsTheyWereWritten() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let ops = (1 ... 300).map { MediumWrite(path: String(format: "ops/a/notes/%012d-b.json", $0), bytes: Data("op \($0)".utf8)) }
+        try medium.write(ops + [MediumWrite(path: "state/a/notes/slot.json", bytes: Data([5]))])
+        let before = try medium.listing().map(\.path)
+        #expect(try medium.pack(minimumLoose: 256) == 300)
+        #expect(try medium.pack(minimumLoose: 256) == 0, "nothing is loose any more")
+        #expect(try medium.listing().map(\.path) == before, "a pack changes how records are kept, not which")
+        #expect(try medium.read(ops[41].path) == ops[41].bytes)
+        let some = try medium.read([ops[0].path, ops[299].path, "state/a/notes/slot.json"])
+        #expect(some == [ops[0].path: ops[0].bytes, ops[299].path: ops[299].bytes, "state/a/notes/slot.json": Data([5])])
+        try medium.write([ops[7]]) // the same bytes again: nothing to do
+        #expect(throws: StorageError.conflict(ops[7].path)) {
+            try medium.write([MediumWrite(path: ops[7].path, bytes: Data([0]))])
+        }
+    }
+
     @Test func aBatchThatConflictsPublishesNothing() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let medium = FolderMedium(folder: root, coordinated: false)
@@ -119,6 +137,25 @@ struct FolderMediumTests {
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("authority/00000001.json"), withDestinationURL: outside.appendingPathComponent("target.json"))
         #expect(throws: StorageError.self) { _ = try medium.read("authority/00000001.json") }
         #expect(throws: StorageError.self) { _ = try medium.listing() }
+    }
+
+    /// Many paths read in one pass give what reading each alone gives, and nothing a single read would refuse: a
+    /// linked file, a file under a linked directory, an iCloud placeholder or an invalid path is left out.
+    @Test func readingManyPathsAtOnceKeepsEveryCheck() throws {
+        let root = try folder(), outside = try folder()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: outside) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let good = ["ops/a/n/1.json", "ops/a/n/2.json", "ops/b/n/1.json", "authority/00000001.json"]
+        try medium.write(good.map { MediumWrite(path: $0, bytes: Data($0.utf8)) })
+        try Data([7]).write(to: outside.appendingPathComponent("target.json"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("ops/a/n/3.json"),
+                                                   withDestinationURL: outside.appendingPathComponent("target.json"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("ops/c"), withDestinationURL: outside)
+        try Data().write(to: root.appendingPathComponent("ops/a/n/.4.json.icloud"))
+        let asked = good + ["ops/a/n/3.json", "ops/c/target.json", "ops/a/n/4.json", "ops/a/n/missing.json", "../x.json"]
+        let found = try medium.read(asked)
+        #expect(Set(found.keys) == Set(good))
+        for path in good { #expect(found[path] == (try medium.read(path)), "\(path)") }
     }
 
     @Test func anICloudPlaceholderIsUnavailableNeverAbsent() throws {

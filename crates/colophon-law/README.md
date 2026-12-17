@@ -16,6 +16,7 @@ crates/colophon-law/web/build.sh              # the phone page: target/law-page.
 | `src/model.rs` | Model.lean, Time.lean, Guards.lean, Evidence.lean, Bounds.lean, Graph.lean and the tools, one to one |
 | `src/exact.rs` | The exact answer: least fixed point of who speaks for which account at which level |
 | `src/file.rs` | Law files (LawFile.lean), stricter on repeated keys |
+| `src/modules/` | The six modules of a law (validators, grants, guards, recovery, actors, places) and the named acts that change them: pure functions from the law in force to the next law. `modules::named::build` reaches each act by its one name |
 | `src/evidence.rs` | P-256 signatures over statements; the chained evidence log |
 | `src/store.rs`, `src/bin/law.rs` | A single-device world on disk and the `law` command |
 | `src/wasm.rs`, `web/` | The checker as WebAssembly (JSON in, JSON out) and the page that uses it |

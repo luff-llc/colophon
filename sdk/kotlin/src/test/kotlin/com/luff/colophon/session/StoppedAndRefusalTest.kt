@@ -10,6 +10,7 @@ import org.junit.Test
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.*
 
 private fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -82,6 +83,10 @@ class StoppedAccountTest {
             // Lock and unlock: back to stopped.
             device.session.lock()
             assertEquals(SessionPhase.Locked, device.session.phase)
+            val locked = device.session.state.value
+            assertFalse(device.session.syncNow())
+            assertEquals(locked, device.session.state.value)
+            assertEquals(0, sent.get())
             device.session.unlock()
             assertTrue(device.session.phase.isStopped, device.describe())
             device.session.shutdown()
@@ -197,7 +202,9 @@ class HomeRefusalTest {
 
     @Test fun unknownAndReservedRefusalsRetryAfterAndAnUnavailableHome() = runBlocking<Unit> {
         val w = World()
-        val device = Device(homes = listOf(w.creatorHome), createWithoutHome = false, history = HistoryAccess.EVERYONE)
+        val offset = AtomicLong()
+        val device = Device(homes = listOf(w.creatorHome), createWithoutHome = false, history = HistoryAccess.EVERYONE,
+            now = { System.currentTimeMillis() + offset.get() })
         try {
             device.session.create()
             device.session.stopSync()
@@ -211,7 +218,36 @@ class HomeRefusalTest {
                 assertFalse("SECRET" in device.session.homeIssues.toString(), "the body is never echoed")
                 assertEquals(SessionPhase.Ready, device.session.phase, "$code is not a state of the account")
             }
-            // `refused:notProvisioned` (403) ends the pass, as a refused call does, and is still only the home's word.
+            // The same signed 403 refuses only the PUT but denies the challenged read. Keep each verdict until retry.
+            note(device.session, "signed-put")
+            for (method in listOf(HttpMethod.PUT, HttpMethod.GET)) {
+                val path = if (method == HttpMethod.PUT) "/records/ops/" else "/pending?"
+                val code = "refused:noEntitlement"
+                val last = device.session.state.value.lastSyncedMs
+                val expected = if (method == HttpMethod.PUT) HomeSyncState.Offline(HomeWords.UNAVAILABLE) else HomeSyncState.Unauthorized
+                w.answer = { r ->
+                    when {
+                        r.method != method || path !in r.url -> null
+                        r.headers.none { it.name.equals("authorization", true) && it.value.startsWith("Colophon ") } ->
+                            HttpAnswer(401u, listOf(), ByteArray(0))
+                        else -> HttpAnswer(403u, listOf(Header("Retry-After", "5")), refusalBody(code))
+                    }
+                }
+                var count = 0
+                repeat(2) { attempt ->
+                    assertFalse(device.session.syncNow(), device.describe())
+                    if (attempt == 0) count = w.sent.get()
+                    assertEquals(expected, device.session.state.value.syncState, "$method: ${device.describe()}")
+                    assertEquals(listOf(HomeIssue(w.relay.id, HomeProblem.RemoteCallRefused(code, 5))), device.session.homeIssues)
+                    assertEquals(last, device.session.state.value.lastSyncedMs)
+                    assertEquals(count, w.sent.get())
+                }
+                offset.addAndGet(5_000)
+                w.answer = null
+                assertTrue(device.session.syncNow(), device.describe())
+                assertTrue(device.session.homeIssues.isEmpty(), device.describe())
+            }
+            // A 403 without a call is still only the home's word.
             w.answer = { r -> if (r.url.endsWith("/head")) null else HttpAnswer(403u, listOf(), refusalBody("refused:notProvisioned")) }
             device.session.syncNow()
             assertTrue(device.session.homeIssues.any { it.problem == HomeProblem.RemoteCallRefused("refused:notProvisioned") }, device.describe())
@@ -225,13 +261,22 @@ class HomeRefusalTest {
             assertTrue(device.session.homeIssues.any { it.problem == HomeProblem.HomeUnavailable(null) }, device.describe())
             assertFalse(device.session.phase.isStopped)
             assertTrue(device.session.hasUsableContent)
-            // `Retry-After` is honoured: not contacted again before then.
-            w.answer = { HttpAnswer(429u, listOf(Header("Retry-After", "120")), refusalBody("refused:window")) }
-            device.session.syncNow()
-            assertTrue(device.session.homeIssues.any { it.problem == HomeProblem.RemoteCallRefused("refused:window", 120) }, device.describe())
-            val count = w.sent.get()
-            device.session.syncNow(); device.session.syncNow()
-            assertEquals(count, w.sent.get(), "not contacted again before the time it asked for")
+            // The relay's per-address 429 has no result. A delayed 401 must wait before asking for a call.
+            val last = assertNotNull(device.session.state.value.lastSyncedMs)
+            for ((status, code) in listOf(429u to null, 401u to "refused:window", 429u to "refused:window", 503u to null)) {
+                val body = code?.let { refusalBody(it) } ?: ByteArray(0)
+                val problem = if (code == null) HomeProblem.HomeUnavailable(60) else HomeProblem.RemoteCallRefused(code, 60)
+                w.answer = { HttpAnswer(status, listOf(Header("Retry-After", "60")), body) }
+                val count = w.sent.get()
+                repeat(2) {
+                    assertFalse(device.session.syncNow(), device.describe())
+                    assertEquals(listOf(HomeIssue(w.relay.id, problem)), device.session.homeIssues)
+                    assertEquals(HomeSyncState.Offline(HomeWords.UNAVAILABLE), device.session.state.value.syncState)
+                    assertEquals(last, device.session.state.value.lastSyncedMs)
+                    assertEquals(count + 1, w.sent.get(), "one request, no further contact before the retry deadline")
+                }
+                offset.addAndGet(60_000)
+            }
         } finally { device.close(); w.relay.stop() }
     }
 
@@ -258,6 +303,15 @@ class HomeRefusalTest {
             first.session.syncNow()
             assertTrue(first.session.homeIssues.any { it.problem == HomeProblem.RemoteCallRefused("refused:revoked") }, first.describe())
             assertEquals(SessionPhase.Ready, first.session.phase)
+            // A delayed 401 cannot turn a pending join into a denied signed call, even on the cached attempt.
+            w.answer = { r -> if (r.url.endsWith("/head")) null else
+                HttpAnswer(401u, listOf(Header("Retry-After", "60")), refusalBody("refused:revoked")) }
+            repeat(2) {
+                assertFalse(joining.session.syncNow(), joining.describe())
+                assertEquals(SessionPhase.WaitingForApproval, joining.session.phase)
+                assertEquals(listOf(HomeIssue(w.relay.id, HomeProblem.WaitingForApproval)), joining.session.homeIssues)
+                assertEquals(HomeSyncState.Offline(HomeWords.UNAVAILABLE), joining.session.state.value.syncState)
+            }
         } finally { joining.close(); first.close(); w.relay.stop() }
     }
 }

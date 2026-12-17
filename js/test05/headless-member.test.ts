@@ -124,6 +124,6 @@ test('a headless member joins, writes and resumes from its own files without an 
     expect(await member.syncNow()).toBe(false); // This account uses only a shared folder.
     const create = member.create();
     await expect(create).rejects.toBeInstanceOf(SessionError);
-    await expect(create).rejects.toMatchObject({ code: 'noOwnerController', message: 'No owner controller is configured.' });
+    await expect(create).rejects.toMatchObject({ code: 'noOwnerController', message: 'No passkey or security key that can change this library is on this device.' });
   } finally { member?.shutdown(); owner.close(); rmSync(root, { recursive: true, force: true }); }
 });

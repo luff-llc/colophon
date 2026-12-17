@@ -4,6 +4,7 @@ import com.luff.colophon.AccountEngine
 import com.luff.colophon.AccountException
 import com.luff.colophon.Header
 import com.luff.colophon.HomeStream
+import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.NoHandle
 import com.luff.colophon.StreamBlockedKind
@@ -184,12 +185,17 @@ class StreamHostTest {
         r.sockets.last.handlers.refused(answer(403, mapOf("result" to "refused:revoked")))
         r.settle()
         assertEquals(StreamBlockedKind.ACCESS_ENDED, r.host.status.blocked)
-        // As the JVM socket reports it: the status without the body backs off instead.
+        // The JDK exposes the status and headers, without the body.
         val jdk = Rig()
         jdk.host.start(); jdk.settle()
-        jdk.sockets.last.handlers.refused(answer(403, null).copy(body = ByteArray(0)))
+        jdk.sockets.last.handlers.refused(HttpAnswer(403u, emptyList(), ByteArray(0)))
         jdk.settle()
         assertEquals(StreamStatusKind.BACKOFF, jdk.host.status.kind)
+        jdk.untilBackoffEnds()
+        val revoked = Header("colophon-result", "refused:revoked")
+        jdk.sockets.last.handlers.refused(HttpAnswer(403u, listOf(revoked), ByteArray(0)))
+        jdk.settle()
+        assertEquals(StreamBlockedKind.ACCESS_ENDED, jdk.host.status.blocked)
         r.host.stop(); jdk.host.stop(); r.settle(); jdk.settle()
     }
 

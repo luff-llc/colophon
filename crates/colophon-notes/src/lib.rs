@@ -123,10 +123,7 @@ impl Default for NotesData {
 /// The `notes` domain; preview names remain explicit markdown-cell aliases.
 pub struct Notes;
 fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    colophon_core::v05::encoding::hex(&Sha256::digest(bytes))
 }
 fn string<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -1044,8 +1041,12 @@ impl ModuleState for NotesState {
         self.identity_exists(category, id)
     }
 
-    fn checkpoint(&self) -> colophon_core::Result<Value> {
-        Ok(serde_json::to_value(self)?)
+    fn conflict_count(&self) -> usize {
+        self.conflicts.len()
+    }
+
+    fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {
+        Ok(serde_json::value::to_raw_value(self)?)
     }
 }
 #[cfg(test)]

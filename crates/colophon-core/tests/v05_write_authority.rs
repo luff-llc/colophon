@@ -1725,7 +1725,15 @@ fn vetoable(
     v_offset: i64,
     v_receipt_offset: i64,
 ) -> (Chain, Key, Host, String, String, i64) {
-    let (mut chain, h, host) = account_with_home(f);
+    vetoable_from(f, account_with_home(f), v_offset, v_receipt_offset)
+}
+
+fn vetoable_from(
+    f: &Fixture,
+    (mut chain, h, host): (Chain, Key, Host),
+    v_offset: i64,
+    v_receipt_offset: i64,
+) -> (Chain, Key, Host, String, String, i64) {
     let account = chain.account();
     let t2_issued = T0 + 100 * SEC;
     let batch = prepare_transition(
@@ -1821,6 +1829,165 @@ fn heads_evidence_does_not_convict_an_honest_displacement() {
         ev,
         equivocation_of_heads(&account, &later_over_x, &early_over_y, &ctx).unwrap()
     );
+
+    // The call verifier sees both original heads. Only a verified correction by the same
+    // home after the displaced head can restore service, regardless of envelope order.
+    use colophon_core::v05::calls::{AccountView, CallConfig, HOME_READ};
+    use colophon_core::v05::write::calls::{finish_call, prepare_call, CallSignerSpec, CallSpec};
+    let now = T0 + 5_200 * SEC;
+    let audiences = [format!("https://home.example/v1/accounts/{account}")];
+    let cfg = CallConfig {
+        now_ms: now,
+        audiences: &audiences,
+        call_origins: &BTreeMap::new(),
+        controller_purposes: &[],
+        home_endpoints: &audiences,
+    };
+    let id = colophon_core::v05::ids::AccountId::parse(&account).unwrap();
+    let call = prepare_call(&CallSpec {
+        account: &id,
+        as_of: (3, &verdict.branch[2]),
+        signer: CallSignerSpec::Controller(f.a.id.clone()),
+        key: &f.a.point,
+        links: &[],
+        audience: &audiences[0],
+        purpose: HOME_READ,
+        args: json!({}),
+        request_id: [7; 32],
+        created: &format_date(now),
+        webauthn: false,
+    })
+    .unwrap();
+    let signature = f.host.sign(std::slice::from_ref(call.step()));
+    let check = |objects: &Objects, heads: &[&Vec<u8>]| {
+        let mut held = objects.clone();
+        held.heads = heads.iter().map(|h| h.to_vec()).collect();
+        let seen = verify_history(&held, &Persisted::default(), now);
+        let view = AccountView::from_history_verifier(&seen, &held, now).unwrap();
+        finish_call(&call, &signature[0], &view, &cfg)
+            .map(|_| ())
+            .map_err(|e| e.code())
+    };
+    let fork = Err("refused:fork".to_owned());
+    assert_eq!(check(&all, &[&later_over_y, &early_over_x]), Ok(()));
+    assert_eq!(check(&all, &[&early_over_x]), fork);
+    // Two signatures with the same issue time cannot establish a later correction.
+    assert_eq!(check(&all, &[&early_over_x, &early_over_y]), fork);
+    assert_eq!(check(&all, &[&early_over_y, &later_over_x]), fork);
+    let corrected = head(&account, &h, 3, &body_digest_of_env(&y), now);
+    assert_eq!(
+        check(&all, &[&corrected, &later_over_x, &early_over_y]),
+        fork
+    );
+    let mut fake: Value = serde_json::from_slice(&later_over_y).unwrap();
+    fake["signature"] = json!(b64(&[0; 64]));
+    assert_eq!(check(&all, &[&early_over_x, &canonical(&fake).unwrap()]), fork);
+    let mut partial = all.clone();
+    partial.entries.retain(|e| e != &x);
+    assert_eq!(check(&partial, &[&early_over_x, &later_over_y]), fork);
+
+    // Losing an earlier standing head to the call-view bound must fail closed.
+    let mut crowded = vec![&later_over_y; colophon_core::v05::calls::MAX_VIEW_HEADS];
+    crowded.push(&early_over_x);
+    assert_eq!(check(&all, &crowded), fork);
+
+    // A higher standing head proves ancestry. An independent fork still stops every call.
+    let mut unresolved = all.clone();
+    for n in [20, 22] {
+        let batch = prepare_signed(
+            &all,
+            now,
+            grant_kind(&account, n),
+            now - SEC,
+            std::slice::from_ref(&f.a.id),
+        )
+        .unwrap();
+        let signatures = f.host.sign(batch.steps());
+        let entry = batch.finish(signatures).unwrap().entries[0].1.clone();
+        if n == 20 {
+            let later = head(&account, &h, 4, &body_digest_of_env(&entry), now);
+            let mut extended = all.clone();
+            extended.entries.push(entry.clone());
+            assert_eq!(check(&extended, &[&early_over_x, &later]), Ok(()));
+        }
+        unresolved.entries.push(entry);
+    }
+    assert_eq!(
+        verify_history(&unresolved, &Persisted::default(), now).code(),
+        "refused:fork"
+    );
+    assert_eq!(check(&unresolved, &[&early_over_x, &later_over_y]), fork);
+
+    // Only one home offers the displaced recording. An honest peer serving
+    // the standing one still advances the verified prefix up to that slot.
+    use colophon_core::v05::account::Identity;
+    use colophon_core::v05::engine::exchange::{Fault, Response, Step};
+    use colophon_core::v05::engine::{Engine as Reader, EngineOptions, Saved};
+    let (mut chain, claimant, peer, host) = account_with_two_homes(&f);
+    let account = chain.account();
+    let grant = chain.signed(&host, grant_kind(&account, 28), T0 + 50 * SEC, &[&f.a]);
+    let prefix = grant.entries[0].1.clone();
+    let mut concurrent = Chain { objects: chain.objects.clone(), now: chain.now };
+    let signed = concurrent.signed(&host, grant_kind(&account, 30), T0 + 60 * SEC, &[&f.a]);
+    let (chain, claimant, _, t, v, _) =
+        vetoable_from(&f, (chain, claimant, host), 30 * SEC, 5 * SEC);
+    let x = prepare_activate(&chain.objects, now, &t).unwrap()
+        .finish(vec![]).unwrap().entries[0].1.clone();
+    let y = prepare_vetoed(&chain.objects, now, &t, &v).unwrap()
+        .finish(vec![]).unwrap().entries[0].1.clone();
+    let early = head(&account, &claimant, 4, &body_digest_of_env(&x), now - SEC);
+    let mut files = BTreeMap::from([
+        ("authority/00000001.json".into(), chain.objects.entries[0].clone()),
+        ("authority/00000002.json".into(), chain.objects.entries[1].clone()),
+        (format!("heads/{}.json", claimant.id), early.clone()),
+    ]);
+    let open = |files: &BTreeMap<String, Vec<u8>>, saved: Option<&Saved>| {
+        let mut reader = Reader::open(
+            files.clone(), files.keys().cloned().collect(), Identity::Controller(f.a.id.clone()),
+            EngineOptions::new(&account, [7; 32]), saved, now,
+        ).unwrap();
+        reader.load().unwrap();
+        reader
+    };
+    let mut reader = open(&files, None);
+    let ok = |body| Response { status: 200, headers: vec![], body };
+    let envelope = |b: &[u8]| serde_json::from_slice::<Value>(b).unwrap();
+    for (server, cursor, entries) in [
+        (&peer, 2, vec![envelope(&prefix), envelope(&y)]),
+        // A signed-only page still cannot skip the missing recording at 4.
+        (&peer, 3, vec![envelope(&signed.entries[0].1)]),
+        (&claimant, 3, vec![envelope(&x)]),
+    ] {
+        let Step::Request(req) = reader.exchange_next(&server.id).unwrap() else { panic!("head") };
+        assert!(req.url.ends_with("/head"));
+        let standing = head(&account, server, 4, &body_digest_of_env(&y), now);
+        reader.exchange_answer(&server.id, req.ticket, ok(standing)).unwrap();
+        let Step::Request(req) = reader.exchange_next(&server.id).unwrap() else { panic!("history") };
+        assert!(req.url.contains(&format!("/authority?after={cursor}&")));
+        let page = canonical(&json!({"entries": entries, "receipts": [], "more": cursor == 2})).unwrap();
+        let report = reader.exchange_answer(&server.id, req.ticket, ok(page)).unwrap();
+        if server.id == peer.id {
+            assert_eq!(report.faults, [Fault::HeadAhead { home: claimant.id.clone() }]);
+            if cursor == 2 {
+                assert_eq!(report.store, [("authority/00000003.json".to_owned(), prefix.clone())]);
+            } else {
+                assert!(report.store.is_empty());
+            }
+            assert_eq!(reader.account().head().0, 3);
+            assert!(matches!(reader.exchange_next(&server.id).unwrap(), Step::Done));
+        } else {
+            assert!(report.faults.is_empty(), "{:?}", report.faults);
+            assert_eq!(report.store, [("authority/00000004.json".to_owned(), y.clone())]);
+        }
+        files.extend(report.store);
+    }
+    let saved = reader.save([4; 32]).unwrap();
+    let reopened = open(&files, Some(&saved));
+    assert_eq!(reopened.account().head(), (4, body_digest_of_env(&y)));
+    let held = reopened.account().objects();
+    assert!(held.entries.contains(&x) && held.entries.contains(&y));
+    let corrected = head(&account, &claimant, 4, &body_digest_of_env(&y), now);
+    assert!(held.heads.contains(&early) && held.heads.contains(&corrected));
 }
 
 /// A reformatted copy of an envelope: the same two fields, pretty-printed and reordered. It is

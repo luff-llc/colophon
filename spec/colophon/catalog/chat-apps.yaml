@@ -1,0 +1,331 @@
+[
+  {
+    "id": "chat-apps.paid-access",
+    "title": "Know whether chat apps are paid for",
+    "summary": "The relay says, after every connect and every proof, whether this library's paid access covers chat apps (covered, not covered, other kinds only, can't check now, not confirmed, or a free development relay), what pays and until when. The device passes it up as a typed notice, never the relay's text, so a screen can say it in its own words.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "The relay sends its entitlement frame",
+        "result": "The device gets an access notice with state, payer, end and kinds"
+      }
+    ],
+    "states": [
+      "covered",
+      "not covered",
+      "other kind",
+      "unchecked",
+      "unconfirmed",
+      "free"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "chat-app pairings"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/gateway.rs#ChatAccess"
+        ],
+        "tests": [
+          "crates/colophon-core/src/gateway.rs#tests"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/ChatGateway.swift#Access"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ChatGateway.kt#ChatAccess"
+        ],
+        "tests": []
+      },
+      "js": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/relay.rs#access_words"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library that pays for podcasts only",
+        "when": "Sepia connects to the relay",
+        "then": "The device is told other kind, with podcasts as the kind paid for"
+      }
+    ],
+    "notes": [
+      "Typecase LibraryChatApps shows it (Settings › Library › Access › Chat Apps). The relay's frame carries a stable `code`; an older relay's `active` alone reads as covered or unchecked."
+    ]
+  },
+  {
+    "id": "chat-apps.connection-end",
+    "title": "See when a chat app's access ends, and keep it",
+    "summary": "A chat app's access has an end. When a call comes after it, the device says whether the time ran out (with the end) or the person removed it, so the relay can tell the chat app which. The person can move the end later (never past the device's own access).",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "A chat app calls after its end",
+        "result": "The device answers 401 ended with the end; after a removal, 401 revoked"
+      },
+      {
+        "trigger": "The person keeps a connection",
+        "result": "Its end and its key's end move together"
+      }
+    ],
+    "states": [
+      "live",
+      "ended",
+      "revoked"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "chat-app pairings"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/gateway.rs#Pairings::extend",
+          "crates/colophon-core/src/gateway.rs#Pairings::refusal"
+        ],
+        "tests": [
+          "crates/colophon-core/src/gateway.rs#tests"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/ChatGateway.swift#extend"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ChatGateway.kt#extend"
+        ],
+        "tests": []
+      },
+      "js": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A connection that ended on 12 Jan",
+        "when": "The chat app calls",
+        "then": "The relay tells it that its access ended on 12 Jan and how to connect again"
+      }
+    ],
+    "notes": [
+      "The CLI has no keep command yet; `mcp-approve` again after a new code."
+    ]
+  },
+  {
+    "id": "chat-apps.relay-membership",
+    "title": "The CLI proves its library to a charging relay",
+    "summary": "`colophon mcp --relay` names its library on connect and, when the relay asks, signs a colophon.membership call with the member's key for the relay's checker. The relay serves it only while the library is paid for; `colophon mcp` with no relay stays free.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "The relay asks for proof",
+        "result": "The CLI signs and sends a membership proof once per connection"
+      }
+    ],
+    "states": [
+      "proved",
+      "refused"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "chat-app pairings"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/gateway.rs#membership_body",
+          "crates/colophon-core/src/gateway.rs#membership_frame"
+        ],
+        "tests": [
+          "crates/colophon-core/src/gateway.rs#tests"
+        ]
+      },
+      "swift": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/relay.rs#membership_frame"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library with no paid access",
+        "when": "colophon mcp --relay connects to a charging relay",
+        "then": "It prints that chat apps are refused and that colophon mcp on this machine is free"
+      }
+    ],
+    "notes": [
+      "Needs a relay that charges every path (luff-mcp-relay, wt-chat)."
+    ]
+  },
+  {
+    "id": "chat-apps.follow-device-access",
+    "title": "Chat apps lose access with the device",
+    "summary": "A chat app reads only while the device (or CLI agent) it connected through can. When that access ends sooner, or the device is removed, its chat apps' connections end with it.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "The agent is removed while colophon mcp --relay runs",
+        "result": "Every pairing ends and the server says so"
+      }
+    ],
+    "states": [
+      "following",
+      "ended"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "chat-app pairings"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/gateway.rs#Pairings::clamp"
+        ],
+        "tests": [
+          "crates/colophon-core/src/gateway.rs#tests"
+        ]
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonSession/ChatGateway.swift#endPairings"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "partial",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ChatGateway.kt#endPairings"
+        ],
+        "tests": []
+      },
+      "js": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/relay.rs#follow_standing"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "An agent running colophon mcp --relay",
+        "when": "A phone removes the agent",
+        "then": "Its chat apps' connections end at the next sync"
+      }
+    ],
+    "notes": [
+      "On Apple, Typecase LibraryChatApps follows the flow (library change, device access end, removal)."
+    ]
+  }
+]

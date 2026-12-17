@@ -37,6 +37,7 @@ fn empty() -> SavedState {
         verifier: vec![],
         checkpoint: vec![],
         parts: vec![],
+        kept: vec![],
     }
 }
 fn unlock(engine: &AccountEngine, host: &Host) {

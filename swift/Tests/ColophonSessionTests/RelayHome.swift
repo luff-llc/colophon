@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Testing
 import ColophonSession
 
 /// The real relay as a home: `bun relay/server.js` started on loopback with a temporary data directory and the explicit
@@ -21,9 +22,11 @@ final class RelayHome: @unchecked Sendable {
     let agreement = P256.KeyAgreement.PrivateKey()
     /// The public base the account names (an `https://` name; spec §9.1).
     let base: String
-    let port: Int
+    private var boundPort: UInt16 = 0
+    var port: UInt16 { lock.withLock { boundPort } }
+    private var resolveFile: URL { dir.appendingPathComponent("resolve.json") }
     private let lock = NSLock()
-    private var process: Process?
+    private var process: (task: Process, exited: DispatchSemaphore)?
     private let dir: URL
     private let clock: URL
 
@@ -38,8 +41,11 @@ final class RelayHome: @unchecked Sendable {
     let scheduling: Bool
 
     /// A relay on `source` (the device's clock) runs its scheduler only on `tick()` unless `scheduling` says otherwise.
-    init(base: String, port: Int, clock source: (@Sendable () -> Int64)? = nil, scheduling: Bool? = nil) {
-        self.base = base; self.port = port; self.clockSource = source; self.scheduling = scheduling ?? (source == nil)
+    /// Whether the relay keeps wall time with no test clock: for journeys with a separate process (the CLI) on wall time.
+    let wallClock: Bool
+
+    init(base: String, clock source: (@Sendable () -> Int64)? = nil, scheduling: Bool? = nil, wallClock: Bool = false) {
+        self.base = base; self.clockSource = source; self.scheduling = scheduling ?? (source == nil); self.wallClock = wallClock
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("colophon-swift-relay-\(UUID().uuidString)")
         clock = dir.appendingPathComponent("clock")
     }
@@ -64,15 +70,6 @@ final class RelayHome: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: path.path) else { throw Failure.missing("the home module at \(path.path) (set COLOPHON_HOME_WASM)") }
         return path
     }
-    static func freePort() -> Int {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        defer { close(fd) }
-        var addr = sockaddr_in(); addr.sin_family = sa_family_t(AF_INET); addr.sin_port = 0; addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) } }
-        _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
-        return Int(UInt16(bigEndian: addr.sin_port))
-    }
 
     /// The private JWK the relay signs with.
     private var jwk: String {
@@ -87,30 +84,33 @@ final class RelayHome: @unchecked Sendable {
         let bun = try Self.bun(), module = try Self.module()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try String(clockSource?() ?? Self.nowMs()).write(to: clock, atomically: true, encoding: .utf8)
-        let resolve = Dictionary(uniqueKeysWithValues: peers.map { ($0.base, "http://127.0.0.1:\($0.port)/v1/libraries/home") })
         let config = dir.appendingPathComponent("config.json")
-        var settings: [String: Any] = ["resolve": resolve]
+        var settings: [String: Any] = [:]
         if let provision { settings["provision"] = try JSONSerialization.jsonObject(with: Data(provision.utf8)) }
         try JSONSerialization.data(withJSONObject: settings).write(to: config)
         let p = Process()
         p.executableURL = bun
-        p.arguments = [Self.repository.appendingPathComponent("relay/server.js").path, "--test-clock", "--config", config.path]
+        p.arguments = [Self.repository.appendingPathComponent("relay/server.js").path] + (wallClock ? [] : ["--test-clock"]) + ["--config", config.path]
         var env = ProcessInfo.processInfo.environment
-        env["COLOPHON_RELAY_PORT"] = String(port)
+        // Let Bun bind port zero itself. A restart keeps the original endpoint.
+        env["COLOPHON_RELAY_PORT"] = String(self.port)
+        env["COLOPHON_RELAY_RESOLVE_FILE"] = peers.isEmpty ? nil : resolveFile.path
         env["COLOPHON_RELAY_DATA"] = dir.appendingPathComponent("data").path
         env["COLOPHON_RELAY_HOME_SLOTS"] = "home=\(account)@\(base)"
         env["COLOPHON_HOME_KEY"] = jwk
         env["COLOPHON_HOME_WASM"] = module.path
         env["COLOPHON_PEER_ALLOW_PRIVATE"] = "1"
-        env["COLOPHON_RELAY_CLOCK_FILE"] = clock.path
+        env["COLOPHON_RELAY_CLOCK_FILE"] = wallClock ? nil : clock.path
         env["COLOPHON_RELAY_TICK_MS"] = scheduling ? "50" : "0"
         p.environment = env
         let out = Pipe(), inPipe = Pipe()
         p.standardOutput = out
         p.standardInput = inPipe
         p.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
         try p.run()
-        lock.withLock { process = p }
+        lock.withLock { process = (p, exited) }
         // The first stdout line is machine-readable: {"listening":{…}}.
         var line = Data()
         while !line.contains(0x0a) {
@@ -118,10 +118,25 @@ final class RelayHome: @unchecked Sendable {
             if chunk.isEmpty { throw Failure.noListeningLine(String(decoding: line, as: UTF8.self)) }
             line.append(chunk)
         }
-        guard String(decoding: line, as: UTF8.self).contains("\"listening\"") else { throw Failure.noListeningLine(String(decoding: line, as: UTF8.self)) }
+        guard let end = line.firstIndex(of: 0x0a),
+              let message = try JSONSerialization.jsonObject(with: line[..<end]) as? [String: [String: Any]],
+              let port = message["listening"]?["port"] as? UInt16, port > 0 else {
+            throw Failure.noListeningLine(String(decoding: line, as: UTF8.self))
+        }
         lock.withLock {
+            boundPort = port
             input = inPipe.fileHandleForWriting; output = out.fileHandleForReading
-            buffered = line.suffix(from: line.firstIndex(of: 0x0a)! + 1)
+            buffered = line.suffix(from: end + 1)
+        }
+        // The last relay to bind publishes the whole group's routes, including the first home's way back to it.
+        guard !peers.isEmpty else { return }
+        let homes = peers + [self]
+        guard homes.allSatisfy({ $0.port > 0 }) else { return }
+        for home in homes {
+            let routes = Dictionary(uniqueKeysWithValues: homes.filter { $0 !== home }.map {
+                ($0.base, "http://127.0.0.1:\($0.port)/v1/libraries/home")
+            })
+            try JSONEncoder().encode(routes).write(to: home.resolveFile, options: .atomic)
         }
     }
     /// One scheduler pass of the relay (its test hook: a `tick` line on stdin), on its clock, finished when it answers:
@@ -149,8 +164,14 @@ final class RelayHome: @unchecked Sendable {
     /// Sets the relay's clock: to the injected clock when there is one, else to now.
     func touch() { setClock(clockSource?() ?? Self.nowMs()) }
     func stop() {
-        let p = lock.withLock { () -> Process? in let p = process; process = nil; return p }
-        if let p, p.isRunning { p.terminate(); p.waitUntilExit() }
+        guard let child = lock.withLock({ defer { process = nil }; return process }) else { return }
+        if child.task.isRunning { child.task.terminate() }
+        // A Foundation waitUntilExit can stay in its run loop even after the child has exited.
+        // Never report a successful journey or erase the relay's data while shutdown is uncertain.
+        guard child.exited.wait(timeout: .now() + 10) == .success else {
+            Issue.record("The test relay did not confirm shutdown within ten seconds")
+            return
+        }
         try? FileManager.default.removeItem(at: dir)
     }
     static func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
@@ -179,7 +200,9 @@ final class RelayHome: @unchecked Sendable {
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
             relay.touch()
             guard request.url.hasPrefix(relay.base) else { throw URLError(.unsupportedURL) }
-            let local = "http://127.0.0.1:\(relay.port)/v1/libraries/home" + request.url.dropFirst(relay.base.count)
+            let port = relay.port
+            guard port > 0 else { throw Failure.missing("a started relay") }
+            let local = "http://127.0.0.1:\(port)/v1/libraries/home" + request.url.dropFirst(relay.base.count)
             let answer = try await inner.send(HttpRequest(ticket: request.ticket, home: request.home, method: request.method, url: local,
                                                           headers: request.headers, body: request.body))
             if answer.status == 403 {

@@ -1,0 +1,345 @@
+import ColophonKit
+import ColophonKeys
+import Foundation
+import os
+
+// Using another library on this device: by its address or a purchase, waiting to be let in, and putting back the
+// library this device had when the join fails or stops.
+extension DeviceLibraryFlow {
+    /// After `useLibrary(address:)`: opens the library once the request was approved, or stays in `.waiting`. A check
+    /// that can't reach the home keeps the code up and says so; a request past its end stops being checked.
+    public func checkAgain() async {
+        guard case .waiting(var waiting) = state else { return unavailableAction() }
+        // A check already running answers this one too.
+        guard !isWorking else { return }
+        if waiting.hasEnded { return }
+        if let ends = waiting.ends, ends <= settings.now() {
+            // Past its end no device allows the request: the screen offers Ask Again and Stop Asking instead.
+            waiting.hasEnded = true
+            state = .waiting(waiting)
+            return
+        }
+        await performLaunch(quietPasskey: false, checking: true)
+    }
+
+    /// Gives up on the library this device asked to join. The library it had before is put back when there was one;
+    /// otherwise the app opens a new library of its own on this device.
+    public func stopWaiting() async {
+        guard case .waiting = state, !isWorking else { return unavailableAction() }
+        isWorking = true
+        atHome = nil
+        if let meeting = answeredMeeting {
+            answeredMeeting = nil
+            await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
+        }
+        var restored = false
+        do {
+            if let note = try app.keychain.account() {
+                if let library = note.joiningInsteadOf {
+                    // Asked by address: nothing was moved, so the earlier library is only selected again.
+                    app = ownApp
+                    asideLibraries = nil
+                    restored = (try? app.keychain.reselect(library, abandoning: note.account)) != nil
+                }
+                if !restored {
+                    Self.forgetPutBack(app.keychain, note.account)
+                    try app.keychain.deselect(note.account)
+                }
+            }
+        } catch {
+            isWorking = false
+            notice = failed(error)
+            return
+        }
+        isWorking = false
+        await performLaunch(quietPasskey: false)
+        if case .open = state { notice = LibraryNotice(kind: .joinStopped(restored: restored)) }
+    }
+
+    /// Makes a new request after the last one ended unanswered, and waits again.
+    public func askAgain() async {
+        guard case .waiting(let waiting) = state, waiting.hasEnded || waiting.declined != nil, !isWorking else {
+            return unavailableAction()
+        }
+        isWorking = true
+        defer { isWorking = false }
+        // The new request takes the declined or ended one's place at the home, with no answer yet.
+        atHome = nil
+        do {
+            guard let note = try app.keychain.account(), let member = note.memberID,
+                  let medium = try app.records.resolve() as? FolderMedium else { throw SessionError.destinationChanged }
+            // The ended request is this device's own, unanswered: a new one (a new `created`) takes its place.
+            let stored = medium.folder.appendingPathComponent(OwnRequest.path(member))
+            if FileManager.default.fileExists(atPath: stored.path) { try FileManager.default.removeItem(at: stored) }
+            try await launch(tryQuietPasskey: false, expires: nil)
+        } catch {
+            notice = failed(error)
+        }
+    }
+
+    public var canUseAnotherLibrary: Bool {
+        guard allowsDeviceLibraryActions, case .open = state, let session, !isWorking else { return false }
+        // Another device or app still using this library holds it here. The library's home is a
+        // member too, and so are requests that were never approved and grants that ended: none of
+        // them is someone using it (Sepia's gate 9: a new library with a home hid this choice).
+        let nowMs = Int64(settings.now().timeIntervalSince1970 * 1000)
+        let others = session.members.filter {
+            $0.id != session.memberID && $0.revokedAt == nil && !$0.home && !$0.provisional
+                && ($0.expiresMs.map { $0 > nowMs } ?? true)
+        }
+        // What is in the library does not hide this choice: every way to another library confirms first, naming what
+        // the library on this device holds in every app (`contentsIfSetAside()`), and puts it back if the join fails.
+        return others.isEmpty
+    }
+
+    public func contentsIfSetAside() async -> LibraryContents? {
+        guard canUseAnotherLibrary || canSignInWithPasskey, let account = session?.libraryID,
+              let parts = try? await LibraryRecords.contents(app.records), !parts.isEmpty else { return nil }
+        let note = try? app.keychain.account()
+        let apps = note?.account == account ? note?.apps ?? [] : []
+        return LibraryContents(parts: parts, otherApps: apps.filter { $0 != settings.appName })
+    }
+
+    public var signInNeedsLeaveFirst: Bool {
+        guard allowsDeviceLibraryActions, let session, case .open = state else { return false }
+        return !canSignInWithPasskey && session.hasUsableContent && (home != nil || !session.homes.isEmpty)
+    }
+
+    /// Puts back the library a join set aside, and selects it again. False when it could not be put back: its records
+    /// stay in the set-aside folder, untouched.
+    func putBack(_ aside: SetAsideRecords, library: String, abandoning target: String?,
+                 discarding: [String] = []) async -> Bool {
+        do {
+            try await LibraryRecords.putBack(aside, to: app.records, privateContainer: app.privateContainer, discarding: discarding)
+            try app.keychain.reselect(library, abandoning: target)
+            return true
+        } catch {
+            Self.log.error("put back failed: \(Self.kind(of: error), privacy: .public)")
+            Self.trace(error)
+            return false
+        }
+    }
+
+    /// Why a join failed, in the words a person reads.
+    static func joinProblem(for error: any Error) -> JoinProblem {
+        switch error {
+        case HomeTransportError.offline: .offline
+        case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _): .homeBusy
+        case JoinError.refused, HomeTransportError.invalidRequest, HomeTransportError.insecureEndpoint, SessionError.insecureHome,
+             JoinError.rejected(code: "unavailable", detail: _): .homeUnreachable
+        default: .other
+        }
+    }
+
+    /// The verified history names this device as removed, or its access as ended (not "not yet let in").
+    static func isRemoval(_ error: any Error) -> Bool {
+        if case JoinError.rejected(let code, _) = error { return code == "refused:revoked" || code == "refused:expired" }
+        return false
+    }
+
+    public var canFindHostedLibrary: Bool { settings.findHosted != nil && canUseAnotherLibrary }
+
+    /// Finds the library the person's purchase pays for, or that a rented home's setup code sets up, and asks to join
+    /// it, as `useLibrary(address:)` does. Nothing is set aside when nothing is found, and the notice says why. Cancelling
+    /// the calling task stops the lookup.
+    public func findHostedLibrary(setupCode: String?) async {
+        guard let find = settings.findHosted, canUseAnotherLibrary, !isWorking else { return }
+        let code = setupCode.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        isWorking = true
+        notice = nil
+        let lookup = await find(code)
+        isWorking = false
+        guard !Task.isCancelled else { return }
+        switch lookup {
+        case .failed(let failure): notice = LibraryNotice(kind: .hostedLookup(failure))
+        case .found(let account, let home): await useLibrary(address: Self.address(account: account, home: home))
+        }
+    }
+
+    /// The note left behind once a join is given up must not promise a put-back the next time it is used.
+    private static func forgetPutBack(_ keychain: DeviceKeychain, _ account: String) {
+        try? keychain.updateAccount(account) { note in
+            note.joiningInsteadOf = nil
+        }
+    }
+
+    public func useLibrary(address: String) async {
+        guard !isWorking else { return }
+        guard let target = Self.parseAddress(address, allowingLoopbackHTTP: allowsLoopbackHome) else {
+            notice = LibraryNotice(kind: .notALibraryAddress)
+            return
+        }
+        guard canUseAnotherLibrary else { return unavailableAction() }
+        await switchLibrary(to: target)
+    }
+
+    /// Whether `text` has the shape of a library address (`<library ID> <https home>`), for a screen to check as it is typed.
+    public nonisolated static func isLibraryAddress(_ text: String) -> Bool { parseAddress(text) != nil }
+
+    /// Asks to join `target`, keeping this app's records where they are: the joined library opens beside them (as the
+    /// kept library of a bring-in does), so once this device is let in the journey offers to bring them in, and a
+    /// join that fails or is given up only selects the earlier library again. Nothing is moved or set aside.
+    func switchLibrary(to target: (account: String, home: URL)) async {
+        var previous: (library: String, records: String)?
+        await manage { session in
+            // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a
+            // failed join selects it again.
+            guard target.account != session.libraryID, let account = session.libraryID,
+                  let selected = try app.keychain.account()?.account, target.account != selected,
+                  selected == account || asideLibraries == LibraryPair(source: account, kept: selected)
+            else { throw SessionError.destinationChanged }
+            guard let records = try await LibraryRecords.inspect(ownApp.records, now: settings.now()).account
+            else { throw SessionError.destinationChanged }
+            await session.lock()
+            do { try app.keychain.deselect(selected) } catch { await session.unlock(); throw error }
+            self.session = nil
+            pendingApproval = nil
+            waitingRequests = []
+            home = nil
+            state = .starting
+            previous = (selected, records)
+        }
+        guard let previous else { return }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let kept = try keptApp(target.account)
+            let opening = try await ColophonDevice.join(kept, account: target.account, home: target.home,
+                                                        homeLabel: target.home.host() ?? "")
+            // Remember the library to go back to, so Stop Asking can after a relaunch too, and that this app's own
+            // records stay beside the joined library while it waits.
+            try? kept.keychain.updateAccount(target.account) { note in
+                note.joiningInsteadOf = previous.library
+                note.joiningKeptLabel = nil
+                note.joiningKeptFrom = previous.records
+            }
+            app = kept
+            asideLibraries = LibraryPair(source: previous.records, kept: target.account)
+            switch opening {
+            case .waiting(let request):
+                state = .waiting(waitingScreen(for: request, note: try? app.keychain.account()))
+                await askAtHome(request)
+            case .noAccount: throw SessionError.destinationChanged
+            case .opened(let candidate):
+                candidate.stopSync()
+                await performLaunch(quietPasskey: false)
+            }
+        } catch {
+            Self.log.error("join failed: \(Self.kind(of: error), privacy: .public)")
+            Self.trace(error)
+            let problem = Self.joinProblem(for: error)
+            app = ownApp
+            asideLibraries = nil
+            // Nothing was joined: the library this device had is selected again, as it was.
+            let restored = (try? app.keychain.reselect(previous.library, abandoning: target.account)) != nil
+            if !restored, let note = try? app.keychain.account(), note.account == target.account {
+                Self.forgetPutBack(app.keychain, note.account)
+                try? app.keychain.deselect(note.account)
+            }
+            await performLaunch(quietPasskey: false)
+            notice = LibraryNotice(kind: .joinFailed(problem, restored: restored))
+        }
+    }
+
+    /// A home the person typed for passkey sign-in: a home's address (`https://host`, the library's place there named by
+    /// `account`) or a whole library address (`<library ID> <home address>`), which then names its own library.
+    nonisolated static func parseHome(_ text: String, account: String, allowingLoopbackHTTP: Bool = false) -> (account: String, home: URL)? {
+        if let whole = parseAddress(text, allowingLoopbackHTTP: allowingLoopbackHTTP) { return whole }
+        return parseAddress("\(account) \(text)", allowingLoopbackHTTP: allowingLoopbackHTTP)
+    }
+
+    /// `<library ID> <https home>`: a 64-hex library ID and its home. The home is usually its origin
+    /// (`https://host`), and the library's place there is named by its ID, so an address carries no name; a full URL of
+    /// a place someone named is taken as given.
+    /// `allowingLoopbackHTTP` also takes a plain `http` home on this machine, for a test home (`allowsLoopbackHome`).
+    nonisolated static func parseAddress(_ text: String, allowingLoopbackHTTP: Bool = false) -> (account: String, home: URL)? {
+        let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard parts.count == 2, parts[0].count == 64, parts[0].allSatisfy(\.isHexDigit),
+              let url = URL(string: parts[1]), HomeLimits.isAllowed(url, allowingLoopbackHTTP: allowingLoopbackHTTP),
+              url.query == nil, url.fragment == nil else { return nil }
+        let account = parts[0].lowercased()
+        let path = url.path(percentEncoded: false)
+        guard path.isEmpty || path == "/" else { return (account, url) }
+        var origin = url.absoluteString
+        while origin.hasSuffix("/") { origin.removeLast() }
+        guard let place = URL(string: origin + "/v1/libraries/" + account) else { return nil }
+        return (account, place)
+    }
+
+    /// The address another device or app takes: `<library ID> <home>`, with the home's origin when the library's place
+    /// there is named by its ID.
+    nonisolated static func address(account: String, home: URL) -> String {
+        var place = home.absoluteString
+        while place.hasSuffix("/") { place.removeLast() }
+        let suffix = "/v1/libraries/" + account
+        if place.hasSuffix(suffix), home.path(percentEncoded: false).trimmingCharacters(in: ["/"]) == "v1/libraries/" + account {
+            return "\(account) \(place.dropLast(suffix.count))"
+        }
+        // Any other place is given exactly as the home names it, so the joining device asks the same place.
+        return "\(account) \(home.absoluteString)"
+    }
+
+    /// How long a device's request to join can be allowed after it was made. The `colophon` CLI keeps the same rule
+    /// (`colophon_core::v05::members::JOIN_REQUEST_LIFETIME_MS`): a device allows no request older than this, and the
+    /// waiting device shows when its request ends and offers to ask again.
+    public nonisolated static let requestLifetime: TimeInterval = 7 * 86_400
+
+    /// When a device's request to join (an envelope) stops being one a device allows: its `created` plus
+    /// `requestLifetime`. Nil for an app's or agent's request, which keeps no such end.
+    nonisolated static func requestEnd(_ raw: Data) -> Date? {
+        guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,
+              let body = Data(base64Encoded: text), let value = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              value["kind"] as? String == "device",
+              let created = value["created"] as? String, let made = try? Date(created, strategy: .iso8601) else { return nil }
+        return made.addingTimeInterval(requestLifetime)
+    }
+
+    /// The waiting screen for a request: its envelope as one base64url line, which `colophon approve` and another
+    /// device's Let a Device In read.
+    static func waiting(for request: DeviceRequest, keptLabel: String? = nil) -> WaitingForDevice {
+        var waiting = WaitingForDevice(code: SessionWorker.base64url(request.request), link: nil, approvers: [], canUsePasskey: false)
+        waiting.keptLibraryLabel = keptLabel
+        waiting.ends = requestEnd(request.request)
+        return waiting
+    }
+
+    /// The waiting screen with what this device knows: whether a passkey can be asked for here, whether stopping puts a
+    /// library back, and whether the request has ended.
+    func waitingScreen(for request: DeviceRequest, note: DeviceAccount?) -> WaitingForDevice {
+        var waiting = Self.waiting(for: request, keptLabel: note?.joiningKeptLabel)
+        waiting.canUsePasskey = ceremonies.supportsPRF(kind: .passkey)
+        waiting.putsBackLibrary = note?.joiningInsteadOf != nil
+        waiting.hasEnded = waiting.ends.map { $0 <= settings.now() } ?? false
+        if let atHome, atHome.member == request.memberID {
+            waiting.atHome = atHome.kept
+            waiting.declined = atHome.declined
+        }
+        waiting.answeredBy = answeredMeeting?.from
+        return waiting
+    }
+
+    /// Puts this device's request in its library's home's inbox, so the library's devices see it without scanning, and
+    /// reads the answer there on each check: a Don't Allow shows on the waiting screen. A home that keeps no inbox, or
+    /// can't be reached, leaves the code as the way in. A meeting a device of the library answered gets the request too.
+    func askAtHome(_ request: DeviceRequest) async {
+        guard let base = URL(string: request.home) else { return }
+        let transport = inboxTransport
+        var answer: HomeInbox.Status?
+        if atHome?.member == request.memberID, atHome?.kept == true {
+            answer = try? await HomeInbox.status(memberID: request.memberID, base: base, transport: transport)
+        }
+        if answer == nil { answer = try? await HomeInbox.post(request: request.request, base: base, transport: transport) }
+        atHome = (request.memberID, answer != nil, answer?.declined)
+        if let meeting = answeredMeeting, !meeting.delivered, OwnRequest.account(request.request) == request.account {
+            if (try? await HomeInbox.deliverMeeting(id: meeting.id, request: request.request, place: meeting.place,
+                                                     transport: transport)) != nil {
+                answeredMeeting?.delivered = true
+            }
+        }
+        guard case .waiting(var waiting) = state, waiting.code == SessionWorker.base64url(request.request) else { return }
+        waiting.atHome = answer != nil
+        waiting.declined = answer?.declined
+        waiting.answeredBy = answeredMeeting?.from
+        state = .waiting(waiting)
+    }
+}

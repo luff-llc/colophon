@@ -119,6 +119,25 @@ impl Rules {
         Ok(rules)
     }
 
+    fn field_writer(writers: &Choices, author: &str, controller: bool) -> bool {
+        writers.contains("any")
+            || writers.contains(author)
+            || (controller && writers.contains("controllers"))
+    }
+
+    pub(super) fn can_retract(
+        &self,
+        payload: &Value,
+        merge: Merge,
+        author: &str,
+        controller: bool,
+    ) -> bool {
+        self.writers.iter().all(|(name, writers)| {
+            (merge != Merge::Replace && payload.get(name).is_none())
+                || Self::field_writer(writers, author, controller)
+        })
+    }
+
     pub(super) fn check(
         &self,
         payload: &Map<String, Value>,
@@ -140,11 +159,7 @@ impl Rules {
         for (field, writers) in &self.writers {
             let writes =
                 payload.contains_key(field) || (merge == Merge::Replace && before(field).is_some());
-            if writes
-                && !(writers.contains("any")
-                    || writers.contains(author)
-                    || (controller && writers.contains("controllers")))
-            {
+            if writes && !Self::field_writer(writers, author, controller) {
                 return Err(format!("writers: {field}"));
             }
         }
@@ -216,7 +231,9 @@ impl KindState {
         context: FoldContext<'_>,
     ) -> Option<Value> {
         let before = self.invalid;
-        let FoldContext { kind, controller, .. } = context;
+        let FoldContext {
+            kind, controller, ..
+        } = context;
         self.apply_version(operation, context);
         if self.invalid == before {
             return None;

@@ -53,7 +53,24 @@ pub enum CliError {
     },
 }
 
+pub(crate) fn usage(s: impl Into<String>) -> CliError {
+    CliError::Usage(s.into())
+}
+
 impl CliError {
+    pub(crate) fn with_detail(mut self, describe: impl FnOnce(&str) -> String) -> Self {
+        let detail = match &mut self {
+            Self::HeadAhead => return Self::refused(self.reason(), &describe(self.detail())),
+            Self::Usage(detail)
+            | Self::Local(detail)
+            | Self::Refused { detail, .. }
+            | Self::Standing { detail, .. }
+            | Self::Transport { detail, .. } => detail,
+        };
+        *detail = describe(detail);
+        self
+    }
+
     /// A refusal, sorted into a standing problem when the reason is one.
     pub fn refused(reason: &str, detail: &str) -> Self {
         if STANDING_REASONS.contains(&reason) {
@@ -86,6 +103,13 @@ impl CliError {
             retry_after: None,
         }
     }
+    /// The home asked this computer to wait `secs`: `why`, then when to try again.
+    pub fn wait(why: &str, now_ms: i64, secs: u64) -> Self {
+        Self::Transport {
+            detail: format!("{why} {}", crate::words::try_after(now_ms, secs)),
+            retry_after: Some(secs),
+        }
+    }
     /// The process exit code.
     pub fn exit_code(&self) -> i32 {
         match self {
@@ -115,7 +139,9 @@ impl CliError {
     pub fn detail(&self) -> &str {
         match self {
             Self::Usage(d) | Self::Local(d) => d,
-            Self::HeadAhead => "the home's head is ahead of it",
+            Self::HeadAhead => {
+                "The library's home has changes this computer can't check yet. Sync again in a moment."
+            }
             Self::Refused { detail, .. }
             | Self::Standing { detail, .. }
             | Self::Transport { detail, .. } => detail,
@@ -146,7 +172,15 @@ impl From<colophon_core::v05::Failure> for CliError {
     fn from(f: colophon_core::v05::Failure) -> Self {
         use colophon_core::v05::Failure;
         match &f {
-            Failure::Refused(_) => Self::refused(&f.code().replace("refused:", ""), f.detail()),
+            Failure::Refused(_) => {
+                let code = f.code().replace("refused:", "");
+                // A core refusal's detail is often its code alone: say it in words.
+                let detail = match crate::words::reason(&code) {
+                    Some(words) if !f.detail().contains(' ') => words,
+                    _ => f.detail(),
+                };
+                Self::refused(&code, detail)
+            }
             _ => Self::Refused {
                 reason: f.code(),
                 detail: f.detail().to_string(),

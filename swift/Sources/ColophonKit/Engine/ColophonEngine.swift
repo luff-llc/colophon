@@ -20,6 +20,9 @@ import Foundation
 public actor ColophonEngine {
     private let queue: DispatchSerialQueue
     private let box = EngineBox()
+    /// The engine while its saved folds may answer outside its queue (`unlockEpochsBeforeLoad` until a lock): the core
+    /// holds them outside its own lock, so a first-rows read never waits behind a load, an exchange or a sync.
+    private let early = EarlyReader()
 
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
@@ -68,7 +71,7 @@ public actor ColophonEngine {
             let identity = identity, account = account
             box.engine = try deviceKey.withUnsafeData { key in
                 try AccountEngine.open(source: source, listing: listing, identity: identity, account: account,
-                    namespaces: namespaces, batch: batch, saved: saved ?? SavedState(verifier: Data(), checkpoint: Data(), parts: []),
+                    namespaces: namespaces, batch: batch, saved: saved ?? SavedState(verifier: Data(), checkpoint: Data(), parts: [], kept: []),
                     key: key, nowMs: nowMs)
             }
         } catch { throw ColophonError.wrap(error) }
@@ -87,6 +90,7 @@ public actor ColophonEngine {
 
     /// Overwrites the engine's keys and opened plaintext and releases it. Further calls are `.locked`.
     public func lock() {
+        early.engine = nil
         guard let engine = box.engine else { return }
         _ = try? engine.lock()
         box.engine = nil
@@ -100,9 +104,27 @@ public actor ColophonEngine {
     public func finishUnlockEpochs(answers: [HostEpochAnswer]) throws -> Changes {
         try run { engine in try answers.withRecords { try engine.finishUnlockEpochs(answers: $0) } }
     }
+    /// `finishUnlockEpochs` without the load: reads answer from the saved folds (`querySavedJson`) and the host loads next.
+    public func unlockEpochsBeforeLoad(answers: [HostEpochAnswer]) throws -> Changes {
+        let changes = try run { engine in try answers.withRecords { try engine.unlockEpochsBeforeLoad(answers: $0) } }
+        early.engine = box.engine
+        return changes
+    }
+
+    /// `querySavedJson` from the saved folds, off the engine's queue: nil when this engine has none to answer from (not
+    /// unlocked early, or locked). The core answers from the loaded engine once its load returned, and declines
+    /// (`unavailable`) a fold the listing has moved past.
+    /// The load returned: reads go through the engine's queue again.
+    public nonisolated func endEarlyReads() { early.engine = nil }
+
+    public nonisolated func querySavedEarly(namespace: String, name: String, argsJson: String) throws -> String? {
+        guard let engine = early.engine else { return nil }
+        do { return try engine.querySavedJson(namespace: namespace, name: name, argsJson: argsJson) }
+        catch { throw ColophonError.wrap(error) }
+    }
 
     /// Drops the engine after the call that ended in `.integrity` (it is unusable; do not call `lock`).
-    public func discard() { box.engine = nil }
+    public func discard() { early.engine = nil; box.engine = nil }
 
     // MARK: Prepare, sign, finish
 
@@ -136,6 +158,17 @@ private extension Optional where Wrapped == String {
 }
 
 /// Holds the engine so that dropping the last reference locks it.
+/// The engine reference `querySavedEarly` reads from any thread; the lock guards the reference only (the core's saved
+/// reader is safe to call while the engine's queue runs a load).
+private final class EarlyReader: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: AccountEngine?
+    var engine: AccountEngine? {
+        get { lock.withLock { held } }
+        set { lock.withLock { held = newValue } }
+    }
+}
+
 private final class EngineBox: @unchecked Sendable {
     var engine: AccountEngine?
     deinit { if let engine { _ = try? engine.lock() } }

@@ -314,14 +314,37 @@ fn access_ended_and_released_stop_reconnecting_until_the_history_changes() {
         s.on_closed(Some(1000), 6),
         [StreamEvent::Blocked(Blocked::Released)]
     );
-    // An upgrade refused as revoked: blocked as well.
-    let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
-    assert_eq!(s.next(0), StreamStep::NeedTicketCall);
-    s.ticket_request(b"c", 0).unwrap();
-    s.on_ticket(Some(&ok_ticket(&ticket(1))), 0);
-    let _ = s.next(0);
-    let ev = s.on_refused(&status(403, json!({"result": "refused:revoked"})), 1);
-    assert_eq!(ev, [StreamEvent::Blocked(Blocked::AccessEnded)]);
+    // A body takes precedence. A socket without one needs a single, exact result.
+    let revoked = ("Colophon-Result".to_string(), "refused:revoked".to_string());
+    let ticket_error = ("colophon-result".to_string(), "refused:ticket".to_string());
+    let list = ("colophon-result".into(), "refused:revoked, refused:ticket".into());
+    for (code, body, headers, blocked) in [
+        (403, r#"{"result":"refused:revoked"}"#, vec![ticket_error.clone()], true),
+        (403, r#"{"result":"refused:ticket"}"#, vec![revoked.clone()], false),
+        (403, "", vec![revoked.clone()], true),
+        (403, "", vec![revoked.clone(), ticket_error], false),
+        (403, "", vec![revoked.clone(), revoked.clone()], false),
+        (403, "", vec![list], false),
+        (403, "", vec![], false),
+        (401, "", vec![revoked], false),
+    ] {
+        let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
+        assert_eq!(s.next(0), StreamStep::NeedTicketCall);
+        s.ticket_request(b"c", 0).unwrap();
+        s.on_ticket(Some(&ok_ticket(&ticket(1))), 0);
+        let _ = s.next(0);
+        let response = Response {
+            status: code,
+            headers,
+            body: body.as_bytes().to_vec(),
+        };
+        let ev = s.on_refused(&response, 1);
+        if blocked {
+            assert_eq!(ev, [StreamEvent::Blocked(Blocked::AccessEnded)]);
+        } else {
+            assert!(matches!(ev[0], StreamEvent::Down { .. }), "{ev:?}");
+        }
+    }
 }
 
 #[test]

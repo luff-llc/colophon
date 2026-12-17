@@ -270,10 +270,8 @@ export function prepare(dataRoot, env) {
 
 /**
  * "Never two relays on one data directory", across containers. The relay's own lock
- * (`<dataDir>/.relay.lock`) names a process ID, and each container has its own PID namespace: a
- * second container cannot tell a live owner from a dead one by PID, and after an unclean stop
- * (SIGKILL, OOM, power loss) the restarted relay sees its own PID in the stale lock and refuses
- * for ever. So the container holds a lock of its own on the volume, kept fresh by a heartbeat (its
+ * (`<dataDir>/.relay.lock`) identifies a process within one PID namespace. A second container
+ * cannot verify that process. The container holds a lock of its own on the volume, kept fresh by a heartbeat (its
  * mtime, every `beatMs`): another start refuses while it is fresher than `staleMs`, and takes it
  * over once it is older. Holding it, a relay lock left in the data directory can only be from a
  * container that is gone, so it is removed before the relay starts; the relay then takes its own

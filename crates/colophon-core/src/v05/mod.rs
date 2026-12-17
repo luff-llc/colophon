@@ -16,6 +16,7 @@ pub mod floor;
 pub mod heads;
 pub mod history;
 pub mod home_stream;
+pub mod inbox;
 pub(crate) mod hpke_wiped;
 pub mod ids;
 pub mod join;

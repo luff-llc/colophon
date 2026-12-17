@@ -7,9 +7,52 @@ use std::io::{IsTerminal, Write};
 fn process_env(a: &args::Args, interactive: bool) -> Result<Env, CliError> {
     let root = match &a.dir {
         Some(d) => std::path::PathBuf::from(d),
-        None => dir::default_root()?,
+        None => approve_root(a)?.unwrap_or(dir::default_root()?),
     };
-    Ok(Env::process(root, interactive))
+    let env = Env::process(root, interactive);
+    #[cfg(feature = "test-hooks")]
+    if let Some(value) = std::env::var_os("COLOPHON_TEST_HOME_PORT") {
+        let port = value
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| CliError::local("COLOPHON_TEST_HOME_PORT must be in 1..=65535"))?;
+        return Ok(Env {
+            transport: colophon_cli::transport::local_home("https://home.test", port),
+            ..env
+        });
+    }
+    Ok(env)
+}
+
+/// `approve` without `--dir`, run as the owner (no `--as`): the folder on this computer that
+/// holds the key of the library the request names. One folder: use it and say so. Several:
+/// refuse and list them, since picking one would be a guess. None: say so, with where it looked.
+fn approve_root(a: &args::Args) -> Result<Option<std::path::PathBuf>, CliError> {
+    let Command::Ext { name, rest } = &a.command else { return Ok(None) };
+    if name != "approve" || a.member.is_some() {
+        return Ok(None);
+    }
+    let Some(library) = colophon_cli::owner::approve_library(rest) else { return Ok(None) };
+    let found = dir::roots_holding(&library);
+    let short = &library[..library.len().min(12)];
+    match found.as_slice() {
+        [] => Err(CliError::local(format!(
+            "no key of library {short}… is on this computer (looked in the default folder and ~/.config/colophon/projects). Run this on the computer that holds the library's key, or pass --dir with the folder that holds it."
+        ))),
+        [one] => {
+            if dir::default_root().ok().as_ref() != Some(one) {
+                eprintln!("colophon: using the key of library {short}… in {}", one.display());
+            }
+            Ok(Some(one.clone()))
+        }
+        many => {
+            let list: Vec<String> = many.iter().map(|p| format!("  {}", p.display())).collect();
+            Err(CliError::Usage(format!(
+                "more than one folder on this computer holds a key of library {short}…:\n{}\nRun it again with --dir and the one to use.",
+                list.join("\n")
+            )))
+        }
+    }
 }
 
 /// `colophon mcp`: standard output carries only protocol messages, so a failure is said on

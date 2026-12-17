@@ -26,12 +26,22 @@
 //! - **Bounds.** A message is at most [`MAX_LINE`] bytes; a longer one is answered with a
 //!   JSON-RPC error and skipped without being held in memory. Inputs are then bounded by the
 //!   core as for `call`.
+//! - **Not let in yet.** A key whose request waits, whose access ended or was removed still
+//!   gets a server: `tools/list` offers `library_status`, which says what it waits for, since
+//!   when and where a person approves it (with the request line), and every other call is
+//!   `isError` with that reason. Each message looks again, so the tools appear once it is in.
+//! - **Library tools.** Beside the member's own tools: `library_status`, `library_changes`
+//!   (what waits to change and when), `library_homes`, `library_proposals`, `library_requests`
+//!   (the devices waiting at the home to be let in), `library_purchases` (no receipts) and `library_conflicts`, all reads. None lets a key in
+//!   or changes keys.
 //! - Standard output carries only protocol messages. Diagnostics go to standard error.
-use crate::commands::call_tool;
-use crate::dir::select_member;
-use crate::error::CliResult;
+use crate::commands::{call_tool, Report};
+use crate::dir::{select_member, MemberDir};
+use crate::error::{CliError, CliResult};
+use crate::state::MemberFile;
 use crate::host::{Env, Session};
-use colophon_core::domain::Spec;
+use colophon_core::domain::{Effect, Spec};
+use colophon_core::gateway::{mcp::pairing_tools, GatewayCall};
 use colophon_core::v05::account::Account;
 use serde_json::Value;
 use std::io::{BufRead, Write};
@@ -70,23 +80,52 @@ impl Surface for MemberTools<'_> {
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
-        if !Account::has_tool(&crate::modules(), tool) {
-            return Called::Unknown;
+        self.dispatch(tool, input, request_id, None)
+    }
+}
+
+impl MemberTools<'_> {
+    pub(crate) fn dispatch(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        chat: Option<(&GatewayCall, Option<&[String]>)>,
+    ) -> Called {
+        // Project only this spec. A refused chat request must not contact the
+        // home. A catch-up may narrow the grant, so repeat the check afterwards.
+        let offered = |session: &Session| {
+            let Some((call, namespaces)) = chat else {
+                return session.effect_of(tool);
+            };
+            let spec = session.tools().into_iter().find(|s| s.name == tool)?;
+            pairing_tools(&[spec], call.propose, namespaces).first()?.effect
+        };
+        let refused = || Called::refused("outOfScope", "this chat app may not call that tool");
+        let effect = offered(&self.session);
+        if effect.is_none() {
+            if chat.is_some() {
+                return refused();
+            }
+            // Unknown built-in grants still reach the member dispatcher.
+            if !Account::has_tool(&crate::modules(), tool) {
+                return Called::Unknown;
+            }
         }
-        let read = self
-            .session
-            .tools()
-            .iter()
-            .any(|t| t.name == tool && t.effect == Some(colophon_core::domain::Effect::Read));
         let now = self.env.now();
-        let fresh = read && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
+        let fresh = effect == Some(Effect::Read)
+            && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
         if !fresh {
             if let Err(e) = self.session.sync(self.env) {
                 return Called::Failed(e.to_json());
             }
             self.synced_ms = Some(now);
+            if chat.is_some() && offered(&self.session).is_none() {
+                return refused();
+            }
         }
-        match call_tool(self.env, &mut self.session, tool, input, request_id, true) {
+        let pairing = chat.map(|(call, _)| call.pairing.as_str());
+        match call_tool(self.env, &mut self.session, tool, input, request_id, true, pairing) {
             Ok(r) => Called::Reply(r.value),
             Err(e) => Called::Failed(e.to_json()),
         }
@@ -97,37 +136,144 @@ impl Surface for MemberTools<'_> {
 // relay pairing or agent grant is scoped to a single member.
 struct LocalTools<'a>(MemberTools<'a>);
 
-impl LocalTools<'_> {
-    fn can_select_library(&self) -> bool {
-        use colophon_core::v05::account::Standing;
-        match self.0.session.engine.account().me() {
-            Standing::Controller(_) => true,
-            Standing::Member(m) => m.member.kind == colophon_core::model::MemberKind::Device && m.member.revoked_at.is_none(),
-            _ => false,
+// These tools can select local keys for a second library. Offer them on the local
+// device surface only. Relay and scoped chat connections cannot select other keys.
+const COMBINE_STEPS: &[(&str, crate::combine::Step, &str)] = &[
+    ("combine_bring_in", crate::combine::Step::BringIn, "Bring records from another local library into this library. The source stays open."),
+    ("combine_close", crate::combine::Step::Close, "Permanently close the source library by full ID with its own keys. Confirm this separately with its owner."),
+    ("combine_take_back", crate::combine::Step::TakeBack, "Remove records that were brought into this library from the given source library ID."),
+];
+
+pub(crate) fn can_select_library(session: &Session, now: i64) -> bool {
+    use colophon_core::v05::account::Standing;
+    match session.engine.account().me() {
+        Standing::Controller(key) => !key.provisional && !key.suspended,
+        Standing::Member(m) => {
+            m.member.kind == colophon_core::model::MemberKind::Device
+                && m.member.revoked_at.is_none()
+                && !m.provisional
+                && m.expires_ms.is_none_or(|end| now <= end)
         }
+        _ => false,
+    }
+}
+
+/// Tools about the library itself, offered on the local surface beside the member's own: where
+/// this key stands, what is waiting to change, the homes, and how suggestions were answered.
+const LIBRARY_TOOLS: &[(&str, &str)] = &[
+    ("library_status", "Where this key stands in the library: what it may read, change or suggest and until when, changes left, last catch-up, purchases, or what it waits for and where a person approves it."),
+    ("library_changes", "What is waiting to change in the library (keys, homes, access) and when each takes effect, and what changed that no key on this computer signed."),
+    ("library_homes", "The library's homes, and a change to them that waits, with its date."),
+    ("library_proposals", "The suggestions made in the parts of the library this key reads, and how each was answered."),
+    ("library_requests", "The devices waiting at the library's home to be let in: who asks, what for, when they asked and when each request ends. Read only: a person lets a device in, or doesn't, on a device of the library or with `colophon approve` / `colophon requests decline`."),
+    ("library_purchases", "The purchases the library keeps: which app bought each, what it covers, until when, and whether it is live or ended. No receipt is returned."),
+    ("library_conflicts", "What was changed on two devices at once and kept aside (a book's reading plan, a note's text), with each version and who wrote it. A person keeps one in an app or with `colophon conflicts keep`."),
+];
+
+fn library_spec(name: &str, description: &str) -> Spec {
+    Spec {
+        name: name.into(),
+        description: description.into(),
+        input_schema: serde_json::json!({"type": "object", "additionalProperties": false, "properties": {}}),
+        effect: Some(Effect::Read),
+    }
+}
+
+/// `library_status` for a key that is in: [`crate::commands::access_words`] and the facts behind it.
+fn status_of(env: &Env, s: &Session) -> Value {
+    let (state, detail) = crate::commands::access_words(&s.member, &s.state, env.now());
+    let account = s.engine.account();
+    let kept = account
+        .declared_namespaces()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|d| d["namespace"] == "library.purchases");
+    let readable = s.tools().iter().any(|t| t.name.starts_with("library.purchases__"));
+    let purchases = match (kept, readable) {
+        (false, _) => "This library keeps no purchases.",
+        (true, false) => "This library keeps purchases, and this key can't read them.",
+        (true, true) => "This library keeps purchases; the library.purchases tools read them.",
+    };
+    let standing = s.state.standing.clone().unwrap_or(Value::Null);
+    serde_json::json!({
+        "ok": true, "state": state, "detail": format!("{detail} {purchases}"),
+        "label": s.member.label, "library": s.member.account,
+        "expiresAt": standing["expires_ms"].as_i64().map(colophon_core::v05::write::format_date),
+        "lastSyncAt": s.state.last_sync_ms.map(colophon_core::v05::write::format_date),
+        "purchases": {"kept": kept, "readable": readable},
+    })
+}
+
+impl LocalTools<'_> {
+    fn library_call(&mut self, tool: &str) -> Option<Called> {
+        let MemberTools { env, session, synced_ms } = &mut self.0;
+        if !LIBRARY_TOOLS.iter().any(|(n, _)| *n == tool) {
+            return None;
+        }
+        let fault = if tool == "library_conflicts" {
+            if let Err(e) = session.sync_required(env) {
+                return Some(Called::Failed(e.to_json()));
+            }
+            None
+        } else {
+            session.sync(env).err()
+        };
+        if fault.is_none() {
+            *synced_ms = Some(env.now());
+        }
+        let answer = match tool {
+            "library_status" => Ok(status_of(env, session)),
+            "library_changes" => crate::changes::local_keys(env, &session.dir.account)
+                .map(|keys| crate::changes::report(session, &keys, session.state.shown_seq).0.detailed()),
+            "library_homes" => Ok(crate::owner::homes_report(session, None).detailed()),
+            "library_requests" => crate::requests::report(env, session).map(Report::detailed),
+            "library_purchases" => crate::purchases::report(session).map(Report::detailed),
+            "library_conflicts" => crate::conflicts::report(session).map(Report::detailed),
+            _ => {
+                let mut all = Vec::new();
+                for n in &session.member.namespaces {
+                    all.extend(session.engine.account().proposals(n));
+                }
+                Ok(serde_json::json!({"ok": true, "proposals": all}))
+            }
+        };
+        let mut value = match answer {
+            Ok(value) => value,
+            Err(e) => return Some(Called::Failed(e.to_json())),
+        };
+        if let Some(e) = fault {
+            value["syncFault"] = e.to_json();
+        }
+        Some(Called::Reply(value))
     }
 }
 
 impl Surface for LocalTools<'_> {
     fn list(&mut self) -> Vec<Spec> {
         let mut tools = self.0.list();
+        tools.extend(LIBRARY_TOOLS.iter().map(|(n, d)| library_spec(n, d)));
         tools.push(Spec {
             name:"copy".into(), description:"Make a test copy of this member’s readable records.".into(),
             input_schema:serde_json::json!({"type":"object","required":["from"],"additionalProperties":false,"properties":{"from":{"type":"string"},"expires":{"type":"string"},"dry-run":{"type":"boolean"}}}),
-            effect:Some(colophon_core::domain::Effect::Write),
+            effect: Some(Effect::Write),
         });
-        if !self.can_select_library() { return tools; }
-        tools.push(Spec {
-            name: "combine".into(),
-            description: "Combine another local library into this member’s library. Set from to a library ID or one of its local members. Use dry-run for a preview.".into(),
-            input_schema: serde_json::json!({"type":"object","required":["from","into"],
-                "additionalProperties":false,"properties":{"from":{"type":"string"},"into":{"type":"string"},
-                "keep-key":{"type":"array","items":{"type":"string"}},"dry-run":{"type":"boolean"}}}),
-            effect: Some(colophon_core::domain::Effect::Write),
-        });
+        if !can_select_library(&self.0.session, self.0.env.now()) { return tools; }
+        for (name, _, description) in COMBINE_STEPS {
+            tools.push(Spec {
+                name: (*name).into(),
+                description: format!("{description} Preview first. Repeat with yes=true and the returned review to apply this step."),
+                input_schema: serde_json::json!({"type":"object","required":["from"],"additionalProperties":false,
+                    "properties":{"from":{"type":"string"},"into":{"type":"string"},"yes":{"type":"boolean","default":false},"review":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}),
+                effect: Some(Effect::Write),
+            });
+        }
         tools
     }
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
+        if let Some(called) = self.library_call(tool) {
+            return called;
+        }
         if tool == "copy" {
             let options = match serde_json::from_value(input) {
                 Ok(opts) => opts, Err(e) => return Called::Failed(crate::error::CliError::Usage(e.to_string()).to_json()),
@@ -136,13 +282,13 @@ impl Surface for LocalTools<'_> {
                 Ok(r) => Called::Reply(r.value), Err(e) => Called::Failed(e.to_json()),
             };
         }
-        if tool == "combine" {
-            if !self.can_select_library() { return Called::Unknown; }
+        if let Some((_, step, _)) = COMBINE_STEPS.iter().find(|(name, _, _)| *name == tool) {
+            if !can_select_library(&self.0.session, self.0.env.now()) { return Called::Unknown; }
             let options = match serde_json::from_value(input) {
                 Ok(options) => options,
                 Err(e) => return Called::Failed(crate::error::CliError::Usage(e.to_string()).to_json()),
             };
-            return match crate::combine::run(self.0.env, Some(&mut self.0.session), options) {
+            return match crate::combine::run_step(self.0.env, Some(&mut self.0.session), *step, options) {
                 Ok(r) => Called::Reply(r.value),
                 Err(e) => Called::Failed(e.to_json()),
             };
@@ -151,7 +297,81 @@ impl Surface for LocalTools<'_> {
     }
 }
 
-/// Serve the member `wanted` names over `input` and `output` until `input` ends.
+/// The local surface, before and after this key is let in. A key that waits, has ended or
+/// was removed still gets a server: it lists `library_status`, which says what it waits for
+/// and where a person approves it, and every other call is refused with the same words. Each
+/// message looks again, so the member's tools appear once the key is let in.
+struct Gate<'a> {
+    env: Option<&'a mut Env>,
+    dir: MemberDir,
+    open: Option<LocalTools<'a>>,
+    why: Value,
+}
+
+impl<'a> Gate<'a> {
+    fn try_open(&mut self) -> Option<&mut LocalTools<'a>> {
+        if self.open.is_none() {
+            let env = self.env.take()?;
+            match crate::join::open(env, self.dir.clone()) {
+                Ok(session) => {
+                    env.say(&format!(
+                        "colophon mcp: `{}` is let in; serving its tools",
+                        session.member.name
+                    ));
+                    self.open = Some(LocalTools(MemberTools { env, session, synced_ms: None }));
+                }
+                Err(e) => {
+                    self.why = waiting_json(env, &self.dir, &e);
+                    self.env = Some(env);
+                }
+            }
+        }
+        self.open.as_mut()
+    }
+}
+
+/// What a key that can't act yet is told: its reason, the words and, while it waits, the line
+/// a person approves.
+fn waiting_json(env: &Env, dir: &MemberDir, e: &CliError) -> Value {
+    let mut v = e.to_json();
+    if let Ok(m) = MemberFile::load(dir) {
+        if !m.joined {
+            if let Ok(raw) = m.request_bytes() {
+                v["request"] = Value::String(colophon_core::v05::encoding::encode_base64url(&raw));
+            }
+        } else if e.exit_code() == crate::error::EXIT_NOT_JOINED {
+            let st = crate::state::load(dir).unwrap_or_default();
+            v["detail"] = Value::String(crate::commands::access_words(&m, &st, env.now()).1);
+        }
+    }
+    v
+}
+
+impl Surface for Gate<'_> {
+    fn list(&mut self) -> Vec<Spec> {
+        if let Some(tools) = self.try_open() {
+            return tools.list();
+        }
+        vec![library_spec("library_status", LIBRARY_TOOLS[0].1)]
+    }
+    fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
+        if let Some(tools) = self.try_open() {
+            return tools.call(tool, input, request_id);
+        }
+        let mut v = self.why.clone();
+        if tool == "library_status" {
+            // The status itself is an answer, not a failure: it says what to wait for.
+            v["ok"] = Value::Bool(true);
+            v["state"] = v["reason"].clone();
+            return Called::Reply(v);
+        }
+        Called::Failed(v)
+    }
+}
+
+/// Serve the member `wanted` names over `input` and `output` until `input` ends. A key that is
+/// not let in yet (or no longer) is served too, so the chat app sees why instead of a server
+/// that won't start (see [`Gate`]).
 pub fn serve(
     env: &mut Env,
     wanted: Option<&str>,
@@ -159,12 +379,20 @@ pub fn serve(
     output: impl Write,
 ) -> CliResult<()> {
     let dir = select_member(&env.root, wanted)?;
-    let session = crate::join::open(env, dir)?;
     env.say(&format!(
-        "colophon mcp: serving member `{}` on standard input and output",
-        session.member.name
+        "colophon mcp: serving `{}` on standard input and output",
+        dir.name
     ));
-    let mut server = Server::new(LocalTools(MemberTools { env, session, synced_ms: None }));
+    let mut gate = Gate { env: Some(env), dir, open: None, why: Value::Null };
+    if gate.try_open().is_none() {
+        if let Some(env) = gate.env.as_mut() {
+            env.say(&format!(
+                "colophon mcp: not let in yet; the library_status tool says why: {}",
+                gate.why["detail"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    let mut server = Server::new(gate);
     run(&mut server, input, output)
 }
 
@@ -251,7 +479,6 @@ pub fn run<S: Surface>(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use colophon_core::domain::Effect;
     use serde_json::json;
     use std::io::Cursor;
 

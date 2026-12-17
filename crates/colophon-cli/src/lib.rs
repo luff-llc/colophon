@@ -8,7 +8,9 @@
 #![deny(missing_docs)]
 
 pub mod args;
+mod changes;
 mod combine;
+mod conflicts;
 mod copy;
 pub mod commands;
 pub mod dir;
@@ -18,13 +20,16 @@ mod import;
 pub mod join;
 pub mod law;
 mod lookup;
+mod requests;
 pub mod mcp;
 pub mod migrate;
 pub mod owner;
+mod purchases;
 pub mod relay;
 pub mod saved;
 pub mod state;
 pub mod transport;
+pub mod words;
 
 /// Data modules shipped with the Colophon CLI.
 pub fn modules() -> colophon_core::domain::ModuleRegistry {

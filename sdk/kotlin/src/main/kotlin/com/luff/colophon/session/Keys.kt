@@ -259,13 +259,18 @@ class KeyCustody internal constructor(
 
     /** One signature per step, in order: raw `r||s`, or the WebAuthn assertion for the step's challenge. */
     suspend fun sign(steps: List<AccountSigningStep>): List<Signature> = steps.map { step ->
-        val provider = provider(step.signer)
-        when (step.form) {
-            SignForm.RAW -> Signature(provider.sign(step.body), null, null)
+        sign(step.body, step.signer, step.form, step.challenge, step.role == StepRole.POSSESSION)
+    }
+
+    internal suspend fun sign(body: ByteArray, signer: String, form: SignForm,
+                              challenge: String?, possession: Boolean = false): Signature {
+        val provider = provider(signer)
+        return when (form) {
+            SignForm.RAW -> Signature(provider.sign(body), null, null)
             SignForm.WEBAUTHN -> {
-                val challenge = step.challenge ?: throw KeyCustodyException.MissingChallenge()
-                if (possessionPrf != null && step.role == StepRole.POSSESSION && step.signer == possessionPrf.controller) {
-                    return@map possessionPrf.sign(challenge, provider)
+                if (challenge == null) throw KeyCustodyException.MissingChallenge()
+                if (possessionPrf != null && possession && signer == possessionPrf.controller) {
+                    return possessionPrf.sign(challenge, provider)
                 }
                 val result = provider.assert(challenge, null) ?: throw KeyCustodyException.Unsupported()
                 result.prf?.close()

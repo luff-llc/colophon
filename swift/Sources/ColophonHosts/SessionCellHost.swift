@@ -222,8 +222,9 @@ public actor SessionCellHost: StreamCell {
     private var waits: [UUID: (OneShot<Waited>, HostTimer)] = [:]
     /// Commands that wait, in admission order: one the endpoint refused with `persistPending`, and every later one.
     private var held: [Held] = []
-    /// The carrier's link as last reported, applied to every new endpoint.
-    private var carrierUp = false
+    // The endpoint starts linked and sends its first hello on join. After a link-down,
+    // the stream can be live again before this cell receives its subscription ack.
+    private var carrierUp: Bool?
     private var attached = false
     private var passToken: ListenerToken?
     private var outbox: [CellHostEvent] = []
@@ -542,7 +543,8 @@ public actor SessionCellHost: StreamCell {
             // An acknowledgement kept for the endpoint that was discarded is void: what waited behind it runs now.
             if pendingAck != nil { await deliverAck() }
             await replayDeferred()
-            if carrierUp { _ = try? await run("linkUp", input: .link) { try $0.linkUp(engine: $1, clock: $2) } }
+            if carrierUp == false { _ = try? await run("linkDown", input: .link) { try $0.linkDown(engine: $1, clock: $2) } }
+            if carrierUp == true { _ = try? await run("linkUp", input: .link) { try $0.linkUp(engine: $1, clock: $2) } }
             await drainCommands()
         case .renewed(let body, let signature, let id, let expires):
             guard let e = endpoint, made == id, isOpen, renewing else { return }
@@ -734,7 +736,7 @@ public actor SessionCellHost: StreamCell {
                 let frame = String(decoding: effect.bytes, as: UTF8.self)
                 let kind = effect.frameKind ?? ""
                 let carrier = carrier, fence = fence
-                let sent = !fence.isOpen ? false : await bounded(false) { await carrier.sendSession(frame, fence: fence) }
+                let sent = carrierUp == false || !fence.isOpen ? false : await bounded(false) { await carrier.sendSession(frame, fence: fence) }
                 emit(sent ? .sent(kind: kind, frame: frame) : .unsent(kind: kind, reason: "carrier", frame: frame))
             case .event:
                 emit(.session(event: effect.event ?? "unknown", json: effect.eventJson ?? "{}"))

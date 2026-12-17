@@ -200,6 +200,9 @@ for (const creator of ["swift", "kotlin"] as const) {
         await approve(first, second); await settle(first);
         const secondReady = await settle(second);
         expect(secondReady.account).toBe(account);
+        // The pass that learned approval started without epoch keys. Refresh opens the
+        // namespace, then its first unlocked exchange must fetch the required chunks.
+        await settle(second);
         await assertItems(second, ["a"]); await readBlobs(firstBlobs);
         await write(second, "b"); const secondBlobs = await blobs(second, first, "b");
         await settle(second); await settle(first); await readBlobs(secondBlobs);

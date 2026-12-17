@@ -1,0 +1,141 @@
+- id: library.first-open
+  title: The first open always ends in an open library
+  summary: >-
+    On a device with no library the flow tries a passkey quietly once per launch. Whatever happens after the system
+    sheet (cancelled, Face ID failed, the passkey's library gone or offline) the app makes its own library and says why.
+    A launch killed between writing the new library's records and its device note finishes the note on the next launch.
+  surfaces: [library]
+  interactions:
+    - trigger: First open, a passkey sheet comes up by itself and the person cancels it or a later sheet
+      result: The app opens a new library on this device, with "No passkey was used, so Taupe made a new library on this iPhone…"
+    - trigger: First open, the passkey's library can't be reached
+      result: The app opens a new library, with "Your passkey's library couldn't be reached, so Taupe made a new library…"
+    - trigger: Try Again, or coming back to the app
+      result: No passkey sheet comes up again
+  states: [created, passkey cancelled, passkey library not reached, unfinished create]
+  settings: []
+  data: {reads: [device note, records], writes: [device note]}
+  copy:
+    - No passkey was used, so Taupe made a new library on this iPhone. To open your other library instead, go to Settings > Library > Use a Library You Already Have.
+  accessibility: {label: "", identifier: library.notice, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [swift, kotlin, js]
+  platforms:
+    swift:
+      status: implemented
+      source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#launch, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#finishUnfinishedLibrary]
+      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#quietPasskeyFailureStillCreatesTheLibrary]
+    kotlin: {status: missing, source: [], tests: []}
+    js: {status: missing, source: [], tests: []}
+  acceptance:
+    - given: No library on the device and a passkey for a library in the keychain
+      when: The person cancels the second passkey sheet
+      then: The app opens a library of its own and says where to open the other one
+    - given: The flow is on "Can't reach your library yet"
+      when: The person taps Try Again
+      then: No passkey sheet comes up
+
+- id: library.cannot-open
+  title: A library that can't open says why, with a way on
+  summary: >-
+    Offline is the only failure worded "Can't reach your library yet", and it retries by itself (30 s, doubling to
+    5 min). Every other launch failure is `cannotOpen(LibraryProblem)`: update required, keys unavailable, device full,
+    home gone, test library ended, or other. Where waiting can't help, Leave This Library keeps the records aside and
+    starts fresh.
+  surfaces: [library]
+  interactions:
+    - trigger: The library was changed by a newer LUFF app
+      result: "\"Update Taupe to open your library\", with Update and Try Again"
+    - trigger: The library's home no longer has it, or a test library ended
+      result: Leave This Library, with Try Again
+    - trigger: The home is busy
+      result: "\"Your home is busy. Taupe will try again at 14:05.\""
+  states: [unreachable, update required, keys unavailable, device full, home gone, test library ended, other]
+  settings: []
+  data: {reads: [session phase, signed test library end], writes: []}
+  copy:
+    - Can't reach your library yet
+    - Update Taupe to open your library
+    - This test library ended on 14 Dec
+  accessibility: {label: "", identifier: library.problem, notes: [library.problem.update, library.problem.keys, library.problem.full, library.problem.homeGone, library.problem.testEnded, library.problem.leave, library.problem.tryAgain]}
+  design: []
+  depends_on: [library.test-expiry]
+  impact: high
+  applies_to: [swift, kotlin, js]
+  platforms:
+    swift:
+      status: implemented
+      source: [swift/Sources/ColophonSession/LibraryFlow.swift#LibraryProblem, swift/Sources/ColophonSession/LibraryFlowScreen.swift#decide, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#problem]
+      tests: [swift/Tests/ColophonSessionTests/LibraryFlowScreenTests.swift#everyFullScreenIsAFewSentencesAndAButton]
+    kotlin: {status: missing, source: [], tests: []}
+    js: {status: missing, source: [], tests: []}
+  acceptance:
+    - given: A library whose home answers 404 for it
+      when: The app launches
+      then: The screen says the home no longer has it and offers Leave This Library
+    - given: The home doesn't answer
+      when: The screen shows "Can't reach your library yet"
+      then: The flow tries again by itself, with no "Not syncing" notice over it
+
+- id: library.waiting-check
+  title: The waiting screen keeps its code while it checks
+  summary: Checking whether this device was let in never swaps the screen away; offline it stays, and it says when it last checked.
+  surfaces: [library]
+  interactions:
+    - trigger: The waiting screen checks, every 4 seconds while in front
+      result: The code stays; "Checked just now" under it
+    - trigger: The check can't reach the home
+      result: "The code stays; its line says \"Not online. This iPhone keeps asking when it's back.\" (WaitingForDevice.cannotReachHome), and the last check's time stays under it"
+  states: [waiting, waiting offline]
+  settings: []
+  data: {reads: [request], writes: []}
+  copy: [Checked just now]
+  accessibility: {label: "", identifier: library.waiting.checked, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [swift, kotlin, js]
+  platforms:
+    swift:
+      status: implemented
+      source: [swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#checkAgain]
+      tests: []
+    kotlin: {status: missing, source: [], tests: []}
+    js: {status: missing, source: [], tests: []}
+  acceptance:
+    - given: A device waiting to be let in, offline
+      when: The screen checks
+      then: The code stays on screen and its line says it keeps asking when online, with no notice over it
+
+- id: library.sync-status
+  title: Sync status says what is wrong and since when
+  summary: >-
+    `LibraryFlow.syncStatus` tells synced, offline, refused (home full, not paid for, access ended, other) and not
+    accepted apart, each with the last sync. A refused write is not a sync. Homes on an older Colophon say they need an
+    update; an unreached home says since when.
+  surfaces: [library]
+  interactions:
+    - trigger: The home answers refused:overQuota to a write
+      result: "Library row \"Home full\"; line \"Not synced since 09:14. Your home is full…\""
+  states: [device only, synced, offline, refused, not accepted]
+  settings: []
+  data: {reads: [home issues, home faults, sync state, last synced], writes: []}
+  copy: [Home full, Read-only at your home, Not syncing]
+  accessibility: {label: "", identifier: library.status, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [swift, kotlin, js]
+  platforms:
+    swift:
+      status: implemented
+      source: [swift/Sources/ColophonSession/DeviceLibraryFlow+SyncStatus.swift#syncStatus, swift/Sources/ColophonSession/LibraryFlowWords.swift#syncLine]
+      tests: []
+    kotlin: {status: missing, source: [], tests: []}
+    js: {status: missing, source: [], tests: []}
+  acceptance:
+    - given: A home that answers 507 refused:overQuota
+      when: The device syncs
+      then: The last sync time does not move and the row says Home full

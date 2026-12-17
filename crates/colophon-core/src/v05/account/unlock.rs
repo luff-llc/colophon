@@ -238,6 +238,13 @@ pub struct EpochSecret {
 }
 
 impl Account {
+    /// All namespaces need a new epoch when replacing a retiring vault.
+    /// An empty library still needs its vault replaced.
+    pub fn retiring_vault_namespaces(&self) -> Option<&[String]> {
+        let state = self.d.auth.state();
+        state.vault_retiring().then(|| state.namespaces())
+    }
+
     /// The slots of the current vault.
     pub fn slots(&self) -> Result<Vec<SlotOption>> {
         let k = self.d.auth.state().keyring();

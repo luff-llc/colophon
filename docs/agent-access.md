@@ -349,6 +349,7 @@ The table describes the tools and agent policy for [reading.books](domains/readi
 | `addNote` | Allowed | Signed as the agent's. Shown as written by AI. |
 | `editBook` | Allowed | Metadata only. |
 | `editNote`, `resolveNote` | ProposeOnly | They replace a person's words. |
+| `resolvePlan` | ProposeOnly | Keeps one plan of a book whose plan changed on two devices; names the plan head and exactly the alternatives shown. |
 | `deleteBook`, `deleteNote`, `setCopyLoan` | Withheld | |
 
 Gaps a book tracker needs before it can replace an existing agent-driven one, to be settled in the

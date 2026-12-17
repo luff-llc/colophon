@@ -343,7 +343,8 @@ import ColophonSession
     @Test func aWriteThatNeverSettlesCountsAsFailedAtItsDeadlineAndTheCellFailsAfterTheAttempts() async throws {
         let clock = ManualClock()
         let r = try await pair(clock) { $0.persistAttempts = 3; $0.persistTimeoutMs = 1_000 }
-        r.stores.a.set { $0.hang = 1_000 }
+        r.stores.a.set { $0.hold = true }
+        defer { r.stores.a.release() }
         try await r.a.command("take", json: json(["command": "take", "state": NSNull()]))
         await settle()
         await clock.advance(999)
@@ -363,7 +364,9 @@ import ColophonSession
         let r = try await pair(clock) { $0.persistTimeoutMs = 1_000 }
         let store = r.stores.a
         let before = store.state.withLock { $0.writes.count }
-        store.set { $0.hang = 1 }
+        let saveGate = OneShot<Void>()
+        defer { saveGate.resolve(()) }
+        store.set { $0.nextSaveGate = saveGate }
         try await r.a.command("take", json: json(["command": "take", "state": NSNull()]))
         await settle()
         await clock.advance(1_000)
@@ -373,7 +376,7 @@ import ColophonSession
         await clock.advance(3_000)
         #expect(store.state.withLock { $0.writes.count } - before == 1)
         // A settles late: not acknowledged; the claim is saved again (B) under the next fence, and B is acknowledged.
-        store.releaseHung()
+        saveGate.resolve(())
         await settle()
         await clock.advance(0)
         await eventually { persists(r.logs.a, .stored) == 1 }
@@ -395,9 +398,11 @@ import ColophonSession
         var options = CellHostOptions(source: try first.account(), carrier: carrier.view(), namespace: listening, cell: nowPlaying, store: store)
         options.clock = clock; options.persistTimeoutMs = 1_000
         let old = try await SessionCellHost.open(options)
-        store.set { $0.hang = 1 }
+        let saveGate = OneShot<Void>()
+        defer { saveGate.resolve(()) }
+        store.set { $0.nextSaveGate = saveGate }
         try await old.command("take", json: json(["command": "take", "state": NSNull()]))
-        await settle()
+        await eventually("the old save is pending") { store.state.withLock { $0.nextSaveGate == nil && $0.inflight == 1 } }
         old.close()
         // A new instance opens from the same store while the old one's save is still pending.
         options.carrier = carrier.view()
@@ -408,7 +413,7 @@ import ColophonSession
         try await replacement.command("release", json: json(["command": "release"]))
         await eventually { store.value?.contains(#""released":true"#) == true }
         let newest = store.value
-        store.releaseHung()
+        saveGate.resolve(())
         await eventually { store.state.withLock { $0.refused } == 1 }
         #expect(store.value == newest)
         replacement.close()
@@ -432,7 +437,9 @@ import ColophonSession
         var options = CellHostOptions(source: try first.account(), carrier: LoopCarrier().view(), namespace: listening, cell: nowPlaying, store: store)
         options.clock = clock; options.persistAttempts = 2; options.persistTimeoutMs = 1_000
         let host = try await SessionCellHost.open(options)
-        store.set { $0.failures = 1; $0.hang = 1 }
+        let saveGate = OneShot<Void>()
+        defer { saveGate.resolve(()) }
+        store.set { $0.failures = 1; $0.nextSaveGate = saveGate }
         try await host.command("take", json: json(["command": "take", "state": NSNull()]))
         await settle()
         // The first attempt failed: a retry timer waits; then the second hangs under a deadline.
@@ -448,7 +455,6 @@ import ColophonSession
         #expect(clock.pending == 0)
         #expect(store.maxInflight == 1)
         host.close()
-        store.releaseHung()
     }
 
     @Test func theFenceCheckRunsEveryBeatEvenWhileAWriteIsInFlightAndAWriteOfItsOwnIsNotTakenForAnotherInstance() async throws {
@@ -471,12 +477,14 @@ import ColophonSession
     func fenceChecksThatKeepFailingOrNeverAnswerFailTheCellClosedThreeBeatsAfterTheFirstMissOneMissAloneDoesNot(_ mode: String) async throws {
         let clock = ManualClock()
         let r = try await pair(clock)
+        let fenceGate = OneShot<Void>()
+        defer { fenceGate.resolve(()) }
         // The first check reads one beat after the open; from then on, one read a beat.
         let opened = clock.mono
         switch mode {
         case "reject": r.stores.a.set { $0.fenceFailures = 3 }
         case "once": r.stores.a.set { $0.fenceFailures = 1 }
-        default: r.stores.a.set { $0.fenceHang = true }
+        default: r.stores.a.set { $0.fenceGate = fenceGate }
         }
         let failedAt = OSAllocatedUnfairLockBox<Int64?>(nil)
         _ = r.a.on { e in if case .failed = e, failedAt.get() == nil { failedAt.set(clock.mono) } }

@@ -2105,27 +2105,64 @@ fn a_write_prepared_before_the_member_was_revoked_is_not_returned() {
 
 #[test]
 fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
-    let mut f = create(&["notes"]);
+    let mut f = create(&["notes", "reading.books"]);
     let agent = f.host.identity(30);
-    let t = json!({"records": [{"namespace": "notes", "access": "write"}],
+    let t = json!({"records": [{"namespace": "notes", "access": "write"},
+                                {"namespace": "reading.books", "access": "read"}],
                    "expires": colophon_core::v05::write::format_date(T0 + 2 * HOUR)});
     admit(&mut f, &agent, "Claude", "agent", t.clone(), t);
-    // After it expired, a new epoch is introduced: the expired member is not sealed to it.
+    // Its signed terms include both collections, but the library now permits only notes.
+    let args = json!({"member": agent, "scope": {"notes": "write"}});
+    let evidence = f
+        .account
+        .begin_act(
+            "member.limit",
+            &args,
+            vec![],
+            std::slice::from_ref(&f.d),
+            None,
+        )
+        .unwrap();
+    let proofs = law_signatures(&f.host, &evidence);
+    let limit = f.account.begin_law(evidence, proofs).unwrap();
+    run(&mut f.account, &f.host, limit);
+    // After expiry the new epochs are not sealed to this member.
     f.account.advance(T0 + 3 * HOUR).unwrap();
+    let preview = f.account.renewal_scope(&agent).unwrap();
+    let records = preview.records().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].namespace, "notes");
+    assert_eq!(records[0].access, colophon_core::v05::terms::Access::Write);
+    assert!(f.account.members()[0].readable.is_empty());
     let seed = f.host.fresh();
     let action = f
         .account
-        .begin_rekey(&["notes".to_string()], &[f.d.clone()], seed)
+        .begin_rekey(
+            &["notes".to_string(), "reading.books".to_string()],
+            &[f.d.clone()],
+            seed,
+        )
         .unwrap();
     run(&mut f.account, &f.host, action);
     let owed = f.account.owed_shares();
     assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].namespace, "notes");
     assert_eq!(
         (owed[0].member.as_str(), owed[0].epoch),
         (agent.as_str(), 2)
     );
     assert_eq!(f.account.notices(0, &BTreeSet::new(), &[]).owed.len(), 1);
-    // The renewal carries it (§9.4).
+    let recipients = |account: &Account| {
+        colophon_core::v05::records::RecordAuthority::from_objects(
+            account.objects(),
+            account.now_ms(),
+        )
+        .unwrap()
+    };
+    let before = recipients(&f.account);
+    assert_eq!(before.latest_epoch("reading.books"), 2);
+    assert!(!before.sealed_to("reading.books", 2).contains(&agent));
+    // The renewal carries the missing notes key (§9.4).
     let seed = f.host.fresh();
     let action = f
         .account
@@ -2133,6 +2170,10 @@ fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
         .unwrap();
     run(&mut f.account, &f.host, action);
     assert!(f.account.owed_shares().is_empty());
+    // Inspect the actual recipients. A filtered reader alone cannot prove which keys were sent.
+    let authority = recipients(&f.account);
+    assert!(authority.sealed_to("notes", 2).contains(&agent));
+    assert!(!authority.sealed_to("reading.books", 2).contains(&agent));
     let m = f.account.members();
     assert_eq!(m[0].expires_ms, Some(T0 + 48 * HOUR));
     // The member, once it holds the renewal, opens epoch 2 with its own key.
@@ -2153,6 +2194,17 @@ fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
         a.view("notes").unwrap(),
         colophon_core::model::Outcome::Success { .. }
     ));
+
+    // With no more keys owed, extending the expiry still works.
+    let action = f
+        .account
+        .begin_renew(&agent, T0 + 72 * HOUR, &[f.d.clone()], f.host.fresh())
+        .unwrap();
+    run(&mut f.account, &f.host, action);
+    assert_eq!(f.account.members()[0].expires_ms, Some(T0 + 72 * HOUR));
+    assert!(!recipients(&f.account)
+        .sealed_to("reading.books", 2)
+        .contains(&agent));
 }
 
 #[test]
@@ -4724,7 +4776,7 @@ fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
     law.levels
         .insert("notes.read".into(), colophon_law::Level::Use);
 
-    // A passkey can't give law evidence yet, and is refused before anything is signed.
+    // A passkey needs a verified assertion. A bare signature cannot stand in for it.
     let passkey = f
         .account
         .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.p.clone()])
@@ -4778,6 +4830,48 @@ fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
     let next = f.account.begin_law(old.clone(), law_signatures(&f.host, &old)).unwrap();
     run(&mut f.account, &f.host, next);
     assert!(f.account.begin_law(old, sigs).is_err());
+
+    // The passkey knows the old seed through both its own slot and a combined slot.
+    let args = json!({"key": f.p});
+    let ends = f.account.act_ends_reading("key.remove", &args).unwrap();
+    assert_eq!(ends, ["notes"]);
+    let signers = std::slice::from_ref(&f.d);
+    let evidence = f
+        .account
+        .begin_act("key.remove", &args, vec![], signers, None)
+        .unwrap();
+    let proofs = law_signatures(&f.host, &evidence);
+    let removal = f.account.begin_law(evidence, proofs).unwrap();
+    run(&mut f.account, &f.host, removal);
+    assert!(!f.account.controllers().iter().any(|c| c.id == f.p));
+    assert!(f
+        .account
+        .slots()
+        .unwrap()
+        .iter()
+        .all(|s| s.controllers.iter().all(|(id, _)| id != &f.p)));
+    assert!(f.account.notices(0, &BTreeSet::new(), &[]).vault_retiring);
+    assert!(f
+        .account
+        .begin_rekey(&ends, signers, f.host.fresh())
+        .is_err());
+    let rotate = f
+        .account
+        .begin_rotate_vault(&f.d, f.host.fresh(), None, f.host.fresh())
+        .unwrap();
+    run(&mut f.account, &f.host, rotate);
+    let rekey = f
+        .account
+        .begin_rekey(&ends, signers, f.host.fresh())
+        .unwrap();
+    run(&mut f.account, &f.host, rekey);
+    assert_eq!(f.account.latest_epoch("notes"), 2);
+    // The kit alone cannot rotate under this law.
+    let last = json!({"key": f.d});
+    assert!(f
+        .account
+        .begin_act("device.remove", &last, vec![], signers, None)
+        .is_err());
 }
 
 struct CombineFixture {
@@ -4944,6 +5038,13 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
         importer,
         interrupt_before_freeze: true,
     };
+    let kept_key = host.kept.d.clone();
+    let before = host.left.account.head();
+    assert!(host.left.account.close_aside_keys(std::slice::from_ref(&kept_key)).reason.is_some());
+    assert!(Account::close_aside_run(&mut host, &[kept_key]).is_err());
+    assert_eq!(host.left.account.head(), before);
+    assert!(host.left.account.combined_into().is_none());
+    assert!(!host.left.account.is_combined_frozen());
     let reader = host.reader.as_ref().unwrap();
     let refusal = Account::combine_plan(reader, &[], &host.importer, &[]).unwrap_err();
     assert!(matches!(refusal, Failure::BadSignature(_)));

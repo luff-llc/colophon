@@ -4,6 +4,13 @@ import Foundation
 /// every decision: this only moves bytes. Implement it to test with an in-process home.
 public protocol HomeTransport: Sendable {
     func send(_ request: HttpRequest) async throws -> HttpAnswer
+    /// Whether this transport sends plain `http` to a loopback address (a test home on this machine). A home configured
+    /// with such a transport accepts that address too, so one switch on `DeviceApp.homeTransport` covers every path.
+    var allowsLoopbackHTTP: Bool { get }
+}
+
+extension HomeTransport {
+    public var allowsLoopbackHTTP: Bool { false }
 }
 
 public enum HomeTransportError: Error, Equatable, Sendable {
@@ -30,6 +37,9 @@ public enum HomeLimits {
     /// Steps (requests and calls) in one pass with one home, and passes in one exchange.
     public static let stepsPerPass = 20_000
     public static let passes = 4
+    /// Passes a combine's sync or publication may take when each stops short (step limit, or the home has more):
+    /// 40,000 records took four on the Mac mini.
+    public static let combinePasses = 12
     /// The longest one exchange with one home may take.
     public static let exchangeTime: Duration = .seconds(180)
 
@@ -64,6 +74,7 @@ public enum HomeLimits {
 public struct URLSessionHomeTransport: HomeTransport {
     private let session: URLSession
     private let allowingLoopbackHTTP: Bool
+    public var allowsLoopbackHTTP: Bool { allowingLoopbackHTTP }
     public init(configuration: URLSessionConfiguration = .ephemeral, allowingLoopbackHTTP: Bool = false) {
         let copy = configuration
         copy.httpCookieStorage = nil; copy.urlCache = nil; copy.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -128,20 +139,31 @@ public enum HomeProblem: Error, Equatable, Sendable {
     /// `refused:subscriptionLapsed`
     /// included, is shown as received. It refuses only that request: an unverified remote claim, never a verified state of
     /// the account (`refused:closed` is not evidence that anything was deleted, and `refused:revoked` is not proof of
-    /// revocation; only verified authority records deny local reads or change custody). A refused call (401/403) ends the
-    /// pass; any other refusal lets it go on. `retryAfterSeconds` is the home's `Retry-After`, honoured: the home is not
+    /// revocation; only verified authority records deny local reads or change custody). A refused signed call ends the
+    /// pass. A named refusal on a PUT applies only to that record. `retryAfterSeconds` is the home's `Retry-After`, honoured: the home is not
     /// contacted again before then.
     case remoteCallRefused(code: String, retryAfterSeconds: Int? = nil)
     /// The home needs an upgrade to take this authority entry. The rest of sync continues.
     case authorityDeferred(warning: String)
-    /// The home answered `503 {"result":"unavailable"}`: the home is not available (a stopped home answers so, §13.6). It
-    /// says nothing about this device or the account; the exchange is retried with backoff (and not before
-    /// `retryAfterSeconds`, when the home sent `Retry-After`).
+    /// A transport connection failed during this pass, possibly while fetching a peer's public head.
+    case offline
+    /// The home reported that it is unavailable (§13.6) or asked for a retry without a named
+    /// refusal. This says nothing about the device or account.
     case homeUnavailable(retryAfterSeconds: Int?)
     /// This device asked to join and holds no grant for itself, and a home (or its own check) answered `refused:revoked`
     /// for its call: in 0.5 that is the result for a member no grant names (`refused:notGranted` is reserved), so the
     /// device is waiting for approval, not revoked. A device that holds its own verified revocation is `denied`.
     case waitingForApproval
+
+    var isUnavailable: Bool {
+        switch self {
+        case .offline, .tooSlow, .homeUnavailable, .remoteCallRefused(_, .some): true
+        default: false
+        }
+    }
+    /// The pass stopped at its own step limit: it moved forward and the next pass carries on. Not a slow pass, which a
+    /// hung home also gives.
+    var isPassLimit: Bool { if case .tooManySteps = self { true } else { false } }
 }
 
 /// The one thing a session reads from a home's error answer: its `result`, only when it is a result the spec's §1 grammar
@@ -206,6 +228,6 @@ public struct HomeFault: Equatable, Sendable {
 
 /// Words a host may show for a home's state.
 public enum HomeWords {
-    /// `HomeProblem.homeUnavailable`: the home answered `503 {"result":"unavailable"}`.
+    /// A connection failed or the home reported that it is unavailable.
     public static let unavailable = "The home is not available right now. This app will try again."
 }

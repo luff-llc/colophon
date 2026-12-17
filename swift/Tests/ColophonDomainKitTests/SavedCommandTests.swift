@@ -49,6 +49,9 @@ func sourceManifest(original: [String: Any]? = blob(), metadata: [String: Any] =
         let metadataValue: [String: Any] = ["version":1, "provenance":provenance, "values":["title":"Imported", "author":"Writer", "summary":"", "sourceName":"Reader", "tags":[]]]
         let metadata = try await h.send(ns, "retainSourceMetadata", ["id":"metadata", "item":"imported", "kind":"readerMetadata", "value":metadataValue, "raw":raw])
         let store = SavedStore(session: h.session)
+        #expect(PositionQuery.name == "getPosition")
+        let position = try await store.load(PositionQuery(item: "item")).get()
+        #expect(position?.position?.offsetUTF16 == 4)
         let metadataPage = try await store.load(SourcesQuery(item:"imported", kind:.versions)).get()
         #expect(metadataPage.total == 1)
         let importedManifest = try sourceManifest(original:blob("f"), origin:["kind":"reader", "documentID":"doc", "sourceRecordDigest":String(repeating:"a",count:64), "rawDigest":try #require(raw["digest"])])

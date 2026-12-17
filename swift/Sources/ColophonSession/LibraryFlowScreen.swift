@@ -10,6 +10,8 @@ public enum LibraryFlowAction: Hashable, Sendable {
     case tryAgain
     case leave
     case stopWaiting
+    /// Open the app's page in the App Store (or TestFlight). The screen does this; the flow has nothing to do.
+    case update
 }
 
 /// One control: its words, its accessibility identifier, what it does.
@@ -52,14 +54,19 @@ public enum LibraryFlowScreen: Equatable, Sendable {
     case content(LibraryFlowMoment?)
     case message(LibraryFlowMessage)
     case waiting(WaitingForDevice)
+    /// Another library's records are on this device: the app's journey screens, from Found (`LibraryFlow.journey`).
+    case journey
 
-    public static func decide(_ state: LibraryState, words: LibraryFlowWords, canAskAnotherDevice: Bool = true) -> LibraryFlowScreen {
+    /// `canChangeKeys`: whether this device can add a passkey (`LibraryFlow.canChangeKeys`). Add Passkey is offered on
+    /// arrival only where it can work.
+    public static func decide(_ state: LibraryState, words: LibraryFlowWords, canAskAnotherDevice: Bool = true,
+                              canChangeKeys: Bool = true) -> LibraryFlowScreen {
         typealias C = LibraryFlowWords.Controls
         switch state {
         case .starting, .signingIn: return .welcome
         case .open(.created), .open(.returning): return .content(nil)
         case .open(.sharedWithOtherApps(let apps, let protection)):
-            return .content(.sharedWithOtherApps(otherApps: apps, offersPasskey: protection == .thisDeviceOnly))
+            return .content(.sharedWithOtherApps(otherApps: apps, offersPasskey: protection == .thisDeviceOnly && canChangeKeys))
         case .open(.welcomedBack(let count)): return .content(.welcomedBack(itemsOnTheirWay: count))
         case .waiting(let waiting): return .waiting(waiting)
         case .foundRecords(let found):
@@ -73,21 +80,45 @@ public enum LibraryFlowScreen: Equatable, Sendable {
             return .message(LibraryFlowMessage(identifier: "library.found", symbol: "books.vertical", title: text.title, lines: text.lines,
                 primary: canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.showCode, "library.found.code") : setAside,
                 secondary: canAskAnotherDevice ? setAside : nil, alternative: nil))
-        case .otherLibrary(let other):
-            let text = words.otherLibrary(other)
-            return .message(LibraryFlowMessage(identifier: "library.other", symbol: "tray.2", title: text.title, lines: text.lines,
-                primary: LibraryFlowControl(.setAside(unsent: other.unsentItemsKnown ? other.unsentItems : nil), C.keepAside, "library.other.keepAside"),
-                secondary: nil, alternative: nil))
+        case .otherLibrary: return .journey
         case .removed(let removed):
             let text = words.removed(removed, canAskAnotherDevice: canAskAnotherDevice)
-            let leave = LibraryFlowControl(.leave, C.leave, "library.removed.leave")
+            // Leaving opens a new, empty library here: the button says so.
+            let leave = LibraryFlowControl(.leave, C.startNewHere, "library.removed.leave")
+            let comeBack = removed.canUsePasskey ? LibraryFlowControl(.usePasskey, C.comeBackWithPasskey, "library.removed.passkey") : nil
+            let ask = canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.askToRejoin, "library.removed.rejoin") : nil
             return .message(LibraryFlowMessage(identifier: "library.removed", symbol: "rectangle.portrait.slash", title: text.title, lines: text.lines,
-                primary: canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.askToRejoin, "library.removed.rejoin") : leave,
-                secondary: canAskAnotherDevice ? leave : nil, alternative: nil))
+                primary: comeBack ?? ask ?? leave, secondary: comeBack == nil && ask == nil ? nil : leave,
+                alternative: comeBack == nil ? nil : ask))
         case .unreachable:
             let text = words.unreachable
             return .message(LibraryFlowMessage(identifier: "library.unreachable", symbol: "wifi.slash", title: text.title, lines: text.lines,
                 primary: LibraryFlowControl(.tryAgain, C.tryAgain, "library.unreachable.tryAgain"), secondary: nil, alternative: nil))
+        case .cannotOpen(let problem):
+            let text = words.cannotOpen(problem)
+            let tryAgain = LibraryFlowControl(.tryAgain, C.tryAgain, "library.problem.tryAgain")
+            let leave = problem.canLeave ? LibraryFlowControl(.leave, C.leaveLibrary, "library.problem.leave") : nil
+            let (identifier, symbol): (String, String) = switch problem {
+            case .updateRequired: ("library.problem.update", "arrow.down.app")
+            case .keysUnavailable: ("library.problem.keys", "lock")
+            case .deviceFull: ("library.problem.full", "externaldrive.badge.xmark")
+            case .homeGone: ("library.problem.homeGone", "house.slash")
+            case .testLibraryEnded: ("library.problem.testEnded", "calendar.badge.clock")
+            case .other: ("library.problem", "books.vertical")
+            }
+            switch problem {
+            case .updateRequired:
+                return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
+                    primary: LibraryFlowControl(.update, C.update(words.appName), "library.problem.update.open"),
+                    secondary: tryAgain, alternative: nil))
+            case .homeGone, .testLibraryEnded:
+                // Waiting won't bring the home back: leaving is the way on, and the library stays readable aside.
+                return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
+                    primary: leave, secondary: tryAgain, alternative: nil))
+            case .keysUnavailable, .deviceFull, .other:
+                return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
+                    primary: tryAgain, secondary: leave, alternative: nil))
+            }
         }
     }
 }
@@ -102,6 +133,7 @@ extension LibraryFlowAction {
         case .tryAgain: await flow.start()
         case .leave: await flow.leave()
         case .stopWaiting: await flow.stopWaiting()
+        case .update: return
         }
     }
 }

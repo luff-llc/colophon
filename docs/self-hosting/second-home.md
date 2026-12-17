@@ -1,73 +1,90 @@
 # A second home for a library
 
-A library can have up to eight homes (spec 0.5 §13.1). Each one holds a full copy: the apps send
-every change to every home the library names, and the main home orders history. A second home is
-a live backup: if one home is down, the apps keep syncing with the other; if one is lost, the
-person removes it and adds another.
+A library can name up to eight homes. The main home orders history. Devices carry records
+and media to the homes the library names. A new home can take time to catch up. Keep the
+first home and a working device until you have read the records and opened the media you
+need from the second home. A change that requires more witnesses can still have to wait.
 
-This page sets up a home on a computer you run (a Mac mini, for example) beside a home in the
-cloud, and adds it from an app's library page.
+## Before you start
 
-## What the person needs first
+Use an owner device with an existing home and at least two keys allowed to change the
+library’s keys. The simplest setup is the device key and an owner passkey. If another
+device also controls the library, a change can stay pending.
 
-- **Two keys that can change the library**: the device's own key and a passkey (or security key).
-  An app refuses to add a home with one key, because with one key a lost home could never be
-  removed (spec §20). With the device and the passkey together, adding or removing a home takes
-  effect as soon as the homes accept it; no waiting period.
-- **An `https` address** for the new home. Apps contact no plain `http` home except on loopback
-  in tests. On a home computer, put the relay behind any TLS front (a tunnel or a reverse proxy).
+Give the new home its own HTTPS origin, for example `https://home-b.example.org`.
+Use the default HTTPS port and a certificate the devices trust. The two homes need
+separate storage and distinct signing keys. Copying the first home would give both
+servers the same identity.
 
-## Run the home
+## Run a new home
 
-Make a home key and a setup code once, outside the repository:
+Use the [Docker instructions](docker.md) with a fresh volume, or run the same entry
+point directly with Bun. For an existing installation see [moving a home](docker.md#moving-an-existing-home-into-the-container).
 
-```sh
-bun relay/server.js token          # prints a setup code and its SHA-256; keep the code private
-```
-
-A config file (`COLOPHON_RELAY_CONFIG=home.json`), with your own public address:
-
-```json
-{
-  "home": { "keyFile": "/path/outside/the/repo/home-key.jwk" },
-  "provision": {
-    "enabled": true,
-    "prefix": "https://home.example/v1/libraries/",
-    "gate": "token",
-    "tokenSha256": "<the SHA-256 printed above>",
-    "maxSlots": 5
-  }
-}
-```
+For Bun, use an unprivileged account, a private terminal and a clean environment with
+no other Colophon settings. From the checkout root, build the home module with Rust
+1.99.1 and the `wasm32-unknown-unknown` target. The image uses Bun 1.4.5.
 
 ```sh
-COLOPHON_RELAY_CONFIG=home.json COLOPHON_RELAY_DATA=./home-data bun relay/server.js
+cargo build --locked --release --target wasm32-unknown-unknown -p colophon-home-wasm
 ```
 
-The rest of the relay's settings (Docker, metrics, private listener for provisioning) are in
-`relay/README.md` and `docs/self-hosting/docker.md`.
+Run the following from the same directory. Replace the example origin. If you use
+a custom Cargo target directory, point `wasm` at the absolute path to its output.
+Choose a new, persistent data directory outside the checkout.
 
-## Add it from an app
+```sh
+wasm="$PWD/target/wasm32-unknown-unknown/release/colophon_home_wasm.wasm"
+test -s "$wasm" &&
+  COLOPHON_HOME_WASM="$wasm" COLOPHON_DATA="$HOME/colophon-home-b" \
+  COLOPHON_PUBLIC_URL=https://home-b.example.org COLOPHON_MAX_SLOTS=5 \
+  COLOPHON_HOST=127.0.0.1 PORT=8788 bun --no-env-file relay/container-entry.js
+```
 
-Library > Homes > Add a Home. Type the home's address (`https://home.example`) and the setup code.
-The app asks the home for a place for this library (`POST /v1/provision`, the setup code as the
-bearer token), asks the person's passkey to sign with the device, and appoints the home. From then
-on every app on every device syncs with both homes, including apps that were built knowing only
-LUFF's home: a session reaches every home the verified history names.
+On the first start the entry point creates `secrets/home-key.jwk` inside the data
+directory. Save the value printed after `COLOPHON_PROVISION_TOKEN=` privately as
+the setup code. The home stores only its hash. Keep the terminal output out of
+shared logs. Restart with the same settings and directory. Compare `colophonHome.member`
+in the first JSON line of each startup. It should stay the same and no new code should appear.
 
-The setup code only lets a device ask this home for a place. It authorizes nothing in a library
-(spec §14), and the app does not keep it.
+Forward HTTPS traffic to `127.0.0.1:8788` using a [local reverse proxy](docker.md#tls-and-reverse-proxies).
+From a second terminal on the server, check the listener. Then check the HTTPS
+address from the devices’ network. Both should return `{"ok":true}`.
 
-## Make main, remove
+```sh
+curl -fsS http://127.0.0.1:8788/healthz
+curl -fsS https://home-b.example.org/healthz
+```
 
-- **Make Main Home** moves the ordering of history to that home. Do it before removing the
-  current main home; an app refuses to remove the main one.
-- **Remove** revokes the home, signed with the device and the passkey, so a home that is gone is
-  not needed to agree.
+## Add the home from an app
 
-## What is not built yet
+In an app with the shared library screens, open **Library → Advanced → Home**
+(**Homes** if there are several). Choose **Add a Home**, enter the HTTPS origin
+and setup code, then choose **Add Home**. The code lets the app request a place
+on the server. The library’s controlling keys authorize the change.
 
-- A new device signing in with the passkey assumes LUFF's home. A library whose only reachable
-  home is your own needs its address typed on that device (planned).
-- Homes forward history to each other, not data; each device carries data to every home. A home
-  added later fills up as devices sync.
+Confirm the passkey prompt if asked. Wait for the new home to appear and sync
+the library. Resolve any pending change or sync warning before moving the main
+home. To check recovery, use a separate clean device and the new home’s address
+as described below. With only the new home reachable from that device, a sync
+warning is expected. Check whether the library actually opens and the records and
+attachments are readable. If another home was required to open it, recovery from
+the second home alone remains unverified.
+
+## Change the main home or remove a home
+
+Long-press the second home and choose **Make Main Home**. Wait for **Main home**
+to appear on that row. To retire the old home, long-press its row, choose
+**Remove** and confirm **Remove Home**. Only a non-main home can be removed.
+
+## Open a library at your own home
+
+In a build with the shared address screen, choose **Use a Library You Already Have**.
+Enter your home’s HTTPS address or the full library address and choose
+**Use Passkey at This Home**. Use the existing library passkey. The app reads
+the library history from that home without asking a directory where to find it.
+The home address does not change which passkey can open the library.
+
+For approval by an existing device, paste the full library address and choose
+**Ask to Join**. This route remains available when an empty library already has
+a home and cannot be set aside through the passkey action.

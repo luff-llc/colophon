@@ -122,7 +122,24 @@ pub struct Request {
     /// Unknown content in the request (fields, kind, custody, terms).
     pub unknown: Unknown,
 }
+/// How long a device's request to join can be allowed after it was made (its `created`): seven days. Every host
+/// that lets a device in keeps this rule (the `colophon` CLI here, the Swift flow's `requestLifetime`), and the
+/// waiting device shows the end and asks again after it, so a request is never waited on forever.
+pub const JOIN_REQUEST_LIFETIME_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 impl Request {
+    /// When this request stops being one a device allows (`created` + [`JOIN_REQUEST_LIFETIME_MS`]), for a
+    /// device's request; `None` for an app's, agent's or server's, which keep no such end.
+    pub fn join_ends_ms(&self) -> Option<i64> {
+        matches!(self.kind, MemberKind::Device)
+            .then(|| self.created_ms.saturating_add(JOIN_REQUEST_LIFETIME_MS))
+    }
+
+    /// Whether this is a device's request whose end has passed at `now_ms`.
+    pub fn join_ended(&self, now_ms: i64) -> bool {
+        self.join_ends_ms().is_some_and(|end| now_ms >= end)
+    }
+
     /// The member ID.
     pub fn member_id(&self) -> String {
         key_id(&self.signing)
