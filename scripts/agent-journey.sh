@@ -71,12 +71,13 @@ exchange() {
 }
 exchange "$init" 1
 books() { exchange '{"jsonrpc":"2.0","id":'"$1"',"method":"tools/call","params":{"name":"reading.books__books","arguments":{}}}' "$1"; }
+SECONDS=0
 books 2
 jq -e '.result.structuredContent.result.value.value | .total == 1 and .rows[0].id == "book"' <<<"$reply" >/dev/null
 owner revoke "$member" | jq -e --arg member "$member" '.revoked == $member' >/dev/null
-# Allow the five-second MCP read cache to expire before checking the same process.
-sleep 6
+# Read again on the same connection without waiting or triggering a write first.
 books 3
+echo "First read through post-removal response took ${SECONDS}s."
 jq -e '.result.isError == true and .result.structuredContent.reason == "notGranted"' <<<"$reply" >/dev/null
 exec 3>&- 4<&-
 wait "$server"
