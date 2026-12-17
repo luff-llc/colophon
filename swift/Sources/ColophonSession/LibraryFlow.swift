@@ -655,6 +655,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func bringIn(_ pair: LibraryPair) async
     /// Reads both libraries again and moves `journey` to the step their history gives; resumes a confirmed bring-in.
     func refreshJourney() async
+    /// Report the request a person is actively watching. Clear it when the screen is obscured or leaves.
+    /// This affects scheduling only. It never accepts a request.
+    func showApproval(_ request: String?, on screen: UUID)
     /// Stop the bring-in on this device only: this app stops bringing the records in by itself and stays on its own
     /// library. It does not end the access the kept library already gave this device; that access ends at its own
     /// expiry, or earlier when a key of the kept library removes it. Nothing is written to either library.
@@ -863,6 +866,7 @@ public extension LibraryFlow {
     func keepSeparate(using side: LibrarySide) async {}
     func bringIn(_ pair: LibraryPair) async {}
     func refreshJourney() async {}
+    func showApproval(_ request: String?, on screen: UUID) {}
     func stopBringingInHere() async {}
     func keptKeyRequest(named name: String) async -> String? { nil }
     var devicesAsking: [LibraryDeviceRequest] { [] }

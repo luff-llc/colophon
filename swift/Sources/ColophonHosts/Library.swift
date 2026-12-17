@@ -207,6 +207,8 @@ private actor Opener {
     let outbox: LibraryOutbox
     private var streams: SessionStreams?
     private var streamsFor: ObjectIdentifier?
+    private var approvalStreams: SessionStreams?
+    private weak var approvalReader: ColophonSession?
     private var playing = false
     private var inForeground = true
     private var observers: [NSObjectProtocol] = []
@@ -220,6 +222,7 @@ private actor Opener {
 
     func start() {
         observeFlow()
+        observeApproval()
         watchNetwork()
         #if canImport(UIKit) && !os(watchOS)
         let center = NotificationCenter.default
@@ -250,6 +253,7 @@ private actor Opener {
     private func foreground() {
         inForeground = true
         streams?.foreground()
+        approvalStreams?.foreground()
         Task { [scheduler] in await scheduler.setMode(.foreground) }
     }
 
@@ -282,6 +286,24 @@ private actor Opener {
 
     // MARK: Following the open library
 
+    private func observeApproval() {
+        let reader = withObservationTracking {
+            flow.approvalReader
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeApproval() }
+        }
+        guard reader !== approvalReader else { return }
+        approvalStreams?.stop()
+        approvalStreams = nil
+        approvalReader = reader
+        guard let reader else { return }
+        let streams = SessionStreams(session: reader)
+        streams.onHomePass = { [weak flow, weak reader] receivedNotice in
+            if let reader { await flow?.approvalChanged(in: reader, receivedNotice: receivedNotice) }
+        }
+        approvalStreams = streams
+    }
+
     /// The home streams follow the open session, and an exchange that finished marks the outbox's applied changes sent.
     private func observeFlow() {
         withObservationTracking {
@@ -299,7 +321,16 @@ private actor Opener {
         let id = session.map(ObjectIdentifier.init)
         if id != streamsFor {
             streams?.stop()
-            streams = session.map { SessionStreams(session: $0) }
+            // The kept reader may itself become the selected session. Transfer ownership before
+            // either observer can tear down the new stream's session hooks.
+            if let session, session === approvalReader, let active = approvalStreams {
+                approvalReader = nil
+                approvalStreams = nil
+                active.onHomePass = nil
+                streams = active
+            } else {
+                streams = session.map { SessionStreams(session: $0) }
+            }
             streamsFor = id
         }
         if let synced = flow.session?.lastSynced, synced != lastSynced {

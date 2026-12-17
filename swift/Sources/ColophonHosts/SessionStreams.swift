@@ -7,6 +7,9 @@ import ColophonSession
     private let session: ColophonSession
     private let socket: SocketFactory?
     private let fallback: Duration
+    /// Recheck an approval after catching up, a notice, or a change to the accepted history.
+    /// A pending permission may send a notice without advancing the head.
+    var onHomePass: ((_ receivedNotice: Bool) async -> Void)?
     private var context: UUID?
     private var stopped = false
     private var retryOnUnlock = false
@@ -103,9 +106,16 @@ import ColophonSession
                 if !Task.isCancelled { self?.homes[id] = nil }
                 return
             }
-            let (statuses, updates) = AsyncStream<Bool>.makeStream()
+            let (events, updates) = AsyncStream<StreamHostEvent>.makeStream()
+            let followsApproval = self?.onHomePass != nil
             let token = host.on { event in
-                if case .status(let status) = event { updates.yield(status.kind == .live) }
+                switch event {
+                case .status: updates.yield(event)
+                case .pass(_, nil) where followsApproval: updates.yield(event)
+                case .event(let hint) where followsApproval && [.connected, .resync, .notice].contains(hint.kind):
+                    updates.yield(event)
+                default: break
+                }
             }
             defer {
                 token.cancel()
@@ -113,10 +123,26 @@ import ColophonSession
             }
             host.start()
             if retry { host.retryNow() }
-            for await live in statuses {
-                guard !Task.isCancelled, let self else { return }
-                homes[id]?.live = live
-                updateCeiling(for: Set(session.homes.map(\.id)))
+            var receivedNotice = false
+            var catchUp = true
+            var lastHead: UInt64?
+            for await event in events {
+                guard !Task.isCancelled, let self, homes[id]?.host === host else { return }
+                switch event {
+                case .status(let status):
+                    homes[id]?.live = status.kind == .live
+                    updateCeiling(for: Set(session.homes.map(\.id)))
+                case .event(let hint):
+                    if hint.kind == .notice { receivedNotice = true }
+                    catchUp = true
+                case .pass(let head, nil):
+                    guard session.context == context, catchUp || head != lastHead else { continue }
+                    catchUp = false
+                    lastHead = head
+                    await onHomePass?(receivedNotice)
+                    receivedNotice = false
+                default: break
+                }
             }
         }
         homes[id] = (task, nil, false)

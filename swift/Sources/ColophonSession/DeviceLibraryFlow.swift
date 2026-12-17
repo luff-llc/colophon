@@ -141,7 +141,35 @@ import os
     /// The libraries read for a bring-in (the earlier one with every collection, the kept one when it is not open), kept
     /// open while their pair stands so a preview, the watch every 30 seconds and the copy each load them once, not every
     /// time. Locked by `enteredBackground()` when the app leaves the foreground; unlocked again on next use.
-    @ObservationIgnored private var asideReaders: [String: ColophonSession] = [:]
+    private var asideReaders: [String: ColophonSession] = [:]
+
+    /// While this app writes to the earlier library, only the kept home sees an owner approve there.
+    /// Follow an existing reader for the confirmed request. Never open a library to watch it.
+    package var approvalReader: ColophonSession? {
+        guard let journey, journey.pair == asideLibraries, journey.working == .earlier,
+              session?.libraryID == journey.pair.source,
+              case .approval(let approval) = journey.step, case .anotherDevice = approval.route,
+              approval.request != nil, !approval.expired,
+              let reader = asideReaders[journey.pair.kept], reader.libraryID == journey.pair.kept,
+              reader.hasUsableContent else { return nil }
+        return reader
+    }
+
+    @ObservationIgnored private var visibleApprovals: [UUID: String] = [:]
+
+    public func showApproval(_ request: String?, on screen: UUID) {
+        visibleApprovals[screen] = request
+    }
+
+    package func approvalChanged(in reader: ColophonSession, receivedNotice: Bool) async {
+        guard approvalReader === reader, case .approval(let approval) = journey?.step,
+              let request = approval.request else { return }
+        // A stream notice is a hint, never permission. Give the first one a single interactive
+        // refresh across all windows watching this request. Reconnects and repeats keep the budget.
+        let visible = receivedNotice && visibleApprovals.values.contains(request)
+        if visible { visibleApprovals = visibleApprovals.filter { $0.value != request } }
+        await scheduler.approvalChanged(journeyJob, visible: visible)
+    }
     /// The journey's read after a launch or an adoption: runs after the library is open, never before.
     @ObservationIgnored private var journeyRefresh: Task<Void, Never>?
     /// An arrival's check of what Found would bring, while it reads on behind Found (`askOnlyWithSomethingToBring`).
@@ -725,6 +753,7 @@ import os
     public func requestImportAccess(_ pair: LibraryPair) async throws {
         guard !isWorking, let plan = reviewedAside, !plan.importAccessNamespaces.isEmpty
         else { throw SessionError.notReady }
+        settleFoundCheck(pair)
         isWorking = true
         defer { isWorking = false }
         reviewedAside = nil
@@ -821,6 +850,7 @@ import os
     }
 
     private func preview(_ pair: LibraryPair, insideWork: Bool = false) async throws -> CombinePlan {
+        try Task.checkCancellation()
         if !insideWork {
             guard !isWorking else { throw SessionError.notReady }
             isWorking = true
@@ -841,9 +871,12 @@ import os
             plan.catalogDevice = member
         }
         let keyPath = await OpenTiming.measure("preview.keys") { await bringInKeys(kept, facts: facts, plan: plan) }
+        let mark = await Self.journeyMark(kept)
+        try Task.checkCancellation()
+        guard asideLibraries == pair else { throw SessionError.destinationChanged }
         reviewedAside = plan
         lastKeptFacts = facts
-        lastJourneyRead = await Self.journeyMark(kept).map { (pair, ObjectIdentifier(kept), $0) }
+        lastJourneyRead = mark.map { (pair, ObjectIdentifier(kept), $0) }
         updateJourney(pair, plan: plan)
         journey?.keptCounts = keptCounts
         journey?.bringInKeys = keyPath
@@ -1248,6 +1281,7 @@ import os
               let member = reviewed.catalogDevice, !reviewed.catalogToSetUp.isEmpty else {
             throw SessionError.destinationChanged
         }
+        settleFoundCheck(pair)
         isWorking = true
         defer { isWorking = false }
         reviewedAside = nil
@@ -1329,6 +1363,7 @@ import os
 
     private func combineAside(_ pair: LibraryPair, automatic: Bool) async {
         guard !isWorking else { return }
+        settleFoundCheck(pair)
         isWorking = true
         defer { isWorking = false }
         combineState = .running(progress: nil)
@@ -1446,6 +1481,7 @@ import os
     public func closeAside(_ pair: LibraryPair) async throws {
         guard journey?.returnPending != true else { throw SessionError.destinationChanged }
         guard !isWorking else { throw SessionError.notReady }
+        settleFoundCheck(pair)
         isWorking = true
         defer { isWorking = false }
         guard let reviewed = reviewedAside, reviewed.canCloseSource else { throw CloseAsideFailure.notAllowed }
@@ -1658,12 +1694,14 @@ import os
     /// before the switch, into the earlier one (its local copy), so that whichever opens first at the next launch knows
     /// them. Once the kept library is this device's library, only it is written. A library
     /// that keeps no device records yet leaves the choice held here only.
-    private func keepDecisions(_ decided: PairDecisions, for pair: LibraryPair) async {
+    private func keepDecisions(_ decided: PairDecisions, for pair: LibraryPair,
+                               recordedIn destination: ColophonSession? = nil) async {
         heldDecisions[Self.pairKey(pair)] = decided
         var libraries: [ColophonSession] = []
         if let session, session.libraryID == pair.kept {
             // After the switch the kept library is the one record: never the earlier one through its aside reader.
-            let saved = await session.keepPairDecisions(decided, pair: pair, declaring: canChangeKeys)
+            let saved = session === destination ? true
+                : await session.keepPairDecisions(decided, pair: pair, declaring: canChangeKeys)
             guard decisions(pair) == decided else { return }
             if saved { forgetUnkeptDecisions(pair) }
             else { keepUnkeptDecisions(decided, for: pair) }
@@ -1683,9 +1721,10 @@ import os
             libraries.append(kept)
             openedKept = kept
         }
-        var written = false
+        var written = destination != nil
         for library in libraries.sorted(by: { first, _ in first.libraryID == pair.kept }) {
             guard decisions(pair) == decided else { break }
+            if library === destination { continue }
             if await library.keepPairDecisions(decided, pair: pair, declaring: library === session && canChangeKeys) {
                 written = true
             }
@@ -1909,7 +1948,17 @@ import os
         do {
             if kept.homesConfigured, await !kept.syncNow() { throw SessionError.syncRequired }
             try await checkAside(pair)
-            await keepDecisions(switched, for: pair)
+            // The kept record wins on reopen. If it still says "bringing", a
+            // source-only save would look like a return the person never started.
+            let canRecord = kept.keepsDeviceRecords
+            if canRecord {
+                guard await kept.keepPairDecisions(switched, pair: pair, declaring: false)
+                else { throw SessionError.notReady }
+            } else if let previous = await kept.pairDecisions(pair), previous != switched {
+                // A reader can see a signed choice before it can write device records.
+                throw SessionError.notReady
+            }
+            await keepDecisions(switched, for: pair, recordedIn: canRecord ? kept : nil)
             recorded = true
             guard try await reopenKept(pair) else { throw SessionError.destinationChanged }
         } catch {
@@ -2038,8 +2087,12 @@ import os
         foundCheck = (pair, task)
         let settled = Task { await task.value.map { !Self.hasSomethingToBring($0) } ?? false }
         if await Self.finishes(settled, within: Self.foundCheckWait) {
-            if foundCheck?.task == task { foundCheck = nil }
-            if await settled.value { await choose(.separate, working: .kept, insideWork: insideWork) }
+            let empty = await settled.value
+            guard foundCheck?.task == task else { return }
+            foundCheck = nil
+            if empty, case .otherLibrary = state, asideLibraries == pair, decisions(pair) == nil {
+                await choose(.separate, working: .kept, insideWork: insideWork)
+            }
             return
         }
         Self.trace("found: still reading what there is to bring; Found shows meanwhile")
@@ -2056,6 +2109,13 @@ import os
     /// How long an arrival waits to learn whether Found has anything to ask, before it shows Found: the launch's own
     /// wait for a sync (`syncBrieflyMs`).
     static let foundCheckWait: Duration = .seconds(2)
+
+    // The person has taken over this pair. A late preview must not replace their choice.
+    private func settleFoundCheck(_ pair: LibraryPair) {
+        guard let check = foundCheck, check.pair == pair else { return }
+        foundCheck = nil
+        check.task.cancel()
+    }
 
     /// Waits for the check an arrival left reading behind Found, for tests and hosts that must see what it decided.
     public func foundCheckFinished() async { _ = await foundCheck?.task.value }
@@ -2104,8 +2164,7 @@ import os
         if !insideWork { isWorking = true }
         notice = nil
         defer { if !insideWork { isWorking = false } }
-        // The person answered: the arrival's check of what Found would bring has nothing left to decide.
-        if let check = foundCheck, check.pair == pair, !insideWork { check.task.cancel(); foundCheck = nil }
+        if !insideWork { settleFoundCheck(pair) }
         do {
             try await checkAside(pair)
             var record = decisions(pair) ?? PairDecisions(choice: choice, working: side)
