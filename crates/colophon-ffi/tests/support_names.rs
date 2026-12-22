@@ -219,6 +219,14 @@ pub fn scan(feature: &str, glue: Option<&Path>) -> BTreeSet<String> {
     }
     // The host callbacks: UniFFI's trait, a JS object's methods.
     if feature == "native05" {
+        let combine = std::fs::read_to_string(api_dir().join("api/engine/combine.rs")).unwrap();
+        scan_text(&combine, feature, &mut out);
+        let callbacks = combine.split_once("pub trait CombineSessionHost:").unwrap().1;
+        for line in callbacks.lines().take_while(|line| *line != "}") {
+            if let Some(method) = line.trim().strip_prefix("fn ") {
+                out.insert(format!("callback:CombineSessionHost.{}", method.split('(').next().unwrap()));
+            }
+        }
         for m in ["read", "read_blob"] {
             out.insert(format!("callback:HostSource.{m}"));
         }
@@ -327,7 +335,11 @@ pub fn check(feature: &str, glue: Option<&Path>) {
         );
         return;
     }
-    same(&release, &read_list(&list_file()), "surface-names.txt");
+    let mut expected = read_list(&list_file());
+    if feature == "web05" {
+        expected.retain(|name| !name.starts_with("callback:CombineSessionHost."));
+    }
+    same(&release, &expected, "surface-names.txt");
 }
 
 /// The conformance crates' names equal their list, and none of them is a shipping name.

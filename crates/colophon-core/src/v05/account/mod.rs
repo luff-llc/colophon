@@ -79,7 +79,7 @@
 //!
 //! # State is a function of the object set
 //!
-//! The account holds every object it is given (up to fixed bounds) and derives its state from
+//! The account holds admitted objects (up to fixed bounds) and derives its state from
 //! them, so the verdict, the namespace folds and everything read through [`Account::view`] do
 //! not depend on the order objects arrive in, nor on which valid objects a verifier holds
 //! beyond the set. A merge that makes the history refuse is reported, and the account keeps
@@ -120,6 +120,7 @@
 //! | `begin_layout` | gone in 0.5: a `/5` account is at layout 2 from genesis (§11.8) |
 //! | `members`, `me` | [`Account::members`], [`Account::me`], [`Account::controllers`] |
 //! | `tools`, `begin_call` | [`Account::tools`]; calls: [`Account::begin_link`], [`Account::begin_call`] (§12) |
+//! | (new) tool calls | [`Account::begin_tool_call`], [`Account::finish_tool_call`]; the member-local request ledger: [`Account::tool_ledger`], [`Account::restore_tool_ledger`], [`Account::settle_tool_calls`], [`Account::release_tool_call`], [`Account::prune_tool_receipts`] |
 //! | `ledger` | [`Account::ledger`] |
 //! | `begin_blob`, `open_blob_chunk`, `read_blob_chunk`, `NativeBlobWriter` | [`engine::Engine::begin_blob`](crate::v05::engine::Engine::begin_blob), [`read_blob`](crate::v05::engine::Engine::read_blob) (E6) |
 //! | `NativeEngine::*`, `RecordSource`, `verify_batch`, `records_at`, `update_versions` | [`engine::Engine`](crate::v05::engine::Engine) (E6) |
@@ -132,6 +133,12 @@
 //! | (new) shares owed | [`Account::owed_shares`], [`Account::begin_renew`] |
 //! | (new) proposals (§11.6) | [`Account::proposals`], [`Account::begin_propose`], [`Account::begin_resolution`] |
 mod action;
+mod combine;
+#[path = "../../imports.rs"]
+pub mod imports;
+pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportDestination, ImportIssue, ImportReport};
+mod law_view;
+pub use law_view::LawView;
 mod create;
 mod derived;
 #[doc(hidden)]
@@ -139,17 +146,25 @@ pub use derived::set_fold_snapshot_interval;
 pub(crate) use derived::wipe_value;
 mod read;
 mod stored;
+mod tool_call;
 mod unlock;
 
-pub use action::{
+pub(crate) mod intake;
+pub use intake::WaitingLimits;
+
+pub use action::{LawChange, LawEvidence, 
     ActionInfo, AddController, AddMode, CallTarget, Change, Finished, HomeCall, KeyringEdit, PendingAction,
     RevokeKeep, SignerChoice,
 };
-pub use create::{default_policy, CreateParams, CreateProgress, Creation};
+pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry};
 pub use read::Standing;
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
     ProposalInfo, RemovalFollowUp, SeenActivation,
+};
+pub use tool_call::{
+    CallResult, PendingToolCall, ToolCall, ToolFinished, ToolLedgerEntry, ToolLedgerState,
+    ToolRelease, MAX_LEDGER_ENTRIES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH,
 };
 pub use unlock::{EpochAgreement, EpochSecret, SlotOption};
 
@@ -415,6 +430,8 @@ pub struct Account {
     now_ms: i64,
     objects: Objects,
     records: Vec<HeldRecord>,
+    waiting: intake::Waiting,
+    foreign_records: BTreeSet<String>,
     /// Live-state candidates (0.3 §5.1) at `state/` paths.
     live: Vec<HeldRecord>,
     /// Namespace folds taken back from a sealed checkpoint.
@@ -426,6 +443,9 @@ pub struct Account {
     /// Local memory for display only (§17.5): the verified seq at which each pending
     /// transition was first held. Never an input to a verdict.
     first_seen: BTreeMap<String, u64>,
+    /// The member-local request ledger of tool calls, by request ID: reservations of calls in
+    /// flight and receipts of finished ones (`tool_call.rs`). Never an input to a verdict.
+    tool_ledger: BTreeMap<String, ToolLedgerEntry>,
 }
 
 impl std::fmt::Debug for Account {
@@ -445,10 +465,14 @@ fn check_identity(me: &Identity) -> Result<()> {
 }
 
 /// Bounds on an incoming set, before any copy is made.
-fn check_bounds(held: &Objects, records: &[HeldRecord], more: &Incoming) -> Result<()> {
-    let count =
-        |o: &Objects| o.entries.len() + o.pending.len() + o.heads.len();
-    let incoming = count(&more.objects) + more.records.len();
+fn check_bounds(
+    held: &Objects,
+    records: &[HeldRecord],
+    more: &Objects,
+    incoming_records: &[HeldRecord],
+) -> Result<()> {
+    let count = |o: &Objects| o.entries.len() + o.pending.len() + o.heads.len();
+    let incoming = count(more) + incoming_records.len();
     require(
         incoming <= MAX_OBJECTS
             && count(held)
@@ -459,16 +483,16 @@ fn check_bounds(held: &Objects, records: &[HeldRecord], more: &Incoming) -> Resu
     )?;
     let mut total = 0usize;
     for (list, cap) in [
-        (&more.objects.entries, MAX_OBJECT_BYTES),
-        (&more.objects.pending, MAX_OBJECT_BYTES),
-        (&more.objects.heads, MAX_OBJECT_BYTES),
+        (&more.entries, MAX_OBJECT_BYTES),
+        (&more.pending, MAX_OBJECT_BYTES),
+        (&more.heads, MAX_OBJECT_BYTES),
     ] {
         for b in list {
             require(b.len() <= cap, "an object exceeds its bound")?;
             total = total.saturating_add(b.len());
         }
     }
-    for r in &more.records {
+    for r in incoming_records {
         require(
             r.bytes.len() <= MAX_RECORD_BYTES,
             "a record exceeds its bound",
@@ -668,7 +692,7 @@ fn path_in_scope(scope: &Option<BTreeSet<String>>, path: &str) -> bool {
 impl Account {
     /// Open an account from its objects and records as `me` at the clock `now_ms`, and
     /// optionally the verifier's stored state (§17.2): the bytes [`Account::export_persisted`]
-    /// made and the same 32-byte device-held key.
+    /// made and the same 32-byte device-held key. This opens with an empty module registry.
     ///
     /// **Stored state is a cache authenticated by a device-held key; without it the account
     /// replays.** With no key, a wrong key, a failed tag, an unknown format, a blob for another
@@ -683,10 +707,74 @@ impl Account {
         me: Identity,
         now_ms: i64,
     ) -> Result<Self> {
+        Self::open_with_waiting_limits(
+            objects,
+            records,
+            stored,
+            me,
+            now_ms,
+            WaitingLimits::default(),
+        )
+    }
+
+    /// Open an account with the data modules selected by the host.
+    pub fn open_with_modules(
+        objects: Objects,
+        records: Vec<HeldRecord>,
+        stored: Option<(&[u8], &[u8; 32])>,
+        me: Identity,
+        now_ms: i64,
+        modules: &crate::domain::ModuleRegistry,
+    ) -> Result<Self> {
+        Self::open_configured(
+            objects,
+            records,
+            stored,
+            me,
+            now_ms,
+            WaitingLimits::default(),
+            modules,
+        )
+    }
+
+    /// The registry selected when this session was opened.
+    pub fn modules(&self) -> &crate::domain::ModuleRegistry {
+        self.d.auth.modules()
+    }
+
+    /// Open with device-local bounds on objects waiting for their verification dependencies.
+    pub fn open_with_waiting_limits(
+        objects: Objects,
+        records: Vec<HeldRecord>,
+        stored: Option<(&[u8], &[u8; 32])>,
+        me: Identity,
+        now_ms: i64,
+        limits: WaitingLimits,
+    ) -> Result<Self> {
+        Self::open_configured(
+            objects,
+            records,
+            stored,
+            me,
+            now_ms,
+            limits,
+            &crate::domain::ModuleRegistry::default(),
+        )
+    }
+
+    pub(crate) fn open_configured(
+        objects: Objects,
+        records: Vec<HeldRecord>,
+        stored: Option<(&[u8], &[u8; 32])>,
+        me: Identity,
+        now_ms: i64,
+        limits: WaitingLimits,
+        modules: &crate::domain::ModuleRegistry,
+    ) -> Result<Self> {
         check_identity(&me)?;
         crate::v05::write::check_issued(now_ms)?;
+        require(records.len() <= MAX_OBJECTS, "too many objects")?;
         let given = Incoming { objects, records };
-        check_bounds(&Objects::default(), &[], &given)?;
         if let Some((bytes, _)) = stored {
             require(
                 bytes.len() <= MAX_TOTAL_BYTES,
@@ -697,38 +785,49 @@ impl Account {
         if let Some((kept, account)) = verified {
             let persisted = match kept {
                 stored::Stored::Readable(p) => *p,
-                // A format change made the saved state unreadable: replay from the objects, and
-                // carry over the head marks (local memory no replay can recompute).
                 stored::Stored::Unreadable(old) => Persisted::rebuild(&given.objects, &old, now_ms),
             };
-            let tried = Self::open_with(&given, persisted, &me, now_ms)
+            let tried = Self::open_with(given.clone(), persisted, &me, now_ms, limits, modules)
                 .ok()
                 .filter(|a| a.d.auth.account().as_str() == account);
             if let Some(a) = tried {
                 return Ok(a);
             }
         }
-        Self::open_with(&given, Persisted::default(), &me, now_ms)
+        Self::open_with(given, Persisted::default(), &me, now_ms, limits, modules)
     }
 
     fn open_with(
-        given: &Incoming,
-        persisted: Persisted,
+        mut given: Incoming,
+        mut persisted: Persisted,
         me: &Identity,
         now_ms: i64,
+        limits: WaitingLimits,
+        modules: &crate::domain::ModuleRegistry,
     ) -> Result<Self> {
-        let mut all = Objects::default();
-        if let Some(p) = persisted.objects() {
-            check_bounds(
-                &Objects::default(),
-                &[],
-                &Incoming {
-                    objects: p.clone(),
-                    records: Vec::new(),
-                },
-            )?;
-            union(&mut all, p);
+        if let Some(saved) = persisted.objects() {
+            union(&mut given.objects, saved);
         }
+        let mut waiting = intake::Waiting::new(limits);
+        let pending_count = given.objects.pending.len();
+        // A checkpoint can carry earlier receipts. Its authority can only be used once
+        // those bytes have passed intake too.
+        let replay = persisted.without_checkpoint();
+        let screen = intake::Screen {
+            held: &Objects::default(),
+            state: None,
+            persisted: &replay,
+            now: now_ms,
+            scope: &None,
+            take_records: true,
+            recheck: false,
+        };
+        let intake = screen.apply(&mut given, &mut waiting)?;
+        if given.objects.pending.len() != pending_count {
+            persisted = replay;
+        }
+        check_bounds(&Objects::default(), &[], &given.objects, &given.records)?;
+        let mut all = Objects::default();
         union(&mut all, &given.objects);
         let mut held = Vec::new();
         union_records(&mut held, &given.records);
@@ -748,6 +847,7 @@ impl Account {
             },
             None,
             None,
+            modules,
         )?;
         let mut d = d;
         // A device that held every head it ever received heals here (0.5.7): the heads it keeps
@@ -775,6 +875,7 @@ impl Account {
                 },
                 None,
                 None,
+                modules,
             )?;
         }
         if let Some(keep) = without_junk(&held, &d) {
@@ -793,6 +894,7 @@ impl Account {
                 },
                 None,
                 None,
+                modules,
             )?;
         }
         let mut a = Self {
@@ -800,6 +902,8 @@ impl Account {
             now_ms,
             objects: all,
             records: held,
+            waiting,
+            foreign_records: intake.foreign_paths,
             live: Vec::new(),
             fold_seed: BTreeMap::new(),
             persisted,
@@ -807,6 +911,7 @@ impl Account {
             scope,
             d,
             first_seen: BTreeMap::new(),
+            tool_ledger: BTreeMap::new(),
         };
         a.note_pending();
         Ok(a)
@@ -982,6 +1087,7 @@ impl Account {
             },
             Some(&self.d),
             extra,
+            self.modules(),
         )
     }
 
@@ -1111,7 +1217,10 @@ impl Account {
         let ids = |s: &crate::v05::history::State, revoked: bool| -> BTreeSet<String> {
             s.members()
                 .iter()
-                .filter(|m| m.revoked_seq.is_some() == revoked)
+                .filter(|m| {
+                    (m.revoked_seq.is_some() || !s.member_granted(&m.request.member_id(), false))
+                        == revoked
+                })
                 .map(|m| m.request.member_id())
                 .collect()
         };
@@ -1121,7 +1230,11 @@ impl Account {
             .collect();
         c.authority.members_revoked = ids(ns, true).difference(&ids(os, true)).cloned().collect();
         let ctl = |s: &crate::v05::history::State| -> BTreeSet<String> {
-            s.keyring().controllers.keys().cloned().collect()
+            s.signer_directory()
+                .keys()
+                .filter(|id| s.controller_in_law(id))
+                .cloned()
+                .collect()
         };
         c.authority.controllers_added = ctl(ns).difference(&ctl(os)).cloned().collect();
         c.authority.controllers_removed = ctl(os).difference(&ctl(ns)).cloned().collect();
@@ -1169,6 +1282,9 @@ impl Account {
         if s.stopped.is_none() {
             s.stopped = self.floor();
         }
+        if s.stopped.is_some() {
+            s.detail = Some(self.stopped_write_message());
+        }
         s
     }
     /// `Some` when this reader is **stopped** for the account (§1 "A stop"): a final layout
@@ -1200,12 +1316,20 @@ impl Account {
     /// §1 "A stop": a stopped reader's host builds no entry, transition, veto, record or move
     /// step and asks to be updated: `newerFormat`.
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {
-        match self.stop_seq() {
-            Some(seq) => Err(crate::v05::Failure::NewerFormat(format!(
-                "stopped for the account at seq {seq}: update to continue"
-            ))),
-            None => Ok(()),
+        if self.stop_seq().is_some() {
+            return Err(crate::v05::Failure::NewerFormat(self.stopped_write_message()));
         }
+        Ok(())
+    }
+
+    fn stopped_write_message(&self) -> String {
+        let release = self
+            .d
+            .verdict
+            .required_version
+            .as_deref()
+            .map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v}"));
+        format!("Update to {release} to keep writing to this library. What this device holds stays readable.")
     }
     /// §1 "A stop", §12.3 step 4: a stopped reader builds no link or call and runs no exchange
     /// pass, whatever S would be: `unavailable`.
@@ -1258,8 +1382,9 @@ impl Account {
             },
             None,
             Some(&self.d.keys),
+            self.modules(),
         )?;
-        let (mine, theirs) = (derived::fingerprint(&self.d), derived::fingerprint(&fresh));
+        let (mine, theirs) = (derived::fingerprint(&self.d)?, derived::fingerprint(&fresh)?);
         if mine != theirs {
             let part = mine
                 .iter()
@@ -1297,16 +1422,20 @@ impl Account {
             let Some(o) = self.d.overlaid(ns) else {
                 continue;
             };
-            let Some((_, state, admitted)) = derived::reference_merged(&self.d, ns) else {
+            let Some((_, state, admitted)) = derived::reference_merged(&self.d, ns)? else {
                 continue;
             };
             let mut all: Vec<_> = self.d.folded[ns].admitted
                 [..o.split.min(self.d.folded[ns].admitted.len())]
                 .to_vec();
             all.extend(o.admitted.iter().cloned());
+            let overlay_state = o
+                .fold
+                .state
+                .checkpoint()
+                .map_err(|e| crate::v05::malformed(e.0))?;
             require(
-                state == serde_json::to_string(&o.fold.state).unwrap_or_default()
-                    && admitted == serde_json::to_string(&all).unwrap_or_default(),
+                state == overlay_state && admitted == serde_json::to_string(&all).unwrap_or_default(),
                 "the live overlay differs from a fold of the merged order",
             )?;
         }
@@ -1639,6 +1768,7 @@ impl Account {
                 },
                 Some(&this.d),
                 None,
+                this.modules(),
             )
         };
         let mut d = build(self, &live)?;
@@ -1728,6 +1858,19 @@ impl Account {
                 bytes: bytes.to_vec(),
             },
         )
+    }
+    pub(crate) fn knows_record_author(&self, path: &str) -> bool {
+        path.split('/')
+            .nth(1)
+            .is_some_and(|author| self.d.auth.member(author).is_some())
+    }
+    /// Park a remote record whose shape, account and path were checked by `would_hold`
+    /// and whose author is still absent from verified history. Returns whether intake skipped.
+    pub(crate) fn wait_for_author(&mut self, record: HeldRecord) -> bool {
+        if self.stop_seq().is_some() || !path_in_scope(&self.scope, &record.path) {
+            return false;
+        }
+        self.waiting.push_record(record)
     }
     /// The verdict on exactly these bytes at `path`, when the account holds them: `None` when it
     /// does not hold this byte string there.
@@ -1845,7 +1988,7 @@ impl Account {
                 Some(FoldSnapshot {
                     namespace: ns.clone(),
                     print: print.clone(),
-                    state: serde_json::to_value(&f.fold.state).ok()?,
+                    state: f.fold.state.checkpoint().ok()?,
                     order: f.fold.order.clone(),
                     clock: f.fold.clock,
                     applied: f.fold.applied,
@@ -1859,7 +2002,12 @@ impl Account {
     /// are exactly those the judgement now yields, as a prefix.
     pub(crate) fn import_folds(&mut self, snaps: Vec<FoldSnapshot>) {
         for s in snaps {
-            let Ok(state) = serde_json::from_value(s.state) else {
+            let Ok(state) = crate::domain::State::restore(
+                &s.namespace,
+                self.d.auth.kinds(&s.namespace),
+                self.modules(),
+                s.state,
+            ) else {
                 continue;
             };
             let hashes = crate::engine::prefix_hashes(&s.order);
@@ -1889,6 +2037,14 @@ impl Account {
     /// no secret, but the engine must not take verified state from a caller, so it reads this).
     pub(crate) fn record_authority(&self) -> &crate::v05::records::RecordAuthority {
         &self.d.auth
+    }
+
+    /// Refusal handling compares law standing against the prefix the home acknowledged.
+    pub(crate) fn authority_prefix(&self, seq: u64) -> Option<crate::v05::history::State> {
+        let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
+        crate::v05::history::home::verify_branch(&self.objects, &self.persisted, anchor, self.now_ms)
+            .ok()
+            .filter(|state| state.history().last() == Some(anchor))
     }
     /// The epoch keys this account holds, for the engine's blob and live-state work.
     /// Crate-private: nothing outside the crate can read a key through it.
@@ -1970,24 +2126,31 @@ impl Account {
     /// Advance the clock. A clock that does not move forward changes nothing. Time decides
     /// what is held, due, expired and suspended, so the account is rebuilt.
     pub fn advance(&mut self, now_ms: i64) -> Result<Changes> {
+        self.advance_intake(now_ms).map(|(changes, _)| changes)
+    }
+
+    pub(crate) fn advance_intake(&mut self, now_ms: i64) -> Result<(Changes, intake::Intake)> {
         crate::v05::write::check_issued(now_ms)?;
         if now_ms <= self.now_ms {
-            return Ok(Changes::default());
+            return Ok((Changes::default(), intake::Intake::default()));
         }
-        // When the verified history at the new time is the one it was (the same branch, and the
-        // same members, terms, expiries and standing the judgement reads), nothing the records
-        // were judged against has changed: the history's own time-dependent view is replaced
-        // and the judgement, the folds and the live slots stand.
+        // A clock change that leaves the verified history unchanged cannot make waiting
+        // objects verifiable. Keep the record layer intact in that common case.
         if let Some(c) = self.retime(now_ms)? {
-            return Ok(c);
+            return Ok((c, intake::Intake::default()));
+        }
+        if !self.waiting.is_empty() {
+            return self.merge_intake(Incoming::default(), now_ms, false);
         }
         let d = self.candidate(&self.objects, &self.records, &self.persisted, now_ms)?;
-        let (o, r, p) = (
+        let changes = self.commit(
+            d,
             self.objects.clone(),
             self.records.clone(),
             self.persisted.clone(),
+            now_ms,
         );
-        Ok(self.commit(d, o, r, p, now_ms))
+        Ok((changes, intake::Intake::default()))
     }
 
     /// [`Account::advance`] without rebuilding the record layer, when the history at `now_ms`
@@ -2039,17 +2202,29 @@ impl Account {
     /// Heads are also checked against the held history and this account's high-water marks
     /// (§13.3); a refused head is reported in [`Changes::heads`].
     pub fn merge(&mut self, incoming: Incoming, now_ms: i64) -> Result<Changes> {
-        self.merge_inner(incoming, now_ms, false)
+        self.merge_intake(incoming, now_ms, false)
+            .map(|(changes, _)| changes)
     }
-    /// [`Account::merge`] for records the device already held (the engine's first read of its
-    /// store, filtered by the engine to what its saved state covered): taken even when stopped.
-    pub(crate) fn merge_held(&mut self, incoming: Incoming, now_ms: i64) -> Result<Changes> {
-        self.merge_inner(incoming, now_ms, true)
+
+    pub(crate) fn set_waiting_limits(&mut self, limits: WaitingLimits) {
+        self.waiting.set_limits(limits);
     }
-    fn merge_inner(&mut self, incoming: Incoming, now_ms: i64, held: bool) -> Result<Changes> {
+
+    pub(crate) fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Merge with the intake result needed to index and store promoted objects.
+    /// The engine's first read can take records it already held even when stopped.
+    pub(crate) fn merge_intake(
+        &mut self,
+        incoming: Incoming,
+        now_ms: i64,
+        held: bool,
+    ) -> Result<(Changes, intake::Intake)> {
         crate::v05::write::check_issued(now_ms)?;
-        check_bounds(&self.objects, &self.records, &incoming)?;
         let now = now_ms.max(self.now_ms);
+        require(incoming.records.len() <= MAX_OBJECTS, "too many objects")?;
         // Another account's genesis is not part of this account's object set.
         let mut incoming = incoming;
         // What is out of the read scope is not held.
@@ -2079,6 +2254,23 @@ impl Account {
             !genesis || Some(&e.digest) == ours.as_ref()
         });
         let foreign = before - incoming.objects.entries.len();
+        let mut waiting = self.waiting.clone();
+        let screen = intake::Screen {
+            held: &self.objects,
+            state: (now == self.now_ms).then(|| self.d.auth.state()),
+            persisted: &self.persisted,
+            now,
+            scope: &self.scope,
+            take_records: !was_stopped,
+            recheck: now != self.now_ms,
+        };
+        let mut intake = screen.apply(&mut incoming, &mut waiting)?;
+        check_bounds(
+            &self.objects,
+            &self.records,
+            &incoming.objects,
+            &incoming.records,
+        )?;
         let only_records = incoming.objects.entries.is_empty()
             && incoming.objects.pending.is_empty()
             && incoming.objects.heads.is_empty();
@@ -2088,7 +2280,8 @@ impl Account {
             if let Some(before) = self.extend_records(&incoming.records, now) {
                 let mut c = self.changes_since(&before);
                 c.foreign = foreign;
-                return Ok(c);
+                self.commit_intake(waiting, &intake);
+                return Ok((c, intake));
             }
         }
         let mut objects = self.objects.clone();
@@ -2110,6 +2303,7 @@ impl Account {
         // the stop was learnt, so they are not admitted either.
         if !held && !was_stopped && d.verdict.stopped.is_some() && !incoming.records.is_empty() {
             records = self.records.clone();
+            intake.records.clear();
             d = self.candidate(&objects, &records, &base, now)?;
         }
         if let Some(keep) = without_junk(&records, &d) {
@@ -2147,7 +2341,18 @@ impl Account {
         let mut c = self.commit(d, objects, records, persisted, now);
         c.heads = heads;
         c.foreign = foreign;
-        Ok(c)
+        self.commit_intake(waiting, &intake);
+        Ok((c, intake))
+    }
+
+    fn commit_intake(&mut self, waiting: intake::Waiting, result: &intake::Intake) {
+        self.waiting = waiting;
+        let remaining = self
+            .waiting
+            .object_limit()
+            .saturating_sub(self.foreign_records.len());
+        self.foreign_records
+            .extend(result.foreign_paths.iter().take(remaining).cloned());
     }
 
     // -----------------------------------------------------------------------------------------

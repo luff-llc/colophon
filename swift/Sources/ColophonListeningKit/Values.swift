@@ -804,13 +804,13 @@ public struct TranscriptAnchor: Codable, Equatable, Sendable {
 
 public struct CaptureDescriptor: Codable, Equatable, Sendable {
     public var requestID: String
-    public var originalText: String
+    public var originalText: String?
     public var voice: BlobDescriptor?
     public var voiceMimeType: String?
     public var surroundingText: String?
     public var targetAgentID: String?
     public var additionalFields: [String: DomainJSON]
-    public init(requestID: String, originalText: String, voice: BlobDescriptor? = nil, voiceMimeType: String? = nil, surroundingText: String? = nil, targetAgentID: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
+    public init(requestID: String, originalText: String?, voice: BlobDescriptor? = nil, voiceMimeType: String? = nil, surroundingText: String? = nil, targetAgentID: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
         self.requestID = requestID
         self.originalText = originalText
         self.voice = voice
@@ -822,7 +822,7 @@ public struct CaptureDescriptor: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         requestID = try c.decode(String.self, forKey: .init("requestID"))
-        originalText = try c.decode(String.self, forKey: .init("originalText"))
+        originalText = try c.decodeIfPresent(String.self, forKey: .init("originalText"))
         voice = try c.decodeIfPresent(BlobDescriptor.self, forKey: .init("voice"))
         voiceMimeType = try c.decodeIfPresent(String.self, forKey: .init("voiceMimeType"))
         surroundingText = try c.decodeIfPresent(String.self, forKey: .init("surroundingText"))
@@ -838,7 +838,7 @@ public struct CaptureDescriptor: Codable, Equatable, Sendable {
         let known: Set<String> = ["requestID", "originalText", "voice", "voiceMimeType", "surroundingText", "targetAgentID"]
         for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
         try c.encode(requestID, forKey: .init("requestID"))
-        try c.encode(originalText, forKey: .init("originalText"))
+        try c.encodeIfPresent(originalText, forKey: .init("originalText"))
         try c.encodeIfPresent(voice, forKey: .init("voice"))
         try c.encodeIfPresent(voiceMimeType, forKey: .init("voiceMimeType"))
         try c.encodeIfPresent(surroundingText, forKey: .init("surroundingText"))

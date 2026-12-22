@@ -1,16 +1,17 @@
 // Unit tests of the session layer under Bun: the rules the other SDKs' checks found broken, each shown not to be here.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   attachPageLifecycle, FetchHomeTransport, gateContent, glue, HomeLimits, HomeTransportError, init, KeyCustody, KeyCustodyError, MemoryDeviceSecrets, MemoryMedium,
   MemoryPrivateStore, PasskeyProvider, plain, putBlob, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
-  type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeConfiguration, type HomeTransport, type PrfRequest, type RequestInfo, type UnlockInput,
+  type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
 import { decodeSaved, encodeSaved, SessionJournal } from '../src/session/private.js';
 import { raceAbort } from '../src/session/errors.js';
+import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
 import { BunRelayHost } from './relay-bun.ts';
 
@@ -266,12 +267,23 @@ describe('stores are all or none', () => {
     expect(() => medium.listing()).toThrow(/in use by another process/);
     expect(new TextDecoder().decode(readFileSync(lock))).toBe(`${process.pid}:another-live-holder`);
     rmSync(lock);
+    // A fresh lock that names no process is waited for (its holder may still be writing); an old one is taken over.
+    writeFileSync(lock, '');
+    expect(() => medium.listing()).toThrow(/in use by another process/);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
+    expect(existsSync(lock)).toBe(false);
+    writeFileSync(lock, 'garbled');
+    utimesSync(lock, old, old);
+    await medium.write([{ path: 'ops/c.json', bytes: bytes('c') }]);
+    expect(existsSync(lock)).toBe(false);
     // The lock is lost between staging and the commit point: nothing of the batch is published.
     const displaced = new FileMedium(root, { onStep: step => { if (step === 'staged') writeFileSync(lock, '999999999:took-it'); } });
     await expect(displaced.write(batch)).rejects.toMatchObject({ reason: 'unavailable' });
-    expect(new FileMedium(root).listing().map(e => e.path)).toEqual(['ops/a.json']);
+    expect(new FileMedium(root).listing().map(e => e.path)).toEqual(['ops/a.json', 'ops/c.json']);
     expect(readdirSync(join(root, '.colophon.nosync'))).toEqual([]);
-  });
+  }, 20_000);
 
   test('a file medium refuses conflicts, bad paths and symbolic links, and reads what it wrote', async () => {
     const root = temporary();
@@ -555,6 +567,199 @@ describe('the refreshing phase', () => {
       device.close();
     });
   }
+});
+
+describe('bounded sync', () => {
+  test('rejects invalid pass limits even without a home', async () => {
+    const device = await Device.make();
+    try {
+      for (const maxPasses of [0, -1, 1.5, NaN, Infinity]) {
+        await expect(device.session.syncNow({ maxPasses })).rejects.toThrow(RangeError);
+      }
+    } finally { device.close(); }
+  });
+
+  test('accepts an absent signal and rejects non-object arguments through the promise', async () => {
+    const device = await Device.make();
+    try {
+      expect(await device.session.syncNow(null)).toBe(false);
+      expect(await device.session.syncNow(undefined)).toBe(false);
+      for (const input of [1, '', false, 1n, Symbol('signal')]) {
+        await expect(Reflect.apply(device.session.syncNow, device.session, [input])).rejects.toThrow(TypeError);
+      }
+    } finally { device.close(); }
+  });
+
+  test('bounded passes account for confirmed uploads and later peer writes, and stop at four passes', async () => {
+    const relay = await RelayHome.make(host, `https://home.test/v1/accounts/pass-limit-${crypto.randomUUID().slice(0, 8)}`);
+    const inner = relay.transport();
+    const signed: string[] = [];
+    let calls = 0;
+    let afterUpload: (() => Promise<void>) | undefined;
+    let beforeChanges: (() => Promise<void>) | undefined;
+    let dropUploadAnswer = false;
+    let savedChanges: HomeAnswer | undefined;
+    let uploadStatus: number | undefined;
+    const transport: HomeTransport = {
+      send: async (request, signal) => {
+        calls++;
+        const path = request.url.slice(relay.base.length).replace(/\?.*$/, '');
+        const operation = path.startsWith('/records/ops/');
+        if (request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon '))) {
+          signed.push(`${request.method} ${operation ? '/records/ops/*' : path}`);
+        }
+        if (path === '/changes') {
+          await beforeChanges?.();
+          if (!dropUploadAnswer && savedChanges) {
+            const previous = savedChanges;
+            savedChanges = undefined;
+            return previous;
+          }
+        }
+        const answer = await inner.send(request, signal);
+        if (path === '/changes' && dropUploadAnswer) savedChanges = answer;
+        if (request.method === 'PUT' && operation) {
+          uploadStatus = answer.status;
+          if (dropUploadAnswer) throw new HomeTransportError('offline', 'upload acknowledgement lost');
+        }
+        // The changes pull already ran. Publish another member's write before this pass ends.
+        if (request.method === 'PUT' && operation && afterUpload) {
+          const publish = afterUpload;
+          afterUpload = undefined;
+          await publish();
+        }
+        return answer;
+      },
+    };
+    const endpoint = `${relay.base}/`;
+    const device = await Device.make({ history: 'members', homes: [{ endpoint, transport,
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    let writer: Device | undefined;
+    try {
+      await device.session.create();
+      device.session.stopSync();
+      const peer = await Device.make({ medium: authorityOnly(device.medium as MemoryMedium), homes: [{ endpoint, transport: inner }] });
+      writer = peer;
+      await peer.session.restore();
+      peer.session.stopSync();
+      await approveByScan(peer.session, device.session);
+      expect(await settle(device)).toBe(true);
+      await untilApproved(peer);
+      expect(await settle(peer)).toBe(true);
+      expect(await settle(device)).toBe(true);
+
+      const reads = ['GET /pending', 'GET /changes'];
+      const write = 'PUT /records/ops/*';
+      await note(device.session, 'default');
+      signed.length = 0; calls = 0;
+      expect(await device.session.syncNow()).toBe(true);
+      expect(signed).toEqual([...reads, write, ...reads]);
+      expect(calls).toBe(7);
+      const lastSyncedMs = device.session.state.lastSyncedMs;
+
+      await note(device.session, 'only-write');
+      await sleep(2);
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: true });
+      expect(uploadStatus).toBe(201);
+      expect(device.session.state.lastSyncedMs).toBeGreaterThan(lastSyncedMs!);
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: false });
+
+      // Lose the PUT reply and repeat the earlier feed snapshot. The real relay confirms the same bytes with a 200.
+      await note(device.session, 'already-stored');
+      dropUploadAnswer = true;
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: false, more: false });
+      expect(uploadStatus).toBe(201);
+      dropUploadAnswer = false;
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: false });
+      expect(uploadStatus).toBe(200);
+
+      await note(device.session, 'limited');
+      afterUpload = async () => {
+        await note(peer.session, 'later');
+        expect(await settle(peer)).toBe(true);
+      };
+      signed.length = 0; calls = 0;
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: true });
+      expect(signed).toEqual([...reads, write]);
+      expect(calls).toBe(4);
+      expect(await admitted(device.session)).toBe(4);
+
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: true });
+      expect(await admitted(device.session)).toBe(5);
+      signed.length = 0;
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: false });
+      expect(signed).toEqual(reads);
+
+      let pass = 0;
+      beforeChanges = async () => {
+        await note(peer.session, `pass-${++pass}`);
+        expect(await settle(peer)).toBe(true);
+      };
+      signed.length = 0;
+      expect(await device.session.syncNow({ maxPasses: HomeLimits.passes + 1 })).toEqual({ ok: true, more: true });
+      expect(signed.filter(call => call === 'GET /changes').length).toBe(4);
+      expect(await admitted(device.session)).toBe(9);
+    } finally {
+      writer?.close();
+      device.close();
+    }
+  }, 60_000);
+
+  test('the limit is per home and a later transport failure keeps the earlier home’s more result', async () => {
+    const tag = crypto.randomUUID().slice(0, 8);
+    const first = await RelayHome.make(host, `https://first.test/v1/accounts/pass-limit-${tag}`);
+    const second = await RelayHome.make(host, `https://second.test/v1/accounts/pass-limit-${tag}`);
+    const pulls: string[] = [];
+    let offline: string | undefined;
+    const homes = [first, second].map((relay, index, peers): HomeConfiguration => {
+      const inner = relay.transport();
+      return {
+        endpoint: `${relay.base}/`,
+        transport: { send: async (request, signal) => {
+          if (offline === relay.id) throw new HomeTransportError('offline', 'second home went offline');
+          if (request.url.startsWith(`${relay.base}/changes?`) && request.headers.some(h => h.name.toLowerCase() === 'authorization')) {
+            pulls.push(relay.id);
+          }
+          return inner.send(request, signal);
+        } },
+        request: async account => { await relay.start(account, peers.filter((_, i) => i !== index)); return relay.memberRequest(account); },
+      };
+    });
+    const device = await Device.make({ homes, history: 'members' });
+    try {
+      await device.session.create();
+      device.session.stopSync();
+      expect(await settle(device)).toBe(true);
+      const homeIds = device.session.homes.map(home => home.id);
+      expect(homeIds.length).toBe(2);
+      pulls.length = 0;
+      await note(device.session, 'both-homes');
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: true });
+      expect(pulls).toEqual(homeIds);
+
+      expect(await settle(device)).toBe(true);
+      await note(device.session, 'first-home');
+      offline = homeIds[1];
+      pulls.length = 0;
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: false, more: true });
+      expect(pulls).toEqual(homeIds.slice(0, 1));
+      expect(device.session.state.syncState.kind).toBe('offline');
+    } finally { device.close(); }
+  }, 60_000);
+
+  test('a stopped exchange keeps more already reported by the worker', async () => {
+    const device = await Device.make({ homes: [{ endpoint: 'https://unused.test/' }], createWithoutHome: true });
+    try {
+      await device.session.create();
+      device.session.stopSync();
+      device.session.worker.exchange = async (_signal, _limit, reportMore) => {
+        reportMore?.();
+        return { passes: 1, changed: true, faults: [], issues: [], unauthorized: false, failed: false, stopped: true };
+      };
+      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: true });
+      expect(device.session.state.syncState.kind).toBe('disabled');
+    } finally { device.close(); }
+  });
 });
 
 describe('a cancelled or broken pass never leaves the engine waiting', () => {

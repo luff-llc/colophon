@@ -7,6 +7,8 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [KeychainItem: (secret: SecretBytes, tag: Data?)] = [:]
 
+    var isEmpty: Bool { lock.withLock { entries.isEmpty } }
+
     func read(_ item: KeychainItem) throws -> SecretBytes? { lock.withLock { entries[item]?.secret } }
 
     func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus {

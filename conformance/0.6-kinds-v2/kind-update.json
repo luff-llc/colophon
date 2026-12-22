@@ -1,0 +1,16 @@
+{
+  "namespace": "work",
+  "patch": {
+    "version": 3,
+    "maxBytes": 250,
+    "summaryMax": 80,
+    "optional": "estimate",
+    "openNext": ["doing", "done"],
+    "writers": ["any"]
+  },
+  "oldPayload": {"id": "x", "status": "doing"},
+  "newPayload": {"id": "x", "status": "doing", "priority": 2, "estimate": 1},
+  "invalid": 1,
+  "malformed": ["narrowerMax", "narrowerTransition", "removedField", "newRequired", "changedMerge"],
+  "legacyFormat": "newerFormat"
+}

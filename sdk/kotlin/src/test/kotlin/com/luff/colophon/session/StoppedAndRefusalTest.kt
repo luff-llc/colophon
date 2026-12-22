@@ -71,7 +71,8 @@ class StoppedAccountTest {
             assertTrue(device.session.hasUsableContent)
             assertEquals(1, items(device.session))
             // A write is refused, and the phase stays.
-            assertFails { note(device.session, "after") }
+            val refusal = assertFails { note(device.session, "after") }
+            assertEquals("Update to a newer Colophon to keep writing to this library. What this device holds stays readable.", refusal.message)
             assertTrue(device.session.phase.isStopped, device.describe())
             assertEquals(1, device.medium.listing().count { it.path.startsWith("ops/") }, "nothing new was written")
             // No exchange runs: not a failure, and no home is contacted.

@@ -257,6 +257,77 @@ import ColophonSavedKit
         #expect(transitions(first.medium) == before + 1)
     }
 
+    /// (5) Adopting a key on a library that has a home: added with the library's other control key (the passkey) as
+    /// cosigner, the owner and it are every control key, so the change is a full set (spec §8.7) and the new key is current
+    /// once the home's head covers its activation. The clock moves a few seconds, never past the library's delay.
+    @Test func aKeyAddedWithEveryControlKeyIsCurrentWithoutTheDelay() async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt", port: RelayHome.freePort(), clock: { clock.now })
+        defer { relay.stop() }
+        let first = Device(createWithoutHome: true, clock: { clock.date })
+        await first.session.create()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        let account = try #require(first.session.libraryID)
+        let passkey = TestPasskey()
+        try #require(try await first.session.appointHomes([appointable(relay)], adding: (key: passkey, label: "Passkey", roles: [.control, .recover])) == .done)
+        first.session.stopSync()
+        try await settle(first, relay, clock)
+
+        let adopted = TestPasskey()
+        try await first.session.addController(adopted, label: "New passkey", roles: [.approve, .control, .recover], immediate: false,
+                                              cosigners: [passkey])
+        first.session.stopSync()
+        let id = try await KeyCustody.keyID(of: adopted)
+        let ownerID = try await KeyCustody.keyID(of: first.owner)
+        // The call returns with the activation recorded at the clock the home last signed a head at, so it is final
+        // (§8.7) once the home signs a later head covering it and the device records that: the clock moves a second
+        // per exchange until then, a few seconds in all.
+        for _ in 0..<10 {
+            try await settle(first, relay, clock)
+            let engine = try await controllerEngine(first.medium, id: ownerID, account: account, clock: clock)
+            let held = try await engine.run { try $0.controllers() }.first { $0.id == id }
+            await engine.lock()
+            if held?.provisional == false { break }
+            clock.advance(1000)
+        }
+        let keyring = try await controllerEngine(first.medium, id: ownerID, account: account, clock: clock)
+        let controllers = try await keyring.run { try $0.controllers() }
+        let delay = try await keyring.run { try $0.policy() }.recoveryDelay
+        await keyring.lock()
+        let added = try #require(controllers.first { $0.id == id }, "the new key is in the keyring: \(controllers.map(\.id))")
+        #expect(!added.provisional && !added.suspended && added.roles.contains(.control), "current, not pending")
+        #expect(first.session.notices.pending.isEmpty, "nothing waits out the delay")
+        #expect(clock.now - Self.t0 < Int64(delay) * 1000, "the clock never passed the library's delay")
+        // The session builds the new key's own slot by itself after a pass that finds it current: never called again.
+        try await settle(first, relay, clock)
+        #expect(try await unlocksAlone(first.medium, passkey: adopted, account: account, clock: clock), "the new key unlocks alone")
+    }
+
+    /// (5b) The same key added with the owner alone (not every control key): it waits out the library's delay, and while
+    /// it waits the session builds no slot and asks neither key for anything more.
+    @Test func aKeyAddedByTheOwnerAloneGetsNoSlotWhileItWaits() async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt-alone", port: RelayHome.freePort(), clock: { clock.now })
+        defer { relay.stop() }
+        let first = Device(createWithoutHome: true, clock: { clock.date })
+        await first.session.create()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        let account = try #require(first.session.libraryID)
+        let passkey = TestPasskey()
+        try #require(try await first.session.appointHomes([appointable(relay)], adding: (key: passkey, label: "Passkey", roles: [.control, .recover])) == .done)
+        first.session.stopSync()
+        try await settle(first, relay, clock)
+
+        let adopted = TestPasskey()
+        try await first.session.addController(adopted, label: "New passkey", roles: [.approve, .control, .recover], immediate: false)
+        first.session.stopSync()
+        let prompts = (adopted.assertCount + adopted.prfRequests, passkey.assertCount + passkey.prfRequests)
+        for _ in 0..<3 { try await settle(first, relay, clock) }
+        #expect(first.session.notices.pending.count == 1, "waiting out the delay: \(describe(first))")
+        #expect(!(try await unlocksAlone(first.medium, passkey: adopted, account: account, clock: clock)), "no slot while it waits")
+        #expect((adopted.assertCount + adopted.prfRequests, passkey.assertCount + passkey.prfRequests) == prompts, "no further prompts while it waits")
+    }
+
     /// A home that answers with another identity after a crash (same endpoint, another member) is not appointed again: the
     /// pending appointment names its endpoint. A request that does not name the configured endpoint is refused unsigned.
     @Test func aHomeIsBoundByItsEndpointNotByTheMemberItAnswersWith() async throws {

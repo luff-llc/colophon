@@ -370,6 +370,10 @@ pub enum TermsKind {
 }
 
 impl Terms {
+    pub(crate) fn replace_records(&mut self, records: Vec<RecordsEntry>) {
+        self.records = Some(records);
+    }
+
     /// Parse terms. Unknown terms, values and condition operators are kept in the value
     /// ([`Terms::unknown`]).
     pub fn parse(value: Value, kind: TermsKind) -> Result<Self> {
@@ -566,6 +570,12 @@ impl Terms {
             .map_or(Truth::True, |c| c.eval(root))
     }
     /// `records` entries.
+    pub(crate) fn add_namespace(&mut self, entry: RecordsEntry) {
+        // Only namespace.add calls this, for a namespace the account never declared before.
+        self.records.get_or_insert_with(Vec::new).push(entry);
+    }
+
+    /// The record terms.
     pub fn records(&self) -> Option<&[RecordsEntry]> {
         self.records.as_deref()
     }

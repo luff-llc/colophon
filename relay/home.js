@@ -19,7 +19,7 @@ import { isIP } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
-import { isPublicPeerAddress } from './provision.js';
+import { isPublicPeerAddress, kindsAdmit } from './provision.js';
 import { HomeStream } from './stream.js';
 
 // A Buffer is encoded as it is; anything else is viewed as bytes first (no copy of a Buffer).
@@ -34,10 +34,13 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
  * Reading stops at the first byte (the refusal then closes the connection), so a sender cannot
  * make the home buffer anything.
  */
-async function carriesNoBody(req) {
+export async function carriesNoBody(req) {
   const declared = req.headers['content-length'];
-  if (declared !== undefined && declared !== '0') { req.resume(); return false; }
-  if (!req.headers['transfer-encoding']) return true;
+  if (declared !== undefined && declared !== '0') return false;
+  if (!req.headers['transfer-encoding']) {
+    req.resume(); // Framing establishes an empty body.
+    return true;
+  }
   return await new Promise((resolve) => {
     const done = (empty) => {
       req.off('data', onData); req.off('end', onEnd); req.off('error', onError);
@@ -112,6 +115,8 @@ const ENTRIES_RESEND_MS = 2000;
  * until it is replaced. 128 MiB leaves room on a 1 GiB machine for the relay's own heap, request
  * bodies, and the old memory until it is collected. */
 export const MODULE_MEMORY_MB = 128;
+/** State strings the host remembers a ref for (the module keeps fewer when they are large). */
+const STATE_REFS = 64;
 
 /** `COLOPHON_MODULE_MEMORY_MB` (or the config's `home.moduleMemoryMB`) as bytes: an integer of
  * MiB, at least 16. Unset or empty is the default. */
@@ -166,6 +171,21 @@ export class HomeModule {
   /** `resetBytes`: the memory size past which the instance is dropped after a call. */
   constructor(module, { resetBytes = moduleMemoryBytes() } = {}) {
     this.module = module; this.instance = null; this.resetBytes = resetBytes; this.resets = 0;
+    // States named by ref (`stateRef`): the module keeps a state it was sent with a ref, so a
+    // request over a state it holds carries the ref alone, not the state (8 MB at 124 entries).
+    // `refs` maps recent state strings to their ref, most recent last; `held` is the refs this
+    // instance was sent (a new instance holds none).
+    this.refs = []; this.nextRef = 0; this.held = new Set();
+    this.sentStates = 0;
+  }
+
+  /** The ref of a state string: the same string (by value) gets the same ref while it is recent. */
+  refOf(state) {
+    const at = this.refs.findIndex((r) => r.state === state);
+    const found = at >= 0 ? this.refs.splice(at, 1)[0] : { state, ref: `s${++this.nextRef}` };
+    this.refs.push(found);
+    if (this.refs.length > STATE_REFS) this.held.delete(this.refs.shift().ref);
+    return found.ref;
   }
 
   static async load(file, options) {
@@ -177,7 +197,26 @@ export class HomeModule {
 
   /** One request, one response, both JSON. A response with `ok: false` throws a ModuleError. */
   call(request) {
-    this.instance ??= new WebAssembly.Instance(this.module, {});
+    if (typeof request.state !== 'string') return this.send(request);
+    const ref = this.refOf(request.state);
+    if (this.held.has(ref)) {
+      const { state, ...rest } = request;
+      try { return this.send({ ...rest, stateRef: ref }); } catch (error) {
+        // The module let it go (its own budget): send it again.
+        if (!(error instanceof ModuleError && error.unknownState)) throw error;
+        this.held.delete(ref);
+      }
+    }
+    const instance = this.instance;
+    const out = this.send({ ...request, stateRef: ref });
+    this.sentStates += 1;
+    // Held by the instance that answered, unless that instance was dropped after the call.
+    if (this.instance && (this.instance === instance || instance === null)) this.held.add(ref);
+    return out;
+  }
+
+  send(request) {
+    if (!this.instance) { this.instance = new WebAssembly.Instance(this.module, {}); this.held.clear(); }
     const { colophon_alloc: alloc, colophon_free: free, colophon_home: home, memory } = this.instance.exports;
     const text = JSON.stringify(request);
     const size = Buffer.byteLength(text);
@@ -192,12 +231,12 @@ export class HomeModule {
       const answer = Buffer.from(memory.buffer, outPtr + 4, length).toString('utf8');
       free(outPtr, length + 4);
       // A page of memory that grew for one big request is not kept for ever.
-      if (memory.buffer.byteLength > this.resetBytes) { this.instance = null; this.resets += 1; }
+      if (memory.buffer.byteLength > this.resetBytes) { this.instance = null; this.resets += 1; this.held.clear(); }
       const out = JSON.parse(answer);
       if (!out.ok) throw new ModuleError(out.error);
       return out;
     } catch (error) {
-      if (error instanceof WebAssembly.RuntimeError) { this.instance = null; this.resets += 1; }
+      if (error instanceof WebAssembly.RuntimeError) { this.instance = null; this.resets += 1; this.held.clear(); }
       throw error;
     }
   }
@@ -205,7 +244,11 @@ export class HomeModule {
 
 /** The module refused or could not answer a request (not an I/O failure of the host). */
 export class ModuleError extends Error {
-  constructor(message) { super(`home module: ${message}`); }
+  constructor(message) {
+    super(`home module: ${message}`);
+    /** The request named a state by a ref the module does not hold. */
+    this.unknownState = message === 'unknown stateRef';
+  }
 }
 
 /** The home's signing key: a P-256 private JWK, imported non-extractable. Never logged. */
@@ -330,6 +373,7 @@ export class HomeSlot {
       if (st.home !== this.key.memberId) throw new Error('state belongs to another home key');
       if (st.account !== this.account) throw new Error(`state belongs to account ${st.account}, not ${this.account}`);
       this.appointed = st.appointed;
+      this.testCopyExpiry = st.testCopyExpiry;
       files = this.wasm.call({ op: 'objects', state: this.state, now: this.clock() }).files;
     } catch (error) {
       throw new Error(`Home slot ${this.slot.name}: cannot open ${this.file('home-state.json')}: ${error.message}; restore the state file from a backup`);
@@ -632,6 +676,7 @@ export class HomeSlot {
     // every module call of the pass was asked at.
     const st = this.status(now);
     this.lastStatus = st; // for the operator's metrics (stopped)
+    this.testCopyExpiry = st.testCopyExpiry;
     if (!st.appointed) {
       // An unappointed slot's answers change only with its state.
       this.quiet = { state: asked, now, until: Infinity, status: st };
@@ -650,6 +695,7 @@ export class HomeSlot {
       this.publishNotices(r.notify);
       await this.signReceipts(r.sign);
       this.trace('record_due end');
+      if (r.state) this.testCopyExpiry = this.status(now).testCopyExpiry;
       // When what is due now could not be determined, no head is produced now (it stays due:
       // a GET is answered 503, a peer is sent none) and the next pass asks again.
       if (r.settled === false) return 'due';
@@ -953,6 +999,16 @@ export class HomeSlot {
     });
   }
 
+  /** Judge a release while the slot is locked, before the relay takes it out of dispatch. */
+  async authorizeCopyRelease(req) {
+    const { HttpError } = this.deps;
+    await this.rateGate(req, 'release');
+    if (!this.status().testCopyClosed && await this.settleForRead() === 'due') {
+      throw new HttpError(503, 'The home is unavailable');
+    }
+    await this.access(req, 'release', undefined, null, Buffer.alloc(0));
+  }
+
   /** A principal's replay rows (`{key, at}`) as the module counts them at `now` (§12.4): how many
    * are retained, the oldest `at` among those, and the keys of the rest. Null when the rows must
    * be sent as they are: the loaded module does not say it takes counts (`limits.replayCounts`),
@@ -977,7 +1033,6 @@ export class HomeSlot {
     const { HttpError } = this.deps;
     await this.keepLease();
     if (section === 'records' && rest === 'batch' && !this.appointed) {
-      req.resume();
       throw new HttpError(404, 'Not found');
     }
     if (!this.rate.take(this.deps.clientAddress(req), this.clock())) {
@@ -1003,7 +1058,6 @@ export class HomeSlot {
     if (section === 'records' && rest === 'batch') {
       const call = colophonCall(req);
       if (req.method === 'POST' && !call) {
-        req.resume();
         throw new HttpError(401, 'A Colophon call is required', { 'www-authenticate': 'Colophon' });
       }
       const body = await this.deps.readBatchBody(req, url);
@@ -1093,15 +1147,27 @@ export class HomeSlot {
     throw new HttpError(404, 'Not found');
   }
 
+  /**
+   * The operator's read of this library's authority, for a checker that verifies calls of the
+   * library's members (a membership proof) without the history being public: `head` (this home's
+   * signed head), `authority` and `pending` pages, as `GET {base}/head|authority|pending` serve
+   * them. Only what any member could read; admitted by the operator token in relay.js.
+   */
+  async operatorRead(req, res, url, section) {
+    if (section === 'head') { await this.serveOwnHead(res); return; }
+    await this.lockedRead(req, res, url, section, undefined, true);
+  }
+
   /** `GET {base}/changes`, `GET {base}/authority`, `GET {base}/pending[/<digest>]`. The call is
    * judged and what it reads is selected under the slot's lock, over one state: a revocation
    * commits wholly before both or wholly after. A long poll then waits outside the lock, and
    * ends when the state changes (relay.js, serveChanges). */
-  async lockedRead(req, res, url, section, rest) {
+  async lockedRead(req, res, url, section, rest, operator = false) {
     const { HttpError, send, clampInt } = this.deps;
     let judged = null;
     await this.lock(async () => {
-      await this.access(req, section, rest ?? null, null, null);
+      // The operator's own read (relay.js, `operatorLibrary`) was admitted by its token already.
+      if (!operator) await this.access(req, section, rest ?? null, null, null);
       await this.deps.reach?.(`access ${section}`); // a test hook (traced builds only)
       if (section === 'changes') {
         judged = { commits: this.commits, page: this.deps.firstChanges(req, url, rest, this.slot) };
@@ -1151,6 +1217,12 @@ export class HomeSlot {
         // Judged first, so the caller's own call is what is refused (a request with no call is
         // challenged, as always); the reservation ends with no effect, and the call is spent.
         try { await this.refuseIfSuspended(); } catch (error) { if (key) await this.complete(key, 'completed'); throw error; }
+      }
+      if (!kindsAdmit(this.deps.kinds?.(), rest)) {
+        // A paid slot covers some kinds of data (its plan); a write of another kind is refused after
+        // the judgement, like a suspension, so the call is spent and the reservation ends unused.
+        if (key) await this.complete(key, 'completed');
+        throw new HttpError(403, "This kind of data is not part of this library's plan", {}, { result: 'refused:noEntitlement' });
       }
       let ended = false;
       try {
@@ -1249,6 +1321,16 @@ export class HomeSlot {
     const { send } = this.deps;
     if (r.outcome === 'conflict') return send(res, 409, (await this.headIfFresh()) ?? null);
     if (r.outcome === 'primary') return send(res, 421, { endpoints: r.endpoints });
+    if (r.result === 'newerFormat' && typeof r.unreadableKind === 'string') {
+      const kind = /^[A-Za-z0-9._-]{1,80}$/.test(r.unreadableKind) ? r.unreadableKind : 'authority entry';
+      const upgrade = r.requiredVersion ? `Colophon ${r.requiredVersion} or later` : 'a newer Colophon';
+      const storage = r.nothingStored ? 'Nothing was stored.' : 'The refused entry was not stored.';
+      return send(res, 422, { result: r.result }, {
+        'Colophon-Diagnostic': `Home ${new URL(this.base).origin} runs an older Colophon and cannot read this ${kind}. Upgrade the home to ${upgrade}. ${storage} Upload the entry again after upgrading.`,
+        ...(r.requiredVersion ? { 'Colophon-Required-Version': r.requiredVersion } : {}),
+        ...(Number.isSafeInteger(r.refusedSeq) ? { 'Colophon-Refused-Seq': String(r.refusedSeq) } : {}),
+      });
+    }
     return send(res, 422, { result: r.result });
   }
 
@@ -1563,8 +1645,9 @@ export class HomeSlot {
       await this.saveForward();
       return sendBatch(fwd.from, fwd.entries.map((e) => JSON.parse(unb64(e))));
     };
+    const receipts = (fwd.receipts ?? []).map((r) => JSON.parse(unb64(r)));
     const sendBatch = async (from, entries) => {
-      const body = JSON.stringify({ from, entries, receipts: [] });
+      const body = JSON.stringify({ from, entries, receipts });
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return 0;
       const r = await this.fetchPeer(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });

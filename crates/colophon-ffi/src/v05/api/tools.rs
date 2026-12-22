@@ -1,0 +1,382 @@
+//! Answering a chat app's MCP messages from an app (docs/agent-access.md §5): the protocol is the
+//! core's (`colophon_core::gateway::mcp`), the same one `colophon mcp` serves, so a chat app paired
+//! through the gateway sees the same tools, names, schemas and outcomes whoever answers it.
+//!
+//! The app's session is asynchronous, so a message is a pair: [`library_tools_begin`] reads it and
+//! either answers it at once or names the call to make; the app makes the call through its own
+//! session (a query for a read, a proposal for an operation) and passes the outcome to
+//! [`library_tools_read`], [`library_tools_proposed`] or [`library_tools_failed`], which give the
+//! JSON-RPC answer to send. Nothing is kept between messages.
+use super::fault::AccountError;
+use super::guard;
+use colophon_core::domain::{Effect, Spec};
+use colophon_core::gateway::mcp::{pairing_tools, Called, PendingCall, Server, Step, Surface};
+use serde_json::{json, Value};
+
+macro_rules! free_fn {
+    ($($item:item)*) => {
+        $(
+            #[cfg_attr(feature = "native05", uniffi::export)]
+            #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+            $item
+        )*
+    };
+}
+
+record! {
+    js = "ToolsStep";
+    /// What one MCP message needs. With `answer`, send it (empty: send nothing, as for a
+    /// notification) and stop. Otherwise make the call: a read (`propose` false) is the query
+    /// `name` in `namespace` with `input_json` as its arguments (`read` is the namespace's view);
+    /// an operation (`propose` true) is a proposal of kind `name` in `namespace` with
+    /// `input_json` as its payload. Then pass `call_id_json` and `tool` to a finish function.
+    #[derive(Debug)]
+    pub struct ToolsStep {
+        pub answered: bool,
+        pub answer: String,
+        pub call_id_json: String,
+        pub tool: String,
+        pub namespace: String,
+        pub name: String,
+        pub propose: bool,
+        pub input_json: String,
+        pub request_id: Option<String>,
+    }
+}
+
+/// Lists the pairing's tools; calls never reach it ([`Server::begin`] hands them back).
+struct Listed(Vec<Spec>);
+impl Surface for Listed {
+    fn list(&mut self) -> Vec<Spec> {
+        self.0.clone()
+    }
+    fn call(&mut self, _: &str, _: Value, _: Option<&str>) -> Called {
+        Called::Unknown
+    }
+}
+
+fn answered(answer: Option<Value>) -> ToolsStep {
+    ToolsStep {
+        answered: true,
+        answer: answer.map(|v| v.to_string()).unwrap_or_default(),
+        call_id_json: String::new(),
+        tool: String::new(),
+        namespace: String::new(),
+        name: String::new(),
+        propose: false,
+        input_json: String::new(),
+        request_id: None,
+    }
+}
+
+fn pending(call_id_json: &str, tool: &str) -> Result<PendingCall, AccountError> {
+    let id: Value =
+        serde_json::from_str(call_id_json).map_err(|_| AccountError::bad("call ID JSON"))?;
+    Ok(PendingCall {
+        id,
+        tool: tool.to_string(),
+        input: Value::Null,
+        request_id: None,
+    })
+}
+
+/// The step for one message, over the device's tool list.
+pub(crate) fn begin(body: &[u8], device: &[Spec], may_propose: bool) -> ToolsStep {
+    let visible = pairing_tools(device, may_propose, None);
+    let call = match Server::initialized(Listed(visible.clone())).begin(body) {
+        Step::Done(answer) => return answered(answer),
+        Step::Call(call) => call,
+    };
+    let Some(spec) = visible.iter().find(|s| s.name == call.tool) else {
+        let called = if device.iter().any(|s| s.name == call.tool) {
+            Called::refused("outOfScope", "This tool is not offered to this pairing")
+        } else {
+            Called::Unknown
+        };
+        return answered(Some(Server::<Listed>::finish(call, called)));
+    };
+    let (namespace, name) = call
+        .tool
+        .split_once("__")
+        .unwrap_or((call.tool.as_str(), ""));
+    ToolsStep {
+        answered: false,
+        answer: String::new(),
+        call_id_json: call.id.to_string(),
+        tool: call.tool.clone(),
+        namespace: namespace.to_string(),
+        name: name.to_string(),
+        propose: spec.effect.unwrap_or(Effect::Read) != Effect::Read,
+        input_json: call.input.to_string(),
+        request_id: call.request_id.clone(),
+    }
+}
+
+free_fn! {
+    /// Read one MCP message (`body`, a JSON-RPC object) from a chat app paired through the
+    /// gateway. `tools_json` is the device's own tool list (the engine's `tools_json`); the
+    /// pairing sees its reads and, when `may_propose`, its operations as proposals, never a write.
+    pub fn library_tools_begin(body: Vec<u8>, tools_json: String, may_propose: bool) -> Result<ToolsStep, AccountError> {
+        guard(|| {
+            let device: Vec<Spec> = serde_json::from_str(&tools_json).map_err(|_| AccountError::bad("tools JSON"))?;
+            Ok(begin(&body, &device, may_propose))
+        })
+    }
+
+    /// The answer to a read: `value_json` is the query's value.
+    pub fn library_tools_read(call_id_json: String, tool: String, value_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let value: Value = serde_json::from_str(&value_json).map_err(|_| AccountError::bad("value JSON"))?;
+            let reply = json!({"ok": true, "tool": tool, "result": {"effect": "read", "value": value}});
+            Ok(Server::<Listed>::finish(pending(&call_id_json, &tool)?, Called::Reply(reply)).to_string())
+        })
+    }
+
+    /// The answer to a proposal made in `namespace`: `proposal` is its operation ID.
+    pub fn library_tools_proposed(call_id_json: String, tool: String, namespace: String, proposal: String) -> Result<String, AccountError> {
+        guard(|| {
+            let reply = json!({"ok": true, "tool": tool, "result": {"effect": "proposed", "namespace": namespace, "proposal": proposal}});
+            Ok(Server::<Listed>::finish(pending(&call_id_json, &tool)?, Called::Reply(reply)).to_string())
+        })
+    }
+
+    /// The answer to a call that failed: a reason code and a detail.
+    pub fn library_tools_failed(call_id_json: String, tool: String, reason: String, detail: String) -> Result<String, AccountError> {
+        guard(|| {
+            Ok(Server::<Listed>::finish(pending(&call_id_json, &tool)?, Called::refused(&reason, &detail)).to_string())
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn device() -> Vec<Spec> {
+        let spec = |name: &str, effect| Spec {
+            name: name.into(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+            effect: Some(effect),
+        };
+        vec![
+            spec("reading.books__list", Effect::Read),
+            spec("reading.books__setPlan", Effect::Write),
+        ]
+    }
+
+    fn call(tool: &str) -> Vec<u8> {
+        json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": tool, "arguments": {"a": 1}}})
+            .to_string()
+            .into_bytes()
+    }
+
+    #[test]
+    fn a_read_is_handed_back_and_answered_in_the_cli_shape() {
+        let step = begin(&call("reading.books__list"), &device(), false);
+        assert!(!step.answered);
+        assert_eq!(
+            (step.namespace.as_str(), step.name.as_str(), step.propose),
+            ("reading.books", "list", false)
+        );
+        assert_eq!(step.input_json, r#"{"a":1}"#);
+        let answer: Value = serde_json::from_str(
+            &library_tools_read(step.call_id_json, step.tool, "[1]".into()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(answer["id"], 7);
+        assert_eq!(
+            answer["result"]["structuredContent"]["result"],
+            json!({"effect": "read", "value": [1]})
+        );
+        assert_eq!(answer["result"]["isError"], false);
+    }
+
+    #[test]
+    fn an_operation_is_a_proposal_only_when_the_pairing_may_propose() {
+        let step = begin(&call("reading.books__setPlan"), &device(), true);
+        assert!(!step.answered && step.propose);
+        let refused = begin(&call("reading.books__setPlan"), &device(), false);
+        let answer: Value = serde_json::from_str(&refused.answer).unwrap();
+        assert_eq!(
+            answer["result"]["structuredContent"]["reason"],
+            "outOfScope"
+        );
+        let unknown = begin(&call("reading.books__nope"), &device(), true);
+        let answer: Value = serde_json::from_str(&unknown.answer).unwrap();
+        assert_eq!(answer["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn the_list_shows_reads_and_proposals_and_a_notification_needs_nothing() {
+        let list = br#"{"jsonrpc":"2.0","id":"l","method":"tools/list"}"#;
+        let step = begin(list, &device(), false);
+        let answer: Value = serde_json::from_str(&step.answer).unwrap();
+        assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 1);
+        let note = begin(
+            br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            &device(),
+            true,
+        );
+        assert!(note.answered && note.answer.is_empty());
+    }
+}
+
+free_fn! {
+    /// Read a book export (Goodreads, Booklist, a saved Amazon list or cart page, HTML or
+    /// `.webarchive`) into the candidates an import screen shows, each marked if the library
+    /// already has it. `library_rows_json` is the array of every `reading.books__books` row.
+    /// Pure: nothing is written (`colophon_books::exports::preview`).
+    pub fn books_import_preview(data: Vec<u8>, library_rows_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let parsed = colophon_books::exports::parse(&data).map_err(|why| AccountError::Malformed {
+                code: "import:unreadable".into(),
+                detail: why.chars().take(512).collect(),
+            })?;
+            let rows = rows(&library_rows_json)?;
+            Ok(colophon_books::exports::preview(&parsed, &rows).to_string())
+        })
+    }
+
+    /// The writes for the candidates the person kept (`chosen_ids_json`: an array of candidate
+    /// IDs, or `null` for all), in order: a JSON array of `{"tool", "input", "request"}`. Send
+    /// each through the session with its request ID, in batches; if one is refused because the
+    /// request ledger is full, prune finished receipts and send it once more.
+    pub fn books_import_writes(data: Vec<u8>, library_rows_json: String, chosen_ids_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let parsed = colophon_books::exports::parse(&data).map_err(|why| AccountError::Malformed {
+                code: "import:unreadable".into(),
+                detail: why.chars().take(512).collect(),
+            })?;
+            let rows = rows(&library_rows_json)?;
+            let chosen: Option<std::collections::HashSet<String>> = serde_json::from_str(&chosen_ids_json)
+                .map_err(|_| AccountError::Malformed { code: "import:chosen".into(), detail: "expected an array of IDs or null".into() })?;
+            Ok(Value::Array(colophon_books::exports::writes(&parsed, &rows, chosen.as_ref())).to_string())
+        })
+    }
+
+    /// The catalogue requests for one book (`query_json`: `{"title","creator","isbn"?}`): a JSON
+    /// array of `{"source","url"}` for the app to GET. Only the title, author and ISBN go out;
+    /// Google Books is included only with `google_key`, which the app holds, never the library.
+    /// Pure (`colophon_books::lookup::requests`).
+    pub fn books_lookup_requests(query_json: String, google_key: Option<String>) -> Result<String, AccountError> {
+        guard(|| {
+            use colophon_books::lookup;
+            let q = lookup::Query::from_book(&parse_json(&query_json, "lookup:query")?);
+            let sources = lookup::Sources { google_key, ..lookup::Sources::default() };
+            let out: Vec<Value> = lookup::requests(&q, &sources)
+                .into_iter()
+                .map(|r| serde_json::json!({"source": r.source.name(), "url": r.url}))
+                .collect();
+            Ok(Value::Array(out).to_string())
+        })
+    }
+
+    /// The ranked editions for one book from the answers the app fetched (`answers_json`: an
+    /// array of `{"source","status","body"}`, body as text): `{"editions":[...],"failures":[...]}`,
+    /// each edition with its covers, the sources' IDs, `confidence` (`sure`, `likely`,
+    /// `unsure`), `automatic` on the one an automatic fill may take, and the attribution to show.
+    pub fn books_lookup_rank(query_json: String, answers_json: String, google_key: Option<String>) -> Result<String, AccountError> {
+        guard(|| {
+            use colophon_books::lookup;
+            let q = lookup::Query::from_book(&parse_json(&query_json, "lookup:query")?);
+            let answers = parse_json(&answers_json, "lookup:answers")?;
+            let sources = lookup::Sources { google_key, ..lookup::Sources::default() };
+            let mut found = Vec::new();
+            let mut failures = Vec::new();
+            for a in answers.as_array().into_iter().flatten() {
+                let Some(source) = a["source"].as_str().and_then(lookup::Source::from_name) else { continue };
+                if a["status"].as_u64() != Some(200) {
+                    failures.push(format!("{} answered {}", source.name(), a["status"]));
+                    continue;
+                }
+                match lookup::parse(source, a["body"].as_str().unwrap_or("").as_bytes()) {
+                    Ok(c) => found.extend(c),
+                    Err(e) => failures.push(e),
+                }
+            }
+            let editions = lookup::rank(&q, found, &sources);
+            let auto = lookup::automatic(&editions).map(|e| e as *const _);
+            let out: Vec<Value> = editions
+                .iter()
+                .map(|e| {
+                    let mut j = e.to_json();
+                    j["automatic"] = Value::Bool(auto == Some(e as *const _));
+                    j
+                })
+                .collect();
+            Ok(serde_json::json!({"editions": out, "failures": failures}).to_string())
+        })
+    }
+}
+
+fn parse_json(json: &str, code: &str) -> Result<Value, AccountError> {
+    serde_json::from_str(json).map_err(|_| AccountError::Malformed {
+        code: code.into(),
+        detail: "expected JSON".into(),
+    })
+}
+
+free_fn! {
+    /// [`books_import_preview`] for several files read as one export: a Kindle folder from an
+    /// Amazon data download. `names` are the files' paths, `lengths` their sizes in bytes, and
+    /// `data` their bytes one after another in the same order.
+    pub fn books_import_preview_files(names: Vec<String>, lengths: Vec<u32>, data: Vec<u8>, library_rows_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let parsed = parse_files(names, lengths, data)?;
+            let rows = rows(&library_rows_json)?;
+            Ok(colophon_books::exports::preview(&parsed, &rows).to_string())
+        })
+    }
+
+    /// [`books_import_writes`] for several files read as one export (see
+    /// [`books_import_preview_files`]).
+    pub fn books_import_writes_files(names: Vec<String>, lengths: Vec<u32>, data: Vec<u8>, library_rows_json: String, chosen_ids_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let parsed = parse_files(names, lengths, data)?;
+            let rows = rows(&library_rows_json)?;
+            let chosen: Option<std::collections::HashSet<String>> = serde_json::from_str(&chosen_ids_json)
+                .map_err(|_| AccountError::Malformed { code: "import:chosen".into(), detail: "expected an array of IDs or null".into() })?;
+            Ok(Value::Array(colophon_books::exports::writes(&parsed, &rows, chosen.as_ref())).to_string())
+        })
+    }
+}
+
+fn parse_files(
+    names: Vec<String>,
+    lengths: Vec<u32>,
+    data: Vec<u8>,
+) -> Result<colophon_books::exports::Parsed, AccountError> {
+    let bad = |detail: &str| AccountError::Malformed {
+        code: "import:files".into(),
+        detail: detail.into(),
+    };
+    if names.len() != lengths.len() {
+        return Err(bad("names and lengths differ in count"));
+    }
+    let mut files = Vec::with_capacity(names.len());
+    let mut at = 0usize;
+    for (name, len) in names.into_iter().zip(lengths) {
+        let end = at
+            .checked_add(len as usize)
+            .filter(|e| *e <= data.len())
+            .ok_or_else(|| bad("lengths run past the data"))?;
+        files.push((name, data[at..end].to_vec()));
+        at = end;
+    }
+    if at != data.len() {
+        return Err(bad("data left over after the last file"));
+    }
+    colophon_books::exports::parse_files(&files).map_err(|why| AccountError::Malformed {
+        code: "import:unreadable".into(),
+        detail: why.chars().take(512).collect(),
+    })
+}
+
+fn rows(json: &str) -> Result<Vec<Value>, AccountError> {
+    serde_json::from_str(json).map_err(|_| AccountError::Malformed {
+        code: "import:rows".into(),
+        detail: "expected the array of reading.books rows".into(),
+    })
+}

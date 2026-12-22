@@ -114,7 +114,15 @@ fn a_member_that_synced_for_days_keeps_exchanging_and_an_old_device_heals() {
     let forged = colophon_core::v05::encoding::canonical(&env).unwrap();
     objects.heads.push(forged.clone());
     assert!(objects.heads.len() > MAX_VIEW_HEADS);
-    let mut old = Account::open(objects, vec![], None, Identity::Member(member.clone()), at).unwrap();
+    let mut old = Account::open_with_modules(
+        objects,
+        vec![],
+        None,
+        Identity::Member(member.clone()),
+        at,
+        &support::data_modules::registry(),
+    )
+    .unwrap();
     let kept = old.objects().heads.clone();
     // At most three settled heads per claim (the home, the seq and the digest it names), and the
     // forgery, which is not settled and so is kept, as before.
@@ -145,6 +153,18 @@ fn a_member_that_synced_for_days_keeps_exchanging_and_an_old_device_heals() {
     let saved = old.export_persisted(&[7u8; 32], [9u8; 32]).unwrap();
     let mut given = old.objects().clone();
     given.heads = kept.clone();
-    let again = Account::open(given, vec![], Some((&saved, &[7u8; 32])), Identity::Member(member), at).unwrap();
-    assert_eq!(again.objects().heads, kept, "the relaunch holds the pruned heads only");
+    let again = Account::open_with_modules(
+        given,
+        vec![],
+        Some((&saved, &[7u8; 32])),
+        Identity::Member(member),
+        at,
+        &support::data_modules::registry(),
+    )
+    .unwrap();
+    assert_eq!(
+        again.objects().heads,
+        kept,
+        "the relaunch holds the pruned heads only"
+    );
 }

@@ -68,16 +68,28 @@ pub struct EngineOptions {
     pub namespaces: Vec<String>,
     /// Records read and merged per batch (1..=65,536): one judgement per batch.
     pub batch: usize,
+    /// Intake bounds for objects waiting for authority or a pending target.
+    pub waiting: crate::v05::account::WaitingLimits,
+    /// Data modules for this session.
+    pub modules: crate::domain::ModuleRegistry,
 }
 impl EngineOptions {
-    /// Options for `account` with the device-held `checkpoint_key`.
+    /// Options for `account` with the device-held `checkpoint_key` and an empty module registry.
     pub fn new(account: &str, checkpoint_key: [u8; 32]) -> Self {
         Self {
             account: account.to_string(),
             checkpoint_key,
             namespaces: Vec::new(),
             batch: 16_384,
+            waiting: Default::default(),
+            modules: crate::domain::ModuleRegistry::default(),
         }
+    }
+
+    /// Select the local data modules for an existing account.
+    pub fn with_modules(mut self, modules: crate::domain::ModuleRegistry) -> Self {
+        self.modules = modules;
+        self
     }
 }
 /// A copy of the device key held on the stack for the length of one call, wiped when it goes
@@ -351,6 +363,11 @@ fn hold_object(
     bytes: Vec<u8>,
     version: Option<String>,
 ) {
+    if matches!(kind, Kind::Pending | Kind::Receipt)
+        && exchange::verified_pending_path(&bytes).as_deref() != Some(path)
+    {
+        return;
+    }
     ix.have.insert(
         path.to_string(),
         Have {
@@ -488,13 +505,28 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
         }
-        let mut account = Account::open(
+        let mut account = Account::open_configured(
             objects,
             Vec::new(),
             saved.map(|s| (s.verifier.as_slice(), &key.0)),
             me.clone(),
             now_ms,
+            options.waiting,
+            &options.modules,
         )?;
+        let held_receipts: BTreeSet<_> = account
+            .objects()
+            .pending
+            .iter()
+            .filter_map(|bytes| {
+                let path = exchange::checked_receipt_path(bytes)?;
+                Some((path, sha(bytes)))
+            })
+            .collect();
+        ix.have.retain(|path, have| {
+            !matches!(kinds.get(path), Some(Kind::Receipt))
+                || held_receipts.contains(&(path.clone(), have.sha))
+        });
         require(
             account.id().as_str() == options.account,
             "the source holds another account",
@@ -506,8 +538,12 @@ impl<S: RecordSource> Engine<S> {
         let mut restored_revisions = None;
         let mut live_witness = BTreeMap::new();
         let mut saved_exchange = BTreeMap::new();
+        let mut intake_dependencies_changed = None;
         let mut bad_parts: Vec<String> = Vec::new();
         if let Some(b) = body {
+            intake_dependencies_changed = b
+                .intake_pending_count
+                .map(|count| account.head() != b.head || account.objects().pending.len() > count);
             // A changed provider token drops that path's memo (0.3 §7.1): the work is done
             // again even for identical bytes.
             let tokens: BTreeMap<&str, &Option<String>> = b
@@ -585,6 +621,9 @@ impl<S: RecordSource> Engine<S> {
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
+        if let Some(changed) = intake_dependencies_changed {
+            e.resume_intake(changed);
+        }
         e.refresh_stats();
         Ok(e)
     }
@@ -601,9 +640,10 @@ impl<S: RecordSource> Engine<S> {
         source: S,
         listing: Vec<String>,
         created: Account,
-        options: EngineOptions,
+        mut options: EngineOptions,
         now_ms: i64,
     ) -> Result<Self> {
+        options.modules = created.modules().clone();
         let me = created.identity().clone();
         let mut e = Self::open(source, listing, me, options, None, now_ms)?;
         let same_set = |a: &Objects, b: &Objects| {
@@ -623,6 +663,7 @@ impl<S: RecordSource> Engine<S> {
             "the source does not hold exactly what the creation made",
         )?;
         let mut created = created;
+        created.set_waiting_limits(e.options.waiting);
         created.advance(now_ms)?;
         if !e.options.namespaces.is_empty() {
             created.set_read_scope(e.options.namespaces.clone())?;
@@ -852,6 +893,7 @@ impl<S: RecordSource> Engine<S> {
     /// The common path of `load`, `refresh` and `apply_paths`.
     fn ingest(&mut self, wanted: Vec<String>) -> Result<Changes> {
         let mut objects = Objects::default();
+        let mut reads = BTreeMap::new();
         let mut records: Vec<((u64, String, String), String)> = Vec::new();
         let mut live: Vec<String> = Vec::new();
         let mut seen = BTreeSet::new();
@@ -864,16 +906,26 @@ impl<S: RecordSource> Engine<S> {
                 continue;
             };
             match kind {
-                Kind::Authority(_)
-                | Kind::Pending
-                | Kind::Receipt
-                | Kind::Head => {
+                Kind::Authority(_) | Kind::Pending | Kind::Receipt | Kind::Head => {
                     let Ok(bytes) = read_source(&self.source, &mut self.stats, &p, MAX_OBJECT)
                     else {
                         continue;
                     };
                     let version = self.version_of(&p);
-                    hold_object(&mut self.ix, &mut objects, &kind, &p, bytes, version);
+                    if matches!(kind, Kind::Receipt) {
+                        if exchange::checked_receipt_path(&bytes).as_deref() == Some(&p) {
+                            reads.insert(
+                                p.clone(),
+                                Have {
+                                    sha: sha(&bytes),
+                                    version,
+                                },
+                            );
+                            objects.pending.push(bytes);
+                        }
+                    } else {
+                        hold_object(&mut self.ix, &mut objects, &kind, &p, bytes, version);
+                    }
                     self.ix.unread.remove(&p);
                 }
                 Kind::Op {
@@ -927,7 +979,7 @@ impl<S: RecordSource> Engine<S> {
                             return Err(self.poison(Failure::Refused(Reason::Fork)));
                         }
                     }
-                    self.ix.have.insert(
+                    reads.insert(
                         p.clone(),
                         Have {
                             sha: digest,
@@ -946,7 +998,22 @@ impl<S: RecordSource> Engine<S> {
                 && incoming.objects.heads.is_empty()
                 && incoming.records.is_empty();
             if !empty {
-                let c = self.merge_read(incoming, now)?;
+                let (c, intake) = self.merge_read(incoming, now)?;
+                for (path, have) in std::mem::take(&mut reads) {
+                    let held = if matches!(paths::classify(&path), Some(Kind::Receipt)) {
+                        self.account
+                            .objects()
+                            .pending
+                            .iter()
+                            .any(|bytes| sha(bytes) == have.sha)
+                    } else {
+                        self.account.holds_path(&path)
+                    };
+                    if held {
+                        self.ix.have.insert(path, have);
+                    }
+                }
+                self.note_local_intake(intake, &c);
                 absorb(&mut total, c);
             }
             if chunk.is_none() {
@@ -964,7 +1031,11 @@ impl<S: RecordSource> Engine<S> {
     /// Merge what was read from the source. A stopped account ignores records that arrive after the
     /// stop (§1 "A stop"); during [`Engine::load`] it takes what the device already held: the
     /// records its saved state covered (exact bytes), or, with no saved state, what is on disk.
-    fn merge_read(&mut self, mut incoming: Incoming, now: i64) -> Result<Changes> {
+    fn merge_read(
+        &mut self,
+        mut incoming: Incoming,
+        now: i64,
+    ) -> Result<(Changes, crate::v05::account::intake::Intake)> {
         if self.loading && self.account.stop_seq().is_some() {
             if !self.restored.is_empty() {
                 let restored = &self.restored;
@@ -974,9 +1045,9 @@ impl<S: RecordSource> Engine<S> {
                         .is_some_and(|e| sha_of(e) == sha(&r.bytes))
                 });
             }
-            return self.account.merge_held(incoming, now);
+            return self.account.merge_intake(incoming, now, true);
         }
-        self.account.merge(incoming, now)
+        self.account.merge_intake(incoming, now, false)
     }
     /// [`Engine::merge_read`] for live candidates.
     pub(crate) fn merge_live_read(
@@ -1001,7 +1072,9 @@ impl<S: RecordSource> Engine<S> {
     /// Advance the account's clock (the host passes the time).
     pub fn advance(&mut self, now_ms: i64) -> Result<Changes> {
         self.check_usable()?;
-        self.account.advance(now_ms)
+        let (changes, intake) = self.account.advance_intake(now_ms)?;
+        self.note_local_intake(intake, &changes);
+        Ok(changes)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1285,7 +1358,7 @@ impl<S: RecordSource> Engine<S> {
         if let Some(d) = self.partial_budget_denial() {
             return Ok(Err(d));
         }
-        // An immutable action on an episode that has a live head retains the exact signed head
+        // An immutable action that depends on a live head retains the exact signed head
         // under `ops/` before it relies on it (0.3 §5.1; also the 1,024-bound anchor).
         let retain = self.heads_to_retain(namespace, &payload)?;
         let r = self
@@ -1300,16 +1373,16 @@ impl<S: RecordSource> Engine<S> {
         Ok(r)
     }
 
-    /// The live heads of the target episode that are not retained yet: `(ops path, exact bytes)`,
-    /// each fetched from the store and matched to the verified bytes first.
+    /// Live heads the target write must retain, as storage paths and exact verified bytes.
     fn heads_to_retain(&self, namespace: &str, payload: &Value) -> Result<Vec<(String, Vec<u8>)>> {
-        let Some(id) = payload.get("id").and_then(Value::as_str) else {
+        let Some(slot) = self
+            .account
+            .modules()
+            .module(namespace)
+            .and_then(|module| module.retained_live_slot(payload))
+        else {
             return Ok(Vec::new());
         };
-        if namespace != "listening.podcasts" {
-            return Ok(Vec::new());
-        }
-        let slot = crate::protocol::live_slot_name(id);
         let mut out = Vec::new();
         for h in self.account.live_heads() {
             if h.namespace != namespace || h.slot != slot {
@@ -1349,6 +1422,7 @@ impl<S: RecordSource> Engine<S> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         let f = self.account.finish(action, signatures)?;
+        self.note_local_intake(Default::default(), &f.changes);
         let mut retained_stores: Vec<(String, Vec<u8>)> = Vec::new();
         if !retained.is_empty() {
             let now = self.account.now_ms();
@@ -1409,6 +1483,7 @@ impl<S: RecordSource> Engine<S> {
     /// The stores of a finished action, held as read (they are not read again), and the
     /// result in the shape a write returns.
     fn written_of(&mut self, f: crate::v05::account::Finished) -> Written {
+        self.note_local_intake(Default::default(), &f.changes);
         let paths = f.record_paths();
         let mut bytes: Vec<Vec<u8>> = Vec::new();
         bytes.extend(f.entries.iter().map(|(_, b)| b.clone()));
@@ -1436,6 +1511,152 @@ impl<S: RecordSource> Engine<S> {
             changes: f.changes,
             artifact: f.artifact,
         }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Tool calls (docs/agent-access.md §3.2) through the engine, so a host's stores stay in step.
+
+    /// Begin a tool call through the account ([`Account::begin_tool_call`]). An operation is
+    /// held to what [`Engine::begin_write`] requires (a loaded, not stopped engine whose replica
+    /// covers the grant's budget scope) before anything is reserved, and retains live heads the
+    /// same way.
+    pub fn begin_tool_call(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        seed: [u8; 32],
+    ) -> Result<Outcome<crate::v05::account::ToolCall>> {
+        use crate::v05::account::ToolCall;
+        self.check_ready()?;
+        let namespace = tool
+            .split_once("__")
+            .map(|(ns, k)| (ns.to_string(), k.to_string()));
+        let operation = namespace.as_ref().is_some_and(|(ns, k)| {
+            self.account
+                .modules()
+                .module(ns)
+                .is_some_and(|m| m.operations().iter().any(|s| s.name == *k))
+        });
+        if operation {
+            self.account.refuse_if_stopped()?;
+            if let Some(d) = self.partial_budget_denial() {
+                return Ok(Outcome::failure(d));
+            }
+        }
+        let payload = input.clone();
+        let r = self
+            .account
+            .begin_tool_call(tool, input, request_id, seed)?;
+        if let Outcome::Success {
+            value: ToolCall::Sign(p),
+            ..
+        } = &r
+        {
+            let retain = match &namespace {
+                Some((ns, _)) => self.heads_to_retain(ns, &payload),
+                None => Ok(Vec::new()),
+            };
+            let retain = match retain {
+                Ok(r) => r,
+                Err(e) => {
+                    // Nothing was signed: the reservation goes with the call.
+                    if let Some(id) = p.request_id() {
+                        let id = id.to_string();
+                        self.account.release_tool_call(&id);
+                    }
+                    return Err(e);
+                }
+            };
+            *self
+                .retain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = retain;
+        }
+        Ok(r)
+    }
+
+    /// Finish a tool call ([`Account::finish_tool_call`]): the stores to keep, as a write
+    /// returns them, and the answer.
+    pub fn finish_tool_call(
+        &mut self,
+        pending: crate::v05::account::PendingToolCall,
+        signatures: Vec<SignatureResult>,
+    ) -> Result<(Written, crate::v05::account::CallResult)> {
+        self.check_ready()?;
+        let retained = std::mem::take(
+            &mut *self
+                .retain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let done = self.account.finish_tool_call(pending, signatures)?;
+        let held = self.hold_retained(retained)?;
+        let mut written = self.written_of(done.finished);
+        if !held.is_empty() {
+            written.stores = held.into_iter().chain(written.stores).collect();
+        }
+        Ok((written, done.result))
+    }
+
+    /// Take back the request ledger a host kept ([`Account::restore_tool_ledger`]); the request
+    /// IDs settled from the replica.
+    pub fn restore_tool_ledger(
+        &mut self,
+        entries: Vec<crate::v05::account::ToolLedgerEntry>,
+    ) -> Result<Vec<String>> {
+        self.account.restore_tool_ledger(entries)
+    }
+
+    /// Settle reservations whose records are now held ([`Account::settle_tool_calls`]).
+    pub fn settle_tool_calls(&mut self) -> Vec<String> {
+        self.account.settle_tool_calls()
+    }
+
+    /// Release a reservation whose record is absent ([`Account::release_tool_call`]).
+    pub fn release_tool_call(&mut self, request_id: &str) -> crate::v05::account::ToolRelease {
+        self.account.release_tool_call(request_id)
+    }
+
+    /// Forget receipts kept before `before_ms` ([`Account::prune_tool_receipts`]).
+    pub fn prune_tool_receipts(&mut self, before_ms: i64) -> usize {
+        self.account.prune_tool_receipts(before_ms)
+    }
+
+    /// Merge live heads retained for a write and hold them as read: their stores.
+    fn hold_retained(
+        &mut self,
+        retained: Vec<(String, Vec<u8>)>,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        if retained.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = self.account.now_ms();
+        self.account.merge(
+            Incoming {
+                objects: Objects::default(),
+                records: retained
+                    .iter()
+                    .map(|(p, b)| HeldRecord {
+                        path: p.clone(),
+                        bytes: b.clone(),
+                    })
+                    .collect(),
+            },
+            now,
+        )?;
+        for (p, b) in &retained {
+            self.ix.have.insert(
+                p.clone(),
+                Have {
+                    sha: sha(b),
+                    version: None,
+                },
+            );
+            self.ix.listing.insert(p.clone());
+            self.ix.unread.remove(p);
+        }
+        Ok(retained)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1584,6 +1805,17 @@ impl<S: RecordSource> Engine<S> {
             crate::v05::encoding::canonical(&payload)?.len() <= 1 << 20,
             "an import batch is at most 1 MiB",
         )?;
+        for child in &batch.children {
+            if crate::imports::is_display_name(namespace, &child.kind) {
+                require(self.account.can_import_display_names(),
+                    "display names need a controller-linked importer")?;
+            }
+            if child.kind == "colophon.blobPublish" {
+                let manifest = serde_json::from_value(child.payload["manifest"].clone())
+                    .map_err(|error| malformed(format!("invalid import blob: {error}")))?;
+                self.check_import_blob(namespace, &manifest)?;
+            }
+        }
         self.account.begin_write(
             namespace,
             crate::imports::BATCH_KIND,
@@ -1638,6 +1870,9 @@ impl<S: RecordSource> Engine<S> {
             revisions: self.revisions(),
             live_witness: self.live_witness.clone(),
             exchange: self.exchange.export(),
+            intake_pending_count: (self.exchange.has_skipped_intake()
+                || self.account.has_waiting())
+            .then(|| self.account.objects().pending.len()),
         };
         let plain = serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?;
         let mut h = Sha256::new();

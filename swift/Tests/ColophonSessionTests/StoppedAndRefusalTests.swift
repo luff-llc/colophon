@@ -57,10 +57,11 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(device.session.hasUsableContent)
         #expect(try await savedItems(device.session).contains("Before the stop"))
         // A write is refused, and the phase stays: the stop is not a new fault.
-        await #expect(throws: (any Error).self) {
+        let refusal = await #expect(throws: ColophonError.self) {
             try await device.session.perform(try .saveLink(url: URL(string: "https://example.org/after")!, title: "After"),
                                              observed: device.session.observedRevision)
         }
+        #expect(refusal?.localizedDescription == "Update to a newer Colophon to keep writing to this library. What this device holds stays readable.")
         #expect(device.session.phase.isStopped, "\(device.session.phase)")
         #expect(try device.medium.listing().filter { $0.path.hasPrefix("ops/") }.count == 1, "nothing new was written")
         // No exchange runs: not a failure, and the home is never contacted.

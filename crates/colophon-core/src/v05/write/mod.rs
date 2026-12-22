@@ -109,6 +109,28 @@ pub enum Kind {
         /// Epoch 1 of each namespace, in the same order, sealed to the vault.
         epochs: Vec<Value>,
     },
+    /// Declares namespaces with v2 kinds. Its format can also carry member grants,
+    /// which readers accept and apps no longer write (they use widen).
+    AddNamespacesV2 {
+        /// Namespace declarations, sorted by namespace.
+        namespaces: Vec<Value>,
+        /// Epoch 1 seals, sorted by namespace.
+        epochs: Vec<Value>,
+    },
+    /// Replaces one kind by an additive higher version.
+    UpdateKind {
+        /// The kind's namespace.
+        namespace: String,
+        /// The complete replacement document.
+        document: Value,
+    },
+    /// Records a controller-signed proof linking a project member to an account.
+    LinkMember {
+        /// The signed proof envelope.
+        proof: Value,
+    },
+    /// Records the kept library under the source amend rule.
+    LibraryCombined(crate::v05::history::CombinedLibrary),
     /// Admits a member (§9.2).
     Grant {
         /// The embedded request envelope.
@@ -125,6 +147,15 @@ pub enum Kind {
         /// A §2.2 date; `None` is the shares-only form, which leaves the expiry as it is.
         expires: Option<String>,
         /// Epoch objects.
+        shares: Vec<Value>,
+    },
+    /// Increases a member's record access.
+    Widen {
+        /// The member ID.
+        member: String,
+        /// The record entries to add or widen.
+        records: Vec<Value>,
+        /// Shares for all epochs of newly readable namespaces.
         shares: Vec<Value>,
     },
     /// Ends a member (§9.5).
@@ -210,8 +241,13 @@ impl Kind {
             Self::Genesis { .. } => "genesis",
             Self::Rekey { .. } => "rekey",
             Self::AddNamespaces { .. } => "namespace.add",
+            Self::AddNamespacesV2 { .. } => "namespace.add.v2",
+            Self::UpdateKind { .. } => "kind.update",
+            Self::LinkMember { .. } => "member.link",
+            Self::LibraryCombined(_) => crate::v05::history::CombinedLibrary::KIND,
             Self::Grant { .. } => "grant",
             Self::Renew { .. } => "renew",
+            Self::Widen { .. } => "widen",
             Self::Revoke { .. } => "revoke",
             Self::EndSessions { .. } => "endSessions",
             Self::Keyring { .. } => "keyring",
@@ -247,7 +283,24 @@ impl Kind {
                 put("keyring", keyring.clone());
             }
             Self::Rekey { epochs } => put("epochs", Value::Array(epochs.clone())),
-            Self::AddNamespaces { namespaces, epochs } => {
+            Self::UpdateKind {
+                namespace,
+                document,
+            } => {
+                put("namespace", json!(namespace));
+                put("document", document.clone());
+            }
+            Self::LinkMember { proof } => put("proof", proof.clone()),
+            Self::LibraryCombined(successor) => {
+                put("into", json!(successor.into));
+                put("address", json!(successor.address));
+                put("at", json!(successor.at));
+                if let Some(label) = &successor.label {
+                    put("label", json!(label));
+                }
+            }
+            Self::AddNamespaces { namespaces, epochs }
+            | Self::AddNamespacesV2 { namespaces, epochs } => {
                 put("namespaces", Value::Array(namespaces.clone()));
                 put("epochs", Value::Array(epochs.clone()));
             }
@@ -270,6 +323,11 @@ impl Kind {
                     put("expires", json!(expires));
                 }
                 put("shares", Value::Array(shares.clone()));
+            }
+            Self::Widen { member, records, shares } => {
+                put("member", json!(member));
+                put("records", json!(records));
+                put("shares", json!(shares));
             }
             Self::Revoke {
                 member,

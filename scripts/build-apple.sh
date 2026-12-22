@@ -6,8 +6,9 @@
 #
 #   APPLE_TARGET_ROOT  where the per-slice target directories go (default: $CARGO_TARGET_DIR/apple,
 #                      else ./target/apple). Delete it when done.
-#   APPLE_TOOLCHAIN    a rustup toolchain that has the macOS and iOS targets (e.g. 1.97.0); default:
-#                      the rustup default.
+#   APPLE_TOOLCHAIN    a rustup toolchain that has the macOS and iOS targets; default 1.99.1, the
+#                      same Rust the apps that link their own Rust use (Tawny's reader), so one
+#                      app never links two copies of the standard library.
 #   VISIONOS_TOOLCHAIN nightly toolchain with rust-src for -Zbuild-std (default: nightly).
 #   SKIP_VISIONOS=1    an explicit fallback for machines without nightly/rust-src or the SDK.
 #   RELEASE_NO_INSTALL=1  fail on a missing target, toolchain or rust-src instead of installing it
@@ -17,6 +18,7 @@ cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 source_hash="$(bash scripts/apple-provenance.sh "$PWD" hash)"
 root="${APPLE_TARGET_ROOT:-${CARGO_TARGET_DIR:-$PWD/target}/apple}"
+APPLE_TOOLCHAIN="${APPLE_TOOLCHAIN:-1.99.1}"
 tc=()
 cargo_cmd=(cargo)
 if [[ -n "${APPLE_TOOLCHAIN:-}" ]]; then

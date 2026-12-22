@@ -182,12 +182,20 @@ pub fn verify_at_head(
         &request.account == account,
         "the request names another account",
     )?;
-    let accepted = accept_at_head(account, seq, head, base, signed_head, entries, now_ms)?;
+    let accepted = accept_at_head(account, seq, head, base, signed_head, entries, now_ms, true)?;
     let state = accepted.state()?;
     // This device, granted from exactly its request and current at the tip (§8.5).
     let id = request.member_id();
     if id != member {
         return Err(Failure::Refused(Reason::Conflict));
+    }
+    if state.combined_frozen() {
+        let reader = state.combined_history_reader(&id, now_ms)
+            .ok_or(Failure::Refused(Reason::Revoked))?;
+        if reader.request.body != request.body {
+            return Err(Failure::Refused(Reason::Conflict));
+        }
+        return accepted.files().map(AtHead::Admitted);
     }
     match state.current_principal(&id, Claim::Member, now_ms) {
         Ok(Principal::Member(m)) | Ok(Principal::Home(m)) => {
@@ -205,12 +213,12 @@ pub fn verify_at_head(
 
 /// A fetched history that verifies completely, is the account's, holds `(seq, head)` and ends at
 /// the home's fresh signed head: the verdict, and each fetched entry at its place on the branch.
-struct AcceptedAtHead {
+pub(crate) struct AcceptedAtHead {
     verdict: crate::v05::history::Verdict,
     stored: Vec<Option<Vec<u8>>>,
 }
 impl AcceptedAtHead {
-    fn state(&self) -> Result<&crate::v05::history::State> {
+    pub(crate) fn state(&self) -> Result<&crate::v05::history::State> {
         self.verdict
             .state
             .as_ref()
@@ -234,7 +242,7 @@ impl AcceptedAtHead {
 /// `seq`, and `signed_head` is a fresh head of a current home serving at `base` naming exactly the
 /// branch tip.
 #[allow(clippy::too_many_arguments)]
-fn accept_at_head(
+pub(crate) fn accept_at_head(
     account: &AccountId,
     seq: u64,
     head: &str,
@@ -242,6 +250,7 @@ fn accept_at_head(
     signed_head: &[u8],
     entries: Vec<Vec<u8>>,
     now_ms: i64,
+    allow_combined: bool,
 ) -> Result<AcceptedAtHead> {
     use crate::v05::heads::{verify_head, HeadContext};
     let (verdict, objects) = verified(entries, now_ms)?;
@@ -279,6 +288,18 @@ fn accept_at_head(
     }
     // The tip is the home's signed head (§13.3), from a current home that serves at `base`.
     let base = base.trim_end_matches('/');
+    if allow_combined && state.combined_frozen() {
+        require(state.members().iter().any(|m| {
+            m.home != crate::v05::history::HomeStatus::NotHome
+                && state.combined_history_reader(&m.request.member_id(), now_ms).is_some()
+                && m.request.endpoints.as_ref().is_some_and(|es| {
+                    es.iter().any(|e| e.trim_end_matches('/') == base)
+                })
+        }), "the history does not name this home")?;
+        // The signed freeze is terminal. A former home can serve the verified history
+        // without its own fresh head, and the caller restores it only for an existing member.
+        return Ok(AcceptedAtHead { verdict, stored });
+    }
     let homes: Vec<(String, Vec<u8>)> = state
         .current_homes()
         .into_iter()
@@ -420,7 +441,7 @@ pub fn verify_with_passkey(
         signing.len() == 65 && signing[0] == 4,
         "the passkey's signing point is an uncompressed P-256 point",
     )?;
-    let accepted = accept_at_head(account, seq, head, base, signed_head, entries, now_ms)?;
+    let accepted = accept_at_head(account, seq, head, base, signed_head, entries, now_ms, false)?;
     let controllers = current_passkeys(accepted.state()?, now_ms);
     let id = crate::v05::ids::key_id(signing);
     let signer = controllers
@@ -448,8 +469,8 @@ fn current_passkeys(state: &crate::v05::history::State, now_ms: i64) -> Vec<Pass
         .filter(|s| s.controllers().len() == 1)
         .flat_map(|s| s.controllers().to_vec())
         .collect();
-    keyring
-        .controllers
+    state
+        .signer_directory()
         .values()
         .filter(|c| c.key().webauthn().is_some())
         .filter(|c| {

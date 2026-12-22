@@ -8,11 +8,12 @@
 //! succeeds, so a failed merge or finish leaves no partial change.
 use super::unlock::SeedRing;
 use super::Identity;
-use crate::domain::AuthorContext;
+use crate::domain::{AuthorContext, ModuleRegistry};
 use crate::engine::{CheckpointPolicy, Namespace};
 use crate::model::{Grant, MemberKind as ModelKind, OperationView};
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{verify_history, MemberRecord, Objects, Persisted, Verdict};
+use crate::v05::kinds::FoldContext;
 use crate::v05::members::MemberKind;
 use crate::v05::records::{
     judge_cached, EpochKeys, HeldRecord, JudgeCache, Judgement, Level, Outcome, ProposalState,
@@ -23,6 +24,22 @@ use crate::v05::{malformed, Failure, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+
+// A single-child import uses the child's kind document at the parent's cited authority.
+fn projected_kind<'a>(auth: &'a RecordAuthority, ns: &str, op: &OperationView) -> Option<&'a crate::v05::kinds::Kind> {
+    let seq = op.authority.unwrap_or(0);
+    let name = if op.kind == crate::imports::BATCH_KIND {
+        let name = op.payload["children"].get(0)?.get("kind")?.as_str()?;
+        let member = auth.member(&op.author)?;
+        let scope = member.record_entry_at(ns, seq)?;
+        if scope.kinds.as_ref().is_some_and(|kinds| !kinds.iter().any(|k| k == name))
+            || member.terms.conditions().is_some() {
+            return None;
+        }
+        name
+    } else { &op.kind };
+    auth.state().kind_at(ns, name, seq)
+}
 
 /// Operations between the fold snapshots kept along each namespace (see [`SNAPSHOTS_KEPT`]).
 /// A record that lands at position `p` takes the namespace back to the snapshot at or before
@@ -227,7 +244,7 @@ impl WriteIndex {
                 }
             }
             let signed = !matches!(r.outcome, Outcome::Invalid(_)) && auth.member(a).is_some();
-            if !(signed && !r.live) {
+            if !signed || r.live {
                 continue;
             }
             let Some(d) = r.digest.as_ref() else {
@@ -312,7 +329,11 @@ pub(super) fn grant_of(m: &MemberRecord) -> Grant {
     Grant {
         namespaces,
         access,
-        expires: m.expires_ms.map(crate::v05::write::format_date),
+        // The last date there is reads as no end (see `NO_END_MS`).
+        expires: m
+            .expires_ms
+            .filter(|at| *at < super::read::NO_END_MS)
+            .map(crate::v05::write::format_date),
         write_budget: m.terms.writes(),
         import: m.terms.import().then_some(true),
     }
@@ -336,7 +357,9 @@ impl Derived {
         if verdict.branch != prior.verdict.branch || state.history().len() != verdict.branch.len() {
             return None;
         }
-        let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone()).ok()?;
+        let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone())
+            .ok()?
+            .with_modules(prior.auth.modules().clone());
         if auth_print(&verdict, &auth) != prior.print {
             return None;
         }
@@ -355,6 +378,7 @@ impl Derived {
         inputs: &Inputs<'_>,
         prior: Option<&Derived>,
         extra: Option<&EpochKeys>,
+        modules: &ModuleRegistry,
     ) -> Result<Self> {
         let verdict = verify_history(inputs.objects, inputs.persisted, inputs.now_ms);
         let Some(state) = verdict.state.as_ref() else {
@@ -378,7 +402,8 @@ impl Derived {
         if state.history().len() != verdict.branch.len() {
             return Err(malformed("the folded state and its branch disagree"));
         }
-        let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone())?;
+        let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone())?
+            .with_modules(modules.clone());
         let account = auth.account().clone();
         // Epoch keys: carried over, then every missing one a seed opens.
         let mut keys = EpochKeys::new();
@@ -392,7 +417,7 @@ impl Derived {
                     keys.insert(k)?;
                     continue;
                 }
-                if !readable(&auth, inputs.me, ns) {
+                if !readable(&auth, inputs.me, ns, inputs.now_ms) {
                     continue;
                 }
                 for seed in inputs.seeds.iter() {
@@ -513,6 +538,10 @@ impl Derived {
                     .get("clock")
                     .and_then(Value::as_u64)
                     .unwrap_or(j.clock),
+                authority: self
+                    .auth
+                    .kinds(ns)
+                    .and_then(|_| plain["authority"].as_u64()),
                 created: plain
                     .get("created")
                     .and_then(Value::as_str)
@@ -540,10 +569,23 @@ impl Derived {
 
     /// The change token of a fold: a function of the folded operations and their order.
     fn revision_of(fold: &Namespace) -> u64 {
-        if fold.order.is_empty() {
-            return 0;
-        }
-        let h = fold.hashes.last().copied().unwrap_or([0; 32]);
+        let prefix = fold.hashes.last().copied().unwrap_or([0; 32]);
+        let h = match &fold.state.projection {
+            crate::domain::ProjectionState::Kinds { state, .. }
+                if state.kinds().iter().any(|kind| kind.version >= 2) =>
+            {
+                use sha2::{Digest, Sha256};
+                let mut h = Sha256::new();
+                h.update(prefix);
+                if let Ok(bytes) =
+                    crate::v05::encoding::canonical(&Value::Array(state.kinds().documents()))
+                {
+                    h.update(bytes);
+                }
+                h.finalize().into()
+            }
+            _ => prefix,
+        };
         let mut eight = [0u8; 8];
         eight.copy_from_slice(&h[..8]);
         u64::from_be_bytes(eight) & crate::v05::encoding::bounds::MAX_INTEGER
@@ -640,7 +682,7 @@ impl Derived {
             return true;
         }
         let account = self.auth.account().clone();
-        let library = account.as_str().chars().take(32).collect::<String>();
+        let library = account.projection_id().to_owned();
         let policy_normal = CheckpointPolicy {
             every: snapshot_every(),
             retain: SNAPSHOTS_KEPT,
@@ -666,7 +708,10 @@ impl Derived {
                 // and the snapshots after it are gone with the operations they covered.
                 let (state, from) = match f.fold.checkpoints.pop() {
                     Some(s) => (s.state, s.position),
-                    None => (crate::domain::State::new(&ns, self.auth.kinds(&ns)), 0),
+                    None => (
+                        crate::domain::State::new(&ns, self.auth.kinds(&ns), self.auth.modules()),
+                        0,
+                    ),
                 };
                 let mut tail: Vec<FoldItem> = Vec::new();
                 for i in from..f.keys.len() {
@@ -717,7 +762,22 @@ impl Derived {
                 } else {
                     policy.clone()
                 };
-                f.fold.append(dg, view, ctx, &step);
+                let kind = projected_kind(&self.auth, &ns, view);
+                let controller = self
+                    .auth
+                    .state()
+                    .member_is_controller_at(&view.author, view.authority.unwrap_or(0));
+                f.fold.append(
+                    dg,
+                    view,
+                    ctx,
+                    FoldContext {
+                        kind,
+                        controller,
+                        position: Some(pos),
+                    },
+                    &step,
+                );
                 f.admitted.push(view.clone());
                 f.keys.push(pos.clone());
                 applied += 1;
@@ -845,6 +905,10 @@ impl Derived {
                     }
                     .into(),
                     clock: head.generation,
+                    authority: self
+                        .auth
+                        .kinds(ns)
+                        .and_then(|_| plain["authority"].as_u64()),
                     created: plain
                         .get("created")
                         .and_then(Value::as_str)
@@ -860,14 +924,113 @@ impl Derived {
         out
     }
 
+    pub(super) fn check_kind_write(
+        &self,
+        ns: &str,
+        name: &str,
+        payload: &Value,
+        author: &str,
+    ) -> Result<()> {
+        let state = self.auth.state();
+        let seq = self.auth.authority_seq();
+        let kind = state
+            .kind_at(ns, name, seq)
+            .ok_or_else(|| malformed("the namespace declares no such kind"))?;
+        // Generic writes advance past the durable clock. Live heads are only defined for
+        // built-in kinds; the namespace's durable projection is the signing basis.
+        let Some(crate::domain::ProjectionState::Kinds { state: fold, .. }) =
+            self.folded.get(ns).map(|f| &f.fold.state.projection)
+        else {
+            return Err(Failure::Unavailable(
+                "unlock the namespace before writing".into(),
+            ));
+        };
+        fold.validate(
+            kind,
+            payload,
+            author,
+            state.member_is_controller_at(author, seq),
+        )
+        .map_err(|why| malformed(format!("kind {name}: {why}")))
+    }
+
+    pub(super) fn check_kind_acceptance(&self, ns: &str, proposals: &[String]) -> Result<()> {
+        if self.auth.kinds(ns).is_none() {
+            return Ok(());
+        }
+        let Some(crate::domain::ProjectionState::Kinds { state: fold, .. }) =
+            self.folded.get(ns).map(|f| &f.fold.state.projection)
+        else {
+            return Err(Failure::Unavailable(
+                "unlock the namespace before writing".into(),
+            ));
+        };
+        let pending: BTreeSet<&str> = self
+            .judgement
+            .proposals
+            .iter()
+            .filter(|p| {
+                p.namespace == ns && p.state == ProposalState::Pending && proposals.contains(&p.id)
+            })
+            .map(|p| p.id.as_str())
+            .collect();
+        let position = (
+            self.windex.highest.get(ns).copied().unwrap_or(0) + 1,
+            String::new(),
+            String::new(),
+        );
+        let accepted = pending
+            .iter()
+            .map(|id| ((ns.to_string(), (*id).to_string()), position.clone()))
+            .collect();
+        let mut items: Vec<_> = self
+            .judgement
+            .records
+            .iter()
+            .filter(|record| {
+                record.namespace.as_deref() == Some(ns)
+                    && record.id.as_deref().is_some_and(|id| pending.contains(id))
+            })
+            .filter_map(|record| self.fold_item(record, &accepted))
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut trial = fold.clone();
+        for (position, operation, _, _) in &items {
+            let context = self.kind_context(ns, operation, position);
+            let kind = context
+                .kind
+                .ok_or_else(|| malformed("the namespace declares no such kind"))?;
+            trial
+                .validate(
+                    kind,
+                    &operation.payload,
+                    &operation.author,
+                    context.controller,
+                )
+                .map_err(|detail| malformed(format!("kind {}: {detail}", kind.name)))?;
+            trial.apply_version(operation, context);
+        }
+        Ok(())
+    }
+
+    fn kind_context<'a>(
+        &'a self,
+        namespace: &str,
+        view: &OperationView,
+        position: &'a (u64, String, String, String),
+    ) -> FoldContext<'a> {
+        let seq = view.authority.unwrap_or(0);
+        let state = self.auth.state();
+        let kind = projected_kind(&self.auth, namespace, view);
+        FoldContext {
+            kind,
+            controller: kind.is_some() && state.member_is_controller_at(&view.author, seq),
+            position: Some(position),
+        }
+    }
+
     fn ctx_of(&self, author: &str) -> Option<AuthorContext> {
-        let library = self
-            .auth
-            .account()
-            .as_str()
-            .chars()
-            .take(32)
-            .collect::<String>();
+        let library = self.auth.account().projection_id().to_owned();
         self.auth.member(author).map(|m| AuthorContext {
             kind: model_kind(&m.request.kind),
             library,
@@ -913,7 +1076,7 @@ impl Derived {
 
     /// The namespace as readers see it when it holds live heads: the durable fold with each
     /// head applied at its position in fold order. A head after every durable operation (the
-    /// listening app's passive positions) is applied to a copy of the durable state; one before
+    /// an app's replaceable samples) is applied to a copy of the durable state; one before
     /// the last durable operation takes the durable fold back to its nearest snapshot at or
     /// before it and folds the merged operations from there. `None` when there is no head.
     /// Answers are remembered by the merged order they were made for.
@@ -958,25 +1121,34 @@ impl Derived {
         let (mut state, from) = match snap {
             Some(s) => (s.state.clone(), s.position),
             None if p == base.keys.len() => (base.fold.state.clone(), p),
-            None => (crate::domain::State::new(ns, self.auth.kinds(ns)), 0),
+            None => (
+                crate::domain::State::new(ns, self.auth.kinds(ns), self.auth.modules()),
+                0,
+            ),
         };
         let mut h = base.fold.hashes.get(from).copied()?;
         let mut tail: Vec<OperationView> = Vec::new();
         let (mut i, mut j) = (from, 0usize);
         while i < base.keys.len() || j < heads.len() {
-            let (digest, view, ctx, in_tail): (&str, &OperationView, _, bool) =
+            let (digest, view, ctx, position, in_tail) =
                 if j >= heads.len() || (i < base.keys.len() && base.keys[i] < heads[j].0) {
                     let v = base.admitted.get(i)?;
                     let d = base.fold.order.get(i)?;
                     i += 1;
                     // Durable operations before `p` are replayed from the snapshot only.
-                    (d.as_str(), v, self.ctx_of(&v.author), i > p)
+                    (
+                        d.as_str(),
+                        v,
+                        self.ctx_of(&v.author),
+                        &base.keys[i - 1],
+                        i > p,
+                    )
                 } else {
                     let it = &heads[j];
                     j += 1;
-                    (it.3.as_str(), &it.1, self.ctx_of(&it.1.author), true)
+                    (it.3.as_str(), &it.1, self.ctx_of(&it.1.author), &it.0, true)
                 };
-            state.apply_with_context(view, ctx.as_ref());
+            state.apply_with_context(view, ctx.as_ref(), self.kind_context(ns, view, position));
             h = crate::engine::roll(h, digest);
             state.bind_admitted_prefix(h);
             if in_tail {
@@ -986,7 +1158,8 @@ impl Derived {
         let _ = h;
         Some(Overlaid {
             fold: {
-                let mut n = crate::engine::Namespace::new(ns, self.auth.kinds(ns));
+                let mut n =
+                    crate::engine::Namespace::new(ns, self.auth.kinds(ns), self.auth.modules());
                 n.state = state;
                 n
             },
@@ -998,10 +1171,10 @@ impl Derived {
 
     fn fold(&mut self, inputs: &Inputs<'_>, prior: Option<(&BTreeMap<String, Folded>, [u8; 32])>) {
         let account = self.auth.account().clone();
-        let library = account.as_str().chars().take(32).collect::<String>();
+        let library = account.projection_id().to_owned();
         let namespaces: Vec<String> = self.auth.namespaces().to_vec();
         for ns in namespaces {
-            if !readable(&self.auth, inputs.me, &ns)
+            if !readable(&self.auth, inputs.me, &ns, inputs.now_ms)
                 || inputs.scope.as_ref().is_some_and(|s| !s.contains(&ns))
             {
                 continue;
@@ -1052,7 +1225,11 @@ impl Derived {
             };
             let (mut fold, mut admitted, start) = match chosen {
                 Some(f) => (f.fold.clone(), f.admitted.clone(), f.fold.order.len()),
-                None => (Namespace::new(&ns, self.auth.kinds(&ns)), Vec::new(), 0),
+                None => (
+                    Namespace::new(&ns, self.auth.kinds(&ns), self.auth.modules()),
+                    Vec::new(),
+                    0,
+                ),
             };
             // Snapshots are copies of the state, so a fold from far back lays down only those
             // it will keep: at the multiples of the interval in the last `SNAPSHOTS_KEPT`.
@@ -1072,13 +1249,13 @@ impl Derived {
                     fold.checkpoints.remove(0);
                 }
             }
-            for (i, (_, view, mk, dg)) in ops.iter().enumerate().skip(start) {
+            for (i, (pos, view, mk, dg)) in ops.iter().enumerate().skip(start) {
                 let ctx = self.auth.member(&view.author).map(|m| AuthorContext {
                     kind: model_kind(mk),
                     library: library.clone(),
                     grant: Some(grant_of(m)),
                 });
-                fold.append(dg, view, ctx, &policy);
+                fold.append(dg, view, ctx, self.kind_context(&ns, view, pos), &policy);
                 admitted.push(view.clone());
                 self.fold_applied += 1;
                 let n = i + 1;
@@ -1109,11 +1286,17 @@ impl Derived {
 
 /// Whether `me` may hold keys for `namespace` at all: a controller reads through the vault, a
 /// member through the shares of its `records` terms.
-pub(super) fn readable(auth: &RecordAuthority, me: &Identity, namespace: &str) -> bool {
+pub(super) fn readable(
+    auth: &RecordAuthority,
+    me: &Identity,
+    namespace: &str,
+    now_ms: i64,
+) -> bool {
     match me {
-        Identity::Controller(_) => true,
+        Identity::Controller(id) => auth.state().controller_may_read(id, now_ms),
         Identity::Member(id) => auth.member(id).is_some_and(|m| {
             m.revoked_seq.is_none()
+                && auth.state().member_granted_at(id, false, now_ms)
                 && m.terms
                     .records()
                     .is_some_and(|r| r.iter().any(|e| e.namespace == namespace))
@@ -1230,7 +1413,7 @@ pub(super) fn effective_objects(
 /// Everything a derivation holds that a rebuild over the same inputs must reproduce, as one
 /// string: the judgement of every record, the proposals, the write index, the live judgement
 /// and each namespace fold. [`super::Account::verify_derivation`] compares it with a rebuild.
-pub(super) fn fingerprint(d: &Derived) -> Vec<(String, String)> {
+pub(super) fn fingerprint(d: &Derived) -> Result<Vec<(String, String)>> {
     let mut v: Vec<(String, String)> = vec![
         ("judgement".into(), format!("{:?}", d.judgement)),
         ("windex".into(), format!("{:?}", d.windex)),
@@ -1279,7 +1462,7 @@ pub(super) fn fingerprint(d: &Derived) -> Vec<(String, String)> {
                 f.revision,
                 f.fold.order,
                 f.keys,
-                serde_json::to_string(&f.fold.state).unwrap_or_default(),
+                f.fold.state.checkpoint().map_err(|e| malformed(e.0))?,
                 serde_json::to_string(&f.admitted).unwrap_or_default(),
             ),
         ));
@@ -1291,20 +1474,22 @@ pub(super) fn fingerprint(d: &Derived) -> Vec<(String, String)> {
                     "{}:{}:{}:{}",
                     o.revision,
                     o.split,
-                    serde_json::to_string(&o.fold.state).unwrap_or_default(),
+                    o.fold.state.checkpoint().map_err(|e| malformed(e.0))?,
                     serde_json::to_string(&o.admitted).unwrap_or_default(),
                 ),
             ));
         }
     }
-    v
+    Ok(v)
 }
 
 /// What readers see of `ns` when the live heads are folded together with the durable records
 /// by one plain fold of the merged order from nothing: the reference the overlay must equal.
 /// Costs a full fold of the namespace.
-pub(super) fn reference_merged(d: &Derived, ns: &str) -> Option<(u64, String, String)> {
-    let base = d.folded.get(ns)?;
+pub(super) fn reference_merged(d: &Derived, ns: &str) -> Result<Option<(u64, Value, String)>> {
+    let Some(base) = d.folded.get(ns) else {
+        return Ok(None);
+    };
     let heads = d.head_items(ns);
     type Op = (
         (u64, String, String, String),
@@ -1330,17 +1515,17 @@ pub(super) fn reference_merged(d: &Derived, ns: &str) -> Option<(u64, String, St
         every: 0,
         retain: 0,
     };
-    let mut fold = Namespace::new(ns, d.auth.kinds(ns));
+    let mut fold = Namespace::new(ns, d.auth.kinds(ns), d.auth.modules());
     let mut admitted = Vec::new();
     for (k, v, c) in &ops {
-        fold.append(&k.3, v, c.clone(), &policy);
+        fold.append(&k.3, v, c.clone(), d.kind_context(ns, v, k), &policy);
         admitted.push(v.clone());
     }
-    Some((
+    Ok(Some((
         Derived::revision_of(&fold),
-        serde_json::to_string(&fold.state).unwrap_or_default(),
+        fold.state.checkpoint().map_err(|e| malformed(e.0))?,
         serde_json::to_string(&admitted).unwrap_or_default(),
-    ))
+    )))
 }
 
 /// What a derivation holds in memory per kind, in bytes (see [`super::Account::held_bytes`]).

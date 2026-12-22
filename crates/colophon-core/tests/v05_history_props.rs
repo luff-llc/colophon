@@ -759,8 +759,16 @@ fn a_checkpoint_read_from_bytes_is_never_answered_from_alone() {
     let got = verify_history(&none, &restored, now);
     let want = verify_history_in_full(&none, &restored, now);
     assert_eq!(full(&got), full(&want));
-    assert_eq!(got.branch.len(), n, "the next entry is found");
+    assert_eq!(got.branch.len(), n - 2, "the checkpoint has a gap");
+    assert!(got.rollback);
     assert!(!resumes_unchanged(&none, &restored, now));
+    let missing = Objects {
+        entries: vec![objects.entries[n - 2].clone()],
+        ..Objects::default()
+    };
+    let repaired = verify_history(&missing, &restored, now);
+    assert_eq!(repaired.branch.len(), n);
+    assert!(!repaired.rollback);
     // The same checkpoint, read back unchanged, is not answered from alone either.
     let again = Persisted::from_bytes(&p.to_bytes().unwrap()).unwrap();
     assert!(!resumes_unchanged(&none, &again, now));

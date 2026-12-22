@@ -65,6 +65,8 @@ interface PreparedCall extends ReplayReservation {
   grantTerms: VerifiedCaller['grantTerms'];
 }
 
+export const MEMBERSHIP_PURPOSE = 'colophon.membership';
+
 export class CallVerifier {
   private readonly audiences: string[];
   private readonly purposes: string[];
@@ -84,6 +86,19 @@ export class CallVerifier {
 
   /** Verify the call against held history and fresh heads, bind it to the HTTP request, and reserve it. */
   async verify(request: CallRequest, authority: AuthorityObjects | HomeAuthority): Promise<VerifiedCaller> {
+    return this.check(request, authority, false);
+  }
+
+  /**
+   * Verify a membership proof: a call with the reserved purpose `colophon.membership`, made by a current member of the
+   * library with its own key (no links), bound to this HTTP request. It needs no service grant: being a member now is
+   * the whole claim. Any other purpose is refused, and `verify` refuses this one. Complete or abandon it as any call.
+   */
+  async verifyMembership(request: CallRequest, authority: AuthorityObjects | HomeAuthority): Promise<VerifiedCaller> {
+    return this.check(request, authority, true);
+  }
+
+  private async check(request: CallRequest, authority: AuthorityObjects | HomeAuthority, membership: boolean): Promise<VerifiedCaller> {
     const envelope = callEnvelope(request.headers);
     await init();
     const key = wasmCall<ReplayKey>(() => glue.server_call_key(envelope, this.audiences));
@@ -102,7 +117,8 @@ export class CallVerifier {
     if (!Number.isSafeInteger(now)) throw new TypeError('The verifier clock must return integer milliseconds');
     const existing = await this.replay(() => this.store.lookup(key, now));
     const blobs = (bytes: readonly Uint8Array[] = []) => bytes.map(b => new glue.ByteString(b));
-    const call = wasmCall<PreparedCall>(() => glue.server_prepare_call(
+    const prepare = membership ? glue.server_prepare_membership : glue.server_prepare_call;
+    const call = wasmCall<PreparedCall>(() => prepare(
       envelope,
       new glue.AuthorityObjects(blobs(held.entries), blobs(held.pending), blobs(held.heads)),
       new glue.CallTarget(this.audiences, this.origins.map(([rp, origins]) => new glue.CallOrigin(rp, origins)), this.purposes, []),

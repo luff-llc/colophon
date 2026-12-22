@@ -1,0 +1,276 @@
+[
+  {
+    "id": "books.place",
+    "title": "Where a copy of a book is kept",
+    "summary": "A book's holding has an optional place, apart from the reading plan: `atHand` (with the person), `away` (stored elsewhere) or a place's name, at most 256 bytes. Booklist's At Hand and On the Shelf import as places, not plans. Compact book rows carry the place. Mike, 7 Dec 2026.",
+    "surfaces": [
+      "books"
+    ],
+    "interactions": [
+      {
+        "trigger": "Mark a book as kept at hand or away, or import a Booklist export",
+        "result": "The holding names the place; reading status is unchanged"
+      }
+    ],
+    "states": [
+      "at hand",
+      "away",
+      "named place",
+      "not said"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books holding"
+      ],
+      "writes": [
+        "reading.books setHolding.place"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books/src/specs.rs",
+          "crates/colophon-books/src/exports.rs#place"
+        ],
+        "tests": [
+          "crates/colophon-books/tests/domain_books.rs#compact_book_rows_keep_only_shelf_fields"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonBooksKit/Commands.swift#SetHolding",
+          "swift/Sources/ColophonBooksKit/Values.swift#BookHolding"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/mcp.rs"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A book is held as an owned print copy",
+        "when": "The holding is set with the place away",
+        "then": "Its compact row and its full row both carry place away, and its reading plan is unchanged"
+      },
+      {
+        "given": "A place is a name longer than 256 bytes, or only spaces",
+        "when": "The holding is set with that place",
+        "then": "The write is refused by the kind's schema"
+      }
+    ]
+  },
+  {
+    "id": "books.changed-heads",
+    "title": "Tell which books changed from one paged query",
+    "summary": "Compact book rows carry each book's component heads (metadata, plan, progress, loan, holding, activity), so a sync compares them with what it saw last time instead of reading every book.",
+    "surfaces": [
+      "books",
+      "agent"
+    ],
+    "interactions": [
+      {
+        "trigger": "A sync asks `books` with fields compact",
+        "result": "Each row has its heads; changed books are those whose heads differ"
+      }
+    ],
+    "states": [
+      "unchanged",
+      "changed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books/src/query.rs#book_row"
+        ],
+        "tests": [
+          "crates/colophon-books/tests/domain_books.rs#compact_book_rows_keep_only_shelf_fields"
+        ]
+      },
+      "swift": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/mcp.rs"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A book has a holding, a plan and a note",
+        "when": "A sync asks books with fields compact",
+        "then": "Its row carries heads equal to the heads its book detail gives, and the holding head names the operation that set the holding"
+      },
+      {
+        "given": "A sync kept each book's heads from its last pass",
+        "when": "Only one book's holding changes",
+        "then": "Only that book's holding head differs, so only that book is read again"
+      }
+    ]
+  },
+  {
+    "id": "books.lookup",
+    "title": "Find a book's edition and cover",
+    "summary": "One lookup asks every catalogue source (Open Library; Google Books with a key; WeRead planned as a plug-in) with only the title, author and ISBN, merges results that share an ISBN and ranks them sure (ISBN), likely (same main title and a shared author, Chinese marks and roles folded) or unsure, after calibre's metadata sources. A person picks in Edit Book; an automatic fill takes only sure or likely matches, fills blanks only and lists every write. Keeping a chosen cover waits on a cover reference (a URL or blob) on editBook, proposed for 0.7. Mike, 7 Dec 2026.",
+    "surfaces": [
+      "books",
+      "edit book"
+    ],
+    "interactions": [
+      {
+        "trigger": "Search for a book's edition in Edit Book",
+        "result": "Editions from every source, best first, each with its covers and source attribution"
+      },
+      {
+        "trigger": "Pick an edition",
+        "result": "Its cover, ISBN, year and pages replace the book's"
+      },
+      {
+        "trigger": "Run lookup covers",
+        "result": "Books with no cover get one from a sure or likely match; the rest are listed for a look"
+      }
+    ],
+    "states": [
+      "sure",
+      "likely",
+      "unsure",
+      "source failed",
+      "no key (Google Books skipped)"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books books",
+        "reading.books book"
+      ],
+      "writes": [
+        "reading.books editBook (coverID, catalogKey, isbn, publicationYear, pages; blanks only when automatic)"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books/src/lookup.rs"
+        ],
+        "tests": [
+          "crates/colophon-books/src/lookup.rs#fill_writes_blanks_only_and_lists_the_rest",
+          "crates/colophon-books/src/lookup.rs#ranks_sure_then_likely_and_merges_by_isbn"
+        ]
+      },
+      "swift": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/lookup.rs"
+        ],
+        "tests": [
+          "crates/colophon-cli/tests/lookup.rs"
+        ]
+      }
+    },
+    "acceptance": [
+      {
+        "given": "Open Library and Google Books both return an edition with the same ISBN",
+        "when": "A lookup ranks the results",
+        "then": "They merge into one sure edition carrying both sources and both covers, ahead of the unsure ones"
+      },
+      {
+        "given": "A result has the same main title and shares an author once role marks such as 著 are folded",
+        "when": "A lookup ranks it",
+        "then": "It is likely, and an automatic fill may take its cover"
+      },
+      {
+        "given": "A result has a different title and a different author",
+        "when": "A lookup ranks it",
+        "then": "It is never taken automatically"
+      },
+      {
+        "given": "One book has no cover and a likely match, one has no match, one already has a cover",
+        "when": "lookup covers runs with --check",
+        "then": "Only the blank cover and catalogue key of the first book are written; the second is listed as needing a look and the third as doubtful"
+      }
+    ]
+  }
+]

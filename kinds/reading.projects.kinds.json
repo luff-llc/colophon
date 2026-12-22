@@ -1,0 +1,29 @@
+[
+  {
+    "name": "project",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "name": { "type": "string", "max": 200 },
+      "about": { "type": "string", "max": 4000 },
+      "form": { "type": "string", "max": 16 },
+      "archived": { "type": "boolean" }
+    },
+    "required": ["name"],
+    "maxBytes": 8192
+  },
+  {
+    "name": "entry",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "project": { "type": "id" },
+      "item": { "type": "ref" },
+      "position": { "type": "integer" },
+      "note": { "type": "string", "max": 2000 },
+      "removed": { "type": "boolean" }
+    },
+    "required": ["item", "project"],
+    "maxBytes": 4096
+  }
+]

@@ -14,13 +14,14 @@ use colophon_core::v05::calls::{
     verify_home_request_parsed, AccountView, Call, CallConfig, CallSigner, HomeRequest, HomeWrite,
     ParsedCall,
 };
-use colophon_core::v05::descriptor::{HistoryAccess, Role};
+use colophon_core::v05::descriptor::HistoryAccess;
 use colophon_core::v05::encoding::{bounds, canonical, digest, is_digest, parse_date, strict_parse};
 use colophon_core::v05::engine::paths::{self, Kind};
 use colophon_core::v05::heads::HeadContext;
 use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::history::home::{
-    admit, admit_first, admit_pending_batch_notices, admit_with, FirstUpload, HomeState, ReceiptToSign, Refusal,
+    admit, admit_first_recorded, admit_pending_batch_notices, admit_with_receipts,
+    authority_receipts, FirstUpload, HomeState, ReceiptToSign, Refusal,
 };
 use colophon_core::v05::history::{
     verify_history, Claim, HomeStatus, Objects, Persisted, Principal, State, Stop, Verdict,
@@ -46,6 +47,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, String>;
+use std::rc::Rc;
 
 /// The version of the persisted slot state: 2 binds the slot to one account.
 const STATE_VERSION: u32 = 2;
@@ -150,7 +152,7 @@ fn b64(bytes: &[u8]) -> String {
 // The persisted state: a version, the home's ID, the account the slot was provisioned for, the
 // entries held before the home is appointed, and the core's own [`HomeState`] once it is.
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Slot {
     v: u32,
     home: String,
@@ -161,17 +163,23 @@ struct Slot {
     /// `HomeState::to_bytes`, base64, once appointed.
     home_state: Option<String>,
 }
+#[derive(Clone)]
 struct Loaded {
     slot: Slot,
     home: Option<HomeState>,
 }
 impl Loaded {
-    fn booting_entries(&self) -> R<Vec<Vec<u8>>> {
-        self.slot
-            .booting
-            .iter()
-            .map(|e| B64.decode(e).map_err(|e| e.to_string()))
-            .collect()
+    fn booting_objects(&self) -> R<Objects> {
+        let mut objects = Objects::default();
+        for encoded in &self.slot.booting {
+            let bytes = B64.decode(encoded).map_err(|e| e.to_string())?;
+            if protocol_of(&bytes).as_deref() == Some("colophon/receipt/5") {
+                objects.pending.push(bytes);
+            } else {
+                objects.entries.push(bytes);
+            }
+        }
+        Ok(objects)
     }
     fn dump(&self) -> R<String> {
         let mut slot = Slot {
@@ -188,8 +196,13 @@ impl Loaded {
         Ok(b64(&serde_json::to_vec(&slot).map_err(|e| e.to_string())?))
     }
 }
-fn load(req: &Value) -> R<Loaded> {
-    let raw = bytes_of(req, "state")?;
+/// The state a request names (`state`, or `stateRef` for one this instance keeps: [`cache`]).
+fn load(req: &Value) -> R<Rc<Loaded>> {
+    cache::load(req)
+}
+/// A state as the host stores it: base64 of the [`Slot`] JSON.
+fn decode(text: &str) -> R<Loaded> {
+    let raw = B64.decode(text).map_err(|e| format!("state: {e}"))?;
     let slot: Slot = serde_json::from_slice(&raw).map_err(|e| format!("state: {e}"))?;
     if slot.v != STATE_VERSION {
         return Err(format!("unknown state version {}", slot.v));
@@ -303,11 +316,11 @@ impl View {
 fn status(req: &Value) -> R<Value> {
     let l = load(req)?;
     let now_ms = i64_of(req, "now")?;
-    let Some(h) = &l.home else {
+    let Some(_) = &l.home else {
         return Ok(json!({"appointed": false, "held": l.slot.booting.len(),
                          "home": l.slot.home, "account": l.slot.account}));
     };
-    let v = match view(h, now_ms) {
+    let v = match cache::view_of(&l, now_ms) {
         Ok(v) => v,
         Err(e) => {
             return Ok(json!({"appointed": true, "home": l.slot.home,
@@ -325,7 +338,7 @@ fn status(req: &Value) -> R<Value> {
         .iter()
         .find(|m| m.request.member_id() == l.slot.home)
     {
-        Some(m) if m.revoked_seq.is_some() => "revoked",
+        Some(_) if !st.member_granted_at(&l.slot.home, false, now_ms) => "revoked",
         Some(m) => match m.home {
             HomeStatus::Home => "home",
             HomeStatus::RevocationPending(_) => "revocationPending",
@@ -339,6 +352,7 @@ fn status(req: &Value) -> R<Value> {
         .filter(|m| m.request.member_id() != l.slot.home)
         .map(|m| json!({"id": m.request.member_id(), "endpoints": m.request.endpoints}))
         .collect();
+    let copy_expiry = if !v.stopped && v.fork.is_none() { st.test_copy_expiry() } else { None };
     Ok(json!({
         "appointed": true,
         "home": l.slot.home,
@@ -348,6 +362,10 @@ fn status(req: &Value) -> R<Value> {
         "history": if policy.history() == HistoryAccess::Public { "public" } else { "members" },
         "headMaxAge": policy.head_max_age(),
         "headQuorum": policy.head_quorum(),
+        "lawWarnings": st.law_warning_codes(),
+        "testCopyExpiry": copy_expiry,
+        "testCopyClosed": copy_expiry.is_some() && st.is_closed_test_copy(),
+        "testCopyExpired": copy_expiry.is_some_and(|expiry| u64::try_from(now_ms).is_ok_and(|now| now >= expiry)),
         "peers": peers,
         "standing": standing,
         "fork": v.fork,
@@ -382,7 +400,7 @@ fn lease(req: &Value) -> R<Value> {
 ///   the open interval stays open;
 /// - otherwise the open interval closes at the lease's end and a new one opens now.
 fn resume(req: &Value) -> R<Value> {
-    let mut l = load(req)?;
+    let mut l = (*load(req)?).clone();
     let now_ms = i64_of(req, "now")?;
     let alive = req.get("alive").and_then(Value::as_i64);
     let (Some(h), Some(alive)) = (l.home.take(), alive) else {
@@ -441,6 +459,8 @@ enum Class {
     /// `POST {base}/routes` or `DELETE {base}/routes/<route ID>`: notice-route upkeep by the
     /// route's owner.
     RouteWrite,
+    /// Release an appointed test copy under its own amend rule.
+    ReleaseCopy,
     /// `POST {base}/stream/ticket` (0.6 draft): a `colophon.home.stream` call mints a stream
     /// ticket for the principal that signed it.
     StreamTicket,
@@ -531,6 +551,12 @@ fn access(req: &Value) -> R<Value> {
             "GET" => Class::RecordsRead,
             _ => return not_allowed("GET"),
         },
+        ("release", None) => match method {
+            "POST" if str_of(req, "path")?.strip_prefix("/release?generation=")
+                .is_some_and(|g| colophon_core::v05::encoding::is_lower_hex(g, 32)) => Class::ReleaseCopy,
+            "POST" => return answer(400),
+            _ => return not_allowed("POST"),
+        },
         ("routes", None) => match method {
             "GET" => Class::RecordsRead,
             "POST" => Class::RouteWrite,
@@ -576,7 +602,7 @@ fn access(req: &Value) -> R<Value> {
     if matches!(class, Class::Identity | Class::Admit) {
         return Ok(json!({"allowed": true, "via": "open"}));
     }
-    let Some(h) = l.home.as_ref() else {
+    let Some(_) = l.home.as_ref() else {
         return answer(404);
     };
     let call_text = req.get("call").and_then(Value::as_str);
@@ -597,7 +623,7 @@ fn access(req: &Value) -> R<Value> {
     if matches!(class, Class::Head) {
         return Ok(json!({"allowed": true, "via": "public"}));
     }
-    let v = view(h, now_ms)?;
+    let v = cache::view_of(&l, now_ms)?;
     let public = v.state.keyring().policy.history() == HistoryAccess::Public;
     if matches!(class, Class::History) && public {
         return Ok(json!({"allowed": true, "via": "public"}));
@@ -676,12 +702,7 @@ fn access(req: &Value) -> R<Value> {
         .get("replayRows")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_REPLAY_ROWS, |n| n as usize);
-    let principals = v.state.keyring().controllers.len()
-        + v.state
-            .members()
-            .iter()
-            .filter(|m| m.revoked_seq.is_none())
-            .count();
+    let principals = v.state.replay_principal_count(now_ms);
     let share = (capacity / principals.max(1)).max(MIN_SHARE);
     if live >= share {
         let wait_ms = oldest.map_or(60_000, |o| (o + RETENTION_MS + 1 - now_ms).max(1_000));
@@ -775,8 +796,7 @@ fn standing_of(state: &State, principal: &str, session_nonce: Option<u64>, base:
         return Value::Null;
     };
     let claim = match kind {
-        "controller" => Claim::Controller {
-            roles: &[Role::Approve, Role::Control, Role::Sign],
+        "controller" => Claim::CallSigner {
             suspended_ok: false,
         },
         "member" => Claim::Member,
@@ -784,9 +804,12 @@ fn standing_of(state: &State, principal: &str, session_nonce: Option<u64>, base:
     };
     match state.current_principal(id, claim, now) {
         Ok(Principal::Controller(c))
-            if c.has(&Role::Approve)
-                || c.has(&Role::Control)
-                || c.audiences().is_some_and(|a| a.iter().any(|audience| audience == base)) =>
+            if state.controller_allows_call(
+                c,
+                base,
+                colophon_core::v05::calls::HOME_STREAM,
+                now,
+            ) =>
         {
             json!({"expiresAt": null, "namespaces": []})
         }
@@ -805,7 +828,7 @@ fn stream_standing(req: &Value) -> R<Value> {
     let now = i64_of(req, "now")?;
     let base = str_of(req, "base")?;
     let subscribers = req["subscribers"].as_array().ok_or("missing subscribers")?;
-    let Some(v) = l.home.as_ref().map(|h| view(h, now)).transpose()?
+    let Some(v) = l.home.as_ref().map(|_| cache::view_of(&l, now)).transpose()?
         .filter(|v| !v.stopped && v.fork.is_none())
     else {
         return Ok(json!({"standing": vec![Value::Null; subscribers.len()]}));
@@ -913,8 +936,8 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Which of `principals` (`controller:<ID>` or `member:<ID>`) are still principals of the
-/// account at the committed history: a controller present and final (suspended or not, any
-/// role), a member current. A home that cannot tell (no verified history, stopped, at a fork)
+/// account at the committed history: a descriptor key present and final (suspended or not),
+/// or a current member. A home that cannot tell (no verified history, stopped, at a fork)
 /// answers true for all, so nothing is dropped on a guess.
 fn principals_current(req: &Value) -> R<Value> {
     let now = i64_of(req, "now")?;
@@ -923,7 +946,7 @@ fn principals_current(req: &Value) -> R<Value> {
     let Some(v) = l
         .home
         .as_ref()
-        .map(|h| view(h, now))
+        .map(|_| cache::view_of(&l, now))
         .transpose()?
         .filter(|v| !v.stopped && v.fork.is_none())
     else {
@@ -934,7 +957,7 @@ fn principals_current(req: &Value) -> R<Value> {
         .map(|p| match p.split_once(':') {
             Some(("controller", id)) => v
                 .state
-                .current_principal(id, Claim::Controller { roles: &[], suspended_ok: true }, now)
+                .current_principal(id, Claim::CallSigner { suspended_ok: true }, now)
                 .is_ok(),
             Some(("member", id)) => v.state.current_principal(id, Claim::Member, now).is_ok(),
             _ => false,
@@ -1142,10 +1165,12 @@ fn files_of(objects: &Objects, now_ms: i64) -> R<BTreeMap<String, Vec<u8>>> {
             at.push((d, e));
         }
     }
-    let branch: Option<Vec<String>> = by_seq
-        .values()
-        .any(|c| c.len() > 1)
-        .then(|| verify_history(objects, &Persisted::default(), now_ms).branch);
+    let branch: Option<Vec<String>> = (by_seq.values().any(|c| c.len() > 1)
+        || objects
+            .entries
+            .iter()
+            .any(|bytes| colophon_core::v05::history::law::recording_target(bytes).is_some()))
+    .then(|| verify_history(objects, &Persisted::default(), now_ms).branch);
     for (seq, candidates) in by_seq {
         let chosen = match &branch {
             None => candidates.first().map(|(_, b)| *b),
@@ -1212,10 +1237,7 @@ fn new_files(before: &Objects, after: &Objects, now_ms: i64) -> R<Vec<Value>> {
 fn files_before(l: &Loaded) -> R<Objects> {
     match &l.home {
         Some(h) => held(h),
-        None => Ok(Objects {
-            entries: l.booting_entries()?,
-            ..Default::default()
-        }),
+        None => l.booting_objects(),
     }
 }
 
@@ -1226,6 +1248,10 @@ fn refusal(r: &Refusal) -> Value {
     match r {
         Refusal::Conflict => json!({"outcome": "conflict"}),
         Refusal::PrimaryRequired(e) => json!({"outcome": "primary", "endpoints": e}),
+        Refusal::UnreadableEntry { kind, version } => json!({
+            "outcome": "refused", "result": r.code(),
+            "unreadableKind": kind, "requiredVersion": version,
+        }),
         other => json!({"outcome": "refused", "result": other.code()}),
     }
 }
@@ -1243,7 +1269,7 @@ fn protocol_of(bytes: &[u8]) -> Option<String> {
 }
 
 fn post_authority(req: &Value) -> R<Value> {
-    let mut l = load(req)?;
+    let mut l = (*load(req)?).clone();
     let now_ms = i64_of(req, "now")?;
     let now = format_date(now_ms);
     let malformed = |why: &str| {
@@ -1304,27 +1330,57 @@ fn post_authority(req: &Value) -> R<Value> {
             Some(h) => {
                 let later: Vec<Vec<u8>> =
                     entries[i + 1..].iter().filter_map(|e| canonical(e).ok()).collect();
-                let a = admit_with(&h, &b, &later, &now);
-                // A refused authenticated unknown-format entry carries the permanent stop
-                // in a.state, with no entry to store. Return it for commit before the 422.
+                // Evidence for an earlier held entry can arrive with a later authority page.
+                let h = if i == 0 && !receipt_bytes.is_empty() {
+                    let recorded = held(&h)?;
+                    authority_receipts(&recorded.entries, &receipt_bytes)
+                        .into_iter()
+                        .fold(h, |home, bytes| admit(&home, bytes, &now).state)
+                } else {
+                    h
+                };
+                let a = admit_with_receipts(&h, &b, &later, &receipt_bytes, &now);
                 l.home = Some(a.state);
                 sign.extend(signs(&a.receipts));
                 notify.extend(a.notices);
                 a.result
             }
             None => {
-                let held = l.booting_entries()?;
-                if held.len() >= MAX_FIRST_UPLOAD && seq as usize > held.len() {
+                let mut held = l.booting_objects()?;
+                if held.entries.len() >= MAX_FIRST_UPLOAD && seq as usize > held.entries.len() {
                     Err(Refusal::Verification(
                         colophon_core::v05::Failure::Unavailable("first upload is too long".into()),
                     ))
                 } else {
-                    match admit_first(&l.slot.home, &l.slot.account, &held, &b, &now) {
+                    // Only proof for the incoming entry belongs to this boot prefix.
+                    if let Some(receipt) = authority_receipts(std::iter::once(&b), &receipt_bytes)
+                        .into_iter()
+                        .next()
+                    {
+                        if !held.pending.contains(receipt) && held.pending.len() < MAX_FIRST_UPLOAD
+                        {
+                            held.pending.push(receipt.clone());
+                        }
+                    }
+                    match admit_first_recorded(
+                        &l.slot.home,
+                        &l.slot.account,
+                        &held.entries,
+                        &held.pending,
+                        &b,
+                        &now,
+                        &Default::default(),
+                    ) {
                         Ok(FirstUpload::Held(entries)) => {
-                            l.slot.booting = entries.iter().map(|e| b64(e)).collect();
+                            l.slot.booting = entries
+                                .iter()
+                                .chain(&held.pending)
+                                .map(|e| b64(e))
+                                .collect();
                             Ok(())
                         }
                         Ok(FirstUpload::Home(h)) => {
+                            l.slot.booting.clear();
                             l.home = Some(*h);
                             Ok(())
                         }
@@ -1342,6 +1398,9 @@ fn post_authority(req: &Value) -> R<Value> {
             }
             Err(r) => {
                 outcome = refusal(&r);
+                if matches!(r, Refusal::UnreadableEntry { .. }) {
+                    outcome["refusedSeq"] = json!(seq);
+                }
                 break;
             }
         }
@@ -1364,9 +1423,13 @@ fn post_authority(req: &Value) -> R<Value> {
         }
     }
     let after = files_before(&l)?;
+    let stored = new_files(&before, &after, now_ms)?;
     let mut out = outcome;
+    if out.get("unreadableKind").is_some() {
+        out["nothingStored"] = json!(stored.is_empty());
+    }
     out["state"] = json!(l.dump()?);
-    out["store"] = json!(new_files(&before, &after, now_ms)?);
+    out["store"] = json!(stored);
     out["sign"] = json!(sign);
     out["notify"] = json!(notify);
     out["accepted"] = json!(accepted);
@@ -1434,7 +1497,7 @@ fn post_pending(req: &Value) -> R<Value> {
 /// One forwarded head (`PUT {base}/records/heads/<id>.json`): admitted by the core; the path
 /// must name the head's own home, which must be another home than this one.
 fn admit_one(req: &Value) -> R<Value> {
-    let mut l = load(req)?;
+    let mut l = (*load(req)?).clone();
     let now_ms = i64_of(req, "now")?;
     let now = format_date(now_ms);
     let unchanged = req.get("state").cloned().unwrap_or(Value::Null);
@@ -1482,7 +1545,7 @@ fn admit_one(req: &Value) -> R<Value> {
 }
 
 fn op_finish_receipt(req: &Value) -> R<Value> {
-    let mut l = load(req)?;
+    let mut l = (*load(req)?).clone();
     let now_ms = i64_of(req, "now")?;
     let now = format_date(now_ms);
     let h = l.home.take().ok_or("no home state")?;
@@ -1532,12 +1595,16 @@ fn own_latest_head(objects: &Objects, home: &str) -> Option<(u64, String, i64)> 
 /// records the drafted head. An answer with nothing to sign changes nothing and carries no
 /// `state`: the host keeps the one it gave.
 fn head_request(req: &Value) -> R<Value> {
-    let mut l = load(req)?;
+    let kept = load(req)?;
     let now_ms = i64_of(req, "now")?;
+    if kept.home.is_none() {
+        return Ok(json!({"sign": null, "due": false, "why": "not appointed"}));
+    }
+    let v = cache::view_of(&kept, now_ms)?;
+    let mut l = (*kept).clone();
     let Some(h) = l.home.take() else {
         return Ok(json!({"sign": null, "due": false, "why": "not appointed"}));
     };
-    let v = view(&h, now_ms)?;
     if v.stopped {
         return Ok(json!({"sign": null, "due": true, "why": "the home is stopped; update it"}));
     }
@@ -1614,7 +1681,7 @@ fn head_request(req: &Value) -> R<Value> {
 }
 
 fn op_finish_head(req: &Value) -> R<Value> {
-    let mut l = load(req)?;
+    let mut l = (*load(req)?).clone();
     let now_ms = i64_of(req, "now")?;
     let h = l.home.take().ok_or("no home state")?;
     let (seq, digest, issued) = (
@@ -1680,13 +1747,22 @@ fn op_finish_head(req: &Value) -> R<Value> {
 // ---------------------------------------------------------------------------------------------
 // Reads (§14): from the state itself, so a read never sees a state its files do not match.
 
+fn page_receipts(entries: &[String], pending: &[Vec<u8>]) -> Vec<String> {
+    let bytes: Vec<_> = entries.iter().filter_map(|e| B64.decode(e).ok()).collect();
+    authority_receipts(&bytes, pending)
+        .into_iter()
+        .take(64)
+        .map(|r| b64(r))
+        .collect()
+}
+
 fn authority_page(req: &Value) -> R<Value> {
     let l = load(req)?;
     let now_ms = i64_of(req, "now")?;
-    let h = l.home.as_ref().ok_or("no home state")?;
+    l.home.as_ref().ok_or("no home state")?;
     let after = u64_of(req, "after")?;
     let limit = u64_of(req, "limit")?.clamp(1, 64);
-    let v = view(h, now_ms)?;
+    let v = cache::view_of(&l, now_ms)?;
     let by_digest: BTreeMap<String, &Vec<u8>> = v
         .persisted
         .objects()
@@ -1735,7 +1811,12 @@ fn authority_page(req: &Value) -> R<Value> {
             }
         }
     }
-    Ok(json!({"entries": entries, "more": more, "fork": v.fork}))
+    let receipts = v
+        .persisted
+        .objects()
+        .map(|objects| page_receipts(&entries, &objects.pending))
+        .unwrap_or_default();
+    Ok(json!({"entries": entries, "receipts": receipts, "more": more, "fork": v.fork}))
 }
 
 fn pending_page(req: &Value) -> R<Value> {
@@ -1823,10 +1904,10 @@ fn forward_entries(req: &Value) -> R<Value> {
     let now_ms = i64_of(req, "now")?;
     let peer = str_of(req, "peer")?;
     let none = json!({"from": 0, "entries": []});
-    let Some(h) = l.home.as_ref() else {
+    let Some(_) = l.home.as_ref() else {
         return Ok(none);
     };
-    let v = view(h, now_ms)?;
+    let v = cache::view_of(&l, now_ms)?;
     if v.fork.is_some() {
         return Ok(none);
     }
@@ -1914,7 +1995,8 @@ fn forward_entries(req: &Value) -> R<Value> {
         .take(64)
         .filter_map(|d| by_digest.get(d).map(|b| b64(b)))
         .collect();
-    Ok(json!({"from": from, "entries": entries, "exchange": exchange}))
+    let receipts = page_receipts(&entries, &objects.pending);
+    Ok(json!({"from": from, "entries": entries, "receipts": receipts, "exchange": exchange}))
 }
 
 /// Whether a peer's answer to `POST {peer}/pending` with one object delivered it: a 200, or a
@@ -1970,8 +2052,15 @@ fn peer_answer(req: &Value) -> R<Value> {
 // Recording entries (§8.7): the determined `activate`, `vetoed` and `final`.
 
 fn record_due(req: &Value) -> R<Value> {
-    let mut l = load(req)?;
+    let kept = load(req)?;
     let now_ms = i64_of(req, "now")?;
+    // Most calls find nothing due over the same inputs as the last one (a re-signed head
+    // changes none of them): that answer is kept until the clock alone could change it.
+    let due_key = cache::due_key(&kept, now_ms);
+    if let Some(answer) = due_key.as_deref().and_then(|k| cache::due_answer(k, now_ms)) {
+        return Ok(answer);
+    }
+    let mut l = (*kept).clone();
     let now = format_date(now_ms);
     let Some(mut h) = l.home.take() else {
         return Ok(json!({"entries": [], "store": [], "sign": []}));
@@ -2019,12 +2108,13 @@ fn record_due(req: &Value) -> R<Value> {
         }
     }
     let objects = held(&h)?;
-    match Account::open(
+    match Account::open_with_modules(
         objects.clone(),
         Vec::new(),
         None,
         Identity::Member(l.slot.home.clone()),
         now_ms,
+        &colophon_core::domain::ModuleRegistry::default(),
     ) {
         Err(e) => {
             note = json!(e.to_string());
@@ -2070,10 +2160,16 @@ fn record_due(req: &Value) -> R<Value> {
     // admitted entry or a refusal does), so the state is the one given and there is nothing new
     // to store. The answer carries no `state`: the host keeps the one it gave.
     if recorded == 0 && result == "ok" {
-        return Ok(json!({
+        let answer = json!({
             "store": [], "sign": sign, "notify": notify,
             "result": result, "note": note, "settled": settled, "wakeAt": wake,
-        }));
+        });
+        if let (Some(key), Some(until)) = (due_key, wake.as_i64()) {
+            if settled && note.is_null() && sign.is_empty() && notify.is_empty() && until > now_ms {
+                cache::keep_due(key, now_ms, until, &answer);
+            }
+        }
+        return Ok(answer);
     }
     let after = held(&h)?;
     l.home = Some(h);
@@ -2157,6 +2253,7 @@ fn waiting_over(h: &HomeState, objects: &Objects, verified: &VerifiedObjects<'_>
 
 #[cfg(test)]
 mod waiting_tests;
+mod cache;
 #[cfg(test)]
 mod stream_tests;
 
@@ -2169,14 +2266,22 @@ fn check_record(req: &Value) -> R<Value> {
     let path = str_of(req, "path")?;
     let bytes = bytes_of(req, "bytes")?;
     let refuse = |code: &str| Ok(json!({"allowed": false, "code": code}));
-    // A stopped home takes nothing (the checkpoint is read once, for this and for the held entries).
-    let verified = l
-        .home
-        .as_ref()
-        .map(|h| h.verified_history(now_ms))
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    if verified.as_ref().is_some_and(|(_, v)| v.is_stopped()) {
+    // A stopped home takes nothing (the checkpoint is read once, for this and for the held
+    // entries). The kept view when there is one; a history the view refuses is read as before.
+    let kept = match &l.home {
+        Some(_) => cache::view_of(&l, now_ms).ok(),
+        None => None,
+    };
+    let verified = match (&kept, l.home.as_ref()) {
+        (None, Some(h)) => Some(h.verified_history(now_ms).map_err(|e| e.to_string())?),
+        _ => None,
+    };
+    let stopped = match (&kept, &verified) {
+        (Some(v), _) => v.stopped,
+        (None, Some((_, v))) => v.is_stopped(),
+        (None, None) => false,
+    };
+    if stopped {
         return refuse("unavailable");
     }
     let Some(kind) = paths::classify(path) else {
@@ -2190,12 +2295,21 @@ fn check_record(req: &Value) -> R<Value> {
             Ok(json!({"allowed": true}))
         }
         Kind::Op { .. } | Kind::Live { .. } | Kind::History => {
-            let (persisted, _) = verified.as_ref().ok_or("no home state")?;
             // Who may write is decided by a replay of the held entries from genesis, not by the
             // fold the checkpoint carries: that fold is local memory, which a verifier under other
-            // rules (or one that kept an inconsistent copy) may have written.
-            let objects = persisted.objects().cloned().unwrap_or_default();
-            let ra = RecordAuthority::from_objects(&objects, now_ms).map_err(|e| e.to_string())?;
+            // rules (or one that kept an inconsistent copy) may have written. A kept state keeps
+            // that replay's answer while it is settled (`cache::authority_of`).
+            let ra = match (&kept, &verified) {
+                (Some(v), _) => cache::authority_of(&l, v, now_ms)?,
+                (None, Some((persisted, _))) => {
+                    let objects = persisted.objects().cloned().unwrap_or_default();
+                    Rc::new(
+                        RecordAuthority::from_objects(&objects, now_ms)
+                            .map_err(|e| e.to_string())?,
+                    )
+                }
+                (None, None) => return Err("no home state".into()),
+            };
             let Ok((header, env)) = OperationHeader::parse(&bytes) else {
                 return refuse("malformed");
             };
@@ -2414,7 +2528,7 @@ fn provision_access(req: &Value) -> R<Value> {
         return Ok(over);
     }
     // No operator slot set up on this home (the host passes no state): nothing to verify over.
-    if req.get("state").is_none_or(Value::is_null) {
+    if req.get("state").is_none_or(Value::is_null) && req.get("stateRef").is_none() {
         return unavailable();
     }
     let l = load(req)?;
@@ -2425,10 +2539,10 @@ fn provision_access(req: &Value) -> R<Value> {
     if l.slot.account != str_of(req, "operator")? {
         return Err("the operator slot serves another account".into());
     }
-    let Some(h) = l.home.as_ref() else {
+    let Some(_) = l.home.as_ref() else {
         return unavailable();
     };
-    let v = match view(h, now_ms) {
+    let v = match cache::view_of(&l, now_ms) {
         Ok(v) => v,
         Err(_) => return unavailable(),
     };
@@ -2484,12 +2598,7 @@ fn provision_access(req: &Value) -> R<Value> {
         .get("replayRows")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_REPLAY_ROWS, |n| n as usize);
-    let principals = v.state.keyring().controllers.len()
-        + v.state
-            .members()
-            .iter()
-            .filter(|m| m.revoked_seq.is_none())
-            .count();
+    let principals = v.state.replay_principal_count(now_ms);
     let share = (capacity / principals.max(1)).max(MIN_SHARE);
     if live >= share {
         let wait_ms = oldest.map_or(60_000, |o| (o + RETENTION_MS + 1 - now_ms).max(1_000));
@@ -2507,17 +2616,17 @@ fn provision_access(req: &Value) -> R<Value> {
 fn provision_members(req: &Value) -> R<Value> {
     let l = load(req)?;
     let now_ms = i64_of(req, "now")?;
-    let Some(h) = l.home.as_ref() else {
+    let Some(_) = l.home.as_ref() else {
         return Ok(json!({"members": []}));
     };
-    let v = view(h, now_ms)?;
+    let v = cache::view_of(&l, now_ms)?;
     let members: Vec<Value> = v
         .state
         .members()
         .iter()
         .map(|m| {
             json!({"id": m.request.member_id(), "label": m.request.label,
-                   "revoked": m.revoked_seq.is_some(), "expires": m.expires_ms})
+                   "revoked": !v.state.member_granted_at(&m.request.member_id(), false, now_ms), "expires": m.expires_ms})
         })
         .collect();
     Ok(json!({"members": members}))

@@ -34,6 +34,10 @@ impl AccountId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// Library identity used by native domain projections and virtual import revisions.
+    pub(crate) fn projection_id(&self) -> &str {
+        self.0.get(..32).unwrap_or(&self.0)
+    }
     /// The text form.
     pub fn text(&self) -> String {
         format!("{ACCOUNT_PREFIX}{}", self.0)

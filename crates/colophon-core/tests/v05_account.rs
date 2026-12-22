@@ -6,278 +6,41 @@
 //! carry, answers the slot routes the account asks for, and does the ECDH a member's shares need.
 //! Nothing in this file shares encoding code with the vector generator.
 #![allow(clippy::unwrap_used, clippy::cloned_ref_to_slice_refs)]
+#[path = "data_modules/mod.rs"]
+mod data_modules;
+
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use colophon_core::keys::testing::SyntheticAuthenticator;
 use colophon_core::v05::account::*;
 use colophon_core::v05::encoding::{canonical, digest};
 use colophon_core::v05::history::{Objects, Persisted};
 
 /// The host's device-held key for stored verifier state.
 const KEY: [u8; 32] = [0x5a; 32];
-use colophon_core::v05::ids::key_id;
 use colophon_core::v05::pairing::{ExistingWaiting, FailureLimiter, Joiner, TransferKey};
 use colophon_core::v05::records::{HeldRecord, Level};
 use colophon_core::v05::slots::{
-    answer_with_identity, OpeningInput, OpeningSecret, PrfAssertion, PrfInput, PrfRequest, PrfResult,
-    SlotPlan,
+    OpeningInput, OpeningSecret, PrfAssertion, PrfInput, PrfResult, SlotPlan,
 };
-use colophon_core::v05::vault::{kit_identity, PrfOutput, SoftwareIdentity};
+use colophon_core::v05::vault::{PrfOutput, SoftwareIdentity};
 use colophon_core::v05::write::authority::TransitionRule;
 use colophon_core::v05::write::calls::RequestSpec;
-use colophon_core::v05::write::{SignatureResult, SigningStep, StepRole};
+use colophon_core::v05::write::{SignatureResult, StepRole};
 use colophon_core::v05::{Failure, Reason};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-const T0: i64 = 1_794_384_000_000; // 2026-11-11T08:00:00Z
-const SEC: i64 = 1_000;
-const HOUR: i64 = 3_600 * SEC;
-const RP: &str = "id.luff.works";
-const ORIGIN: &str = "https://id.luff.works";
+mod v05_account_support;
+use v05_account_support::*;
 
-fn b64(b: &[u8]) -> String {
-    STANDARD.encode(b)
-}
-
-// ---------------------------------------------------------------------------------------------
-// The host.
-
-struct Host {
-    ids: BTreeMap<String, SoftwareIdentity>,
-    passkey: Option<(SyntheticAuthenticator, String)>,
-    counter: u8,
-}
-impl Host {
-    fn new() -> Self {
-        Self {
-            ids: BTreeMap::new(),
-            passkey: None,
-            counter: 0,
-        }
-    }
-    /// A software identity from a fixed byte: its ID.
-    fn identity(&mut self, n: u8) -> String {
-        let i = SoftwareIdentity::from_seed(&[n; 32]).unwrap();
-        let id = i.id();
-        self.ids.insert(id.clone(), i);
-        id
-    }
-    fn kit(&mut self, n: u8) -> String {
-        let i = kit_identity(&[n; 32]).unwrap();
-        let id = i.id();
-        self.ids.insert(id.clone(), i);
-        id
-    }
-    fn passkey(&mut self) -> String {
-        let a = SyntheticAuthenticator::new().unwrap();
-        let point = {
-            let sk = p256::ecdsa::SigningKey::from_slice(&[1; 32]).unwrap();
-            sk.verifying_key()
-                .to_encoded_point(false)
-                .as_bytes()
-                .to_vec()
-        };
-        let id = key_id(&point);
-        self.passkey = Some((a, id.clone()));
-        id
-    }
-    fn raw_controller(&self, id: &str, label: &str, roles: &[&str]) -> Value {
-        let p = self.ids[id].public();
-        json!({"key": {"form": "raw", "signing": b64(&p.signing), "agreement": b64(&p.agreement)},
-               "label": label, "roles": roles})
-    }
-    fn passkey_controller(&self, label: &str, roles: &[&str]) -> Value {
-        let sk = p256::ecdsa::SigningKey::from_slice(&[1; 32]).unwrap();
-        let point = sk
-            .verifying_key()
-            .to_encoded_point(false)
-            .as_bytes()
-            .to_vec();
-        json!({"key": {"form": "webauthn", "signing": b64(&point), "rp": RP, "credential": "AQ=="},
-               "label": label, "roles": roles, "verification": true})
-    }
-    fn fresh(&mut self) -> [u8; 32] {
-        self.counter += 1;
-        [self.counter; 32]
-    }
-    fn sign(&self, steps: &[SigningStep]) -> Vec<SignatureResult> {
-        steps
-            .iter()
-            .map(|s| match s.challenge() {
-                None => SignatureResult {
-                    signature: self.ids[s.signer()].sign(s.body()).to_vec(),
-                    assertion: None,
-                },
-                Some(_) => {
-                    let (auth, id) = self.passkey.as_ref().unwrap();
-                    assert_eq!(id, s.signer());
-                    let a = auth.assertion(s.body(), RP, ORIGIN, 0x05, false).unwrap();
-                    SignatureResult {
-                        signature: a.signature,
-                        assertion: Some((a.assertion.authenticator_data, a.assertion.client_data)),
-                    }
-                }
-            })
-            .collect()
-    }
-    /// The PRF output of the passkey for a salt: a fixed function of the salt.
-    fn prf(&self, salt: &[u8]) -> PrfOutput {
-        let mut h = Sha256::new();
-        h.update(b"test-prf");
-        h.update(salt);
-        PrfOutput::from_host(&h.finalize()).unwrap()
-    }
-    fn answer_prf(&self, reqs: &[PrfRequest]) -> Vec<PrfResult> {
-        reqs.iter()
-            .map(|r| {
-                let (auth, _) = self.passkey.as_ref().unwrap();
-                let client = canonical(&json!({
-                    "type": "webauthn.get",
-                    "challenge": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r.challenge),
-                    "origin": ORIGIN,
-                }))
-                .unwrap();
-                let mut ad = Sha256::digest(RP.as_bytes()).to_vec();
-                ad.push(0x05);
-                ad.extend([0, 0, 0, 0]);
-                let a = auth.sign_bytes(ad, client, false).unwrap();
-                PrfResult {
-                    assertion: PrfAssertion {
-                        authenticator_data: a.assertion.authenticator_data,
-                        client_data: a.assertion.client_data,
-                        signature: a.signature,
-                    },
-                    output: self.prf(&r.salt),
-                }
-            })
-            .collect()
-    }
-    /// Answer the routes of a slot with the keys this host holds. `None` for a route it
-    /// cannot answer.
-    fn answer_unlock(&self, inputs: &[OpeningInput]) -> Vec<OpeningSecret> {
-        inputs
-            .iter()
-            .map(|i| match i {
-                OpeningInput::Ecdh { controller, .. } => {
-                    answer_with_identity(&self.ids[controller], i).unwrap()
-                }
-                OpeningInput::Prf { salt, .. } => OpeningSecret::Prf(self.prf(salt)),
-            })
-            .collect()
-    }
-    /// A member's ECDH for each share the account asks for.
-    fn answer_epochs(&self, member: &str, steps: Vec<EpochAgreement>) -> Vec<EpochSecret> {
-        steps
-            .into_iter()
-            .map(|s| EpochSecret {
-                shared: self.ids[member].agree(&s.peer).unwrap(),
-                step: s,
-            })
-            .collect()
-    }
-}
-
-fn run(a: &mut Account, host: &Host, action: PendingAction) -> Finished {
-    let sigs = host.sign(action.steps());
-    a.finish(action, sigs).unwrap()
-}
-
-struct Fixture {
-    host: Host,
-    d: String,
-    p: String,
-    k: String,
-    account: Account,
-}
-
-fn params(host: &mut Host, d: &str, p: &str, k: &str, namespaces: &[&str]) -> CreateParams {
-    CreateParams {
-        label: "Mike's account".into(),
-        namespaces: namespaces.iter().map(|s| s.to_string()).collect(),
-        controllers: vec![
-            host.raw_controller(d, "Mac", &["approve", "control"]),
-            host.passkey_controller("Passkey", &["approve", "control", "recover"]),
-            host.raw_controller(k, "Kit", &["recover"]),
-        ],
-        slots: vec![
-            SlotPlan {
-                controllers: vec![d.to_string()],
-                label: "Mac".into(),
-            },
-            SlotPlan {
-                controllers: vec![k.to_string()],
-                label: "Kit".into(),
-            },
-            SlotPlan {
-                controllers: vec![p.to_string()],
-                label: "Passkey".into(),
-            },
-            SlotPlan {
-                controllers: vec![d.to_string(), p.to_string()],
-                label: "Mac and passkey".into(),
-            },
-        ],
-        threshold: None,
-        recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
-        policy: Some({
-            let mut p = default_policy();
-            p["recoveryDelay"] = json!(3600);
-            p
-        }),
-        signers: vec![d.to_string()],
-        rekey_signers: vec![d.to_string()],
-        vault_seed: host.fresh(),
-        entropy: host.fresh(),
-        epoch_seed: host.fresh(),
-    }
-}
-
-/// Create the account of the journeys: a device key, a passkey and a recovery kit; four slots
-/// (sealed, sealed, prf, combined).
 fn create(namespaces: &[&str]) -> Fixture {
     create_v(namespaces, 0)
 }
-/// The same, with every key different (`v`): another account.
+
 fn create_v(namespaces: &[&str], v: u8) -> Fixture {
-    let mut host = Host::new();
-    host.counter = v.wrapping_mul(50);
-    let d = host.identity(10 + v);
-    let k = host.kit(20 + v);
-    let p = host.passkey();
-    let params = params(&mut host, &d, &p, &k, namespaces);
-    let mut creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
-    assert_eq!(
-        creation.prf_requests().len(),
-        2,
-        "a prf slot and a combined slot"
-    );
-    let results = host.answer_prf(creation.prf_requests());
-    creation = creation.provide_prf(results).unwrap();
-    let sigs = host.sign(creation.steps());
-    let mut progress = creation.provide_signatures(sigs).unwrap();
-    loop {
-        match progress {
-            CreateProgress::Continue(c) => {
-                let sigs = host.sign(c.steps());
-                progress = c.provide_signatures(sigs).unwrap();
-            }
-            CreateProgress::Done(account) => {
-                return Fixture {
-                    host,
-                    d,
-                    p,
-                    k,
-                    account: *account,
-                }
-            }
-        }
-    }
+    create_with_modules(namespaces, v, data_modules::registry())
 }
 
 fn terms(access: &str) -> Value {
@@ -329,12 +92,13 @@ fn a_fresh_open_is_locked_and_each_slot_kind_unlocks_it() {
         ["sealed", "sealed", "prf", "combined"].map(String::from)
     );
     for index in 0..4 {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             objects.clone(),
             vec![],
             None,
             Identity::Controller(f.d.clone()),
             T0,
+            &data_modules::registry(),
         )
         .unwrap();
         assert!(!a.is_unlocked());
@@ -357,12 +121,13 @@ fn a_fresh_open_is_locked_and_each_slot_kind_unlocks_it() {
 #[test]
 fn a_wrong_secret_is_vault_locked_and_changes_nothing() {
     let f = create(&["notes"]);
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     // The prf slot with the wrong PRF output.
@@ -417,76 +182,9 @@ fn secrets_never_appear_in_debug_or_serialization() {
 // ---------------------------------------------------------------------------------------------
 // Members: request, approve, write, read, merge.
 
-fn request_for(
-    f: &Fixture,
-    host: &Host,
-    member: &str,
-    label: &str,
-    kind: &str,
-    terms: Value,
-    created_ms: i64,
-) -> AccessRequest {
-    let p = host.ids[member].public();
-    let created = colophon_core::v05::write::format_date(created_ms);
-    let prepared = prepare_request(&RequestSpec {
-        account: f.account.id(),
-        signing: &p.signing,
-        agreement: &p.agreement,
-        label,
-        kind,
-        terms,
-        created: &created,
-        custody: None,
-        operator: None,
-        endpoints: None,
-    })
-    .unwrap();
-    let sig = SignatureResult {
-        signature: host.ids[member].sign(prepared.step().body()).to_vec(),
-        assertion: None,
-    };
-    finish_request(&prepared, &sig).unwrap()
-}
-
-/// Admit `member` with `granted` terms, signed by the device key.
-fn admit(f: &mut Fixture, member: &str, label: &str, kind: &str, asked: Value, granted: Value) {
-    let host = &f.host;
-    let req = request_for(f, host, member, label, kind, asked, f.account.now_ms());
-    let seed = f.host.fresh();
-    // The approving device scanned the request from the joining device (§7.3, §9.1).
-    let pairing = colophon_core::v05::pairing::scanned_request(
-        f.account.id(),
-        &req.raw,
-        FailureLimiter::new().permit(f.account.now_ms()).unwrap(),
-    )
-    .unwrap();
-    let action = f
-        .account
-        .begin_approve(&req.raw, granted, &[f.d.clone()], seed, pairing)
-        .unwrap();
-    run(&mut f.account, &f.host, action);
-}
-
 fn agent_terms(access: &str) -> Value {
     json!({"records": [{"namespace": "notes", "access": access}],
            "expires": colophon_core::v05::write::format_date(T0 + 7 * 24 * HOUR)})
-}
-
-/// A member's session: opened from the controller's objects and unlocked through its shares.
-fn member_session(f: &Fixture, member: &str) -> Account {
-    let mut m = Account::open(
-        f.account.objects().clone(),
-        f.account.records().to_vec(),
-        None,
-        Identity::Member(member.to_string()),
-        f.account.now_ms(),
-    )
-    .unwrap();
-    let steps = m.begin_unlock_epochs();
-    assert!(!steps.is_empty(), "the member holds a share");
-    let results = f.host.answer_epochs(member, steps);
-    m.finish_unlock_epochs(results).unwrap();
-    m
 }
 
 fn write_note(m: &mut Account, host: &mut Host, id: &str, title: &str) -> Finished {
@@ -676,12 +374,13 @@ fn pair_and_transfer(
 /// the ceremony of §17.3: pair, move the seed, add it at once, the new core builds its slot.
 fn add_second_device(f: &mut Fixture, roles: &[&str]) -> String {
     let d2 = f.host.identity(50);
-    let mut s2 = Account::open(
+    let mut s2 = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(d2.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     assert!(!s2.is_unlocked());
@@ -770,12 +469,13 @@ fn a_second_device_joins_by_pairing_and_seed_transfer_and_unlocks_by_its_own_slo
             .has_slot
     );
     // A fresh session on the second device unlocks through its slot alone.
-    let mut s = Account::open(
+    let mut s = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(d2.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     assert!(!s.is_unlocked());
@@ -815,12 +515,13 @@ fn a_seed_cannot_be_moved_by_a_pairing_for_another_account_or_a_wrong_key() {
     assert_eq!(e.code(), "malformed");
     // The other way: a seal made by account 2 cannot be installed in account 1.
     let sealed = f2.account.transfer_seed(&hp, f1.host.fresh()).unwrap();
-    let mut a1 = Account::open(
+    let mut a1 = Account::open_with_modules(
         f1.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f1.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(
@@ -938,12 +639,13 @@ fn removing_a_slotted_controller_rotates_the_vault_at_once_and_a_rekey_follows()
         agent_terms("write"),
     );
     // The removed device's session still holds the old seed and epoch 1.
-    let mut s2 = Account::open(
+    let mut s2 = Account::open_with_modules(
         f.account.objects().clone(),
         f.account.records().to_vec(),
         None,
         Identity::Controller(d2.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let idx = s2
@@ -1003,12 +705,13 @@ fn removing_a_slotted_controller_rotates_the_vault_at_once_and_a_rekey_follows()
     run(&mut f.account, &f.host, action);
     assert_eq!(f.account.latest_epoch("notes"), 2);
     // A fresh session through the new slot reads epoch 1 through `previousVault` and epoch 2.
-    let mut fresh = Account::open(
+    let mut fresh = Account::open_with_modules(
         f.account.objects().clone(),
         f.account.records().to_vec(),
         None,
         Identity::Controller(f.d.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let didx = fresh
@@ -1249,12 +952,13 @@ fn a_pending_removal_is_shown_and_vetoed_by_another_control_key() {
     // Not due yet: nothing is recorded.
     assert!(f.account.record_due().unwrap().is_empty());
     // The passkey's own session is shown it, may veto it, and does.
-    let mut p_session = Account::open(
+    let mut p_session = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     assert!(p_session.pending()[0].vetoable);
@@ -1354,12 +1058,13 @@ fn a_fork_is_reported_reads_continue_and_a_resolve_chooses_a_branch() {
     let e2 = host.identity(61);
     let objects = f.account.objects().clone();
     let open = || {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             objects.clone(),
             vec![],
             None,
             Identity::Controller(d.clone()),
             now,
+            &data_modules::registry(),
         )
         .unwrap();
         unlock_controller(&host, &mut a, &d);
@@ -1603,12 +1308,13 @@ fn a_member_links_a_service_key_and_calls_and_ended_sessions_end_the_link() {
     let relink = run(&mut a, &f.host, action).artifact.unwrap();
     assert_ne!(relink, link);
     // A controller may call too, through its own key.
-    let mut c = Account::open(
+    let mut c = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     hold_head_at(&mut c, &f.host, &h, now + 3 * SEC);
@@ -1721,6 +1427,9 @@ fn a_proposal_folds_once_when_accepted_and_not_before() {
     run(&mut w, &f.host, action);
     assert_eq!(w.proposals("notes")[0].state, "accepted");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Agent tools: the tool list with effects, and the tool-call dispatcher (docs/agent-access.md §3).
 
 // ---------------------------------------------------------------------------------------------
 // Order independence and resume.
@@ -1869,12 +1578,13 @@ fn open_unlocked(
     records: Vec<HeldRecord>,
     p: Option<&[u8]>,
 ) -> Account {
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         objects,
         records,
         p.map(|b| (b, &KEY)),
         Identity::Controller(s.d.clone()),
         s.now,
+        &data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&s.host, &mut a, &s.d);
@@ -1910,7 +1620,7 @@ fn the_same_objects_in_any_order_give_the_same_account() {
         .unwrap()
         .clone();
     for seed in [7u64, 11, 13, 17] {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             Objects {
                 entries: vec![genesis.clone()],
                 ..Default::default()
@@ -1919,6 +1629,7 @@ fn the_same_objects_in_any_order_give_the_same_account() {
             None,
             Identity::Controller(s.d.clone()),
             s.now,
+            &data_modules::registry(),
         )
         .unwrap();
         let mut pieces: Vec<Incoming> = Vec::new();
@@ -1995,7 +1706,15 @@ fn stored_state_that_does_not_authenticate_means_a_silent_replay() {
         &s.d,
     );
     let open = |bytes: Option<(&[u8], &[u8; 32])>, me: Identity| {
-        let mut a = Account::open(s.objects.clone(), s.records.clone(), bytes, me, s.now).unwrap();
+        let mut a = Account::open_with_modules(
+            s.objects.clone(),
+            s.records.clone(),
+            bytes,
+            me,
+            s.now,
+            &data_modules::registry(),
+        )
+        .unwrap();
         unlock_controller(&s.host, &mut a, &s.d);
         a
     };
@@ -2045,22 +1764,24 @@ fn stored_state_that_does_not_authenticate_means_a_silent_replay() {
     // With no key supplied the account always replays; it loses the head marks only.
     assert_eq!(fingerprint(&open(None, me()), &s.host, &s.d), want);
     // With the right key the state is used: with no objects the account still opens.
-    let a = Account::open(
+    let a = Account::open_with_modules(
         Objects::default(),
         vec![],
         Some((&s.mid, &KEY)),
         me(),
         s.now,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(a.status().seq as usize, s.mid_entries);
     // Without a verified state and without objects there is nothing to replay: an error.
-    assert!(Account::open(
+    assert!(Account::open_with_modules(
         Objects::default(),
         vec![],
         Some((&s.mid, &wrong_key)),
         me(),
-        s.now
+        s.now,
+        &data_modules::registry(),
     )
     .is_err());
 }
@@ -2082,15 +1803,24 @@ fn two_envelopes_over_one_body_give_one_verdict_whichever_arrived_first() {
     for order in [[&good, &bad], [&bad, &good]] {
         let mut o = before.clone();
         o.entries.extend(order.iter().map(|e| (*e).clone()));
-        let a = Account::open(o, vec![], None, Identity::Controller(f.d.clone()), T0).unwrap();
+        let a = Account::open_with_modules(
+            o,
+            vec![],
+            None,
+            Identity::Controller(f.d.clone()),
+            T0,
+            &data_modules::registry(),
+        )
+        .unwrap();
         assert_eq!(a.status().code, "ok", "{:?}", a.status());
         assert_eq!(a.status().seq, 3);
-        let mut m = Account::open(
+        let mut m = Account::open_with_modules(
             before.clone(),
             vec![],
             None,
             Identity::Controller(f.d.clone()),
             T0,
+            &data_modules::registry(),
         )
         .unwrap();
         for e in order {
@@ -2147,12 +1877,13 @@ fn a_keyless_twin_of_a_pending_object_changes_nothing() {
     );
     assert_eq!(f.account.pending().len(), 1, "one transition, once");
     // The veto, and its receipt, each with a twin that sorts first.
-    let mut p_session = Account::open(
+    let mut p_session = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     let veto = p_session.begin_veto(&t_digest, &[f.p.clone()]).unwrap();
@@ -2199,12 +1930,13 @@ fn a_keyless_twin_of_a_due_transition_does_not_stop_its_activation() {
 fn another_accounts_secrets_open_nothing_here_and_a_member_ends_its_own_sessions() {
     let f1 = create(&["notes"]);
     let f2 = create_v(&["notes"], 1);
-    let mut a1 = Account::open(
+    let mut a1 = Account::open_with_modules(
         f1.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f1.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     // Account 2's device answers account 1's device slot: a different key, a different vault.
@@ -2249,7 +1981,13 @@ fn another_accounts_secrets_open_nothing_here_and_a_member_ends_its_own_sessions
     let p = host.passkey();
     let mut params = params(&mut host, &d, &p, &k, &["notes"]);
     params.controllers = vec![params.controllers[0].clone(); 65];
-    assert!(Creation::begin(params, Identity::Controller(d), T0).is_err());
+    assert!(Creation::begin_with_modules(
+        params,
+        Identity::Controller(d),
+        T0,
+        data_modules::registry()
+    )
+    .is_err());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2398,12 +2136,13 @@ fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
     let m = f.account.members();
     assert_eq!(m[0].expires_ms, Some(T0 + 48 * HOUR));
     // The member, once it holds the renewal, opens epoch 2 with its own key.
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Member(agent.clone()),
         T0 + 3 * HOUR,
+        &data_modules::registry(),
     )
     .unwrap();
     let steps = a.begin_unlock_epochs();
@@ -2509,23 +2248,25 @@ fn the_stored_state_of_another_account_is_not_mixed_into_this_one() {
     let mut f2 = create_v(&["notes"], 1);
     // Account 2's state, exported for account 2's identity under the same key.
     let theirs = f2.account.export_persisted(&KEY, [4; 32]).unwrap();
-    let a = Account::open(
+    let a = Account::open_with_modules(
         f1.account.objects().clone(),
         vec![],
         Some((&theirs, &KEY)),
         Identity::Controller(f1.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(a.id(), f1.account.id());
     assert_eq!(a.status().seq, f1.account.status().seq);
     // Even for the same identity ID it is account 1's objects that stand, not account 2's.
-    let b = Account::open(
+    let b = Account::open_with_modules(
         f1.account.objects().clone(),
         vec![],
         Some((&theirs, &KEY)),
         Identity::Controller(f2.d.clone()),
         T0,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(
@@ -2549,8 +2290,7 @@ fn review_entries(done: &Finished) -> Incoming {
     }
 }
 
-/// A garbage envelope over a real entry's body, made with no key, sorts first and is the one
-/// the verifier keeps: the valid entry is never judged.
+/// The verifier keeps the valid entry when another envelope for the same body sorts first.
 #[test]
 fn review_q1_a_garbage_envelope_over_a_real_body_truncates_the_history() {
     use colophon_core::v05::history::verify_history;
@@ -2570,10 +2310,7 @@ fn review_q1_a_garbage_envelope_over_a_real_body_truncates_the_history() {
     assert_eq!(f.account.status().seq, 4);
     assert_eq!(f.account.status().code, "ok");
     let good = done3.entries[0].1.clone();
-    let mut v: Value = serde_json::from_slice(&good).unwrap();
-    v["signature"] = json!(b64(&[0u8; 64]));
-    let bad = canonical(&v).unwrap();
-    assert!(bad < good, "the forged envelope sorts first");
+    let bad = twin_first(&good);
     // The verifier, both orders.
     let mut first_good = f.account.objects().clone();
     first_good.entries.push(bad.clone());
@@ -2674,12 +2411,13 @@ fn review_q8_forged_persisted_state_unrevokes_a_member_and_admits_its_records() 
     let bytes = f.account.export_persisted(&KEY, [6; 32]).unwrap();
     let now = f.account.now_ms();
     let open = |stored: Option<(&[u8], &[u8; 32])>| {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             f.account.objects().clone(),
             late.records.clone(),
             stored,
             Identity::Controller(f.d.clone()),
             now,
+            &data_modules::registry(),
         )
         .unwrap();
         unlock_controller(&f.host, &mut a, &f.d);
@@ -2717,12 +2455,13 @@ fn review_q8_forged_persisted_state_unrevokes_a_member_and_admits_its_records() 
 fn review_q10_a_control_controller_added_by_a_transition_then_its_slot() {
     let mut f = create(&["notes"]);
     let d3 = f.host.identity(52);
-    let mut s3 = Account::open(
+    let mut s3 = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(d3.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let now = f.account.now_ms();
@@ -2985,21 +2724,23 @@ fn review_revision_depends_on_merge_history() {
     f.host = host;
     let recs: Vec<HeldRecord> = w.iter().flat_map(|d| d.records.clone()).collect();
     let now = f.account.now_ms();
-    let mut once = Account::open(
+    let mut once = Account::open_with_modules(
         f.account.objects().clone(),
         recs.clone(),
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&f.host, &mut once, &f.d);
-    let mut piecewise = Account::open(
+    let mut piecewise = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&f.host, &mut piecewise, &f.d);
@@ -3044,12 +2785,13 @@ fn review_hostile_persisted_state_does_not_panic() {
     }
     for (i, junk) in cases.into_iter().enumerate() {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Account::open(
+            Account::open_with_modules(
                 f.account.objects().clone(),
                 vec![],
                 Some((&junk, &KEY)),
                 Identity::Controller(f.d.clone()),
                 now,
+                &data_modules::registry(),
             )
             .map(|a| a.status().code)
         }));
@@ -3105,12 +2847,13 @@ fn review_q1_a_garbage_envelope_over_a_pending_transition_blocks_its_activation(
     let forged = canonical(&v).unwrap();
     assert!(forged > real, "sorts last");
     // A second account holding the same objects, and the forged one.
-    let mut a = Account::open(
+    let mut a = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     a.merge(
@@ -3162,12 +2905,13 @@ fn a_finished_veto_of_a_transition_that_was_recorded_meanwhile_is_not_applied() 
         .unwrap();
     let done = run(&mut f.account, &f.host, action);
     let t = pending_digest(&done.pending[0]);
-    let mut p = Account::open(
+    let mut p = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     let veto = p.begin_veto(&t, &[f.p.clone()]).unwrap();
@@ -3239,7 +2983,15 @@ fn assert_order_independent(
         v
     };
     let opened = |o: Objects, r: Vec<HeldRecord>| {
-        let mut a = Account::open(o, r, None, Identity::Controller(d.to_string()), now).unwrap();
+        let mut a = Account::open_with_modules(
+            o,
+            r,
+            None,
+            Identity::Controller(d.to_string()),
+            now,
+            &data_modules::registry(),
+        )
+        .unwrap();
         if namespace_probe {
             unlock_controller(host, &mut a, d);
         }
@@ -3269,7 +3021,7 @@ fn assert_order_independent(
             .clone()
     };
     for seed in [5u64, 9, 21] {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             Objects {
                 entries: vec![genesis.clone()],
                 ..Default::default()
@@ -3278,6 +3030,7 @@ fn assert_order_independent(
             None,
             Identity::Controller(d.to_string()),
             now,
+            &data_modules::registry(),
         )
         .unwrap();
         if namespace_probe {
@@ -3345,12 +3098,13 @@ fn vetoes_merged_in_any_order_give_one_state() {
         &mut f.account,
         vec![receipt(&acct, &f.host, &h, &t, now + 10 * SEC)],
     );
-    let mut p = Account::open(
+    let mut p = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     let veto = p.begin_veto(&t, &[f.p.clone()]).unwrap();
@@ -3376,12 +3130,13 @@ fn forks_and_resolves_merged_in_any_order_give_one_state() {
     let (e1, e2) = (host.identity(60), host.identity(61));
     let objects = f.account.objects().clone();
     let open = || {
-        let mut a = Account::open(
+        let mut a = Account::open_with_modules(
             objects.clone(),
             vec![],
             None,
             Identity::Controller(d.clone()),
             now,
+            &data_modules::registry(),
         )
         .unwrap();
         unlock_controller(&host, &mut a, &d);
@@ -3491,12 +3246,13 @@ fn proposals_merged_in_any_order_give_one_state() {
     let a = w.begin_resolution("notes", false, &ids[..1], seed).unwrap();
     recs.extend(run(&mut w, &f.host, a).records);
     assert_order_independent(f.account.objects(), &recs, now, &f.host, &f.d, true);
-    let mut c = Account::open(
+    let mut c = Account::open_with_modules(
         f.account.objects().clone(),
         recs.clone(),
         None,
         Identity::Controller(f.d.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     unlock_controller(&f.host, &mut c, &f.d);
@@ -3512,12 +3268,13 @@ fn a_control_controller_added_by_a_transition_with_a_home_then_its_slot() {
     let d3 = f.host.identity(52);
     let acct = f.account.id().as_str().to_string();
     let now = f.account.now_ms();
-    let mut s3 = Account::open(
+    let mut s3 = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(d3.clone()),
         now,
+        &data_modules::registry(),
     )
     .unwrap();
     let mut host = std::mem::replace(&mut f.host, Host::new());
@@ -3652,7 +3409,13 @@ fn create_one_controller_no_home() -> Fixture {
         entropy: host.fresh(),
         epoch_seed: host.fresh(),
     };
-    let creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
+    let creation = Creation::begin_with_modules(
+        params,
+        Identity::Controller(d.clone()),
+        T0,
+        data_modules::registry(),
+    )
+    .unwrap();
     assert!(creation.prf_requests().is_empty());
     let sigs = host.sign(creation.steps());
     let mut progress = creation.provide_signatures(sigs).unwrap();
@@ -3817,12 +3580,13 @@ fn appointing_a_home_and_adding_a_controller_in_one_transition_is_final_at_once(
             .unwrap()
             .has_slot
     );
-    let mut reopened = Account::open(
+    let mut reopened = Account::open_with_modules(
         f.account.objects().clone(),
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         issued,
+        &data_modules::registry(),
     )
     .unwrap();
     assert_eq!(reopened.head(), f.account.head());
@@ -3848,12 +3612,13 @@ fn pending_lists_only_verified_transition_envelopes() {
     let mut envelope: Value = serde_json::from_slice(&done.pending[0]).unwrap();
     envelope.as_object_mut().unwrap().remove("signature");
     objects.pending = vec![canonical(&envelope).unwrap()];
-    let reopened = Account::open(
+    let reopened = Account::open_with_modules(
         objects,
         vec![],
         None,
         Identity::Controller(f.p.clone()),
         f.account.now_ms(),
+        &data_modules::registry(),
     )
     .unwrap();
     assert!(reopened.pending().is_empty());
@@ -3919,6 +3684,7 @@ fn declaration(name: &str) -> NamespaceDeclaration {
     NamespaceDeclaration {
         namespace: name.into(),
         kinds: kinds_file(name),
+        members: Vec::new(),
     }
 }
 
@@ -3949,6 +3715,21 @@ fn verdict_with(f: &Fixture, body: &Value, signer: &str) -> String {
     let mut objects = f.account.objects().clone();
     objects.entries.push(envelope);
     verify_history(&objects, &Persisted::default(), f.account.now_ms()).code()
+}
+
+#[test]
+fn a_declaration_that_names_members_is_refused_in_favour_of_widen() {
+    let mut f = create(&["notes"]);
+    let member = f.host.identity(30);
+    admit(&mut f, &member, "Claude", "agent", agent_terms("write"), agent_terms("write"));
+    let mut d = declaration("board");
+    d.members = serde_json::from_value(json!([{"member": member, "access": "write"}])).unwrap();
+    let seed = f.host.fresh();
+    let refused = f.account.begin_add_namespaces(&[d], &[f.d.clone()], seed);
+    assert!(
+        matches!(&refused, Err(Failure::Malformed(m)) if m.contains("widen")),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -4153,4 +3934,1379 @@ fn a_payload_outside_its_kind_document_is_refused_and_cannot_change_the_fold() {
     assert_eq!(item["value"]["title"], "Ship 0.6");
     assert_eq!(item["value"]["owner"], "Bob");
     assert!(forward["records"]["message"].as_array().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Widen: a controller gives an existing member access to more of the library, no new key.
+
+fn catalog(name: &str) -> NamespaceDeclaration {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../kinds")
+        .join(format!("{name}.kinds.json"));
+    NamespaceDeclaration {
+        namespace: name.into(),
+        kinds: serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+        members: Vec::new(),
+    }
+}
+
+fn widen(f: &mut Fixture, member: &str, records: Value) -> colophon_core::v05::Result<Finished> {
+    let seed = f.host.fresh();
+    let records: Vec<Value> = serde_json::from_value(records).unwrap();
+    let action = f.account.begin_widen(member, &records, &[f.d.clone()], seed)?;
+    Ok(run(&mut f.account, &f.host, action))
+}
+
+fn write_as(f: &mut Fixture, m: &mut Account, namespace: &str, kind: &str, payload: Value) -> Vec<HeldRecord> {
+    let seed = f.host.fresh();
+    let action = m
+        .begin_write(namespace, kind, payload, Level::Write, seed)
+        .unwrap()
+        .unwrap();
+    run(m, &f.host, action).records
+}
+
+#[test]
+fn widen_opens_a_new_namespace_to_an_existing_member_with_its_history() {
+    let mut f = create(&["notes"]);
+    let device = f.host.identity(30);
+    admit(&mut f, &device, "Phone", "agent", agent_terms("write"), agent_terms("write"));
+    let seed = f.host.fresh();
+    let action = f.account.begin_add_namespaces(&[catalog("connections")], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    // Another member writes a connection before the widen.
+    let early = f.host.identity(40);
+    admit(&mut f, &early, "Early", "agent", ns_terms("connections", "write"), ns_terms("connections", "write"));
+    let mut e = member_session(&f, &early);
+    let note = json!({"namespace": "notes", "kind": "note", "id": "n1"});
+    let item = json!({"namespace": "reading.saved", "kind": "item", "id": "a", "anchor": {"start": 3}});
+    let before = write_as(&mut f, &mut e, "connections", "connection", json!({"id": "c1", "from": note, "to": item}));
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: before }, now).unwrap();
+
+    // Not yet: the device has no share of the new namespace.
+    let d = member_session(&f, &device);
+    assert!(d.begin_unlock_epochs().iter().all(|s| s.namespace != "connections"));
+
+    // Undeclared namespace, lowering access and a change of nothing are refused before signing.
+    for (records, why) in [
+        (json!([{"namespace": "board", "access": "read"}]), "undeclared"),
+        (json!([{"namespace": "notes", "access": "read"}]), "lowers"),
+        (json!([{"namespace": "notes", "access": "write"}]), "no change"),
+    ] {
+        let refused = widen(&mut f, &device, records);
+        assert!(refused.is_err(), "{why}");
+    }
+
+    // The entry the controller signs, and a member forging it.
+    let seed = f.host.fresh();
+    let records = vec![json!({"namespace": "connections", "access": "write"})];
+    let action = f.account.begin_widen(&device, &records, &[f.d.clone()], seed).unwrap();
+    let body: Value = serde_json::from_slice(action.steps()[0].body()).unwrap();
+    assert_eq!(body["kind"], "widen");
+    assert_eq!(verdict_with(&f, &body, &f.d), "ok");
+    let mut forged = body.clone();
+    forged["by"] = json!(device);
+    assert_eq!(verdict_with(&f, &forged, &device), "badSignature");
+    // A share to anyone else, or a missing share, is malformed.
+    let mut stolen = body.clone();
+    let seal = stolen["shares"][0]["seals"][&device].clone();
+    stolen["shares"][0]["seals"][&early] = seal;
+    assert_eq!(verdict_with(&f, &stolen, &f.d), "malformed");
+    let mut short = body.clone();
+    short["shares"] = json!([]);
+    assert_eq!(verdict_with(&f, &short, &f.d), "malformed");
+    run(&mut f.account, &f.host, action);
+
+    // Same key: the device now reads the connection written before the widen, and writes one.
+    let mut d = member_session(&f, &device);
+    let listed = d.query("connections", "list", json!({"kind": "connection"})).unwrap();
+    assert!(format!("{listed:?}").contains("\"c1\""), "{listed:?}");
+    let wrote = write_as(&mut f, &mut d, "connections", "connection", json!({"id": "c2", "from": item, "to": note, "relation": "supports"}));
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: wrote }, now).unwrap();
+    let r = member_session(&f, &early);
+    let listed = r.query("connections", "list", json!({"kind": "connection"})).unwrap();
+    assert!(format!("{listed:?}").contains("\"c2\""), "{listed:?}");
+    // Its notes access is unchanged.
+    write_as(&mut f, &mut d, "notes", "notebook.create", json!({"id": "nb", "title": "T", "kind": "notebook"}));
+
+    // Revoking the widened member re-keys the widened namespace too.
+    let seed = f.host.fresh();
+    let action = f.account.begin_revoke(&device, &RevokeKeep::Nothing, &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let auth = RecordAuthority::from_objects(f.account.objects(), f.account.now_ms()).unwrap();
+    assert_eq!(auth.latest_epoch("connections"), 2);
+    assert_eq!(auth.latest_epoch("notes"), 2);
+    // And a revoked member cannot be widened.
+    assert!(widen(&mut f, &device, json!([{"namespace": "connections", "access": "write"}])).is_err());
+}
+
+#[test]
+fn a_kind_namespace_offers_search_and_a_write_tool_per_kind_by_grant() {
+    let mut f = create(&["notes"]);
+    let seed = f.host.fresh();
+    let action = f.account.begin_add_namespaces(&[catalog("reading.projects")], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let writer = f.host.identity(60);
+    admit(&mut f, &writer, "Agent", "agent", ns_terms("reading.projects", "write"), ns_terms("reading.projects", "write"));
+    let suggester = f.host.identity(61);
+    admit(&mut f, &suggester, "Chat", "agent", ns_terms("reading.projects", "propose"), ns_terms("reading.projects", "propose"));
+
+    let effects = |a: &Account| -> Vec<(String, String)> {
+        a.tools()
+            .into_iter()
+            .filter(|t| t.name.starts_with("reading.projects__"))
+            .map(|t| (t.name, format!("{:?}", t.effect.unwrap())))
+            .collect()
+    };
+    let mut w = member_session(&f, &writer);
+    let listed = effects(&w);
+    for (tool, effect) in [("search", "Read"), ("list", "Read"), ("get", "Read"), ("kinds", "Read"), ("project", "Write"), ("entry", "Write")] {
+        assert!(listed.contains(&(format!("reading.projects__{tool}"), effect.to_string())), "{tool}: {listed:?}");
+    }
+    let p = member_session(&f, &suggester);
+    assert!(effects(&p).contains(&("reading.projects__project".to_string(), "Propose".to_string())));
+
+    // A write with no id makes one; a payload the kind refuses is refused before signing.
+    let made = call_tool(&mut w, &mut f.host, "reading.projects__project", json!({"name": "Slow Tolstoy", "form": "ordered"}), None);
+    let id = match made {
+        colophon_core::model::Outcome::Success { value: CallResult::Written { id: Some(id), .. }, .. } => id,
+        other => panic!("expected a write with an id: {other:?}"),
+    };
+    let wrong = call_tool(&mut w, &mut f.host, "reading.projects__project", json!({"name": 7}), None);
+    assert_eq!(refused(wrong), "invalidPayload");
+    let found = call_tool(&mut w, &mut f.host, "reading.projects__search", json!({"text": "tolstoy"}), None);
+    match found {
+        colophon_core::model::Outcome::Success { value: CallResult::Read { value }, .. } => {
+            assert_eq!(value["items"][0]["id"], json!(id), "{value}");
+        }
+        other => panic!("expected search results: {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// reading.projects (kinds/): a reading project and its entries, references to books only.
+
+#[test]
+fn a_reading_project_holds_references_and_never_deletes() {
+    let mut f = create(&["reading.books"]);
+    let seed = f.host.fresh();
+    let action = f.account.begin_add_namespaces(&[catalog("reading.projects")], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let device = f.host.identity(50);
+    admit(&mut f, &device, "Phone", "agent", ns_terms("reading.projects", "write"), ns_terms("reading.projects", "write"));
+    let mut d = member_session(&f, &device);
+    let book = json!({"namespace": "reading.books", "kind": "book", "id": "b1"});
+    let mut wrote = write_as(&mut f, &mut d, "reading.projects", "project",
+        json!({"id": "p1", "name": "Great Books, slowly", "form": "ordered"}));
+    wrote.extend(write_as(&mut f, &mut d, "reading.projects", "entry",
+        json!({"id": "e1", "project": "p1", "item": book, "position": 1})));
+    // An entry with no item is never listed; a copied title is refused before signing.
+    wrote.extend(write_as(&mut f, &mut d, "reading.projects", "entry", json!({"id": "e2", "project": "p1"})));
+    let seed = f.host.fresh();
+    assert!(d
+        .begin_write("reading.projects", "entry", json!({"id": "e3", "project": "p1", "item": book, "title": "T"}), Level::Write, seed)
+        .is_err());
+    // Removing is a field, so the entry's place and note survive a later change elsewhere.
+    wrote.extend(write_as(&mut f, &mut d, "reading.projects", "entry", json!({"id": "e1", "removed": true})));
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: wrote }, now).unwrap();
+    let r = member_session(&f, &device);
+    let projects = format!("{:?}", r.query("reading.projects", "list", json!({"kind": "project"})).unwrap());
+    assert!(projects.contains("Great Books, slowly"), "{projects}");
+    let entries = format!("{:?}", r.query("reading.projects", "list", json!({"kind": "entry"})).unwrap());
+    assert!(entries.contains("\"e1\"") && !entries.contains("\"e2\""), "{entries}");
+    let entry = format!("{:?}", r.query("reading.projects", "get", json!({"kind": "entry", "id": "e1"})).unwrap());
+    assert!(entry.contains("removed") && entry.contains("\"b1\"") && entry.contains("position"), "{entry}");
+}
+
+#[test]
+fn library_purchases_is_declared_and_a_member_keeps_a_proof() {
+    let mut f = create(&["notes"]);
+    let seed = f.host.fresh();
+    let action = f.account.begin_add_namespaces(&[catalog("library.purchases")], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let app = f.host.identity(41);
+    admit(&mut f, &app, "Taupe", "agent", ns_terms("library.purchases", "write"), ns_terms("library.purchases", "write"));
+    let mut a = member_session(&f, &app);
+    let proof = json!({"id": "2000000123", "app": "org.luff.taupe", "product": "org.luff.taupe.tunnel.yearly", "jws": "h.p.s"});
+    let held = write_as(&mut f, &mut a, "library.purchases", "purchase", proof);
+    assert!(!held.is_empty());
+}
+
+fn kinds_v2_vector(name: &str) -> Value {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/0.6-kinds-v2");
+    serde_json::from_slice(&std::fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap()
+}
+
+fn kinds_v2_declare(
+    f: &mut Fixture,
+    members: Vec<colophon_core::v05::write::records::NamespaceGrant>,
+) -> Finished {
+    let declaration = NamespaceDeclaration {
+        namespace: "work".into(),
+        kinds: vec![kinds_v2_vector("rules")["document"].clone()],
+        members,
+    };
+    let action = f
+        .account
+        .begin_add_namespaces_with_members(&[declaration], &[f.d.clone()], f.host.fresh())
+        .unwrap();
+    run(&mut f.account, &f.host, action)
+}
+
+fn kinds_v2_read(account: &Account) -> Value {
+    match account.query("work", "read", json!({})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRecord {
+    let now = f.account.now_ms();
+    let auth = RecordAuthority::from_objects(f.account.objects(), now).unwrap();
+    let request = auth.epoch_seal_request("work", 1, member).unwrap();
+    let dh = f.host.ids[member].agree(&request.enc).unwrap();
+    let mut keys = EpochKeys::new();
+    keys.insert(auth.open_epoch("work", 1, member, &dh).unwrap())
+        .unwrap();
+    let prepared = prepare_operation(
+        f.account.objects(),
+        f.account.records(),
+        &keys,
+        now,
+        &OperationSpec {
+            namespace: "work",
+            author: member,
+            level: Level::Write,
+            kind: "task",
+            payload,
+            clock: None,
+        },
+        f.host.fresh(),
+    )
+    .unwrap();
+    let signature = f.host.sign(&[prepared.step().clone()]).remove(0);
+    let record = prepared.finish(signature).unwrap();
+    HeldRecord {
+        path: record.path,
+        bytes: record.envelope,
+    }
+}
+
+fn kinds_v2_merge(f: &mut Fixture, record: HeldRecord) {
+    f.account
+        .merge(
+            Incoming {
+                records: vec![record],
+                ..Default::default()
+            },
+            f.account.now_ms(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn kinds_v2_rules_refuse_and_fold_in_order() {
+    let vector = kinds_v2_vector("rules");
+    let mut f = create(&["notes"]);
+    kinds_v2_declare(&mut f, vec![]);
+    let member = f.host.identity(30);
+    admit(
+        &mut f,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    for item in vector["operations"].as_array().unwrap() {
+        let payload = item["payload"].clone();
+        let mut session = member_session(&f, &member);
+        let action = session.begin_write(
+            "work",
+            "task",
+            payload.clone(),
+            Level::Write,
+            f.host.fresh(),
+        );
+        let record = match item["refusal"].as_str() {
+            Some(rule) => {
+                assert!(
+                    matches!(action, Err(Failure::Malformed(ref detail)) if detail.contains(rule)),
+                    "{action:?}"
+                );
+                kinds_v2_sign_anyway(&mut f, &member, payload)
+            }
+            None => run(&mut session, &f.host, action.unwrap().unwrap())
+                .records
+                .remove(0),
+        };
+        kinds_v2_merge(&mut f, record);
+    }
+    let expected = kinds_v2_read(&f.account);
+    assert_eq!(expected["invalid"], vector["invalid"]);
+    assert_eq!(expected["records"]["task"][0]["value"], vector["expected"]);
+    let mut reversed = f.account.records().to_vec();
+    reversed.reverse();
+    let mut reader = Account::open_with_modules(
+        f.account.objects().clone(),
+        vec![],
+        None,
+        Identity::Member(member.clone()),
+        f.account.now_ms(),
+        &data_modules::registry(),
+    )
+    .unwrap();
+    let secrets = f.host.answer_epochs(&member, reader.begin_unlock_epochs());
+    reader.finish_unlock_epochs(secrets).unwrap();
+    for record in reversed {
+        reader
+            .merge(
+                Incoming {
+                    records: vec![record],
+                    ..Default::default()
+                },
+                f.account.now_ms(),
+            )
+            .unwrap();
+    }
+    assert_eq!(kinds_v2_read(&reader), expected);
+}
+
+#[test]
+fn kinds_v2_update_uses_the_cited_document() {
+    let vector = kinds_v2_vector("kind-update");
+    let mut f = create(&["notes"]);
+    let mut prefix = f.account.objects().clone();
+    let entry = kinds_v2_declare(&mut f, vec![]);
+    let mut old_wire = body_of(&entry.entries[0].1);
+    old_wire["kind"] = json!("namespace.add");
+    let body = canonical(&old_wire).unwrap();
+    let signature = f.host.ids[&f.d].sign(&body);
+    prefix
+        .entries
+        .push(canonical(&json!({"body": b64(&body), "signature": b64(&signature)})).unwrap());
+    assert_eq!(
+        verify_history(&prefix, &Persisted::default(), T0).code(),
+        vector["legacyFormat"]
+    );
+
+    let member = f.host.identity(30);
+    admit(
+        &mut f,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let initial = kinds_v2_sign_anyway(&mut f, &member, json!({"id":"x","status":"open"}));
+    kinds_v2_merge(&mut f, initial);
+    let before = kinds_v2_sign_anyway(&mut f, &member, vector["oldPayload"].clone());
+
+    let patch = &vector["patch"];
+    let mut next = kinds_v2_vector("rules")["document"].clone();
+    next["version"] = patch["version"].clone();
+    next["maxBytes"] = patch["maxBytes"].clone();
+    next["fields"]["summary"]["max"] = patch["summaryMax"].clone();
+    next["fields"][patch["optional"].as_str().unwrap()] = json!({"type":"integer"});
+    next["rules"]["transitions"]["status"]["open"] = patch["openNext"].clone();
+    next["rules"]["writers"]["priority"] = patch["writers"].clone();
+    for invalid in vector["malformed"].as_array().unwrap() {
+        let mut bad = next.clone();
+        match invalid.as_str().unwrap() {
+            "narrowerMax" => bad["fields"]["summary"]["max"] = json!(20),
+            "narrowerTransition" => {
+                bad["rules"]["transitions"]["status"]["open"] = json!(["doing"])
+            }
+            "removedField" => {
+                bad["fields"].as_object_mut().unwrap().remove("priority");
+            }
+            "newRequired" => bad["required"] = json!(["estimate", "status"]),
+            "changedMerge" => bad["merge"] = json!("replace"),
+            other => panic!("unknown input {other}"),
+        }
+        assert!(matches!(
+            f.account.begin_update_kind("work", bad, &[f.d.clone()]),
+            Err(Failure::Malformed(_))
+        ));
+    }
+    let home_id = appoint_home(&mut f);
+    let home =
+        colophon_core::v05::history::home::HomeState::new(home_id, f.account.objects(), vec![], T0)
+            .unwrap();
+    let update = f
+        .account
+        .begin_update_kind("work", next.clone(), &[f.d.clone()])
+        .unwrap();
+    let signed = run(&mut f.account, &f.host, update);
+    let home_result = colophon_core::v05::history::home::admit(
+        &home,
+        &signed.entries[0].1,
+        &colophon_core::v05::write::format_date(T0),
+    );
+    assert!(home_result.result.is_ok(), "{:?}", home_result.result);
+    kinds_v2_merge(&mut f, before);
+    let mut session = member_session(&f, &member);
+    let write = session
+        .begin_write(
+            "work",
+            "task",
+            vector["newPayload"].clone(),
+            Level::Write,
+            f.host.fresh(),
+        )
+        .unwrap()
+        .unwrap();
+    let new = run(&mut session, &f.host, write).records.remove(0);
+    kinds_v2_merge(&mut f, new);
+    let read = kinds_v2_read(&f.account);
+    assert_eq!(read["invalid"], vector["invalid"]);
+    assert_eq!(
+        read["records"]["task"][0]["value"],
+        json!({"status":"doing","priority":2,"estimate":1})
+    );
+    assert_eq!(f.account.declared_namespaces()[1]["kinds"][0], next);
+}
+
+#[test]
+fn kind_update_adds_a_kind_the_namespace_does_not_declare_yet() {
+    let mut f = create(&["notes"]);
+    kinds_v2_declare(&mut f, vec![]);
+    let member = f.host.identity(31);
+    admit(
+        &mut f,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let result = json!({"name": "result", "version": 1, "merge": "fields", "maxBytes": 200,
+                        "required": ["outcome"], "fields": {"outcome": {"type": "string"}}});
+    let payload = json!({"id": "r1", "outcome": "pass"});
+    // Before it is added, the kind is unknown to a writer.
+    let session = member_session(&f, &member);
+    assert!(session
+        .begin_write("work", "result", payload.clone(), Level::Write, f.host.fresh())
+        .is_err());
+    let home_id = appoint_home(&mut f);
+    let home =
+        colophon_core::v05::history::home::HomeState::new(home_id, f.account.objects(), vec![], T0)
+            .unwrap();
+    let update = f
+        .account
+        .begin_update_kind("work", result.clone(), &[f.d.clone()])
+        .unwrap();
+    let signed = run(&mut f.account, &f.host, update);
+    // A home takes it too.
+    let admitted = colophon_core::v05::history::home::admit(
+        &home,
+        &signed.entries[0].1,
+        &colophon_core::v05::write::format_date(T0),
+    );
+    assert!(admitted.result.is_ok(), "{:?}", admitted.result);
+    let kinds = f.account.declared_namespaces()[1]["kinds"].clone();
+    assert_eq!(kinds.as_array().unwrap().len(), 2, "{kinds}");
+    assert_eq!(kinds[0], result, "sorted by name");
+    // Adding it again at the same version is not a widening.
+    assert!(matches!(
+        f.account.begin_update_kind("work", result.clone(), &[f.d.clone()]),
+        Err(Failure::Malformed(_))
+    ));
+    let mut session = member_session(&f, &member);
+    let write = session
+        .begin_write("work", "result", payload, Level::Write, f.host.fresh())
+        .unwrap()
+        .unwrap();
+    let record = run(&mut session, &f.host, write).records.remove(0);
+    kinds_v2_merge(&mut f, record);
+    let read = kinds_v2_read(&f.account);
+    assert_eq!(read["invalid"], 0, "{read}");
+    assert_eq!(
+        read["records"]["result"][0]["value"],
+        json!({"outcome": "pass"}),
+        "{read}"
+    );
+}
+
+#[test]
+fn kinds_v2_namespace_seals_are_atomic_grants() {
+    use colophon_core::v05::write::records::NamespaceGrant;
+    let vector = kinds_v2_vector("namespace-add");
+    let mut f = create(&["notes"]);
+    let mut grants = Vec::new();
+    for recipient in vector["recipients"].as_array().unwrap() {
+        let member = f
+            .host
+            .identity(recipient["seedByte"].as_u64().unwrap() as u8);
+        admit(
+            &mut f,
+            &member,
+            "Existing",
+            "device",
+            agent_terms("write"),
+            agent_terms("write"),
+        );
+        grants.push(NamespaceGrant {
+            member,
+            access: recipient["access"].as_str().unwrap().into(),
+        });
+    }
+    let excluded = f
+        .host
+        .identity(vector["excludedSeedByte"].as_u64().unwrap() as u8);
+    admit(
+        &mut f,
+        &excluded,
+        "Excluded",
+        "device",
+        agent_terms("write"),
+        agent_terms("write"),
+    );
+    let mut prefix = f.account.objects().clone();
+    let entry = kinds_v2_declare(&mut f, grants.clone());
+    let body = body_of(&entry.entries[0].1);
+    assert_eq!(body["kind"], vector["wireKind"]);
+    assert_eq!(body["epochs"][0]["epoch"], vector["epoch"]);
+    assert_eq!(body["epochs"][0]["seals"].as_object().unwrap().len(), 3);
+    let auth = RecordAuthority::from_objects(f.account.objects(), T0).unwrap();
+    for grant in &grants {
+        assert!(auth.epoch_seal_request("work", 1, &grant.member).is_some());
+        let session = member_session(&f, &grant.member);
+        let write = session
+            .begin_write(
+                "work",
+                "task",
+                json!({"id":"x","status":"open"}),
+                Level::Write,
+                f.host.fresh(),
+            )
+            .unwrap();
+        assert_eq!(write.is_ok(), grant.access == "write");
+    }
+    assert!(auth.epoch_seal_request("work", 1, &excluded).is_none());
+    let ungranted = member_session(&f, &excluded);
+    let denial = ungranted
+        .begin_write(
+            "work",
+            "task",
+            json!({"id":"x","status":"open"}),
+            Level::Write,
+            f.host.fresh(),
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(denial.reason, vector["missingGrant"]);
+    let mut bad = body;
+    bad["epochs"][0]["seals"]
+        .as_object_mut()
+        .unwrap()
+        .remove(&grants[0].member);
+    let body = canonical(&bad).unwrap();
+    prefix.entries.push(
+        canonical(&json!({"body": b64(&body), "signature": b64(&f.host.ids[&f.d].sign(&body))}))
+            .unwrap(),
+    );
+    assert_eq!(
+        verify_history(&prefix, &Persisted::default(), T0).code(),
+        vector["sealMismatch"]
+    );
+}
+
+#[test]
+fn kinds_v2_member_link_checks_the_persons_home_and_destination() {
+    use colophon_core::v05::member_link::verify_at_home;
+    let vector = kinds_v2_vector("member-link");
+    let mut project = create(&["notes"]);
+    let member = project
+        .host
+        .identity(vector["seedByte"].as_u64().unwrap() as u8);
+    admit(
+        &mut project,
+        &member,
+        "Writer",
+        "device",
+        agent_terms("write"),
+        agent_terms("write"),
+    );
+    let mut person = create_v(&["notes"], vector["personVariant"].as_u64().unwrap() as u8);
+    let home = appoint_home(&mut person);
+    let endpoint = vector["home"].as_str().unwrap();
+    let proof = person
+        .account
+        .begin_member_link_proof(project.account.id().as_str(), &member, endpoint)
+        .unwrap();
+    let proof: Value = serde_json::from_slice(
+        &run(&mut person.account, &person.host, proof)
+            .artifact
+            .unwrap(),
+    )
+    .unwrap();
+    let now = person.account.now_ms();
+    let head = head_of(&person.account, &person.host, &home, now);
+    let entries = person.account.objects().entries.clone();
+    let checked = verify_at_home(&proof, &head, entries.clone(), now).unwrap();
+    assert_eq!(&checked.person, person.account.id());
+    assert_eq!(checked.member, member);
+    let store = project
+        .account
+        .begin_link_member(proof.clone(), &[project.d.clone()])
+        .unwrap();
+    run(&mut project.account, &project.host, store);
+    assert_eq!(project.account.status().code, vector["valid"]);
+    assert_eq!(project.account.member_link_proof(&member), Some(&proof));
+
+    let foreign = create_v(&["notes"], 2);
+    assert_eq!(
+        foreign
+            .account
+            .begin_link_member(proof.clone(), &[foreign.d])
+            .unwrap_err()
+            .code(),
+        vector["wrongProject"]
+    );
+    assert_eq!(
+        verify_at_home(
+            &proof,
+            &head,
+            project.account.objects().entries.clone(),
+            now
+        )
+        .unwrap_err()
+        .code(),
+        vector["foreignHistory"]
+    );
+    let mut bad = proof.clone();
+    bad["signature"] = json!(b64(&[0; 64]));
+    assert_eq!(
+        verify_at_home(&bad, &head, entries.clone(), now)
+            .unwrap_err()
+            .code(),
+        vector["wrongSignature"]
+    );
+    assert_eq!(
+        verify_at_home(&proof, &head, entries, now + 2 * 24 * HOUR)
+            .unwrap_err()
+            .code(),
+        vector["staleHead"]
+    );
+}
+
+#[test]
+fn kinds_v2_foreign_member_link_grants_no_writer_authority() {
+    let mut project = create(&["notes"]);
+    kinds_v2_declare(&mut project, vec![]);
+    let member = project.host.identity(30);
+    admit(
+        &mut project,
+        &member,
+        "Writer",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let mut person = create_v(&["notes"], 1);
+    let home = appoint_home(&mut person);
+    let sign = person
+        .account
+        .begin_member_link_proof(
+            project.account.id().as_str(),
+            &member,
+            "https://home.example",
+        )
+        .unwrap();
+    let proof = run(&mut person.account, &person.host, sign)
+        .artifact
+        .unwrap();
+    let proof: Value = serde_json::from_slice(&proof).unwrap();
+    let now = person.account.now_ms();
+    let head = head_of(&person.account, &person.host, &home, now);
+    colophon_core::v05::member_link::verify_at_home(
+        &proof,
+        &head,
+        person.account.objects().entries.clone(),
+        now,
+    )
+    .unwrap();
+    let link = project
+        .account
+        .begin_link_member(proof, &[project.d.clone()])
+        .unwrap();
+    run(&mut project.account, &project.host, link);
+
+    let writer = member_session(&project, &member);
+    let payload = json!({"id":"x","status":"open","priority":7});
+    let refused = writer.begin_write("work", "task", payload, Level::Write, project.host.fresh());
+    assert!(
+        matches!(refused, Err(Failure::Malformed(detail)) if detail == "kind task: writers: priority")
+    );
+}
+
+#[test]
+fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
+    let mut project = create(&["notes"]);
+    kinds_v2_declare(&mut project, vec![]);
+    let member = project.host.identity(30);
+    admit(
+        &mut project,
+        &member,
+        "Owner device",
+        "device",
+        ns_terms("work", "write"),
+        ns_terms("work", "write"),
+    );
+    let payload = json!({"id":"x","status":"open","priority":7});
+    let denied = member_session(&project, &member).begin_write(
+        "work",
+        "task",
+        payload.clone(),
+        Level::Write,
+        project.host.fresh(),
+    );
+    assert!(matches!(denied, Err(Failure::Malformed(detail)) if detail.contains("writers")));
+    let sign = project
+        .account
+        .begin_member_link_proof(
+            project.account.id().as_str(),
+            &member,
+            "https://home.example",
+        )
+        .unwrap();
+    let proof = run(&mut project.account, &project.host, sign)
+        .artifact
+        .unwrap();
+    let store = project
+        .account
+        .begin_link_member(
+            serde_json::from_slice(&proof).unwrap(),
+            &[project.d.clone()],
+        )
+        .unwrap();
+    run(&mut project.account, &project.host, store);
+    let mut writer = member_session(&project, &member);
+    let action = writer
+        .begin_write("work", "task", payload, Level::Write, project.host.fresh())
+        .unwrap()
+        .unwrap();
+    let record = run(&mut writer, &project.host, action).records.remove(0);
+    kinds_v2_merge(&mut project, record);
+    assert_eq!(
+        kinds_v2_read(&project.account)["records"]["task"][0]["value"]["priority"],
+        7
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Law acts through the account: evidence first, then the entry.
+
+fn law_signatures(host: &Host, evidence: &LawEvidence) -> Vec<SignatureResult> {
+    let bytes = evidence.statement_bytes();
+    evidence
+        .signers()
+        .iter()
+        .map(|id| SignatureResult {
+            signature: host.ids[id].sign(&bytes).to_vec(),
+            assertion: None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
+    let mut f = create(&["notes"]);
+    let (me, world) = f.account.law_world();
+    let mut law = world.law(&me).unwrap().clone();
+    let before = f.account.law_revision();
+    law.levels
+        .insert("notes.read".into(), colophon_law::Level::Use);
+
+    // A passkey can't give law evidence yet, and is refused before anything is signed.
+    let passkey = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.p.clone()])
+        .unwrap();
+    let refused = f.account.begin_law(
+        passkey,
+        vec![SignatureResult {
+            signature: vec![0; 64],
+            assertion: None,
+        }],
+    );
+    assert!(refused.is_err());
+
+    // A wrong evidence signature is refused.
+    let evidence = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
+        .unwrap();
+    let mut wrong = law_signatures(&f.host, &evidence);
+    wrong[0].signature = f.host.ids[&f.d].sign(b"something else").to_vec();
+    assert!(matches!(
+        f.account.begin_law(evidence.clone(), wrong),
+        Err(Failure::BadSignature(_))
+    ));
+
+    let sigs = law_signatures(&f.host, &evidence);
+    let action = f.account.begin_law(evidence, sigs).unwrap();
+    assert_eq!(action.info().name, "law.amend");
+    let done = run(&mut f.account, &f.host, action);
+    assert_eq!(done.entries.len(), 1);
+    assert_eq!(f.account.law_revision(), before + 1);
+    let (_, after) = f.account.law_world();
+    assert_eq!(
+        after.law(&me).unwrap().levels.get("notes.read"),
+        Some(&colophon_law::Level::Use)
+    );
+
+    // Evidence made before a change is refused after it.
+    let stale = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
+        .unwrap();
+    let sigs = law_signatures(&f.host, &stale);
+    let again = f.account.begin_law(stale, sigs).unwrap();
+    run(&mut f.account, &f.host, again);
+    let old = f
+        .account
+        .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
+        .unwrap();
+    let sigs = law_signatures(&f.host, &old);
+    let next = f.account.begin_law(old.clone(), law_signatures(&f.host, &old)).unwrap();
+    run(&mut f.account, &f.host, next);
+    assert!(f.account.begin_law(old, sigs).is_err());
+}
+
+struct CombineFixture {
+    left: Fixture,
+    kept: Fixture,
+    reader: Option<Account>,
+    importer: Account,
+    interrupt_before_freeze: bool,
+}
+
+impl CombineHost for CombineFixture {
+    type Error = Failure;
+
+    fn inspect<T>(
+        &self,
+        f: impl FnOnce(&Account, &[&Account], &Account, &Account) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let readers: Vec<_> = self.reader.iter().collect();
+        f(&self.left.account, &readers, &self.importer, &self.kept.account)
+    }
+
+    fn import(
+        &mut self,
+        batches: Vec<(String, colophon_core::imports::ImportBatch)>,
+    ) -> Result<(), Failure> {
+        for (namespace, batch) in batches {
+            let action = self
+                .importer
+                .begin_write(
+                    &namespace,
+                    colophon_core::imports::BATCH_KIND,
+                    serde_json::to_value(&batch).unwrap(),
+                    Level::Write,
+                    self.kept.host.fresh(),
+                )?
+                .unwrap();
+            run(&mut self.importer, &self.kept.host, action);
+            assert!(self.importer.has_import(&namespace, &batch)?);
+        }
+        Ok(())
+    }
+
+    fn adopt(&mut self, evidence: LawEvidence) -> Result<(), Failure> {
+        let proofs = law_signatures(&self.kept.host, &evidence);
+        let action = self.kept.account.begin_law(evidence, proofs)?;
+        run(&mut self.kept.account, &self.kept.host, action);
+        Ok(())
+    }
+
+    fn publish_destination(&mut self) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn record_successor(&mut self, action: PendingAction) -> Result<(), Failure> {
+        run(&mut self.left.account, &self.left.host, action);
+        Ok(())
+    }
+
+    fn freeze(&mut self, evidence: LawEvidence) -> Result<(), Failure> {
+        if self.interrupt_before_freeze {
+            return Err(Failure::Unavailable("interrupted before freeze".into()));
+        }
+        let proofs = law_signatures(&self.left.host, &evidence);
+        let action = self.left.account.begin_law(evidence, proofs)?;
+        run(&mut self.left.account, &self.left.host, action);
+        Ok(())
+    }
+
+    fn publish_source(&mut self) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+#[test]
+fn combine_records_one_successor_and_resumes_after_interruption() {
+    let mut left = create_v(&["notes"], 0);
+    let writer = left.host.identity(41);
+    let write_terms = agent_terms("write");
+    let writer_request = request_for(
+        &left,
+        &left.host,
+        &writer,
+        "Writer",
+        "device",
+        write_terms.clone(),
+        T0,
+    );
+    admit(
+        &mut left,
+        &writer,
+        "Writer",
+        "device",
+        write_terms.clone(),
+        write_terms,
+    );
+    let left_home = appoint_home(&mut left);
+    let home_prefix = left.account.head().0 as usize;
+    let mut home = colophon_core::v05::history::home::HomeState::new(
+        left_home.clone(),
+        left.account.objects(),
+        vec![colophon_core::v05::history::home::ServingInterval {
+            from_ms: T0,
+            through_ms: None,
+        }],
+        T0,
+    )
+    .unwrap();
+    let mut reader = member_session(&left, &writer);
+    let record = write_note(&mut reader, &mut left.host, "first", "First")
+        .records
+        .remove(0);
+    left.account
+        .merge(
+            Incoming {
+                records: vec![record],
+                ..Default::default()
+            },
+            T0,
+        )
+        .unwrap();
+
+    let mut kept = create_v(&["notes"], 1);
+    let importer_id = kept.host.identity(42);
+    let request = request_for(
+        &kept,
+        &kept.host,
+        &importer_id,
+        "Importer",
+        "device",
+        agent_terms("write"),
+        T0,
+    );
+    let pairing = colophon_core::v05::pairing::scanned_request(
+        kept.account.id(),
+        &request.raw,
+        FailureLimiter::new().permit(T0).unwrap(),
+    )
+    .unwrap();
+    let mut grant = agent_terms("write");
+    grant["import"] = json!(true);
+    let action = kept
+        .account
+        .begin_grant_transition(
+            &Change::grant(&request.raw, grant),
+            &[kept.d.clone(), kept.k.clone()],
+            TransitionRule::Control,
+            pairing,
+        )
+        .unwrap();
+    run(&mut kept.account, &kept.host, action);
+    kept.account.record_due().unwrap();
+    let action = kept
+        .account
+        .begin_renew_shares(&importer_id, &[kept.d.clone()], kept.host.fresh())
+        .unwrap();
+    run(&mut kept.account, &kept.host, action);
+    appoint_home(&mut kept);
+    let importer = member_session(&kept, &importer_id);
+
+    let mut host = CombineFixture {
+        left,
+        kept,
+        reader: Some(reader),
+        importer,
+        interrupt_before_freeze: true,
+    };
+    let reader = host.reader.as_ref().unwrap();
+    let refusal = Account::combine_plan(reader, &[], &host.importer, &[]).unwrap_err();
+    assert!(matches!(refusal, Failure::BadSignature(_)));
+    let refusal = Account::combine_plan(&host.left.account, &[], &host.importer, &[]).unwrap_err();
+    assert!(refusal.detail().contains("No source member can read notes"));
+    let plan = Account::combine_plan(&host.left.account, &[reader], &host.importer, &[]).unwrap();
+    assert_eq!(plan.operations["notes"]["createNotebook"], 1);
+    assert!(host.importer.records().is_empty());
+
+    let refusal = Account::combine_run(&mut host, &["Mac".into()]).unwrap_err();
+    assert_eq!(refusal.detail(), "interrupted before freeze");
+    assert_eq!(host.importer.records().len(), 1);
+    let successor = host.left.account.combined_into().unwrap().clone();
+    assert_eq!(&successor.into, host.kept.account.id());
+    assert_eq!(successor.address, "https://home.example/");
+    assert!(!host.left.account.is_combined_frozen());
+    host.reader = Some(member_session(&host.left, &writer));
+    let draft = Account::combine_plan(
+        &host.left.account, &[host.reader.as_ref().unwrap()], &host.importer, &[],
+    ).unwrap();
+    assert_eq!(draft.already_imported, 1);
+    let label = host.kept.account.library_label().unwrap();
+    assert_eq!(successor.label.as_deref(), Some(label.as_str()));
+    assert_eq!(draft.status, Some(format!("Combined into {label}")));
+    assert_eq!(
+        draft.open_kept_library,
+        Some(format!("{} {}", successor.into, successor.address))
+    );
+    assert_eq!(draft.combined_into, Some(successor.clone()));
+
+    let mut reader = member_session(&host.left, &writer);
+    let record = write_note(&mut reader, &mut host.left.host, "second", "Second")
+        .records
+        .remove(0);
+    host.left
+        .account
+        .merge(
+            Incoming {
+                records: vec![record],
+                ..Default::default()
+            },
+            T0,
+        )
+        .unwrap();
+
+    host.reader = Some(member_session(&host.left, &writer));
+    host.interrupt_before_freeze = false;
+    Account::combine_run(&mut host, &["Mac".into()]).unwrap();
+    assert_eq!(host.importer.records().len(), 2);
+    let heads = (host.left.account.head(), host.kept.account.head());
+    Account::combine_run(&mut host, &["Mac".into()]).unwrap();
+    assert_eq!(heads, (host.left.account.head(), host.kept.account.head()));
+    assert_eq!(host.importer.records().len(), 2);
+
+    let mut objects = host.left.account.objects().clone();
+    let now = host.left.account.now_ms();
+    let mut fresh = Account::open(
+        objects.clone(),
+        vec![],
+        None,
+        Identity::Member(writer.clone()),
+        now,
+    )
+    .unwrap();
+    assert!(fresh.is_combined_frozen());
+    assert_eq!(fresh.combined_into(), Some(&successor));
+
+    // An existing device can read a closed private history even after the last home head expires.
+    use colophon_core::v05::write::calls::{
+        finish_history_read, prepare_history_read, HistoryReadSpec,
+    };
+    use colophon_core::v05::{calls, join, replay::MemoryReplayStore};
+    let now_later = now + HOUR;
+    let home_clock = colophon_core::v05::write::format_date(now_later);
+    let written = &objects.entries[home_prefix..];
+    assert_eq!(written.len(), 2, "the successor and the ordinary freeze");
+    for entry in written.iter().chain(written) {
+        let accepted = colophon_core::v05::history::home::admit(&home, entry, &home_clock);
+        accepted.result.unwrap();
+        home = accepted.state;
+    }
+    let account = host.left.account.id();
+    let reading = prepare_history_read(&HistoryReadSpec {
+        account,
+        as_of: (1, account.as_str()),
+        signing: &host.left.host.ids[&writer].public().signing,
+        audience: "https://home.example",
+        path: &join::history_page_path(0),
+        request_id: [7; 32],
+        created: &colophon_core::v05::write::format_date(now_later),
+    })
+    .unwrap();
+    let call = finish_history_read(
+        &reading,
+        &host.left.host.sign(std::slice::from_ref(reading.step()))[0],
+    )
+    .unwrap();
+    let verdict =
+        colophon_core::v05::history::verify_history(&objects, &Persisted::default(), now_later);
+    let view = calls::AccountView::from_history_verifier(&verdict, &objects, now_later).unwrap();
+    let homes = ["https://home.example".to_owned()];
+    let config = calls::CallConfig {
+        now_ms: now_later,
+        audiences: &homes,
+        home_endpoints: &homes,
+        call_origins: &Default::default(),
+        controller_purposes: &[],
+    };
+    let path = join::history_page_path(0);
+    let empty = digest(b"");
+    let request = calls::HomeRequest {
+        method: "GET",
+        path: &path,
+        body_sha256: &empty,
+        writes: &[],
+    };
+    assert!(calls::verify_home_request(
+        &call,
+        &view,
+        &config,
+        &mut MemoryReplayStore::new(),
+        &request
+    )
+    .is_ok());
+    let request = calls::HomeRequest {
+        path: "/changes",
+        ..request
+    };
+    assert!(calls::verify_home_request(
+        &call,
+        &view,
+        &config,
+        &mut MemoryReplayStore::new(),
+        &request
+    )
+    .is_err());
+    let joined = join::verify_at_head(
+        account,
+        1,
+        account.as_str(),
+        &writer,
+        &writer_request.raw,
+        &homes[0],
+        &[],
+        objects.entries.clone(),
+        now_later,
+    )
+    .unwrap();
+    let join::AtHead::Admitted(files) = joined else {
+        panic!("the existing device can restore the terminal history")
+    };
+    assert_eq!(files.len(), fresh.head().0 as usize);
+    assert!(verdict
+        .state
+        .as_ref()
+        .unwrap()
+        .current_homes()
+        .iter()
+        .all(|m| m.request.member_id() != left_home));
+    assert_eq!(
+        fresh.law_show().unwrap().value["combinedInto"],
+        json!(successor)
+    );
+    assert!(fresh
+        .begin_write(
+            "notes",
+            "createNotebook",
+            json!({"id":"third","title":"Third"}),
+            Level::Write,
+            [1; 32]
+        )
+        .is_err());
+    assert!(fresh
+        .begin_law_evidence(
+            LawChange::Amend(colophon_law::Law::single(colophon_law::Validator::Anyone)),
+            vec![],
+            &[host.left.d.clone()]
+        )
+        .is_err());
+
+    // Test the verifier with a correctly signed entry made after the freeze, independently of the builder.
+    use colophon_core::v05::write::{envelope, Header, Kind, Signature};
+    let (seq, previous) = fresh.head();
+    let late = colophon_core::v05::history::CombinedLibrary {
+        address: "https://another.example/".into(),
+        ..successor.clone()
+    };
+    let body = Kind::LibraryCombined(late)
+        .body(&Header {
+            seq: seq + 1,
+            previous: Some(previous),
+            issued: successor.at.clone(),
+            by: host.left.d.clone(),
+        })
+        .unwrap();
+    let signature = Signature {
+        signer: host.left.d.clone(),
+        signature: host.left.host.ids[&host.left.d].sign(&body).to_vec(),
+        assertion: None,
+    };
+    let late = envelope(&body, Some(&signature), &[], &[]).unwrap();
+    objects.entries.push(late.clone());
+    let verdict = colophon_core::v05::history::verify_history(&objects, &Persisted::default(), now);
+    assert!(matches!(
+        verdict.set_aside.get(&digest(&late)),
+        Some(Failure::Refused(Reason::NotGranted))
+    ));
+    fresh
+        .merge(
+            Incoming {
+                objects: Objects {
+                    entries: vec![late],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(fresh.head().0, seq);
+    assert_eq!(fresh.combined_into(), Some(&successor));
+}
+
+#[test]
+fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
+    use colophon_core::v05::{calls, replay::MemoryReplayStore};
+    let mut copy = create_v(&["notes"], 0);
+    let member = copy.host.identity(43);
+    admit(&mut copy, &member, "Reader", "device", terms("read"), terms("read"));
+    let home = appoint_home(&mut copy);
+    let release = HomeCall {
+        audience: "https://home.example/".into(),
+        method: "POST".into(),
+        path: format!("/release?generation={}", "a".repeat(32)),
+        body_sha256: digest(b""),
+        as_of: None,
+    };
+    let key = copy.host.ids[&copy.d].public().signing;
+    let action = copy.account.begin_home_call(&key, &release, [1; 32]).unwrap();
+    let signatures = copy.host.sign(action.steps());
+    assert!(copy.account.finish(action, signatures).is_err(), "ordinary libraries cannot be released");
+    let ordinary = colophon_core::v05::history::verify_history(
+        copy.account.objects(), &Persisted::default(), T0,
+    );
+    assert!(!ordinary.state.unwrap().test_copy_expired(T0 + HOUR));
+
+    let law = copy.account.test_copy_law((T0 + HOUR) as u64).unwrap();
+    let evidence = copy.account.begin_law_evidence(
+        LawChange::Amend(law), vec![], std::slice::from_ref(&copy.d),
+    ).unwrap();
+    let action = copy.account.begin_law(evidence.clone(), law_signatures(&copy.host, &evidence)).unwrap();
+    run(&mut copy.account, &copy.host, action);
+    let mut reader = member_session(&copy, &member);
+    let key = copy.host.ids[&member].public().signing;
+    let action = reader.begin_home_call(&key, &release, [2; 32]).unwrap();
+    let signatures = copy.host.sign(action.steps());
+    assert!(reader.finish(action, signatures).is_err(), "a read grant cannot release a copy");
+
+    let key = copy.host.ids[&copy.d].public().signing;
+    let action = copy.account.begin_home_call(&key, &release, [3; 32]).unwrap();
+    let call = run(&mut copy.account, &copy.host, action).artifact.unwrap();
+    hold_head_at(&mut copy.account, &copy.host, &home, T0);
+    let objects = copy.account.objects();
+    let verdict = colophon_core::v05::history::verify_history(objects, &Persisted::default(), T0);
+    let state = verdict.state.as_ref().unwrap();
+    assert!(!state.test_copy_expired(T0 + HOUR - 1));
+    assert!(state.test_copy_expired(T0 + HOUR));
+    let view = calls::AccountView::from_history_verifier(&verdict, objects, T0).unwrap();
+    let config = calls::CallConfig {
+        now_ms: T0,
+        audiences: std::slice::from_ref(&release.audience),
+        home_endpoints: std::slice::from_ref(&release.audience),
+        call_origins: &Default::default(),
+        controller_purposes: &[],
+    };
+    let checked = calls::HomeRequest {
+        method: &release.method,
+        path: &release.path,
+        body_sha256: &release.body_sha256,
+        writes: &[],
+    };
+    let mut replay = MemoryReplayStore::new();
+    let other_path = format!("/release?generation={}", "b".repeat(32));
+    let other = calls::HomeRequest { path: &other_path, ..checked };
+    assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &other).is_err());
+    assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_ok());
+    assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_err());
+
+    let successor = create_v(&["notes"], 1);
+    let action = copy.account.begin_library_combined(
+        successor.account.id().clone(), "https://other.example/library".into(), None,
+        std::slice::from_ref(&copy.d),
+    ).unwrap();
+    run(&mut copy.account, &copy.host, action);
+    let evidence = copy.account.begin_law_evidence(
+        LawChange::Amend(colophon_law::Law::single(colophon_law::Validator::Nobody)),
+        vec![], std::slice::from_ref(&copy.d),
+    ).unwrap();
+    let action = copy.account.begin_law(evidence.clone(), law_signatures(&copy.host, &evidence)).unwrap();
+    run(&mut copy.account, &copy.host, action);
+    let now = T0 + HOUR;
+    copy.account.advance(now).unwrap();
+    let action = copy.account.begin_home_call(&key, &release, [4; 32]).unwrap();
+    let call = run(&mut copy.account, &copy.host, action).artifact.unwrap();
+    let objects = copy.account.objects();
+    let verdict = colophon_core::v05::history::verify_history(objects, &Persisted::default(), now);
+    let state = verdict.state.as_ref().unwrap();
+    assert!(state.is_closed_test_copy());
+    assert!(state.test_copy_expired(now));
+    let view = calls::AccountView::from_history_verifier(&verdict, objects, now).unwrap();
+    let config = calls::CallConfig { now_ms: now, ..config };
+    assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_ok());
+
+}
+
+#[test]
+fn combine_law_is_judged_under_the_kept_librarys_prior_law() {
+    let left = create_v(&["notes"], 0);
+    let mut kept = create_v(&["notes"], 1);
+    let labels = vec!["Mac".to_owned()];
+    let revision = kept.account.law_revision();
+    let plan = Account::combine_plan(&left.account, &[&left.account], &kept.account, &labels).unwrap();
+    let draft = colophon_law::file::parse_law(&plan.draft).unwrap();
+    assert!(draft.amend.keys().contains(&left.d));
+    let descriptor = left.host.raw_controller(&left.d, "Mac", &["approve", "control"]);
+    let evidence = kept.account.begin_law_evidence(
+        LawChange::Amend(draft), vec![descriptor], std::slice::from_ref(&left.d)).unwrap();
+    let proofs = law_signatures(&left.host, &evidence);
+    let action = kept.account.begin_law(evidence, proofs).unwrap();
+    let signatures = left.host.sign(action.steps());
+    assert!(kept.account.finish(action, signatures).is_err());
+    assert_eq!(kept.account.law_revision(), revision);
+
+    let evidence = Account::begin_combine_law_evidence(&left.account, &kept.account,
+        &labels, &kept.d).unwrap().unwrap();
+    let proofs = law_signatures(&kept.host, &evidence);
+    let action = kept.account.begin_law(evidence, proofs).unwrap();
+    run(&mut kept.account, &kept.host, action);
+    assert_eq!(kept.account.law_revision(), revision + 1);
+    // A resumed run after adoption must not add another copy of the selected validator.
+    assert!(Account::begin_combine_law_evidence(&left.account, &kept.account,
+        &labels, &kept.d).unwrap().is_none());
+}
+
+#[test]
+fn combine_frozen_law_denies_new_writes_and_amendments() {
+    let mut f = create(&["notes"]);
+    let device = f.host.identity(41);
+    let terms = agent_terms("write");
+    admit(&mut f, &device, "Writer", "device", terms.clone(), terms);
+    let frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
+    let evidence = f.account.begin_law_evidence(LawChange::Amend(frozen),
+        vec![], std::slice::from_ref(&f.d)).unwrap();
+    let action = f.account.begin_law(evidence.clone(), law_signatures(&f.host,&evidence)).unwrap();
+    run(&mut f.account, &f.host, action);
+    let member = Account::open(f.account.objects().clone(), f.account.records().to_vec(), None,
+        Identity::Member(device), f.account.now_ms()).unwrap();
+    assert!(member.write_denial("notes").is_some());
+
+    let open = colophon_law::Law::single(colophon_law::Validator::Anyone);
+    let evidence = f.account.begin_law_evidence(LawChange::Amend(open), vec![],
+        std::slice::from_ref(&f.d)).unwrap();
+    let action = f.account.begin_law(evidence.clone(), law_signatures(&f.host,&evidence)).unwrap();
+    let signatures = f.host.sign(action.steps());
+    assert!(f.account.finish(action, signatures).is_err());
 }

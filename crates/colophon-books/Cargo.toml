@@ -1,0 +1,23 @@
+[package]
+name = "colophon-books"
+description = "The Colophon books domain and its importers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+colophon-core = { path = "../colophon-core" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+unicode-normalization = "=0.1.26"
+
+[dev-dependencies]
+colophon-notes = { path = "../colophon-notes" }
+colophon-saved = { path = "../colophon-saved" }
+base64.workspace = true
+p256.workspace = true
+
+[lints]
+workspace = true

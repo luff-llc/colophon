@@ -1,6 +1,6 @@
 plugins { kotlin("jvm") version "2.2.21" }
 group = "com.luff"
-version = "0.6.0-dev"
+version = "0.8.0-dev"
 repositories { mavenCentral() }
 dependencies {
     implementation("net.java.dev.jna:jna:5.18.1")
@@ -16,6 +16,7 @@ kotlin { jvmToolchain(17) }
 sourceSets {
     main { kotlin.srcDir("src/jvm/kotlin") }
     test { kotlin.srcDir("src/conformance/kotlin") }
+    test { kotlin.srcDir("src/uiTesting/kotlin") }
     test { kotlin.srcDir("src/testShared/kotlin"); kotlin.srcDir("src/surface/kotlin") }
 }
 // The native library and the relay home module follow CARGO_TARGET_DIR, as the scripts do.

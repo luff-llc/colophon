@@ -893,6 +893,7 @@ fn create_params(host: &Host, ids: &[&str; 3], policy: Option<String>) -> Create
         policy_json: policy.unwrap_or_default(),
         signers: vec![d.to_string()],
         rekey_signers: vec![d.to_string()],
+        expires: None,
     }
 }
 
@@ -922,6 +923,7 @@ fn a_control_owner_publishes_a_slot_from_the_passkeys_possession_assertion() {
             policy_json: String::new(),
             signers: signers.clone(),
             rekey_signers: signers.clone(),
+            expires: None,
         },
         ident(&format!("controller:{owner_id}")),
         T0,
@@ -1370,6 +1372,7 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
+        expires: None,
     };
     let creation = AccountCreation::begin(
         params,
@@ -1523,6 +1526,7 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
+        expires: None,
     };
     let creation = AccountCreation::begin(
         params,
@@ -1709,6 +1713,7 @@ fn a_record_changed_under_the_engine_is_a_typed_integrity_failure() {
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
+        expires: None,
     };
     let creation = AccountCreation::begin(
         params,

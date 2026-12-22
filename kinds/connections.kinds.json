@@ -1,0 +1,16 @@
+[
+  {
+    "name": "connection",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "from": { "type": "ref" },
+      "to": { "type": "ref" },
+      "relation": { "type": "string", "max": 32 },
+      "reason": { "type": "string", "max": 2000 },
+      "via": { "type": "string", "max": 32 }
+    },
+    "required": ["from", "to"],
+    "maxBytes": 8192
+  }
+]

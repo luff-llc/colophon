@@ -17,7 +17,13 @@ fn created() -> (Host, String, colophon_core::v05::account::Account) {
     let k = host.kit(20);
     let p = host.passkey();
     let params = params(&mut host, &d, &p, &k, &["notes"]);
-    let mut creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
+    let mut creation = Creation::begin_with_modules(
+        params,
+        Identity::Controller(d.clone()),
+        T0,
+        support::data_modules::registry(),
+    )
+    .unwrap();
     let results = host.answer_prf(creation.prf_requests());
     creation = creation.provide_prf(results).unwrap();
     let sigs = host.sign(creation.steps());
@@ -42,12 +48,69 @@ fn an_engine_over_a_created_account_is_unlocked_at_once() {
     src.store_account(&account);
     let id = account.id().as_str().to_string();
     let m = host.identity(31);
-    let fake = Fixture { host: Host::new(), d: d.clone(), p: String::new(), k: String::new(), account: colophon_core::v05::account::Account::open(account.objects().clone(), account.records().to_vec(), None, Identity::Controller(d.clone()), T0).unwrap() };
-    let req = request_for(&fake, &host, &m, "Phone", "device", terms_for(&[("notes", "write")]), T0);
-    let cold = Engine::open(src.clone(), src.listing(), Identity::Controller(d.clone()), EngineOptions::new(&id, DEVICE_KEY), None, T0).unwrap();
-    assert!(cold.account().begin_approve(&req.raw, terms_for(&[("notes", "write")]), &[d.clone()], host.fresh(), paired(&fake, &req)).is_err(), "a cold engine needs an unlock first");
-    let mut e = Engine::open_created(src.clone(), src.listing(), account, EngineOptions::new(&id, DEVICE_KEY), T0).unwrap();
-    let action = e.account().begin_approve(&req.raw, terms_for(&[("notes", "write")]), &[d.clone()], host.fresh(), paired(&fake, &req)).unwrap();
+    let fake = Fixture {
+        host: Host::new(),
+        d: d.clone(),
+        p: String::new(),
+        k: String::new(),
+        account: colophon_core::v05::account::Account::open_with_modules(
+            account.objects().clone(),
+            account.records().to_vec(),
+            None,
+            Identity::Controller(d.clone()),
+            T0,
+            &support::data_modules::registry(),
+        )
+        .unwrap(),
+    };
+    let req = request_for(
+        &fake,
+        &host,
+        &m,
+        "Phone",
+        "device",
+        terms_for(&[("notes", "write")]),
+        T0,
+    );
+    let cold = Engine::open(
+        src.clone(),
+        src.listing(),
+        Identity::Controller(d.clone()),
+        EngineOptions::new(&id, DEVICE_KEY).with_modules(support::data_modules::registry()),
+        None,
+        T0,
+    )
+    .unwrap();
+    assert!(
+        cold.account()
+            .begin_approve(
+                &req.raw,
+                terms_for(&[("notes", "write")]),
+                &[d.clone()],
+                host.fresh(),
+                paired(&fake, &req)
+            )
+            .is_err(),
+        "a cold engine needs an unlock first"
+    );
+    let mut e = Engine::open_created(
+        src.clone(),
+        src.listing(),
+        account,
+        EngineOptions::new(&id, DEVICE_KEY).with_modules(support::data_modules::registry()),
+        T0,
+    )
+    .unwrap();
+    let action = e
+        .account()
+        .begin_approve(
+            &req.raw,
+            terms_for(&[("notes", "write")]),
+            &[d.clone()],
+            host.fresh(),
+            paired(&fake, &req),
+        )
+        .unwrap();
     let w = engine_finish(&mut e, &host, &src, action);
     assert!(!w.stores.is_empty(), "the owner approved a member without unlocking again");
     let _ = (&mut host, Level::Write, json!({}));
@@ -62,7 +125,13 @@ fn an_engine_over_a_created_account_refuses_another_source() {
     let id = account.id().as_str().to_string();
     let last = src.listing().into_iter().filter(|p| p.starts_with("authority/")).max().unwrap();
     src.remove(&last);
-    let r = Engine::open_created(src.clone(), src.listing(), account, EngineOptions::new(&id, DEVICE_KEY), T0);
+    let r = Engine::open_created(
+        src.clone(),
+        src.listing(),
+        account,
+        EngineOptions::new(&id, DEVICE_KEY).with_modules(support::data_modules::registry()),
+        T0,
+    );
     assert_eq!(r.err().map(|e| e.code()).as_deref(), Some("malformed"));
 }
 

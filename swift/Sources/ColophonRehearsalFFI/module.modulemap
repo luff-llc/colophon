@@ -1,0 +1,4 @@
+module ColophonRehearsalFFI [system] {
+    header "derive.h"
+    export *
+}

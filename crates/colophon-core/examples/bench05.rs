@@ -161,7 +161,7 @@ fn open(
         src,
         paths,
         Identity::Member(member.into()),
-        EngineOptions::new(account, DEVICE_KEY),
+        EngineOptions::new(account, DEVICE_KEY).with_modules(support::data_modules::registry()),
         saved,
         NOW,
     )
@@ -435,7 +435,7 @@ fn child(root: &Path, case: &str, run: usize) {
         src.clone(),
         listing,
         Identity::Member(member.into()),
-        EngineOptions::new(account, DEVICE_KEY),
+        EngineOptions::new(account, DEVICE_KEY).with_modules(support::data_modules::registry()),
         saved.as_ref(),
         NOW,
     )

@@ -2,4 +2,24 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- CredentialManagerAdapter asks, with no UI, whether a just-created passkey is offered yet (Android 14+). -->
     <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS" />
+
+    <!-- The other LUFF apps on the device (AndroidDevice.siblings): visible only through this action. -->
+    <queries>
+        <intent>
+            <action android:name="org.luff.colophon.DEVICE_LIBRARY" />
+        </intent>
+    </queries>
+
+    <application>
+        <!-- Which library this app is in, for other LUFF apps. Exported so they can reach it; every call checks the
+             caller's signing certificates. It hands over no key. -->
+        <provider
+            android:name="org.luff.colophon.device.DeviceLibraryProvider"
+            android:authorities="${applicationId}.colophon.device"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.luff.colophon.DEVICE_LIBRARY" />
+            </intent-filter>
+        </provider>
+    </application>
 </manifest>

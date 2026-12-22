@@ -445,7 +445,13 @@ pub fn create_with(namespaces: &[&str], history: &str, quorum: u64) -> Fixture {
         policy["history"] = json!(history);
         policy["headQuorum"] = json!(quorum);
     }
-    let mut creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
+    let mut creation = Creation::begin_with_modules(
+        params,
+        Identity::Controller(d.clone()),
+        T0,
+        crate::support::data_modules::registry(),
+    )
+    .unwrap();
     let results = host.answer_prf(creation.prf_requests());
     creation = creation.provide_prf(results).unwrap();
     let sigs = host.sign(creation.steps());

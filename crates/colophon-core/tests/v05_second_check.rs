@@ -112,7 +112,8 @@ fn open_notes(
         src.clone(),
         src.listing(),
         Identity::Member(w.member.clone()),
-        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         saved,
         w.f.account.now_ms(),
     )?;

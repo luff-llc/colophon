@@ -60,6 +60,8 @@ export interface StreamHostOptions {
   transport?: HomeTransport;
   /** Opens the WebSocket. Default: the runtime's `WebSocket` (`webSocketFactory`). */
   socket?: SocketFactory;
+  /** Testing option: allow cleartext transports only on loopback. */
+  allowsLoopbackHttp?: boolean;
   clock?: HostClock;
   /** Adjusts the documented configuration (`stream_default_config`) before the client is made. */
   configure?: (config: glue.StreamConfig) => void;
@@ -106,8 +108,8 @@ export class HomeStreamHost {
   constructor(options: StreamHostOptions) {
     this.home = options.home;
     this.account = options.account;
-    this.transport = options.transport ?? new FetchHomeTransport();
-    this.openSocket = options.socket ?? webSocketFactory();
+    this.transport = options.transport ?? new FetchHomeTransport({ allowingLoopbackHttp: options.allowsLoopbackHttp });
+    this.openSocket = options.socket ?? webSocketFactory(undefined, options.allowsLoopbackHttp);
     this.clock = options.clock ?? systemClock;
     this.saveCursor = options.saveCursor;
     this.timer = new Deadline(this.clock, () => this.pump());

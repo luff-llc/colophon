@@ -88,7 +88,8 @@ fn run(n: usize) {
         src.clone(),
         src.listing(),
         colophon_core::v05::account::Identity::Member(writer.clone()),
-        colophon_core::v05::engine::EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY),
+        colophon_core::v05::engine::EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         Some(&saved),
         NOW,
     )

@@ -1,10 +1,9 @@
 //! Deterministic domain reducers and generated operation/query specifications.
-use crate::domains::books::{BooksState, ReadingBooks};
 use crate::model::OperationView;
 use crate::v05::kinds::{KindState, Kinds};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use serde_json::{json, Value};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 /// A portable tool/operation/query description using JSON Schema.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -16,9 +15,46 @@ pub struct Spec {
     pub description: String,
     /// JSON Schema for the input object; unknown fields are retained.
     pub input_schema: Value,
+    /// What calling this tool does for the session that listed it. Set only on the tool list
+    /// ([`crate::v05::account::Account::tools`]); a module's own specs leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
+}
+
+/// What calling a listed tool does for the member it was listed for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effect {
+    /// A query: answers from the folded state and signs nothing.
+    Read,
+    /// A record the member may write: folded once admitted.
+    Write,
+    /// A §11.6 proposal: folded only when a member who may write the kind accepts it.
+    Propose,
+}
+
+/// How a domain offers one of its operation kinds to `agent` and `server` members. Apps and
+/// devices are governed by their grant alone.
+///
+/// The policy is enforced in two places only: the tool list ([`crate::v05::account::Account::tools`])
+/// and the tool-call dispatcher ([`crate::v05::account::Account::begin_tool_call`]). It is not an
+/// admission rule: verifiers do not check it, and a member that signs through the lower-level
+/// write path is bound by its grant and by the role fence ([`ModuleRegistry::role_allows`]) alone. The security
+/// boundary today is the grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentPolicy {
+    /// Governed by the grant alone.
+    Allowed,
+    /// Offered and dispatched as a proposal, even under a `write` grant: edits that replace a
+    /// person's words. A record of the kind written through the lower-level write path under a
+    /// `write` grant is still admitted.
+    ProposeOnly,
+    /// Not offered or dispatched, whatever the grant. Admission is decided by the grant and the
+    /// role fence, not by this policy.
+    Withheld,
 }
 /// A domain is pure: fold already-admitted operations in their supplied deterministic order.
-pub trait DomainModule {
+pub trait DomainModule: Send + Sync {
     /// Stable namespace name.
     fn namespace(&self) -> &'static str;
     /// Human-facing module name used in the library ledger.
@@ -29,42 +65,84 @@ pub trait DomainModule {
     fn contribution_names(&self, kind: &str) -> (&'static str, &'static str);
     /// Supported operations and their input contracts.
     fn operations(&self) -> Vec<Spec>;
-    /// Read-only queries. Every built-in domain exposes `read`.
-    fn queries(&self) -> Vec<Spec> {
-        let mut specs = vec![Spec {
-            name: "read".into(),
-            description: format!("Read {} (compatibility full view)", self.namespace()),
-            input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
-        }];
-        let (single, pages): (&[&str], &[&str]) = match self.namespace() {
-            "reading.saved" => (&["item"], &["items", "conflicts", "invalid"]),
-            // Avoid names already used by write tools (episode and queue).
-            "listening.podcasts" => (
-                &["show", "getEpisode"],
-                &["shows", "episodes", "getQueue", "conflicts", "invalid"],
-            ),
-            "notes" => (
-                &["notebook", "note"],
-                &["notebooks", "notes", "conflicts", "invalid"],
-            ),
-            _ => (&[], &[]),
-        };
-        for name in single {
-            specs.push(spec(
-                name,
-                "Get one projected object by ID, or null",
-                &["id"],
-                json!({"id":{"type":"string"}}),
-            ));
-        }
-        for name in pages {
-            specs.push(spec(name, "Read a page (default 50, maximum 200); nextOffset is null at the end", &[], json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}})));
-        }
-        specs
+    /// Read-only queries.
+    fn queries(&self) -> Vec<Spec>;
+
+    /// Start an empty projection for this module.
+    fn new_state(&self) -> Box<dyn ModuleState>;
+
+    /// Restore a projection from a device-local checkpoint.
+    fn restore_state(&self, checkpoint: Value) -> crate::Result<Box<dyn ModuleState>>;
+
+    /// Validate the input against a published operation or query schema.
+    fn validate_input(&self, schema: &Value, input: &Value) -> bool {
+        validate_input(schema, input)
+    }
+
+    /// Whether a create tool can generate the payload ID when omitted.
+    fn generates_id(&self, _kind: &str) -> bool {
+        false
+    }
+
+    /// Whether the operation creates an identity subject to import reservations.
+    fn creates_identity(&self, _kind: &str, _payload: &Value) -> bool {
+        false
+    }
+
+    /// Category for the identity reservation index within the namespace.
+    fn identity_category(&self, _kind: &str) -> &'static str {
+        "object"
+    }
+
+    /// Additional checks on children of a common import batch.
+    fn validate_import_child(&self, _kind: &str, _payload: &Value) -> crate::Result<()> {
+        Ok(())
+    }
+
+    /// Remap domain-specific references to imported revisions.
+    fn translate_import_revisions(
+        &self,
+        _payload: &mut Value,
+        _revisions: &BTreeMap<String, String>,
+    ) {
+    }
+
+    /// The slot for an operation whose payload qualifies for replaceable live state.
+    fn live_slot(&self, _kind: &str, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    /// The slot whose live head a durable write must retain.
+    fn retained_live_slot(&self, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    /// Whether the import sidecar enforces this module's role fence on replay.
+    fn fences_replay(&self) -> bool {
+        false
     }
 
     /// Fold known kinds, retaining unknown payload fields and ignoring unknown kinds.
     fn fold(&self, operations: &[OperationView]) -> Value;
+
+    /// The explicit agent policy of each operation kind. Every kind in [`Self::operations`]
+    /// must be named here; a kind left out is withheld from agents.
+    fn agent_policies(&self) -> &'static [(&'static str, AgentPolicy)] {
+        &[]
+    }
+    /// How `kind` is offered to agent and server members. Defaults to [`AgentPolicy::Withheld`]
+    /// for a kind [`Self::agent_policies`] does not name.
+    fn agent_policy(&self, kind: &str) -> AgentPolicy {
+        self.agent_policies()
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map_or(AgentPolicy::Withheld, |(_, p)| *p)
+    }
+    /// Kinds only an app or device may sign or have folded through the role fence
+    /// ([`ModuleRegistry::role_allows`]). Changing this changes which histories are admitted.
+    fn role_fenced(&self, _kind: &str) -> bool {
+        false
+    }
 }
 /// Authenticated operation delivered in deterministic admitted order.
 pub type AdmittedOperation = OperationView;
@@ -79,28 +157,8 @@ pub trait Reducer: DomainModule {
     fn query(&self, state: &Self::State, name: &str, args: &Value) -> crate::Result<Value>;
 }
 
-/// Followed podcasts, episodes, positions and queue.
-pub use crate::domains::listening::{ListeningPodcasts, PodcastsState};
-/// Notebook, cell and entry domain types.
-pub use crate::domains::notes::{Notes, NotesState};
-/// Saved reading shelf and its attributed state.
-pub use crate::domains::saved::{ReadingSaved, SavedState};
-
-fn spec(name: &str, description: &str, required: &[&str], properties: Value) -> Spec {
-    Spec {
-        name: name.into(),
-        description: description.into(),
-        input_schema: json!({"type":"object","required":required,"properties":properties,"additionalProperties":true}),
-    }
-}
 /// Validate the JSON Schema subset used by the built-in tool specs, including nested arrays.
 pub fn validate_input(schema: &Value, input: &Value) -> bool {
-    if let Some(kind) = schema["x-colophon-books-kind"].as_str() {
-        return crate::domains::books::validate(kind, input);
-    }
-    if let Some(kind) = schema["x-colophon-saved-command"].as_str() {
-        return crate::domains::saved::validate_command_input(kind, input);
-    }
     let matches_type = |kind: &str| match kind {
         "null" => input.is_null(),
         "object" => input.is_object(),
@@ -186,58 +244,136 @@ pub fn validate_input(schema: &Value, input: &Value) -> bool {
     }
     true
 }
-/// Built-in module lookup; unknown namespaces may still store operations but have an empty fold.
-pub fn module(namespace: &str) -> Option<Box<dyn DomainModule>> {
-    match namespace {
-        "reading.books" => Some(Box::new(ReadingBooks)),
-        "reading.saved" => Some(Box::new(ReadingSaved)),
-        "listening.podcasts" => Some(Box::new(ListeningPodcasts)),
-        "notes" => Some(Box::new(Notes)),
-        _ => None,
+/// The data modules available to a session, in tool-listing order.
+#[derive(Clone, Default)]
+pub struct ModuleRegistry {
+    modules: Vec<&'static dyn DomainModule>,
+}
+
+impl std::fmt::Debug for ModuleRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.namespaces()).finish()
     }
 }
-/// All built-in module namespaces.
-pub const NAMESPACES: [&str; 4] = [
-    "reading.saved",
-    "listening.podcasts",
-    "notes",
-    "reading.books",
-];
 
-#[derive(Clone, Serialize, Deserialize)]
+impl ModuleRegistry {
+    /// Add a module. Duplicate namespaces are a host configuration error.
+    pub fn with(mut self, module: &'static dyn DomainModule) -> Self {
+        let namespace = module.namespace();
+        assert!(
+            self.module(namespace).is_none(),
+            "duplicate module: {namespace}"
+        );
+        self.modules.push(module);
+        self
+    }
+
+    /// Look up a module by namespace.
+    pub fn module(&self, namespace: &str) -> Option<&'static dyn DomainModule> {
+        self.modules
+            .iter()
+            .copied()
+            .find(|m| m.namespace() == namespace)
+    }
+
+    /// Registered namespaces in tool-listing order.
+    pub fn namespaces(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.modules.iter().map(|m| m.namespace())
+    }
+
+    /// Role fence for a module operation, including the core's own commands.
+    pub fn role_allows(
+        &self,
+        namespace: &str,
+        kind: &str,
+        member: crate::model::MemberKind,
+    ) -> bool {
+        role_allows(self.module(namespace), kind, member)
+    }
+
+    /// How a module offers a kind to this member on the tool surface.
+    pub fn agent_policy(
+        &self,
+        namespace: &str,
+        kind: &str,
+        member: crate::model::MemberKind,
+    ) -> AgentPolicy {
+        if matches!(
+            member,
+            crate::model::MemberKind::App | crate::model::MemberKind::Device
+        ) {
+            return AgentPolicy::Allowed;
+        }
+        self.module(namespace)
+            .map_or(AgentPolicy::Withheld, |m| m.agent_policy(kind))
+    }
+}
+
+/// A device-local projection of admitted records. Implementations retain state, not a journal.
+pub trait ModuleState: Send + Sync {
+    /// Copy the state for incremental folds and in-memory checkpoints.
+    fn clone_box(&self) -> Box<dyn ModuleState>;
+
+    /// Apply an admitted operation using authenticated author context.
+    fn apply(&mut self, op: &AdmittedOperation, author: &AuthorContext, baseline: bool);
+
+    /// Answer a named module query.
+    fn query(&self, name: &str, args: &Value) -> crate::Result<Value>;
+
+    /// Whether the projection already holds this identity, including tombstones.
+    fn identity_exists(&self, category: &str, id: &str) -> bool;
+
+    /// Encode the projection for a device-local checkpoint.
+    fn checkpoint(&self) -> crate::Result<Value>;
+
+    /// Check a write against the current state before signing.
+    fn check_write(&self, _kind: &str, _payload: &Value) -> crate::Result<()> {
+        Ok(())
+    }
+
+    /// Bind cursors to the admitted prefix. Return true if the import sidecar shares that prefix.
+    fn bind_admitted_prefix(&mut self, _prefix: [u8; 32]) -> bool {
+        false
+    }
+}
+
+impl Clone for Box<dyn ModuleState> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
+#[derive(Clone)]
 pub(crate) enum ProjectionState {
-    Books(Box<BooksState>),
-    Saved(Box<SavedState>),
-    Podcasts(Box<PodcastsState>),
-    Notes(NotesState),
-    /// A namespace declared with kind documents: the one generic reducer.
-    Kinds(Box<KindState>),
+    Module(Box<dyn ModuleState>),
+    Kinds {
+        state: Box<KindState>,
+        invalid_operations: Vec<Value>,
+    },
     Unknown,
 }
+
+#[derive(Serialize, Deserialize)]
+enum ProjectionCheckpoint<'a> {
+    Module {
+        namespace: String,
+        state: Value,
+    },
+    Kinds {
+        state: Cow<'a, KindState>,
+        invalid_operations: Cow<'a, [Value]>,
+    },
+    Unknown,
+}
+
 impl ProjectionState {
-    /// A namespace declared with kind documents folds by them, whatever its name. Any other is
-    /// one of the built-in domains by name, or holds its operations with an empty fold.
-    pub fn new(namespace: &str, kinds: Option<&Arc<Kinds>>) -> Self {
-        if let Some(kinds) = kinds {
-            return Self::Kinds(Box::new(KindState::new(kinds.clone())));
-        }
-        match namespace {
-            "reading.books" => Self::Books(Box::default()),
-            "reading.saved" => Self::Saved(Box::default()),
-            "listening.podcasts" => Self::Podcasts(Box::default()),
-            "notes" => Self::Notes(NotesState::default()),
-            _ => Self::Unknown,
-        }
-    }
     pub(crate) fn identity_exists(&self, category: &str, id: &str) -> bool {
         match self {
-            Self::Books(s) => s.identity_exists(category, id),
-            Self::Saved(s) => s.identity_exists(category, id),
-            Self::Podcasts(s) => s.identity_exists(category, id),
-            Self::Notes(s) => s.identity_exists(category, id),
-            Self::Kinds(_) | Self::Unknown => false,
+            Self::Module(state) => state.identity_exists(category, id),
+            Self::Kinds { .. } | Self::Unknown => false,
         }
     }
+
     /// Authenticated role context comes only from the verified authority chain.
     pub fn apply_with_context(
         &mut self,
@@ -245,30 +381,24 @@ impl ProjectionState {
         context: &AuthorContext,
         baseline: bool,
     ) {
-        let kind = Some(context.kind);
-        match self {
-            Self::Books(s) => ReadingBooks.apply_with_member_kind(s, op, kind),
-            Self::Saved(s) => ReadingSaved.apply(s, op),
-            Self::Podcasts(s) => ListeningPodcasts.apply_with_context(
-                s,
-                op,
-                crate::domains::listening::ApplyContext {
-                    member_kind: kind,
-                    imported_baseline: baseline,
-                },
-            ),
-            Self::Notes(s) => Notes.apply_with_member_kind(s, op, kind),
-            Self::Kinds(s) => s.apply(op),
-            Self::Unknown => {}
+        if let Self::Module(state) = self {
+            state.apply(op, context, baseline);
         }
     }
+
     pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
         match self {
-            Self::Books(s) => ReadingBooks.query(s, name, args),
-            Self::Saved(s) => ReadingSaved.query(s, name, args),
-            Self::Podcasts(s) => ListeningPodcasts.query(s, name, args),
-            Self::Notes(s) => Notes.query(s, name, args),
-            Self::Kinds(s) => s.query(name, args),
+            Self::Module(state) => state.query(name, args),
+            Self::Kinds {
+                invalid_operations, ..
+            } if name == "invalidOperations" => {
+                if args.as_object().is_some_and(|args| args.is_empty()) {
+                    Ok(Value::Array(invalid_operations.clone()))
+                } else {
+                    Err(crate::Error("invalidOperations: unknown argument".into()))
+                }
+            }
+            Self::Kinds { state, .. } => state.query(name, args),
             Self::Unknown => Ok(json!({})),
         }
     }
@@ -285,7 +415,11 @@ pub struct AuthorContext {
     pub grant: Option<crate::model::Grant>,
 }
 /// Role fence used before signing, in tool filtering and during authenticated replay.
-pub fn role_allows(namespace: &str, kind: &str, member: crate::model::MemberKind) -> bool {
+pub(crate) fn role_allows(
+    module: Option<&dyn DomainModule>,
+    kind: &str,
+    member: crate::model::MemberKind,
+) -> bool {
     if matches!(
         member,
         crate::model::MemberKind::App | crate::model::MemberKind::Device
@@ -296,77 +430,178 @@ pub fn role_allows(namespace: &str, kind: &str, member: crate::model::MemberKind
         return true;
     }
     if kind == "colophon.resolveHistorical" {
-        return matches!(
-            member,
-            crate::model::MemberKind::App | crate::model::MemberKind::Device
-        );
+        return false;
     }
-    let protected = match namespace {
-        "reading.books" => kind == "setCopyLoan",
-        "notes" => kind == "reviewProposal",
-        "reading.saved" => {
-            crate::domains::saved::protected_kind(kind)
-                && module(namespace).is_some_and(|m| m.operations().iter().any(|s| s.name == kind))
-        }
-        _ => false,
-    };
-    !protected
-        || matches!(
-            member,
-            crate::model::MemberKind::App | crate::model::MemberKind::Device
-        )
+    !module.is_some_and(|m| m.role_fenced(kind))
 }
-#[derive(Clone, Serialize, Deserialize)]
+
+#[derive(Serialize, Deserialize)]
+struct StateCheckpoint<'a> {
+    projection: ProjectionCheckpoint<'a>,
+    sidecar: Cow<'a, crate::imports::ImportState>,
+}
+
+#[derive(Clone)]
 pub(crate) struct State {
     pub(crate) projection: ProjectionState,
+    module: Option<&'static dyn DomainModule>,
     sidecar: crate::imports::ImportState,
-    #[serde(default)]
-    playback_order: std::collections::BTreeMap<String, (u64, String, String)>,
 }
+
 impl State {
-    pub fn new(namespace: &str, kinds: Option<&Arc<Kinds>>) -> Self {
+    pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
+        self.sidecar.publication_digest(key)
+    }
+    pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
+        self.sidecar.blob_descriptor(digest)
+    }
+
+    pub(crate) fn import_evidence(&self, key: &str) -> Option<&Value> {
+        self.sidecar.evidence(key)
+    }
+
+    pub(crate) fn validate_import(
+        &self,
+        batch: &crate::imports::ImportBatch,
+        kind: Option<&crate::v05::kinds::Kind>,
+    ) -> crate::Result<()> {
+        let payload = serde_json::to_value(batch)?;
+        self.sidecar
+            .validate_batch(&payload, &self.projection, self.module, kind)?;
+        Ok(())
+    }
+
+    pub fn new(namespace: &str, kinds: Option<&Arc<Kinds>>, modules: &ModuleRegistry) -> Self {
+        let module = if kinds.is_none() {
+            modules.module(namespace)
+        } else {
+            None
+        };
+        let projection = match (kinds, module) {
+            (Some(kinds), _) => ProjectionState::Kinds {
+                state: Box::new(KindState::new(kinds.clone())),
+                invalid_operations: Vec::new(),
+            },
+            (None, Some(module)) => ProjectionState::Module(module.new_state()),
+            (None, None) => ProjectionState::Unknown,
+        };
         Self {
-            projection: ProjectionState::new(namespace, kinds),
+            projection,
+            module,
             sidecar: crate::imports::ImportState::new(namespace),
-            playback_order: Default::default(),
         }
     }
-    pub fn apply_with_context(&mut self, op: &AdmittedOperation, context: Option<&AuthorContext>) {
+
+    pub fn checkpoint(&self) -> crate::Result<Value> {
+        let projection = match &self.projection {
+            ProjectionState::Module(state) => ProjectionCheckpoint::Module {
+                namespace: self
+                    .module
+                    .expect("module projection has a module")
+                    .namespace()
+                    .into(),
+                state: state.checkpoint()?,
+            },
+            ProjectionState::Kinds {
+                state,
+                invalid_operations,
+            } => ProjectionCheckpoint::Kinds {
+                state: Cow::Borrowed(state),
+                invalid_operations: Cow::Borrowed(invalid_operations),
+            },
+            ProjectionState::Unknown => ProjectionCheckpoint::Unknown,
+        };
+        Ok(serde_json::to_value(StateCheckpoint {
+            projection,
+            sidecar: Cow::Borrowed(&self.sidecar),
+        })?)
+    }
+
+    pub fn restore(
+        namespace: &str,
+        kinds: Option<&Arc<Kinds>>,
+        modules: &ModuleRegistry,
+        checkpoint: Value,
+    ) -> crate::Result<Self> {
+        let StateCheckpoint {
+            projection,
+            sidecar,
+        } = serde_json::from_value(checkpoint)?;
+        let module = if kinds.is_none() {
+            modules.module(namespace)
+        } else {
+            None
+        };
+        let projection = match (projection, kinds, module) {
+            (
+                ProjectionCheckpoint::Module {
+                    namespace: tag,
+                    state,
+                },
+                None,
+                Some(module),
+            ) if tag == namespace => ProjectionState::Module(module.restore_state(state)?),
+            (
+                ProjectionCheckpoint::Kinds {
+                    state,
+                    invalid_operations,
+                },
+                Some(_),
+                None,
+            ) => ProjectionState::Kinds {
+                state: Box::new(state.into_owned()),
+                invalid_operations: invalid_operations.into_owned(),
+            },
+            (ProjectionCheckpoint::Unknown, None, None) => ProjectionState::Unknown,
+            _ => {
+                return Err(crate::Error(
+                    "checkpoint projection does not match the namespace".into(),
+                ))
+            }
+        };
+        Ok(Self {
+            projection,
+            module,
+            sidecar: sidecar.into_owned(),
+        })
+    }
+
+    pub fn apply_with_context(
+        &mut self,
+        op: &AdmittedOperation,
+        context: Option<&AuthorContext>,
+        kind: crate::v05::kinds::FoldContext<'_>,
+    ) {
         let Some(context) = context else { return };
-        // Kind documents decide everything about their namespace: no import sidecar.
-        if let ProjectionState::Kinds(state) = &mut self.projection {
-            state.apply(op);
-            return;
-        }
-        self.sidecar.apply(&mut self.projection, op, context);
+        // Blobs are the core's own operations in every namespace: their manifests are indexed
+        // by the sidecar, which answers `blob` and `blobs`, also where kinds are declared.
         if matches!(
             op.kind.as_str(),
-            "position" | "setState" | "recoverPosition" | "completePlayback"
-        ) {
-            let mut ids = Vec::new();
-            if let Some(id) = op.payload["id"].as_str() {
-                ids.push(id);
-            }
-            if let Some(events) = op.payload["events"].as_array() {
-                ids.extend(events.iter().filter_map(|e| e["episode"].as_str()));
-            }
-            for id in ids {
-                if let ProjectionState::Podcasts(state) = &self.projection {
-                    if state.playback_revision_is(id, &op.id) {
-                        self.playback_order
-                            .insert(id.into(), (op.clock, op.author.clone(), op.id.clone()));
-                    }
-                }
-            }
+            "colophon.blobPublish" | "colophon.blobReference" | crate::imports::BATCH_KIND
+        ) && matches!(self.projection, ProjectionState::Kinds { .. })
+        {
+            self.sidecar
+                .apply(&mut self.projection, self.module, op, context, kind);
+            return;
         }
+        // Kind documents decide ordinary writes in their namespace.
+        if let ProjectionState::Kinds {
+            state,
+            invalid_operations,
+        } = &mut self.projection
+        {
+            invalid_operations.extend(state.apply_with_rejection(op, kind));
+            return;
+        }
+        self.sidecar
+            .apply(&mut self.projection, self.module, op, context, kind);
     }
     pub(crate) fn bind_admitted_prefix(&mut self, digest: [u8; 32]) {
-        if let ProjectionState::Podcasts(state) = &mut self.projection {
-            self.sidecar
-                .bind_admitted_prefix(crate::records::hex(&digest));
-            // A SHA-256 hex digest always satisfies this module's prefix schema.
-            let _ = crate::domains::listening::ListeningPodcasts
-                .bind_admitted_prefix(state, &crate::records::hex(&digest));
+        if let ProjectionState::Module(state) = &mut self.projection {
+            if state.bind_admitted_prefix(digest) {
+                self.sidecar
+                    .bind_admitted_prefix(crate::records::hex(&digest));
+            }
         }
     }
     pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
@@ -375,10 +610,78 @@ impl State {
         if let Some(value) = self.sidecar.query(name, args, &self.projection)? {
             return Ok(value);
         }
-        if let ProjectionState::Kinds(state) = &self.projection {
-            return state.query(name, args);
-        }
         self.projection.query(name, args)
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+
+    struct Example(&'static str);
+    impl DomainModule for Example {
+        fn namespace(&self) -> &'static str {
+            self.0
+        }
+        fn display_name(&self) -> &'static str {
+            self.0
+        }
+        fn write_phrase(&self, _: &str) -> Option<&'static str> {
+            None
+        }
+        fn contribution_names(&self, _: &str) -> (&'static str, &'static str) {
+            ("item", "items")
+        }
+        fn operations(&self) -> Vec<Spec> {
+            Vec::new()
+        }
+        fn queries(&self) -> Vec<Spec> {
+            Vec::new()
+        }
+        fn fold(&self, _: &[OperationView]) -> Value {
+            Value::Null
+        }
+        fn new_state(&self) -> Box<dyn ModuleState> {
+            Box::new(ExampleState)
+        }
+        fn restore_state(&self, _: Value) -> crate::Result<Box<dyn ModuleState>> {
+            Ok(self.new_state())
+        }
+    }
+
+    #[derive(Clone)]
+    struct ExampleState;
+    impl ModuleState for ExampleState {
+        fn clone_box(&self) -> Box<dyn ModuleState> {
+            Box::new(self.clone())
+        }
+        fn apply(&mut self, _: &OperationView, _: &AuthorContext, _: bool) {}
+        fn query(&self, _: &str, _: &Value) -> crate::Result<Value> {
+            Ok(Value::Null)
+        }
+        fn identity_exists(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn checkpoint(&self) -> crate::Result<Value> {
+            Ok(Value::Null)
+        }
+    }
+
+    #[test]
+    fn a_fold_checkpoint_requires_the_same_namespace_and_module() -> crate::Result<()> {
+        let ns = "example.first";
+        let other = "example.second";
+        let modules = ModuleRegistry::default()
+            .with(&Example("example.first"))
+            .with(&Example("example.second"));
+        let empty = ModuleRegistry::default();
+        let checkpoint = State::new(ns, None, &modules).checkpoint()?;
+        assert!(State::restore(ns, None, &modules, checkpoint.clone()).is_ok());
+        assert!(State::restore(other, None, &modules, checkpoint.clone()).is_err());
+        assert!(State::restore(ns, None, &empty, checkpoint).is_err());
+        let unknown = State::new(ns, None, &empty).checkpoint()?;
+        assert!(State::restore(ns, None, &modules, unknown).is_err());
+        Ok(())
     }
 }
 
@@ -452,5 +755,44 @@ mod input_tests {
         }
         assert!(validate_input(&json!({"type":"null"}), &Value::Null));
         assert!(!validate_input(&json!({"type":"null"}), &json!("text")));
+    }
+}
+
+#[cfg(test)]
+mod agent_policy_tests {
+    use super::*;
+    use crate::model::MemberKind;
+
+    #[test]
+    fn core_commands_and_unregistered_tools_follow_the_role_rules() {
+        let registry = ModuleRegistry::default();
+        for member in [
+            MemberKind::App,
+            MemberKind::Device,
+            MemberKind::Agent,
+            MemberKind::Server,
+        ] {
+            let trusted = matches!(member, MemberKind::App | MemberKind::Device);
+            for kind in [
+                "colophon.blobPublish",
+                "colophon.blobReference",
+                "colophon.accept",
+                "otherKind",
+            ] {
+                assert!(registry.role_allows("example.items", kind, member));
+            }
+            assert_eq!(
+                registry.role_allows("example.items", "colophon.resolveHistorical", member),
+                trusted
+            );
+            assert_eq!(
+                registry.agent_policy("example.items", "otherKind", member),
+                if trusted {
+                    AgentPolicy::Allowed
+                } else {
+                    AgentPolicy::Withheld
+                }
+            );
+        }
     }
 }

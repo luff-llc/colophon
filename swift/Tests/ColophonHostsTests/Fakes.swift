@@ -142,7 +142,7 @@ final class TicketTransport: HomeTransport {
 }
 
 /// An engine that only knows its head (the stream host asks it after every pass).
-final class HeadEngine: AccountEngine {
+final class HeadEngine: AccountEngine, @unchecked Sendable {
     private let seq = OSAllocatedUnfairLock<UInt64>(initialState: 5)
     private let readCount = OSAllocatedUnfairLock(initialState: 0)
     init() { super.init(noHandle: NoHandle()) }

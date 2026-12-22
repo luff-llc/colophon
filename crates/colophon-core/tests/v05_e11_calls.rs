@@ -14,7 +14,11 @@
 //!    (`a_member_writes_its_own_records_with_calls_and_nothing_else`);
 //! 3. a member approved by another device was refused at build: its own history did not hold its
 //!    approval, and fetching it needs a call (`a_device_approved_elsewhere_learns_its_approval_through_the_home`).
-#![allow(clippy::unwrap_used, clippy::too_many_arguments, clippy::cloned_ref_to_slice_refs)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_arguments,
+    clippy::cloned_ref_to_slice_refs
+)]
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -47,7 +51,13 @@ fn fixture_with_namespaces(history: &str, namespaces: &[&str]) -> Fixture {
     let p = host.passkey();
     let mut params = params(&mut host, &d, &p, &k, namespaces);
     params.policy.as_mut().unwrap()["history"] = json!(history);
-    let mut creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
+    let mut creation = Creation::begin_with_modules(
+        params,
+        Identity::Controller(d.clone()),
+        T0,
+        support::data_modules::registry(),
+    )
+    .unwrap();
     let results = host.answer_prf(creation.prf_requests());
     creation = creation.provide_prf(results).unwrap();
     let sigs = host.sign(creation.steps());
@@ -591,7 +601,8 @@ fn a_device_approved_elsewhere_learns_its_approval_through_the_home() {
         phone_src.clone(),
         phone_src.listing(),
         Identity::Member(b.clone()),
-        EngineOptions::new(f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         None,
         NOW,
     )
@@ -669,7 +680,8 @@ fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
         stranger_src.clone(),
         stranger_src.listing(),
         Identity::Member(x.clone()),
-        EngineOptions::new(f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         None,
         NOW,
     )
@@ -688,7 +700,8 @@ fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
         full.clone(),
         full.listing(),
         Identity::Member(x.clone()),
-        EngineOptions::new(f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         None,
         NOW,
     )

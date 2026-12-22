@@ -55,9 +55,15 @@ class ColophonWebSocketFactory private constructor(private val settings: SocketS
     @JvmOverloads constructor(connectTimeoutMs: Int = 30_000, clock: HostClock = SystemHostClock) :
         this(SocketSettings(connectTimeoutMs, plaintextLoopback = false, lookup = BoundedLookup(systemResolver, clock), clock = clock))
 
-    override fun open(url: String, handlers: SocketHandlers): HostSocket {
+    override fun open(url: String, handlers: SocketHandlers): HostSocket = open(url, emptyList(), handlers)
+
+    /**
+     * The same, with headers on the upgrade request (a relay's device connection signs in with them; the core refuses
+     * the names it writes itself and control characters). The headers carry credentials: never logged.
+     */
+    @JvmSynthetic internal fun open(url: String, headers: List<Pair<String, String>>, handlers: SocketHandlers): HostSocket {
         val target = Target.parse(url, settings.plaintextLoopback)
-        return WebSocketConnection(target, handlers, settings).also { it.start() }
+        return WebSocketConnection(target, headers, handlers, settings).also { it.start() }
     }
 
     /**
@@ -138,12 +144,14 @@ private class SocketSettings(
  */
 private class WebSocketConnection(
     private val target: ColophonWebSocketFactory.Target,
+    headers: List<Pair<String, String>>,
     private val handlers: SocketHandlers,
     private val settings: SocketSettings,
 ) : HostSocket {
     /** Guards every call into the core and the handling of its effects. */
     private val lock = Any()
     private val core = WebSocketClient(target.url, ByteArray(32).also { ColophonWebSocketFactory.random.nextBytes(it) }, settings.clock.monoMs(), websocketDefaultConfig())
+        .also { c -> for ((name, value) in headers) c.addHeader(name, value) }
     /** Cancels the name lookup when the connection is dropped. */
     private val lookup = ResolveCancellation()
     /** The caller closed: nothing more is reported (the core reports nothing more either). */

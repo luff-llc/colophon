@@ -22,8 +22,8 @@ android {
         buildConfigField("String", "HOME_PREFIX", quoted(setting("COLOPHON_HOME_PREFIX", "https://home.test/v1/libraries/")))
         // Where the home's requests go instead: the emulator reaches this Mac's loopback through `adb reverse`.
         buildConfigField("String", "HOME_REACH", quoted(setting("COLOPHON_HOME_REACH", "http://127.0.0.1:8790/v1/libraries/")))
-        // The home service that provisions a new account's slot (apps/test-home).
-        buildConfigField("String", "PROVISIONER", quoted(setting("COLOPHON_PROVISIONER", "http://127.0.0.1:8791/provision")))
+        // The home's door that provisions a new account's slot (scripts/local-home.sh).
+        buildConfigField("String", "PROVISIONER", quoted(setting("COLOPHON_PROVISIONER", "http://127.0.0.1:8790/v1/provision")))
         // The WebAuthn relying party of the person's passkey.
         // The staging home, reached directly, and its home service (provisioning).
         buildConfigField("String", "STAGING_PREFIX", quoted(setting("COLOPHON_STAGING_PREFIX", "https://colophon.toolsperson.com/v1/libraries/")))

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# The release check: the one full run a release candidate or tag needs. Edition runs it
+# (`edition check`, from edition.toml [release] check) on the release line's tip and stops it
+# when the line moves. On a Mac build host: edition run --line release/X.Y -- minirun ... -- scripts/release-check.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
+
+step() { printf '\n== %s\n' "$*"; }
+
+step "home module (wasm)"
+cargo build --locked --target wasm32-unknown-unknown --release -p colophon-home-wasm
+step "Rust workspace"
+cargo test --locked --workspace
+step "core without default features"
+cargo test --locked -p colophon-core --no-default-features
+step "law"
+cargo test --locked -p colophon-law
+step "JS and browser"
+scripts/test-js.sh
+step "relay"
+(cd relay && bun test)
+step "clippy"
+cargo clippy --locked --workspace --all-targets -- -D warnings
+step "release check passed"

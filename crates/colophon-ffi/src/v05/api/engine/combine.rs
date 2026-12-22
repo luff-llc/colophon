@@ -1,0 +1,129 @@
+use super::*;
+use colophon_core::imports::ImportBatch;
+use colophon_core::v05::account::{CombineHost, LawEvidence, PendingAction};
+
+/// The host supplies the two libraries' keys, storage and home exchanges. Calls are made
+/// without holding any engine locks so the host can use the ordinary session operations.
+#[uniffi::export(callback_interface)]
+pub trait CombineSessionHost: Send + Sync {
+    fn sign(
+        &self,
+        kept: bool,
+        steps: Vec<AccountSigningStep>,
+    ) -> Result<Vec<Signature>, AccountError>;
+    fn sign_law(&self, kept: bool, body: Vec<u8>) -> Result<Vec<u8>, AccountError>;
+    fn import_batches(&self, batches_json: String) -> Result<(), AccountError>;
+    fn store(&self, kept: bool, stores: Vec<Store>) -> Result<(), AccountError>;
+    fn publish(&self, kept: bool) -> Result<(), AccountError>;
+}
+
+struct NativeCombine<'a> {
+    from: &'a AccountEngine,
+    readers: Vec<Arc<AccountEngine>>,
+    into: &'a AccountEngine,
+    into_owner: &'a AccountEngine,
+    host: Box<dyn CombineSessionHost>,
+}
+
+impl NativeCombine<'_> {
+    fn signer(&self, kept: bool) -> &AccountEngine {
+        if kept { self.into_owner } else { self.from }
+    }
+
+    fn write(&self, kept: bool, action: PendingAction) -> R<()> {
+        let signer = self.signer(kept);
+        let signatures = self.host.sign(kept, cv::steps(action.steps()))?;
+        let signatures = cv::signatures(signatures)?;
+        let written = signer.run(|engine| Ok(engine.finish_write(action, signatures)?))?;
+        self.host.store(kept, cv::store_list(&written.stores))
+    }
+
+    fn law(&self, kept: bool, evidence: LawEvidence) -> R<()> {
+        let signature = self.host.sign_law(kept, evidence.statement_bytes())?;
+        let proof = colophon_core::v05::write::SignatureResult {
+            signature,
+            assertion: None,
+        };
+        let action = self
+            .signer(kept)
+            .acct(|account| Ok(account.begin_law(evidence, vec![proof])?))?;
+        self.write(kept, action)
+    }
+}
+
+impl CombineHost for NativeCombine<'_> {
+    type Error = AccountError;
+
+    fn inspect<T>(
+        &self,
+        f: impl FnOnce(&Account, &[&Account], &Account, &Account) -> colophon_core::v05::Result<T>,
+    ) -> R<T> {
+        self.from.with_combine(
+            self.into,
+            &self.readers,
+            self.into_owner,
+            |from, readers, into, owner| Ok(f(from, readers, into, owner)?),
+        )
+    }
+
+    fn import(&mut self, batches: Vec<(String, ImportBatch)>) -> R<()> {
+        self.host.import_batches(
+            serde_json::to_string(&batches).map_err(|e| AccountError::internal(&e.to_string()))?,
+        )
+    }
+
+    fn adopt(&mut self, evidence: LawEvidence) -> R<()> {
+        self.law(true, evidence)
+    }
+
+    fn publish_destination(&mut self) -> R<()> {
+        self.host.publish(true)
+    }
+
+    fn record_successor(&mut self, action: PendingAction) -> R<()> {
+        self.write(false, action)
+    }
+
+    fn freeze(&mut self, evidence: LawEvidence) -> R<()> {
+        self.law(false, evidence)
+    }
+
+    fn publish_source(&mut self) -> R<()> {
+        self.host.publish(false)
+    }
+}
+
+#[cfg_attr(feature = "native05", uniffi::export)]
+impl AccountEngine {
+    /// Run the shared combine using the host's signing, import and publication sessions.
+    pub fn combine_run(
+        &self,
+        readers: Vec<Arc<AccountEngine>>,
+        into: &AccountEngine,
+        into_owner: &AccountEngine,
+        keep_keys: Vec<String>,
+        host: Box<dyn CombineSessionHost>,
+        expires: Option<LibraryExpirySpec>,
+    ) -> Result<String, AccountError> {
+        guard(|| {
+            let mut run = NativeCombine {
+                from: self,
+                readers,
+                into,
+                into_owner,
+                host,
+            };
+            let expires = self.acct(|from| Ok(expires.map(|expiry| expiry.checked(from.now_ms())).transpose()?))?;
+            Account::combine_run_at_home(&mut run, &keep_keys, expires.as_ref())?;
+            self.acct(|from| {
+                let successor = from
+                    .combined_into()
+                    .filter(|_| from.is_combined_frozen())
+                    .ok_or_else(|| {
+                        AccountError::internal("the library did not finish combining")
+                    })?;
+                serde_json::to_string(successor).map_err(|e| AccountError::internal(&e.to_string()))
+            })
+        })
+    }
+}

@@ -1,0 +1,196 @@
+[
+  {
+    "id": "imports.books-preview",
+    "title": "Bring your books: see what an export holds before anything is written",
+    "summary": "One reader for every book export (Booklist, Goodreads, StoryGraph, Amazon wish list or cart, Douban page, Kindle data download). Each candidate shows where it would go and whether the library already has it (same ID, same ISBN, or same short title and a shared author name). Nothing is fetched and nothing is written. Mike, 7 Dec 2026.",
+    "surfaces": [
+      "library",
+      "cli"
+    ],
+    "interactions": [
+      {
+        "trigger": "Choose an export file or folder, or share a page from Safari",
+        "result": "A list of the books found, grouped by plan, with 'Already in your library' marked and every row that couldn't be read explained"
+      }
+    ],
+    "states": [
+      "reading",
+      "found",
+      "nothing found"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "export bytes",
+        "reading.books rows"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "Not a book, so it was left out.",
+      "This row has no ID we can keep, so it was skipped.",
+      "We couldn't read this date, so the book was added without it.",
+      "We didn't recognize this shelf, so the book was added without a plan.",
+      "Already in your library."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "import.preview",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books/src/exports.rs#parse",
+          "crates/colophon-books/src/exports.rs#preview",
+          "crates/colophon-books/src/exports/sources.rs",
+          "crates/colophon-books/src/exports/douban.rs",
+          "crates/colophon-books/src/exports/kindle.rs",
+          "crates/colophon-ffi/src/v05/api/tools.rs#books_import_preview"
+        ],
+        "tests": [
+          "crates/colophon-books/src/exports/sources.rs#preview_marks_what_the_library_has_and_writes_add_only_the_rest"
+        ]
+      },
+      "swift": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/import.rs#run"
+        ],
+        "tests": [
+          "crates/colophon-cli/tests/journey.rs#a_reading_history_imports_once_and_never_overwrites"
+        ]
+      }
+    },
+    "acceptance": [
+      {
+        "given": "The library already has a book the export lists",
+        "when": "The export is previewed",
+        "then": "That candidate is marked already in the library, with the matching book's ID, and the others are not"
+      },
+      {
+        "given": "An export has a reading-list row that is not a book and a date that cannot be read",
+        "when": "A dry run of colophon import books reads it",
+        "then": "The report gives each reason, and the library still has no books"
+      }
+    ]
+  },
+  {
+    "id": "imports.books-add",
+    "title": "Bring your books: add the ones kept, never overwriting",
+    "summary": "Adds the chosen candidates with request IDs import:<id>:add|plan|holding. A book the library has is not added again; a matched book that is still unplanned gets the plan; removed books stay removed; a full request ledger is pruned and the write retried once; state is saved every 256 books. Apps whose session is async send the ordered list from books_import_writes.",
+    "surfaces": [
+      "library",
+      "cli"
+    ],
+    "interactions": [
+      {
+        "trigger": "Tap Add N Books, or run `colophon import books FILE`",
+        "result": "The books are on the shelves under the plan the source gave"
+      }
+    ],
+    "states": [
+      "adding",
+      "added",
+      "refused"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books"
+      ],
+      "writes": [
+        "reading.books addBook",
+        "reading.books setPlan",
+        "reading.books setHolding",
+        "reading.books addNote"
+      ]
+    },
+    "copy": [
+      "Add {n} Books"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "import.add",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "imports.books-preview"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books/src/exports/apply.rs#apply",
+          "crates/colophon-books/src/exports.rs#writes",
+          "crates/colophon-ffi/src/v05/api/tools.rs#books_import_writes"
+        ],
+        "tests": [
+          "crates/colophon-books/src/exports/sources.rs#preview_marks_what_the_library_has_and_writes_add_only_the_rest"
+        ]
+      },
+      "swift": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/import.rs#run"
+        ],
+        "tests": [
+          "crates/colophon-cli/tests/journey.rs#a_reading_history_imports_once_and_never_overwrites"
+        ]
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A Booklist export with four books, one of them At Hand",
+        "when": "colophon import books runs",
+        "then": "Four books are added, three plans are set, At Hand becomes a place on the holding rather than a plan, and the change is published"
+      },
+      {
+        "given": "The person changed a plan after the first import",
+        "when": "The same export is imported again",
+        "then": "Nothing is added and the person's change is left alone"
+      },
+      {
+        "given": "Only some candidates are chosen",
+        "when": "The writes are made for that selection",
+        "then": "Only the chosen books are written"
+      }
+    ]
+  }
+]

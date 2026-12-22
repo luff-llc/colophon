@@ -1,6 +1,9 @@
 //! Device-local incremental projections and bounded replay checkpoints.
-use crate::{domain::State, model::{OperationView, Records}, Error, Result};
-use serde::{Deserialize, Serialize};
+use crate::{
+    domain::State,
+    model::{OperationView, Records},
+    Error, Result,
+};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -61,7 +64,7 @@ impl Default for CheckpointPolicy {
         }
     }
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub(crate) struct Snapshot {
     pub position: usize,
     pub digest: [u8; 32],
@@ -77,9 +80,13 @@ pub(crate) struct Namespace {
     pub applied: u64,
 }
 impl Namespace {
-    pub fn new(ns: &str, kinds: Option<&Arc<crate::v05::kinds::Kinds>>) -> Self {
+    pub fn new(
+        ns: &str,
+        kinds: Option<&Arc<crate::v05::kinds::Kinds>>,
+        modules: &crate::domain::ModuleRegistry,
+    ) -> Self {
         Self {
-            state: State::new(ns, kinds),
+            state: State::new(ns, kinds, modules),
             order: Vec::new(),
             hashes: vec![[0; 32]],
             clock: 0,
@@ -91,10 +98,11 @@ impl Namespace {
         &mut self,
         digest: &str,
         op: &OperationView,
-        kind: Option<crate::domain::AuthorContext>,
+        context: Option<crate::domain::AuthorContext>,
+        kind: crate::v05::kinds::FoldContext<'_>,
         policy: &CheckpointPolicy,
     ) {
-        self.state.apply_with_context(op, kind.as_ref());
+        self.state.apply_with_context(op, context.as_ref(), kind);
         self.applied += 1;
         self.clock = self.clock.max(op.clock);
         self.order.push(digest.into());

@@ -210,17 +210,23 @@ impl std::fmt::Debug for StreamStep {
 /// `url` with the value of its `ticket` parameter replaced: a ticket is a bearer credential
 /// until it is presented, and must not reach logs.
 pub fn redact_url(url: &str) -> String {
-    let Some((head, query)) = url.split_once('?') else {
-        return url.to_string();
-    };
-    let query: Vec<String> = query
-        .split('&')
-        .map(|kv| match kv.split_once('=') {
-            Some(("ticket", _)) => "ticket=<redacted>".to_string(),
-            _ => kv.to_string(),
-        })
-        .collect();
-    format!("{head}?{}", query.join("&"))
+    let mut result = String::with_capacity(url.len());
+    let mut start = 0;
+    for (end, delimiter) in url.match_indices(['?', '&']).chain(std::iter::once((url.len(), ""))) {
+        let field = &url[start..end];
+        if start != 0 && field.starts_with("ticket=") {
+            result.push_str("ticket=<redacted>");
+        } else {
+            result.push_str(field);
+        }
+        result.push_str(delimiter);
+        start = end + delimiter.len();
+    }
+    result
+}
+
+fn valid_cursor(cursor: &str) -> bool {
+    cursor.len() <= 256
 }
 
 /// A ticket held by the client: compared and cloned, never shown by `Debug`.
@@ -416,7 +422,7 @@ impl HomeStream {
             config,
             conn: Conn::NeedTicket,
             close_asked: 0,
-            cursor,
+            cursor: cursor.filter(|c| valid_cursor(c)),
             opened_after: None,
             attempts: 0,
             rng,
@@ -905,18 +911,16 @@ impl HomeStream {
                 self.notice = self.notice.max(notice);
                 if self.opened_after.is_none() {
                     // No replay follows: the hello's cursor is where this connection resumes.
-                    if let Some(c) = v.get("cursor").and_then(Value::as_str) {
+                    if let Some(c) = v.get("cursor").and_then(Value::as_str).filter(|c| valid_cursor(c)) {
                         self.cursor = Some(c.to_string());
                         out.push(StreamEvent::Cursor(self.cursor.clone()));
                     }
                 }
             }
             "change" => {
-                if let Some(c) = v.get("cursor").and_then(Value::as_str) {
-                    if c.len() <= 256 {
-                        self.cursor = Some(c.to_string());
-                        out.push(StreamEvent::Cursor(self.cursor.clone()));
-                    }
+                if let Some(c) = v.get("cursor").and_then(Value::as_str).filter(|c| valid_cursor(c)) {
+                    self.cursor = Some(c.to_string());
+                    out.push(StreamEvent::Cursor(self.cursor.clone()));
                 }
                 self.wake(now);
             }
@@ -1274,5 +1278,26 @@ impl<S: RecordSource> Engine<S> {
             as_of: (acked > 0).then_some(acked),
         };
         self.account.begin_home_call(key, &call, request_id)
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn hello_and_saved_cursor_obey_the_change_cursor_bound() {
+        for (cursor, accepted) in [("é".repeat(128), true), ("é".repeat(129), false)] {
+            let saved = HomeStream::new("h", "https://h", StreamConfig::default(), Some(cursor.clone()));
+            assert_eq!(saved.cursor().is_some(), accepted);
+            let mut s = HomeStream::new("h", "https://h", StreamConfig::default(), None);
+            s.conn = Conn::Open { hello: false };
+            s.expect = 1;
+            let frame = json!({"type":"hello", "protocol":STREAM_PROTOCOL, "n":1, "cursor":cursor});
+            let events = s.on_frame(&frame.to_string(), 0);
+            assert!(matches!(events.first(), Some(StreamEvent::Connected { .. })));
+            assert_eq!(events.iter().any(|e| matches!(e, StreamEvent::Cursor(Some(_)))), accepted);
+            assert_eq!(s.cursor().is_some(), accepted);
+        }
     }
 }

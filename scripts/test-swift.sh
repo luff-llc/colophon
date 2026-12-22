@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# An extension-only member of a public protocol is never reached through `any P` (LibraryFlow, Dec 5 and Dec 6).
+python3 scripts/check-protocol-defaults.py
 # Cache paths stay inside this worktree. --disable-sandbox avoids nested sandbox-exec on
 # restricted builders; it does not grant access to filecoordinationd or backup services.
 mkdir -p .build/module-cache

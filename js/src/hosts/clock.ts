@@ -13,12 +13,30 @@ export interface HostClock {
   setTimer(run: () => void, ms: number): () => void;
 }
 
+/** A monotonic timeline that includes time for which the wall clock advanced while the performance clock paused. */
+export function suspendAwareNow(performanceMs: () => number, wallMs: () => number): () => number {
+  let priorOffset: number | undefined;
+  let missed = 0;
+  return () => {
+    const mono = Math.floor(performanceMs());
+    const offset = wallMs() - mono;
+    // Integer rounding can move the offset by a millisecond. Re-anchor on larger changes,
+    // counting forward wall adjustments conservatively and never moving time backwards.
+    if (priorOffset === undefined) priorOffset = offset;
+    else if (Math.abs(offset - priorOffset) > 1) {
+      missed += Math.max(0, offset - priorOffset);
+      priorOffset = offset;
+    }
+    return mono + missed;
+  };
+}
+
 /**
  * The runtime's clocks: `performance.now()` (monotonic, from process start) and `Date.now()`, with the global
  * `setTimeout`. The same in browsers, Bun and Node.
  */
 export const systemClock: HostClock = {
-  monoMs: () => Math.floor(performance.now()),
+  monoMs: suspendAwareNow(() => performance.now(), () => Date.now()),
   wallMs: () => Date.now(),
   setTimer: (run, ms) => {
     const timer = setTimeout(run, Math.max(0, Math.min(ms, 2_147_483_647)));

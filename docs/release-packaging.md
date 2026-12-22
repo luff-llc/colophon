@@ -1,6 +1,6 @@
 # Release packaging
 
-`scripts/package-release.sh` builds the four things an app or a host consumes, from one commit,
+`scripts/package-release.sh` builds the things an app, a host or an agent's machine consumes, from one commit,
 with checksums. It never signs and never publishes: no npm publish, no Maven, no registry, no
 upload. Its output stays on the machine that ran it, in `dist/release/<version>/` (git-ignored).
 
@@ -10,6 +10,14 @@ upload. Its output stays on the machine that ran it, in `dist/release/<version>/
 | Android AAR | `colophon-android-<version>.aar` | `scripts/build-android.sh` |
 | JS package | `colophon-core-<package version>.tgz` | `npm ci`, `js/scripts/build.sh`, `npm pack` |
 | Home bundle | `colophon-home-<version>.tar.gz` | `cargo build -p colophon-home-wasm` (wasm32, release) |
+| CLI launcher (npm) | `colophon-cli-<crate version>.tgz` | `npm/cli` and a generated `package.json`, `npm pack` |
+| CLI binary (npm) | `colophon-cli-<platform>-<arch>-<crate version>.tgz` | `cargo build --release --target <host> -p colophon-cli`, `npm pack` |
+
+The two CLI packages are the npm form of the `colophon` binary: `@colophon/cli` is a launcher
+that names every platform package as an optional dependency of the same version, and
+`@colophon/cli-<platform>-<arch>` carries the binary for the machine that ran the build (macOS
+builds `darwin-arm64`, Linux `linux-x64` or `linux-arm64`). A release collects one platform
+package from each machine. Both carry the workspace crate version.
 
 The home bundle is `relay/*.js`, `relay/package.json` and `colophon_home_wasm.wasm` under one
 top directory. A host with Bun or Node runs it without a Rust toolchain: point
@@ -22,7 +30,7 @@ digest over every exported source file), `SOURCE_DATE_EPOCH`, the number of pass
 artefact its name, size, sha256, whether it reproduced, how many payload files still contain a
 path of the build machine, and the tools used with the sha256 of their binaries.
 
-Each GitHub release carries the four artefacts of a `--verify` run at its tag, with `SHA256SUMS`,
+Each GitHub release carries the artefacts of a `--verify` run at its tag, with `SHA256SUMS`,
 the `.contents.sha256` files and `manifest.json`. Nothing is signed and nothing is published to a
 registry.
 
@@ -31,8 +39,8 @@ registry.
 ```sh
 git clone https://github.com/luff-llc/colophon && cd colophon
 git checkout v0.5.2
-bash scripts/package-release.sh --verify          # all four, each built twice and compared
-bash scripts/package-release.sh --only home       # one artefact (apple, android, js or home)
+bash scripts/package-release.sh --verify          # everything, each built twice and compared
+bash scripts/package-release.sh --only home       # one artefact (apple, android, js, home, cli or cli-native)
 ```
 
 The version is `git describe --tags --match 'v[0-9]*'` without the `v`. The commit is

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The checkpoint format.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// One path the engine had read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +48,10 @@ pub struct Body {
     /// Per home, its cursors and remembered remote set.
     #[serde(default)]
     pub exchange: BTreeMap<String, super::exchange::SavedHome>,
+    /// Present when intake must be retried after its verification dependencies change.
+    /// The value counts the pending envelopes held at this checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake_pending_count: Option<usize>,
 }
 
 /// One namespace's part of the checkpoint, sealed on its own (so the checkpoint is bounded per

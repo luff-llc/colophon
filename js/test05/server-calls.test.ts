@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CallVerifier, FileReplayStore, HomeAuthority, MemoryReplayStore } from '../src/server/index.js';
+import { CallVerifier, FileReplayStore, HomeAuthority, MEMBERSHIP_PURPOSE, MemoryReplayStore } from '../src/server/index.js';
 import { glue, init, MemoryMedium, signRequest, WebCryptoKeyProvider, type AsyncKeyProvider } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
@@ -121,6 +121,25 @@ test('a granted service call is verified, reserved durably, and refused when sta
     });
     await verifier.complete(caller.requestId, 'ok');
     await expect(verifier.verify(request(call), objects)).rejects.toMatchObject({ code: 'replayed' });
+
+    // A membership proof: the member's own call with the reserved purpose, granted no service at the checker.
+    const CHECKER = 'https://checker.test';
+    const proofBody = JSON.stringify({ library: account, tunnel: 't'.repeat(32) });
+    const proofRequest = (signed?: string) => new Request(CHECKER + '/api/paid/v1/membership', {
+      method: 'POST', body: proofBody, headers: signed === undefined ? {} : { Authorization: `Colophon ${signed}` },
+    });
+    const checker = () => new CallVerifier({ audiences: [CHECKER], purposes: [MEMBERSHIP_PURPOSE], now: clock, replayStore: new MemoryReplayStore() });
+    const proof = await signRequest(member.session, CHECKER, MEMBERSHIP_PURPOSE, proofRequest());
+    const proven = await checker().verifyMembership(proofRequest(proof), objects);
+    expect(proven).toMatchObject({ kind: 'member', id: member.session.memberId, purpose: MEMBERSHIP_PURPOSE });
+    // Only the membership verifier takes that purpose, and it takes nothing else.
+    await expect(checker().verify(proofRequest(proof), objects)).rejects.toMatchObject({ code: 'notGranted' });
+    await expect(new CallVerifier({ ...options, purposes: [PURPOSE], replayStore: new MemoryReplayStore() })
+      .verifyMembership(request(await sign()), objects)).rejects.toMatchObject({ code: 'notGranted' });
+    await expect(checker().verifyMembership(new Request(CHECKER + '/api/paid/v1/membership', {
+      method: 'POST', body: JSON.stringify({ library: account, tunnel: 'u'.repeat(32) }),
+      headers: { Authorization: `Colophon ${proof}` },
+    }), objects)).rejects.toMatchObject({ code: 'requestMismatch' });
     const uncommitted = await sign();
     const committed = await sign();
     const pending = await verifier.verify(request(uncommitted), objects);
@@ -172,6 +191,7 @@ test('a granted service call is verified, reserved durably, and refused when sta
     await operator.session.revoke(memberId);
     await settle(operator);
     await expect(memory().verify(request(call), source())).rejects.toMatchObject({ code: 'revoked' });
+    await expect(checker().verifyMembership(proofRequest(proof), source())).rejects.toMatchObject({ code: 'revoked' });
     now = expires + 1000;
     await expect(memory().verify(request(call), objects)).rejects.toMatchObject({ code: 'expired' });
   } finally {

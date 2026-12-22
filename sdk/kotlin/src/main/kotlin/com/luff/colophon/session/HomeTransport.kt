@@ -155,6 +155,8 @@ sealed class HomeProblem {
      * home's `Retry-After`, honoured: the home is not contacted again before then.
      */
     data class RemoteCallRefused(val code: String, val retryAfterSeconds: Int? = null) : HomeProblem()
+    /** The home needs an upgrade to take this authority entry. The rest of sync continues. */
+    data class AuthorityDeferred(val warning: String) : HomeProblem()
     /**
      * The home answered `503 {"result":"unavailable"}`: the home is not available (a stopped home answers so, §13.6). It
      * says nothing about this device or the account; the exchange is retried with backoff.

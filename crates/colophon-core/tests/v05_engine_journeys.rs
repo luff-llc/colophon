@@ -88,7 +88,8 @@ fn open_saved(
         src.clone(),
         src.listing(),
         colophon_core::v05::account::Identity::Member(member.to_string()),
-        colophon_core::v05::engine::EngineOptions::new(f.account.id().as_str(), DEVICE_KEY),
+        colophon_core::v05::engine::EngineOptions::new(f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         Some(saved),
         now_ms,
     )
@@ -328,7 +329,7 @@ fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() 
         "original": {"digest": original.digest, "size": original.size, "mediaType": "text/plain"},
         "mediaType": "text/plain", "origin": {"kind": "file"},
         "capturedAt": "2026-11-06T00:00:00Z", "extractionVersion": 1, "coverage": "complete"});
-    manifest["id"] = json!(colophon_core::domains::saved::source_id(&manifest).unwrap());
+    manifest["id"] = json!(colophon_saved::source_id(&manifest).unwrap());
     engine_write(
         &mut phone,
         &mut host,
@@ -448,7 +449,8 @@ fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() 
             src.clone(),
             src.listing(),
             colophon_core::v05::account::Identity::Member(old_id.clone()),
-            colophon_core::v05::engine::EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY),
+            colophon_core::v05::engine::EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+                .with_modules(support::data_modules::registry()),
             None,
             NOW + 6_000,
         )

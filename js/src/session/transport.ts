@@ -191,6 +191,8 @@ export type HomeProblem =
    * home's `Retry-After`, honoured: the home is not contacted again before then.
    */
   | { kind: 'remoteCallRefused'; code: string; retryAfterSeconds?: number }
+  /** The home needs an upgrade to take this authority entry. The rest of sync can continue. */
+  | { kind: 'authorityDeferred'; warning: string }
   /** The home answered `503 {"result":"unavailable"}`: the home is not available (a stopped home answers so, §13.6). It
    *  says nothing about this device or the account; the exchange is retried with backoff. */
   | { kind: 'homeUnavailable'; retryAfterSeconds?: number }

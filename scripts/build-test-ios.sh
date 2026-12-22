@@ -3,7 +3,7 @@
 #
 #   scripts/build-test-ios.sh                 simulator build (Debug, arm64)
 #   scripts/build-test-ios.sh --test SIM      also run the UI tests on the simulator named SIM (by name or UDID),
-#                                             against a local home (apps/test-home and the relay, started and
+#                                             against a local home (scripts/local-home.sh: the relay with its door, started and
 #                                             stopped here); boots SIM if it is shut down and shuts it down after
 #   scripts/build-test-ios.sh --device        also a device build, only when COLOPHON_TEAM_ID is set (signing comes
 #                                             from the environment, never from the repository)
@@ -42,21 +42,17 @@ if [[ "$mode" == --test ]]; then
   sim="${2:?build-test-ios: --test needs a simulator name or UDID}"
   udid=$(xcrun simctl list devices available | grep -F "$sim (" | head -n 1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
   [[ -n "$udid" ]] || { echo "build-test-ios: no available simulator named $sim" >&2; exit 1; }
-  cargo build --locked --quiet --target wasm32-unknown-unknown --release -p colophon-home-wasm
-  data="$(mktemp -d "${TMPDIR:-/tmp}/colophon-test-home.XXXXXX")"
-  swift build --package-path apps/test-home -c debug >/dev/null
-  apps/test-home/.build/debug/colophon-test-home --data "$data" > "$data/out" 2> "$data/log" &
-  home=$!
+  source scripts/local-home.sh
+  data="$(mktemp -d "${TMPDIR:-/tmp}/colophon-local-home.XXXXXX")"
   booted=0
   cleanup() {
-    kill "$home" 2>/dev/null || true; wait "$home" 2>/dev/null || true
+    stop_local_home
     if [[ $booted == 1 ]]; then xcrun simctl shutdown "$udid" || true; fi
     rm -rf "$data"
   }
   trap cleanup EXIT
-  for _ in $(seq 50); do grep -q listening "$data/out" 2>/dev/null && break; sleep 0.2; done
-  token=$(sed -nE 's/.*"token":"([0-9a-f]+)".*/\1/p' "$data/out")
-  [[ -n "$token" ]] || { echo "build-test-ios: the home service did not start" >&2; cat "$data/log" >&2; exit 1; }
+  start_local_home "$data"
+  token="$local_home_token"
   if xcrun simctl list devices | grep -F "$udid" | grep -q Shutdown; then xcrun simctl boot "$udid"; booted=1; fi
   set +e
   TEST_RUNNER_COLOPHON_PROVISIONER_TOKEN="$token" xcodebuild -project "$project" -scheme ColophonTest -configuration Debug -destination "id=$udid" \
@@ -65,6 +61,6 @@ if [[ "$mode" == --test ]]; then
     | tee "${COLOPHON_TEST_LOG:-/dev/null}" | grep -E "Test Case|Test run|✘|error:|passed|failed|TEST (SUCCEEDED|FAILED)"
   status=${PIPESTATUS[0]}
   set -e
-  echo "build-test-ios: home service log:"; cat "$data/log"
+  echo "build-test-ios: home log:"; cat "$data/log"
   exit "$status"
 fi

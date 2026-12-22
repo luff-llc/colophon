@@ -494,6 +494,31 @@ impl SoftwareIdentity {
     /// the eight-byte big-endian counter from zero, 32 bytes each; the first valid scalar
     /// signs, the next valid scalar agrees, and an invalid scalar consumes a counter.
     pub fn from_seed(seed: &[u8; 32]) -> VResult<Self> {
+        let (signing, agreement) = Self::expand_seed(seed)?;
+        Ok(Self {
+            signing: SigningKey::from(&signing),
+            agreement: AgreementKey(agreement),
+        })
+    }
+
+    /// Derive P-256 scalars from a seed the caller already holds, for a host that uses
+    /// platform key providers. No scalar can be read back from an existing identity.
+    pub fn write_host_seed_scalars(
+        seed: &[u8; 32],
+        signing: &mut [u8; 32],
+        agreement: &mut [u8; 32],
+    ) -> VResult<()> {
+        let (signing_key, agreement_key) = Self::expand_seed(seed)?;
+        let mut signing_bytes = signing_key.to_bytes();
+        signing.copy_from_slice(&signing_bytes);
+        erase(&mut signing_bytes);
+        let mut agreement_bytes = agreement_key.to_bytes();
+        agreement.copy_from_slice(&agreement_bytes);
+        erase(&mut agreement_bytes);
+        Ok(())
+    }
+
+    fn expand_seed(seed: &[u8; 32]) -> VResult<(SecretKey, SecretKey)> {
         let mut found: Vec<SecretKey> = Vec::with_capacity(2);
         for counter in 0u64..4_096 {
             let mut bytes = hkdf32(seed, ENTROPY_SALT, &counter.to_be_bytes())?;
@@ -509,9 +534,19 @@ impl SoftwareIdentity {
         let (Some(agreement), Some(signing)) = (found.pop(), found.pop()) else {
             return Err(malformed("software identity: no valid scalar"));
         };
+        Ok((signing, agreement))
+    }
+    /// An identity from two P-256 private scalars held elsewhere (32 bytes each, big-endian):
+    /// the signing key and the agreement key. For keys not made from a seed, such as those the
+    /// JavaScript CLI kept; a seed is the normal way.
+    pub fn from_scalars(signing: &[u8; 32], agreement: &[u8; 32]) -> VResult<Self> {
+        let s = SecretKey::from_slice(signing)
+            .map_err(|_| malformed("software identity: invalid signing scalar"))?;
+        let a = SecretKey::from_slice(agreement)
+            .map_err(|_| malformed("software identity: invalid agreement scalar"))?;
         Ok(Self {
-            signing: SigningKey::from(&signing),
-            agreement: AgreementKey(agreement),
+            signing: SigningKey::from(&s),
+            agreement: AgreementKey(a),
         })
     }
     /// The public points.

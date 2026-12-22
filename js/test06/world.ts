@@ -19,7 +19,7 @@ export class Network {
   private readonly open = new Set<{ end(): void }>();
   /** A socket factory reaching `relay` on loopback for the account's `https` name. */
   sockets(relay: RelayHome): SocketFactory {
-    const inner = webSocketFactory();
+    const inner = webSocketFactory(undefined, true);
     return (url, handlers) => {
       const local = url.replace(/^wss:\/\//, 'ws://').replace(relay.base.replace(/^https:\/\//, ''), relay.host.local(relay.port).replace(/^http:\/\//, ''));
       if (!this.up) { queueMicrotask(() => handlers.closed(undefined)); return { send: () => { throw new Error('offline'); }, close: () => {} }; }

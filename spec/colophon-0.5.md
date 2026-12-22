@@ -1267,6 +1267,32 @@ In both forms, each share names exactly one recipient, the renewed member, and a
 `shares` seals every epoch in the member's `records` scope it lacks, including epochs introduced
 while it was expired or provisional. Nothing else changes.
 
+### 9.4a Widen
+
+Added 5 December 2026 (0.6 line). `widen` gives a current member access to more of the account
+with its existing key:
+
+```json
+{"kind":"widen","member":"<32 hex>","records":[{"namespace":"connections","access":"write"}],
+ "shares":[{"namespace":"connections","epoch":1,"seals":{"<member id>":{…}}}]}
+```
+
+- Signed under the member rule, as a `grant` (§8.4). A member never signs it.
+- `member` MUST be current at `issued`: not revoked, not provisional, not expired.
+- `records` is 1–64 `records` entries (§10.1), each for a declared namespace. Each either names
+  a namespace the member has no entry for, or raises the entry it has: `access` equal or higher
+  and, if the entry had `kinds`, a superset of them (no `kinds` covers every kind), changing at
+  least one of the two. An entry that would lower access or drop kinds, or that changes
+  nothing, makes the entry `malformed`. To narrow, revoke.
+- `shares` seals, once each and only to `member`, every introduced epoch of every namespace the
+  entry makes newly readable, and nothing else; a missing or extra share is `malformed`.
+- `serves`, `services`, `import`, `expires`, `writes`, `depth` and `conditions` are unchanged.
+- A record is judged by the member's entry for its namespace **at the authority sequence the
+  record cites**: a widen never admits a record that cites an earlier sequence. A later
+  `revoke` (§9.5) introduces a new epoch in every namespace the member could read, widened ones
+  included.
+- A build that does not know `widen` stops at it (`newerFormat`, §1).
+
 ### 9.5 Revoke
 
 `revoke` ends `member`. `epochs` introduces a new epoch in every namespace the member could read
@@ -1557,6 +1583,20 @@ Substitutions:
 - Publication and reading of authority history on a relay that is a home read §13–§14. At a
   home, a bearer token authorizes nothing: every request §13.4 and §14 do not open needs a
   call (§14).
+
+### 11.9 Reserved display names (0.6 catalog)
+
+`library.names` may be declared with the catalog's ordinary kinds-v2 `names` kind. It has one
+record with ID `names`. Its `labels` object maps the full lowercase hexadecimal account ID or
+a controller or member key ID to a display name. The writer rule for `labels` is `controllers`
+by default. A writer needs both namespace write access and a verified same-account controller
+link. Namespace read access determines who sees the record.
+
+A label is NFC text of 1 to 96 UTF-8 bytes. Clients reject blank labels, control and invisible
+characters, and compatibility spellings. A reader ignores any invalid label. The record uses the
+ordinary `replace` fold, so concurrent label edits publish competing versions of the entire map.
+Readers that display the label at an identity decision also show the short ID. The labels are
+never inputs to signature checks, identity, permissions or trust.
 
 ## 12. Links and calls
 

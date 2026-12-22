@@ -16,8 +16,8 @@
 use super::fault::AccountError;
 use super::types::*;
 use super::{guard, Cell};
-use colophon_core::v06::now_playing as np;
 use colophon_core::v06::session::{Event, Policy};
+use colophon_listening::now_playing as np;
 use serde_json::Value;
 
 /// The largest anchor or presence argument copied in (anything over 8,192 bytes is refused by the

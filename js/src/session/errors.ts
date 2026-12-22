@@ -13,6 +13,9 @@ export class StorageError extends Error {
   static limitExceeded(): StorageError { return new StorageError('limitExceeded', 'Storage limit exceeded'); }
 }
 
+/** What a write says when this reader is stopped for the account: reads go on, writes need a newer Colophon. */
+export const UPDATE_TO_WRITE = 'Update to a newer Colophon to keep writing to this library. What this device holds stays readable.';
+
 export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'cancelled';
 const sessionMessages: Record<SessionErrorCode, string> = {
   notReady: 'The library is not ready. Restore access and retry.',

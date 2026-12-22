@@ -1,0 +1,203 @@
+//! The law in force, in words and as data, for the drafting tools: the CLI's `colophon law` and
+//! the apps' Access page show the same thing. Nothing here signs or changes the account.
+use super::Account;
+use colophon_law::file::law_json;
+use colophon_law::show::{mermaid, validator_text, Names};
+use colophon_law::{law_keys, preview_all, warnings, Law, Level, Warning, World};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// A view of the law: data for an app and the same thing in words for a person.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LawView {
+    /// The data (JSON).
+    pub value: Value,
+    /// The same, in words.
+    pub text: String,
+}
+
+fn ok(value: Value, text: String) -> LawView {
+    LawView { value, text }
+}
+
+/// Labels for keys (the people's names for devices, passkeys and agents) and this library.
+struct Labels {
+    keys: BTreeMap<String, String>,
+    me: String,
+}
+
+impl Names for Labels {
+    fn account(&self, a: &str) -> String {
+        if a == self.me {
+            "this library".into()
+        } else {
+            a.to_owned()
+        }
+    }
+    fn key(&self, k: &str) -> String {
+        self.keys.get(k).cloned().unwrap_or_else(|| k.to_owned())
+    }
+}
+
+impl Account {
+    fn law_parts(&self) -> crate::v05::Result<(String, World, Law, Labels)> {
+        let (me, world) = self.law_world();
+        let names = Labels {
+            keys: self.key_labels(),
+            me: me.clone(),
+        };
+        let law = world
+            .law(&me)
+            .cloned()
+            .ok_or_else(|| crate::v05::malformed("this library has no law yet"))?;
+        Ok((me, world, law, names))
+    }
+
+    /// The law in force: `{"law"}` and its rules in words.
+    pub fn law_show(&self) -> crate::v05::Result<LawView> {
+        let (_, _, law, n) = self.law_parts()?;
+        let mut view = show(&law, &n);
+        if let Some(successor) = self.combined_into() {
+            view.value["combinedInto"] = json!(successor);
+            view.value["combinedFrozen"] = json!(self.is_combined_frozen());
+            view.text.push_str(&format!(
+                "Combined into {}\n",
+                successor.label.as_deref().unwrap_or("another library"),
+            ));
+        }
+        Ok(view)
+    }
+
+    /// The graph of the libraries and keys the law names: `{"mermaid"}`, and the same text.
+    pub fn law_graph(&self) -> crate::v05::Result<LawView> {
+        let (_, world, _, n) = self.law_parts()?;
+        let m = mermaid(&world, &n);
+        Ok(ok(json!({"mermaid": m}), m))
+    }
+
+    /// The warnings a draft would raise: `{"warnings"}` in words.
+    pub fn law_check(&self, draft: &Law) -> crate::v05::Result<LawView> {
+        let (me, world, _, n) = self.law_parts()?;
+        let mut after = world;
+        after.accounts.insert(me.clone(), draft.clone());
+        Ok(check(&after, &me, &n))
+    }
+
+    /// What a draft would newly allow and refuse for every key, what adopting it needs, and its
+    /// warnings: `{"changes", "adoptionNeeds", "warnings"}`.
+    pub fn law_preview(&self, draft: &Law) -> crate::v05::Result<LawView> {
+        let (me, world, law, n) = self.law_parts()?;
+        let mut after = world.clone();
+        after.accounts.insert(me.clone(), draft.clone());
+        Ok(preview(&world, &after, &law, draft, &me, &n))
+    }
+}
+
+fn show(law: &Law, n: &Labels) -> LawView {
+    let mut text = format!("Law at revision {}\n", law.revision);
+    for l in Level::ALL {
+        text.push_str(&format!(
+            "  {:<9} {}\n",
+            l.name(),
+            validator_text(law.validator(l), n)
+        ));
+    }
+    for g in &law.grants {
+        text.push_str(&format!(
+            "  grant {}: {} may {}{}\n",
+            g.id,
+            validator_text(&g.holder, n),
+            g.acts.join(", "),
+            if g.pass_on { " (may pass it on)" } else { "" }
+        ));
+    }
+    if law.amend_delay > 0 {
+        text.push_str(&format!(
+            "  changes wait {}s; cancel: {}\n",
+            law.amend_delay,
+            validator_text(&law.veto, n)
+        ));
+    }
+    ok(json!({"law": law_json(law)}), text.trim_end().to_owned())
+}
+
+fn warning_text(w: &Warning, n: &Labels) -> String {
+    match w {
+        Warning::GrantToBareKey { grant, key } => {
+            format!("grant {grant} is held by the key {} alone: if it is lost, only a change of the rules replaces it", n.key(key))
+        }
+        Warning::LawFrozen => "nobody could ever change these rules again".into(),
+        Warning::LawOpen => "anyone at all could change these rules".into(),
+        Warning::NamesMissingAccount(a) => {
+            format!("it names {a}, which this library does not know")
+        }
+        Warning::VetoOpen => "anyone at all could cancel a waiting change".into(),
+        Warning::LockedOut => {
+            "no key anywhere could change or recover these rules: you would be locked out".into()
+        }
+    }
+}
+
+fn check(after: &World, me: &str, n: &Labels) -> LawView {
+    let found: Vec<String> = warnings(after, me)
+        .iter()
+        .map(|w| warning_text(w, n))
+        .collect();
+    let text = if found.is_empty() {
+        "No warnings.".to_owned()
+    } else {
+        found
+            .iter()
+            .map(|w| format!("- {w}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    ok(json!({"warnings": found}), text)
+}
+
+fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &Labels) -> LawView {
+    let mut acts = law.named_acts();
+    for a in draft.named_acts() {
+        if !acts.contains(&a) {
+            acts.push(a);
+        }
+    }
+    let mut keys: Vec<String> = before
+        .accounts
+        .values()
+        .chain(after.accounts.values())
+        .flat_map(law_keys)
+        .collect();
+    keys.sort();
+    keys.dedup();
+    let mut changes = Vec::new();
+    let mut text = String::new();
+    for k in &keys {
+        for (account, allowed, refused) in
+            preview_all(before, after, std::slice::from_ref(k), &acts)
+        {
+            text.push_str(&format!("{} in {}:", n.key(k), n.account(&account)));
+            if !allowed.is_empty() {
+                text.push_str(&format!(" newly may {}.", allowed.join(", ")));
+            }
+            if !refused.is_empty() {
+                text.push_str(&format!(" may no longer {}.", refused.join(", ")));
+            }
+            text.push('\n');
+            changes.push(json!({"key": k, "label": n.key(k), "account": account, "allowed": allowed, "refused": refused}));
+        }
+    }
+    let asks = validator_text(&law.amend, n);
+    text.push_str(&format!("Adopting it needs {asks}."));
+    let warned: Vec<String> = warnings(after, me)
+        .iter()
+        .map(|w| warning_text(w, n))
+        .collect();
+    for w in &warned {
+        text.push_str(&format!("\nWarning: {w}"));
+    }
+    ok(
+        json!({"changes": changes, "adoptionNeeds": asks, "warnings": warned}),
+        text,
+    )
+}

@@ -9,6 +9,9 @@
 //! objects before anything changes, so an action prepared against a history that has since
 //! moved is refused by the verifier and leaves the account as it was.
 use super::{Account, Changes, Incoming};
+
+mod law;
+pub use law::{LawChange, LawEvidence};
 use crate::crypto::Entropy;
 use crate::v05::calls::CallConfig;
 use crate::v05::descriptor::{Controller, MemberRule, Role};
@@ -207,7 +210,12 @@ impl Finished {
             .map(|(seq, _)| format!("authority/{seq:08}.json"))
             .collect();
         for b in &self.pending {
-            if let Ok(e) = AuthEnvelope::parse(
+            if let Ok(receipt) = super::intake::receipt(b) {
+                out.push(crate::v05::engine::paths::receipt_path(
+                    &receipt.object,
+                    &receipt.by,
+                ));
+            } else if let Ok(e) = AuthEnvelope::parse(
                 b,
                 bounds::TRANSITION_ENVELOPE,
                 bounds::TRANSITION_ENVELOPE,
@@ -277,6 +285,7 @@ enum Work {
     Batch(PendingBatch),
     Operation(Box<PreparedOperation>),
     Link(Box<PreparedLink>),
+    MemberLink(Box<crate::v05::member_link::PreparedMemberLink>),
     Call(Box<PreparedCall>, Box<CallTarget>),
     /// A call at a home; the record paths when it is `POST /records/batch`.
     HomeCall(Box<PreparedCall>, Box<HomeCall>, Vec<String>),
@@ -425,18 +434,25 @@ impl Account {
         if call {
             self.refuse_call_if_stopped()
         } else {
-            self.refuse_if_stopped()
+            self.refuse_if_stopped()?;
+            if self.is_combined_frozen() {
+                return Err(Failure::Refused(Reason::NotGranted));
+            }
+            Ok(())
         }
     }
 
-    fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
+    pub(super) fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
         self.d.verdict.writable_objects(&self.d.effective)
     }
 
     /// Writes need a clean history and no rollback (§13.3).
-    fn require_writable(&self) -> Result<()> {
+    pub(super) fn require_writable(&self) -> Result<()> {
         self.refuse_if_stopped()?;
         self.d.auth.require_clean()?;
+        if self.is_combined_frozen() {
+            return Err(Failure::Refused(Reason::NotGranted));
+        }
         if self.d.verdict.rollback {
             return Err(Failure::Refused(Reason::Rollback));
         }
@@ -473,7 +489,7 @@ impl Account {
         }
     }
 
-    fn batch_action(&self, name: &str, batch: PendingBatch) -> PendingAction {
+    pub(super) fn batch_action(&self, name: &str, batch: PendingBatch) -> PendingAction {
         let steps = batch.steps().to_vec();
         self.pending_for(name, Work::Batch(batch), steps)
     }
@@ -483,6 +499,42 @@ impl Account {
     pub fn suggest_signers(&self, available: &[String], need: SignerChoice) -> Result<Vec<String>> {
         let k = self.d.auth.state().keyring();
         let st = self.d.auth.state();
+        if st.adopted() {
+            let act = match need {
+                SignerChoice::Member => "grant",
+                SignerChoice::Rekey => "rekey",
+                SignerChoice::Control | SignerChoice::Recovery => "transition",
+                SignerChoice::KeyringAdd => "keyring",
+                SignerChoice::Veto => "veto",
+            };
+            let mut keys: Vec<_> = available
+                .iter()
+                .filter(|id| {
+                    st.signer_directory().contains_key(*id)
+                        && st.controller_provisional(id).is_none()
+                        && !st.suspended(id, self.now_ms)
+                })
+                .cloned()
+                .collect();
+            keys.sort();
+            keys.dedup();
+            if keys.is_empty() || !st.permits_at(&keys, act, self.now_ms) {
+                return Err(Failure::BadSignature(
+                    "no available signers meet the law".into(),
+                ));
+            }
+            // Validators are monotone. Drop redundant votes without enumerating subsets.
+            for i in (0..keys.len()).rev() {
+                if keys.len() == 1 {
+                    break;
+                }
+                let key = keys.remove(i);
+                if !st.permits_at(&keys, act, self.now_ms) {
+                    keys.insert(i, key);
+                }
+            }
+            return Ok(keys);
+        }
         let usable: Vec<&Controller> = available
             .iter()
             .filter_map(|id| k.controllers.get(id))
@@ -617,6 +669,21 @@ impl Account {
         Ok(self.batch_action("renew", batch))
     }
 
+    /// Widen a current member's record access with the control rule.
+    pub fn begin_widen(
+        &self,
+        member: &str,
+        records: &[Value],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
+        let batch = crate::v05::write::records::prepare_widen(
+            &self.writable_objects(), self.now_ms, signers, member, records, &self.d.keys, seed,
+        )?;
+        Ok(self.batch_action("widen", batch))
+    }
+
     /// End a member (§9.5): `kept` and `heads` from the headers this account holds, and, unless
     /// the vault is retiring, a new epoch sealed without the member. While the vault is
     /// retiring the entry carries no epochs and the action's [`ActionInfo`] says a `rekey` is
@@ -728,9 +795,28 @@ impl Account {
     }
 
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
-    /// its epoch 1, sealed to the vault. The signers must meet the control rule. No member
-    /// gains access by this: a grant made afterwards names the namespace.
+    /// its epoch 1, sealed to the vault. Open one to an existing member afterwards with widen.
     pub fn begin_add_namespaces(
+        &self,
+        declarations: &[NamespaceDeclaration],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        // Working choice (6 December 2026): one way to open a new namespace to an existing
+        // member, `widen` after the declaration. Readers still accept `namespace.add.v2`
+        // entries with members, so a library that holds one keeps working.
+        if declarations.iter().any(|d| !d.members.is_empty()) {
+            return Err(crate::v05::malformed(
+                "namespace.add: declare the namespace, then open it to a member with widen",
+            ));
+        }
+        self.begin_add_namespaces_with_members(declarations, signers, seed)
+    }
+
+    /// `namespace.add.v2` with member grants on the declaration, which apps no longer write.
+    /// Kept for reader vectors and tests of entries already in libraries.
+    #[doc(hidden)]
+    pub fn begin_add_namespaces_with_members(
         &self,
         declarations: &[NamespaceDeclaration],
         signers: &[String],
@@ -750,6 +836,72 @@ impl Account {
             s.keys = keys;
         }
         Ok(a)
+    }
+
+    /// Replace a kind document under the account's control rule.
+    pub fn begin_update_kind(
+        &self,
+        namespace: &str,
+        document: Value,
+        signers: &[String],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
+        let batch = prepare_signed(
+            &self.writable_objects(),
+            self.now_ms,
+            Kind::UpdateKind {
+                namespace: namespace.into(),
+                document,
+            },
+            self.now_ms,
+            signers,
+        )?;
+        Ok(self.batch_action("kind.update", batch))
+    }
+
+    /// Sign a member-link attestation using this account's own controller identity.
+    pub fn begin_member_link_proof(
+        &self,
+        project: &str,
+        member: &str,
+        home: &str,
+    ) -> Result<PendingAction> {
+        self.refuse_call_if_stopped()?;
+        let super::Identity::Controller(id) = &self.me else {
+            return Err(Failure::Refused(Reason::OutOfScope));
+        };
+        let proof = crate::v05::member_link::PreparedMemberLink::new(
+            self.d.auth.state(),
+            id,
+            project,
+            member,
+            home,
+            self.now_ms,
+        )?;
+        let steps = vec![proof.step().clone()];
+        Ok(self.pending_for(
+            "member.link.proof",
+            Work::MemberLink(Box::new(proof)),
+            steps,
+        ))
+    }
+
+    /// Store a person's attestation under the project control rule.
+    pub fn begin_link_member(&self, proof: Value, signers: &[String]) -> Result<PendingAction> {
+        self.require_writable()?;
+        let batch = prepare_signed(
+            &self.writable_objects(),
+            self.now_ms,
+            Kind::LinkMember { proof },
+            self.now_ms,
+            signers,
+        )?;
+        Ok(self.batch_action("member.link", batch))
+    }
+
+    /// An attestation claimed in project history, for verification against the person's history.
+    pub fn member_link_proof(&self, member: &str) -> Option<&Value> {
+        self.d.auth.state().member_link(member)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1518,6 +1670,7 @@ impl Account {
             self.now_ms,
             self.first_seen.clone(),
             self.live.clone(),
+            self.waiting.clone(),
         );
         let mut out = Vec::new();
         // Bounded by the number of held pending objects and activations.
@@ -1546,7 +1699,7 @@ impl Account {
             Some(e) => {
                 // Put back what was applied: the same inputs rebuild the same account.
                 if !out.is_empty() {
-                    let (o, r, p, n, seen, live) = snapshot;
+                    let (o, r, p, n, seen, live, waiting) = snapshot;
                     // The candidate is built over the earlier live set, so it goes back first.
                     let settled = std::mem::replace(&mut self.live, live);
                     match self.candidate(&o, &r, &p, n) {
@@ -1557,6 +1710,7 @@ impl Account {
                             self.persisted = p;
                             self.now_ms = n;
                             self.first_seen = seen;
+                            self.waiting = waiting;
                         }
                         Err(_) => self.live = settled,
                     }
@@ -1679,7 +1833,7 @@ impl Account {
         &self,
         namespace: &str,
         kind: &str,
-        payload: Value,
+        mut payload: Value,
         level: Level,
         claimed_ms: Option<i64>,
         seed: [u8; 32],
@@ -1697,7 +1851,7 @@ impl Account {
             .ok_or(Failure::Refused(Reason::NotGranted))?;
         if !kind.starts_with("colophon.") {
             require(
-                crate::domain::role_allows(
+                self.modules().role_allows(
                     namespace,
                     kind,
                     super::derived::model_kind(&member.request.kind),
@@ -1705,20 +1859,11 @@ impl Account {
                 "an authenticated app or device is required for this kind",
             )?;
         }
-        if let Some(kinds) = self.d.auth.kinds(namespace) {
-            // A namespace declared with kind documents takes only what they describe.
-            if !kind.starts_with("colophon.") {
-                let document = kinds
-                    .get(kind)
-                    .ok_or_else(|| malformed("the namespace declares no such kind"))?;
-                document
-                    .check(&payload)
-                    .map_err(|why| malformed(format!("kind {kind}: {why}")))?;
-            }
-        } else if let Some(module) = crate::domain::module(namespace) {
+        let declared = self.d.auth.kinds(namespace).is_some();
+        if let Some(module) = self.modules().module(namespace).filter(|_| !declared) {
             if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
                 require(
-                    crate::domain::validate_input(&spec.input_schema, &payload),
+                    module.validate_input(&spec.input_schema, &payload),
                     "the payload does not match the operation schema",
                 )?;
             }
@@ -1735,6 +1880,29 @@ impl Account {
                 reason: "unavailable".into(),
                 detail: "Unlock the namespace epoch before writing".into(),
             }));
+        }
+        if declared {
+            if namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD {
+                crate::v05::names::normalize_payload(&mut payload)?;
+            }
+            if kind == "colophon.accept" {
+                let targets = crate::v05::records::resolution_targets(
+                    &json!({"kind": kind, "payload": payload}),
+                )
+                .ok_or_else(|| malformed("invalid proposal targets"))?;
+                self.d.check_kind_acceptance(namespace, &targets)?;
+            } else if !kind.starts_with("colophon.") {
+                self.d.check_kind_write(namespace, kind, &payload, &me)?;
+            }
+        } else if let Some(crate::domain::ProjectionState::Module(state)) = self
+            .d
+            .folded
+            .get(namespace)
+            .map(|f| &f.fold.state.projection)
+        {
+            state
+                .check_write(kind, &payload)
+                .map_err(|error| malformed(error.0))?;
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1806,6 +1974,9 @@ impl Account {
             None,
             seed,
         )?;
+        if accept {
+            self.d.check_kind_acceptance(namespace, proposals)?;
+        }
         let steps = vec![prepared.step().clone()];
         Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))
     }
@@ -2094,6 +2265,11 @@ impl Account {
                 extra.records.push(rec.clone());
                 finished.records.push(rec);
             }
+            Work::MemberLink(proof) => {
+                finished.artifact =
+                    Some(proof.finish(signatures, self.d.auth.state(), self.now_ms)?);
+                return Ok(finished);
+            }
             Work::Link(l) => {
                 require(signatures.len() == 1, "one signature per step")?;
                 let view = self.call_view()?;
@@ -2219,7 +2395,7 @@ impl Account {
             self.seeds.install(s, &account)?;
         }
         let built = self.apply_checked(&objects, &records, &keys, &finished, &account);
-        let d = match built {
+        let mut d = match built {
             Ok(d) => d,
             Err(e) => {
                 // Nothing was committed: forget a seed that was only staged for the check.
@@ -2229,6 +2405,47 @@ impl Account {
         };
         let persisted = self.persisted.clone();
         let now = self.now_ms;
+        if !self.waiting.is_empty()
+            && (!extra.objects.entries.is_empty() || !extra.objects.pending.is_empty())
+        {
+            let mut waiting = self.waiting.clone();
+            let mut promoted = Incoming::default();
+            let screen = super::intake::Screen {
+                held: &objects,
+                state: Some(d.auth.state()),
+                persisted: &persisted,
+                now,
+                scope: &self.scope,
+                take_records: d.verdict.stopped.is_none(),
+                recheck: true,
+            };
+            let result = screen
+                .apply(&mut promoted, &mut waiting)
+                .and_then(|intake| {
+                    if promoted.records.is_empty() && promoted.objects.pending.is_empty() {
+                        return Ok((intake, None));
+                    }
+                    super::check_bounds(&objects, &records, &promoted.objects, &promoted.records)?;
+                    super::union(&mut objects, &promoted.objects);
+                    super::union_records(&mut records, &promoted.records);
+                    self.apply_checked(&objects, &records, &keys, &finished, &account)
+                        .map(|candidate| (intake, Some(candidate)))
+                });
+            match result {
+                Ok((intake, candidate)) => {
+                    if let Some(candidate) = candidate {
+                        d = candidate;
+                    }
+                    finished.pending.extend(promoted.objects.pending);
+                    finished.records.extend(promoted.records);
+                    self.commit_intake(waiting, &intake);
+                }
+                Err(e) => {
+                    self.seeds.truncate(before_seeds);
+                    return Err(e);
+                }
+            }
+        }
         finished.changes = self.commit(d, objects, records, persisted, now);
         Ok(finished)
     }

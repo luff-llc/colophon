@@ -320,7 +320,7 @@ class ColophonJoin(
     }
 
     /** The files of an accepted history, stored where they are missing; one already stored must hold the same bytes. */
-    private fun store(files: Map<String, ByteArray>, request: ByteArray, member: String) {
+    internal fun store(files: Map<String, ByteArray>, request: ByteArray, member: String) {
         val medium = configuration.medium
         val held = medium.listing().map { it.path }.toSet()
         val writes = ArrayList<MediumWrite>()

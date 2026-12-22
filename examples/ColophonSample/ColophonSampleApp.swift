@@ -1,6 +1,5 @@
 import SwiftUI
 import ColophonSession
-import ColophonSessionUI
 
 @main struct ColophonSampleApp: App {
     // One library flow for the process, shared by every window. Build it in one place: more settings are coming.

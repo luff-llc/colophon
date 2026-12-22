@@ -1,7 +1,7 @@
 import Foundation
 
 // The contract between the library flow (what the SDK finds on a device and does about it) and
-// the shared screens that show it. The SDK decides the state; `ColophonSessionUI` renders it.
+// the app screens that show it. The SDK decides the state; the app renders it.
 // A person is never shown an SDK error: every state names what they can do next, and an action
 // that could not finish leaves a `LibraryNotice`, a sentence with at most one next step.
 //
@@ -29,6 +29,14 @@ public enum LibraryState: Sendable, Equatable {
     case removed(RemovedDevice)
     /// The home did not answer and there is nothing on the device to open.
     case unreachable
+}
+
+/// The kept library named by the open library's verified authority history.
+public struct LibrarySuccessor: Decodable, Equatable, Sendable {
+    public let into: String
+    public let address: String
+    public let at: String
+    public let label: String?
 }
 
 /// How the person arrived at an open library. Each value is reported once.
@@ -110,7 +118,22 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case passkeyNotForLibrary
         /// The chosen passkey opens a different library than the one on this device.
         case passkeyForAnotherLibrary
+        case expiryHomeRequired, expiryDurationInvalid
         case needsHomeFirst, notAvailableYet, keyPending
+        /// This device was let in to use the library, not to change its keys: a key of the library adds passkeys.
+        case ownerChangesKeys
+        /// No library is hosted for that purchase or setup code.
+        case noHostedLibraryFound
+        /// The change pasted from the computer isn't one that only adds this device's key to this library.
+        case keyChangeNotForThisDevice
+        /// A second home needs a second key first (a passkey): with one key a lost home could never be removed.
+        case homeNeedsSecondKey
+        /// The address typed for a home is not one this app can reach (it must be `https://`).
+        case homeAddressInvalid
+        /// The home did not accept the setup code, or answered nothing usable.
+        case homeRefused
+        /// The main home, or the only home, cannot be removed; make another home the main one first.
+        case homeCannotRemove
     }
     public var id: UUID
     public var kind: Kind
@@ -160,28 +183,63 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct LibraryHome: Sendable, Equatable {
+public struct LibraryHome: Sendable, Equatable, Identifiable {
     /// "LUFF", or the host of a home the person runs.
     public var name: String
     public var address: URL
     public var isDefault: Bool
+    /// The home's own ID in the library (empty for a home known only from the device note).
+    public var id: String = ""
+    /// The main home: it puts changes to the library's keys and homes in order.
+    public var isMain = false
+    /// The last sync could not reach it.
+    public var unreachable = false
     public init(name: String, address: URL, isDefault: Bool) { self.name = name; self.address = address; self.isDefault = isDefault }
+    public init(id: String, name: String, address: URL, isDefault: Bool, isMain: Bool, unreachable: Bool) {
+        self.init(name: name, address: address, isDefault: isDefault)
+        self.id = id; self.isMain = isMain; self.unreachable = unreachable
+    }
 }
 
 /// A request another device showed, read and checked, for the person to allow or refuse.
 public struct DeviceAsking: Sendable, Equatable, Identifiable {
+    /// What is asking: another device of the person's, an app from another maker, or an agent (a program acting for them).
+    public enum Kind: Sendable, Equatable { case device, app, agent }
     public var id: String
-    /// What the asking device calls itself. Shown as its own claim.
+    /// What the asking device, app or agent calls itself. Shown as its own claim.
     public var name: String
+    public var kind: Kind
     public var reads: [String]
     public var changes: [String]
-    public init(id: String, name: String, reads: [String], changes: [String]) {
-        self.id = id; self.name = name; self.reads = reads; self.changes = changes
+    /// The parts it may only suggest changes to: each change waits for the person (propose access).
+    public var suggests: [String]
+    /// The end of its access. Starts as the end the request asks for (nil: none); the approving screen may set an earlier
+    /// one before `allow`, never a later one.
+    public var ends: Date?
+    /// The end the request itself asked for, kept so the screen cannot offer a later one.
+    public let askedEnd: Date?
+    public init(id: String, name: String, kind: Kind = .device, reads: [String], changes: [String],
+                suggests: [String] = [], ends: Date? = nil) {
+        self.id = id; self.name = name; self.kind = kind; self.reads = reads; self.changes = changes
+        self.suggests = suggests; self.ends = ends; self.askedEnd = ends
+    }
+}
+
+/// A change an app or agent suggested, waiting for the person: who suggested it (its own name), which part of the
+/// library, what kind of change, and a short line of what it says when the change carries text.
+public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var namespace: String
+    public var from: String
+    public var kind: String
+    public var line: String?
+    public init(id: String, namespace: String, from: String, kind: String, line: String?) {
+        self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
     }
 }
 
 /// The flow an app holds for the life of its process. Implemented in `ColophonSession`
-/// (`DeviceLibraryFlow`); the screens in `ColophonSessionUI` take `any LibraryFlow`.
+/// (`DeviceLibraryFlow`); app screens take `any LibraryFlow`.
 /// Every method returns when the state has settled; none throws to the screen.
 @MainActor public protocol LibraryFlow: AnyObject, Observable {
     var state: LibraryState { get }
@@ -204,11 +262,34 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     var access: [LibraryAccess] { get }
     /// Nil while the library lives on this device only.
     var home: LibraryHome? { get }
+    /// Every home the library names, the main one first. Empty while the library lives on this device only.
+    var homes: [LibraryHome] { get }
+    /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent to
+    /// name this library. Nil without an open library and a home.
+    var libraryAddress: String? { get }
+    /// The kept library named by the verified history.
+    var combinedInto: LibrarySuccessor? { get }
+    /// Open the kept library through the ordinary device join.
+    func openKeptLibrary() async
+    /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`).
+    /// A requirement, not only an extension member: screens hold `any LibraryFlow`, and an extension-only member
+    /// would always answer the default there.
+    var canUseAnotherLibrary: Bool { get }
+    /// Whether this device holds a key that can change the library's keys (add a passkey, a security key or a home).
+    /// A device let in to read or write only can't; the screens hide those rows there and say who can.
+    var canChangeKeys: Bool { get }
+    /// Whether the app can find a library it hosts from the person's purchase or a rented home's setup code
+    /// (`findHostedLibrary(setupCode:)`). Only where `canUseAnotherLibrary`.
+    var canFindHostedLibrary: Bool { get }
 
     /// Reads the device and settles `state`. On a device with nothing, makes the library
     /// silently and ends in `.open(.created)`. If a passkey for a library is immediately
     /// available, the system sheet appears by itself.
     func start() async
+    #if DEBUG
+    /// Opens a copied library using an already admitted CLI member. Call before `start()`.
+    func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws
+    #endif
     func acknowledgeArrival()
     func dismissNotice()
     func passkeyNudgeShown()
@@ -219,6 +300,8 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     func addPasskey() async
     /// Asks for a passkey of an existing library and lets this device in with it.
     func signInWithPasskey() async
+    /// `signInWithPasskey()` at a home the app's service does not know (see the default below).
+    func signInWithPasskey(home: String) async
     /// Adds a hardware security key as a key of the library.
     func addSecurityKey(named name: String) async
     /// Adds and proves a key of the same kind before removing the old key.
@@ -237,10 +320,70 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     func refuse(_ asking: DeviceAsking) async
     func removeDevice(_ id: String) async
     func removeAccess(_ id: String) async
+    /// What apps and agents with propose access suggested in the parts this app changes, waiting for the person.
+    func suggestions() async -> [LibrarySuggestion]
+    /// Accept: the change is made, as the suggester's own. Decline: it is not. Either way it stops waiting.
+    func accept(_ suggestion: LibrarySuggestion) async
+    func decline(_ suggestion: LibrarySuggestion) async
+
+    /// Adds a home the person runs or rents, by its address (`https://host`) and the setup code it printed, if its door
+    /// asks for one. Needs a second key (a passkey) first. Signed with every key this device can use, so it takes effect
+    /// at once when those are all the library's keys; otherwise the home checks it for the library's waiting period.
+    func addHome(address: URL, setupCode: String?) async
+    /// Makes `id` the main home.
+    func makeMainHome(_ id: String) async
+    /// Removes a home. Refused for the main home and for the only home. Works while the home is down when every key of
+    /// the library signs.
+    func removeHome(_ id: String) async
 
     /// Moves this app's records of another or keyless library aside (never deletes them) and
     /// opens the device's library, making one if the device has none.
     func setAsideAndContinue() async
     /// Leaves the library on this device. Records that never reached a home are kept aside.
     func leave() async
+    /// Asks to join the library named by `address`; see the extension's documentation.
+    func useLibrary(address: String) async
+    func findHostedLibrary(setupCode: String?) async
+    /// This device's request to become a key of the library, as one line; see `DeviceLibraryFlow.keyRequest(named:)`.
+    func keyRequest(named name: String) async -> String?
+    /// Checks and signs the change the computer shows for that request; the answer line to paste back.
+    func signKeyChange(_ line: String) async -> String?
+}
+
+public extension LibraryFlow {
+    var combinedInto: LibrarySuccessor? { nil }
+    func openKeptLibrary() async {}
+
+
+    #if DEBUG
+    func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws { throw SessionError.notReady }
+    #endif
+    /// The library's address as one line, `<library ID> <home address>`, for an app from another maker or an agent
+    /// (`colophon request --account <ID> --home <address>`) to name this library. Nil without an open library and a home.
+    var libraryAddress: String? { nil }
+    /// Whether this device may switch to a library it already has elsewhere (`useLibrary(address:)`): only while the
+    /// library open here is this device's own new one, with nothing written in it yet.
+    var canUseAnotherLibrary: Bool { false }
+    var canChangeKeys: Bool { true }
+    var canFindHostedLibrary: Bool { false }
+    /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
+    /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
+    /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
+    func useLibrary(address: String) async {}
+    /// `signInWithPasskey()` for a library whose home the app's service does not know (a home the person runs): `home`
+    /// is that home's address (`https://host`) or the library's whole address (`<library ID> <home address>`). The
+    /// passkey still names the library; the home only says where to read its history.
+    func signInWithPasskey(home: String) async { await signInWithPasskey() }
+    /// Finds the library the person's purchase pays for (no setup code), or a rented home's setup code sets up, and asks
+    /// to join it, as `useLibrary(address:)` does.
+    func findHostedLibrary(setupCode: String?) async {}
+    func keyRequest(named name: String) async -> String? { nil }
+    func signKeyChange(_ line: String) async -> String? { nil }
+    func suggestions() async -> [LibrarySuggestion] { [] }
+    func accept(_ suggestion: LibrarySuggestion) async {}
+    func decline(_ suggestion: LibrarySuggestion) async {}
+    var homes: [LibraryHome] { home.map { [$0] } ?? [] }
+    func addHome(address: URL, setupCode: String?) async {}
+    func makeMainHome(_ id: String) async {}
+    func removeHome(_ id: String) async {}
 }

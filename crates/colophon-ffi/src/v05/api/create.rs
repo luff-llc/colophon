@@ -8,7 +8,7 @@ use super::fault::AccountError;
 use super::types::*;
 use super::{guard, Cell};
 use colophon_core::v05::account::{
-    default_policy, Account, CreateParams as CoreParams, CreateProgress, Creation,
+    default_policy, Account, CreateParams as CoreParams, CreateProgress, Creation, LibraryExpiry,
 };
 use colophon_core::v05::encoding::{digest, strict_parse};
 use colophon_core::v05::slots::SlotPlan as CoreSlotPlan;
@@ -89,6 +89,19 @@ fn account_stores(a: &Account) -> R<Vec<Store>> {
     Ok(out)
 }
 
+impl LibraryExpirySpec {
+    pub(super) fn checked(&self, now_ms: i64) -> colophon_core::v05::Result<LibraryExpiry> {
+        LibraryExpiry::new(&self.home, self.staging_prefix.as_deref(), self.expires_ms, now_ms)
+    }
+}
+
+/// Check whether this deadline and home can be used for a temporary library.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_check_library_expiry(expires: LibraryExpirySpec, now_ms: i64) -> Result<(), AccountError> {
+    guard(|| Ok(expires.checked(now_ms).map(|_| ())?))
+}
+
 impl AccountCreation {
     fn begin_inner(
         params: CreateParams,
@@ -145,7 +158,13 @@ impl AccountCreation {
                 entropy: seeds[1],
                 epoch_seed: seeds[2],
             };
-            let c = Creation::begin(p, identity_of_record(&identity_of)?, now_ms)?;
+            let c = Creation::begin_at_home(
+                p,
+                identity_of_record(&identity_of)?,
+                now_ms,
+                super::modules(),
+                params.expires.map(|expiry| expiry.checked(now_ms)).transpose()?,
+            )?;
             let stage = if c.prf_requests().is_empty() {
                 CreateStage::Genesis
             } else {
@@ -199,8 +218,7 @@ impl AccountCreation {
             Ok(())
         })
     }
-    /// Give the signatures for `steps`, in order. Returns the next stage: `Rekey` (read `steps`
-    /// again) or `Done` (take the result).
+    /// Give the signatures for `steps`, in order. Read `steps` again until `Done`.
     pub fn provide_signatures(
         &self,
         signatures: Vec<Signature>,
@@ -213,8 +231,9 @@ impl AccountCreation {
             };
             Ok(match c.provide_signatures(sigs)? {
                 CreateProgress::Continue(c) => {
-                    *g = Stage::Open(c, CreateStage::Rekey);
-                    CreateStage::Rekey
+                    let stage = if c.signing_expiry() { CreateStage::Expiry } else { CreateStage::Rekey };
+                    *g = Stage::Open(c, stage);
+                    stage
                 }
                 CreateProgress::Done(a) => {
                     *g = Stage::Done(a);

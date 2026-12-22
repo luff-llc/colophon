@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "org.luff.colophon"
-version = "0.6.0-dev"
+version = "0.8.0-dev"
 
 // The ABIs packaged (`-Pcolophon.abis=arm64-v8a` builds only what an arm64 emulator or device needs).
 val abis: List<String> = (findProperty("colophon.abis") as String?)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
@@ -38,6 +38,7 @@ android {
             // Outside layout.buildDirectory so `clean` cannot drop the cargo-ndk libraries.
             jniLibs.srcDir(layout.projectDirectory.dir("native/jni"))
         }
+        getByName("debug") { kotlin.srcDir("../kotlin/src/uiTesting/kotlin") }
         // The surface rules (shared with the JVM module's ApiSurfaceTest), checked over this library's classes.
         getByName("test") { kotlin.srcDir("../kotlin/src/surface/kotlin") }
         // Test helpers shared with the JVM tests: a scripted WebSocket server, a TLS server, test certificates.

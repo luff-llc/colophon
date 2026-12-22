@@ -97,7 +97,8 @@ fn open_as(
         src.clone(),
         listing,
         Identity::Member(member.to_string()),
-        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         saved,
         w.f.account.now_ms(),
     )
@@ -134,7 +135,8 @@ fn a_cold_open_reads_authority_first_and_no_record_until_unlocked() {
         w.src.clone(),
         w.src.listing(),
         Identity::Member(w.member.clone()),
-        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         None,
         w.f.account.now_ms(),
     )
@@ -172,7 +174,8 @@ fn a_source_of_another_account_is_refused() {
         src.clone(),
         src.listing(),
         Identity::Member(w.member.clone()),
-        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         None,
         w.f.account.now_ms(),
     );
@@ -325,7 +328,8 @@ fn a_checkpoint_that_does_not_verify_is_ignored_and_the_open_is_cold() {
         w.src.clone(),
         w.src.listing(),
         Identity::Member(w.member.clone()),
-        EngineOptions::new(w.f.account.id().as_str(), [1; 32]),
+        EngineOptions::new(w.f.account.id().as_str(), [1; 32])
+            .with_modules(support::data_modules::registry()),
         None,
         w.f.account.now_ms(),
     )
@@ -528,12 +532,13 @@ fn history_pages_and_operation_at() {
 fn reference(w: &World, records: &[HeldRecord]) -> Vec<(String, String)> {
     let auth = RecordAuthority::from_objects(w.f.account.objects(), w.f.account.now_ms()).unwrap();
     let mut keys = colophon_core::v05::records::EpochKeys::new();
-    let probe = Account::open(
+    let probe = Account::open_with_modules(
         w.f.account.objects().clone(),
         Vec::new(),
         None,
         Identity::Member(w.member.clone()),
         w.f.account.now_ms(),
+        &support::data_modules::registry(),
     )
     .unwrap();
     for step in probe.begin_unlock_epochs() {
@@ -714,6 +719,7 @@ fn the_engine_exposes_no_secret() {
     let o = format!(
         "{:?}",
         EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry())
     );
     assert!(
         !o.contains("119") && !o.contains("0x77") && !o.contains("[119"),
@@ -747,7 +753,8 @@ fn the_bounds_hold_for_a_hostile_listing_and_hostile_bytes() {
         w.src.clone(),
         huge,
         Identity::Member(w.member.clone()),
-        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
         None,
         w.f.account.now_ms(),
     );

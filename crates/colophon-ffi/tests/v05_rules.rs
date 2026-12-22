@@ -61,6 +61,7 @@ fn world(host: &mut Host) -> (MemSource, String, String, String) {
             policy_json: String::new(),
             signers: vec![d.clone()],
             rekey_signers: vec![d.clone()],
+            expires: None,
         },
         ident(&format!("controller:{d}")),
         T0,

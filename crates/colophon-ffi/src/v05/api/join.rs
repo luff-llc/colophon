@@ -63,6 +63,29 @@ fn entry_bytes(entries: Vec<ByteString>) -> R<Vec<Vec<u8>>> {
 }
 
 free_fn! {
+    /// The signed claim's destination and claimed person, before home verification.
+    pub fn account_member_link_claim(proof_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            bytes_ok(proof_json.as_bytes(), 20_480, "a member-link proof")?;
+            let proof = colophon_core::v05::encoding::strict_parse(proof_json.as_bytes())?;
+            let link = colophon_core::v05::member_link::MemberLink::parse(&proof)?;
+            Ok(serde_json::json!({"account": link.person.as_str(), "home": link.home,
+                "project": link.project.as_str(), "member": link.member, "controller": link.controller}).to_string())
+        })
+    }
+
+    /// Verify a member-link proof against a fresh signed head and its home history.
+    pub fn account_verify_member_link(proof_json: String, signed_head: Vec<u8>, entries: Vec<ByteString>, now_ms: i64) -> Result<(), AccountError> {
+        guard(|| {
+            bytes_ok(proof_json.as_bytes(), 20_480, "a member-link proof")?;
+            bytes_ok(&signed_head, 1 << 16, "a head")?;
+            let proof = colophon_core::v05::encoding::strict_parse(proof_json.as_bytes())?;
+            colophon_core::v05::member_link::verify_at_home(&proof, &signed_head, entry_bytes(entries)?, now_ms)?;
+            Ok(())
+        })
+    }
+}
+free_fn! {
     /// Accept a fetched history at an invite's head (core `v05::join::verify_at_head`): `ok`
     /// verdict, the history of `account`, every entry on the verified branch, the branch at least
     /// `seq` long with entry `seq` of body digest `head`, `member` (the key ID that signed the reads)

@@ -1,0 +1,15 @@
+[
+  {
+    "name": "purchase",
+    "version": 1,
+    "merge": "replace",
+    "fields": {
+      "app": { "type": "string", "max": 200 },
+      "product": { "type": "string", "max": 200 },
+      "jws": { "type": "string", "max": 16000 },
+      "renewal": { "type": "string", "max": 16000 }
+    },
+    "required": ["app", "jws", "product"],
+    "maxBytes": 40000
+  }
+]

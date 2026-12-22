@@ -29,7 +29,14 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "native05")]
+mod combine;
+
 type R<T> = Result<T, AccountError>;
+#[cfg(feature = "native05")]
+type CombineReader = Arc<AccountEngine>;
+#[cfg(not(feature = "native05"))]
+type CombineReader = AccountEngine;
 
 const DEFAULT_BATCH: u64 = 16_384;
 
@@ -142,6 +149,13 @@ pub(crate) fn fault_of(f: &Fault) -> ExchangeFault {
             o.what = Some(what.clone());
             o.code = Some(code.clone());
         }
+        Fault::AuthorityDeferred { home, detail } => {
+            o.kind = ExchangeFaultKind::Refused;
+            o.home = home.clone();
+            o.what = Some("authority".into());
+            o.code = Some("newerFormat".into());
+            o.why = Some(detail.clone());
+        }
         Fault::Conflict { home, path } => {
             (o.kind, o.home, o.path) = (
                 ExchangeFaultKind::Conflict,
@@ -239,6 +253,37 @@ pub(crate) enum Prepared {
     Action(colophon_core::v05::account::PendingAction),
     Denied(colophon_core::model::Denial),
 }
+/// A law entry's change: `{"operation": "amend"|"propose"|"proposeRecovery", "law": {…}}`,
+/// `{"operation": "cancel"}` or `{"operation": "act", "act": name}`.
+fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
+    use colophon_core::v05::account::LawChange;
+    let v = auth_json(change_json, "the law change")?;
+    let law = || -> R<colophon_law::Law> {
+        colophon_law::file::parse_law(&v["law"]).map_err(|e| AccountError::bad(format!("the law: {}", e.0)))
+    };
+    match v["operation"].as_str() {
+        Some("amend") => Ok(LawChange::Amend(law()?)),
+        Some("propose") => Ok(LawChange::Propose(law()?)),
+        Some("proposeRecovery") => Ok(LawChange::ProposeRecovery(law()?)),
+        Some("cancel") => Ok(LawChange::Cancel),
+        Some("act") => match v["act"].as_str() {
+            Some(name) => Ok(LawChange::Act(name.to_owned())),
+            None => Err(AccountError::bad("an act names its act")),
+        },
+        _ => Err(AccountError::bad("the law change names an operation")),
+    }
+}
+fn law_view(view: colophon_core::v05::Result<colophon_core::v05::account::LawView>) -> R<String> {
+    let view = view?;
+    let mut value = view.value;
+    value["text"] = Value::String(view.text);
+    Ok(value.to_string())
+}
+fn law_draft(draft_json: &str) -> R<colophon_law::Law> {
+    colophon_law::file::parse_law(&auth_json(draft_json, "the draft law")?)
+        .map_err(|e| AccountError::bad(format!("the draft law: {}", e.0)))
+}
+
 fn done(p: colophon_core::v05::Result<colophon_core::v05::account::PendingAction>) -> R<Prepared> {
     Ok(Prepared::Action(p?))
 }
@@ -326,6 +371,53 @@ impl AccountEngine {
             }
         })
     }
+    // Acquire the two engines in a stable order even when two apps request opposite combines.
+    fn with_destination<T>(&self, into: &AccountEngine, f: impl FnOnce(&Account, &Account) -> R<T>) -> R<T> {
+        if self.owner == into.owner {
+            return Err(AccountError::bad("choose two different libraries"));
+        }
+        if self.owner < into.owner {
+            self.acct(|from| into.acct(|kept| f(from, kept)))
+        } else {
+            into.acct(|kept| self.acct(|from| f(from, kept)))
+        }
+    }
+    // Hold the source signer, readers and destination at one verified snapshot, taking
+    // the locks in the same order as with_destination.
+    fn with_combine<T>(
+        &self,
+        into: &AccountEngine,
+        readers: &[CombineReader],
+        into_owner: &AccountEngine,
+        f: impl FnOnce(&Account, &[&Account], &Account, &Account) -> R<T>,
+    ) -> R<T> {
+        guard(|| {
+            let mut engines = vec![self, into, into_owner];
+            engines.extend(readers.iter().map(|reader| -> &AccountEngine { reader }));
+            engines.sort_unstable_by_key(|engine| engine.owner);
+            engines.dedup_by_key(|engine| engine.owner);
+            let mut locked = Vec::with_capacity(engines.len());
+            for engine in &engines {
+                let mut held = engine.eng.lock()?;
+                held.advance(0).map_err(|failure| {
+                    AccountError::integrity(format!("{}: {}", failure.code(), failure.detail()))
+                })?;
+                if held.is_locked() {
+                    return Err(AccountError::locked());
+                }
+                locked.push(held);
+            }
+            let account = |id| {
+                let index = engines
+                    .binary_search_by_key(&id, |engine| engine.owner)
+                    .expect("the combine account was selected before locking");
+                locked[index].account()
+            };
+            let readers = readers.iter().map(|reader| account(reader.owner)).collect::<Vec<_>>();
+            f(account(self.owner), &readers, account(into.owner), account(into_owner.owner))
+        })
+    }
+
     pub(crate) fn acct<T>(&self, f: impl FnOnce(&Account) -> R<T>) -> R<T> {
         self.run(|e| f(e.account()))
     }
@@ -389,6 +481,7 @@ impl AccountEngine {
                 }
             }
             let mut options = EngineOptions::new(&account, k);
+            options.modules = super::modules();
             options.namespaces = ns;
             options.batch = usize::try_from(if batch == 0 { DEFAULT_BATCH } else { batch })
                 .map_err(|_| AccountError::bound("batch"))?;
@@ -706,6 +799,17 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         done(e.account().begin_renew_shares(&member, &names(signers, "signers")?, sd[0]))
     }
+    /// Give a current member access to more of the library (`widen`): `records_json` is an array
+    /// of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
+    /// raising access in one; never lowering. Seals every epoch of each newly readable namespace
+    /// to the member. Same signers as a grant. 32 bytes of entropy.
+    fn begin_widen(member: String, records_json: String, signers: Vec<String>) Widen |e, s| {
+        let sd = seeds32(s, 1)?;
+        let Value::Array(records) = auth_json(&records_json, "the records")? else {
+            return Err(AccountError::bad("the records are an array"));
+        };
+        done(e.account().begin_widen(&member, &records, &names(signers, "signers")?, sd[0]))
+    }
     /// Revoke a member, keeping what `keep` says (§9.5). 32 bytes of entropy.
     fn begin_revoke(member: String, keep: RevokeKeep, signers: Vec<String>) Revoke |e, s| {
         let sd = seeds32(s, 1)?;
@@ -734,33 +838,46 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         done(e.account().begin_rekey(&names(namespaces, "namespaces")?, &names(signers, "signers")?, sd[0]))
     }
-    /// Declare namespaces after the genesis (`namespace.add`). `declarations_json` is an array
-    /// of `{"namespace": name, "kinds": [kind documents]}`. Each namespace starts at epoch 1,
-    /// sealed to the vault only; a member reaches it under a grant made afterwards. The signers
-    /// must meet the control rule. 32 bytes of entropy.
+    /// Declare namespaces with their kinds and optional grants to existing members.
+    /// Requires control. 32 bytes of entropy.
     fn begin_add_namespaces(declarations_json: String, signers: Vec<String>) AddNamespaces |e, s| {
         use colophon_core::v05::write::records::NamespaceDeclaration;
         let sd = seeds32(s, 1)?;
-        let Value::Array(items) = auth_json(&declarations_json, "the declarations")? else {
-            return Err(AccountError::bad("the declarations are an array"));
-        };
-        let mut declarations = Vec::with_capacity(items.len());
-        for item in items {
-            let (Some(namespace), Some(kinds), true) = (
-                item.get("namespace").and_then(Value::as_str),
-                item.get("kinds").and_then(Value::as_array),
-                item.as_object().is_some_and(|m| m.len() == 2),
-            ) else {
-                return Err(AccountError::bad(
-                    "a declaration is {namespace, kinds} and nothing else",
-                ));
-            };
-            declarations.push(NamespaceDeclaration {
-                namespace: namespace.to_string(),
-                kinds: kinds.clone(),
-            });
-        }
+        let declarations: Vec<NamespaceDeclaration> = serde_json::from_value(auth_json(&declarations_json, "the declarations")?)
+            .map_err(|err| AccountError::bad(err.to_string()))?;
         done(e.account().begin_add_namespaces(&declarations, &names(signers, "signers")?, sd[0]))
+    }
+    /// Replace one kind with an additive higher version. Requires control. No entropy.
+    fn begin_update_kind(namespace: String, document_json: String, signers: Vec<String>) UpdateKind |e, s| {
+        no_entropy(s)?;
+        done(e.account().begin_update_kind(&namespace, auth_json(&document_json, "the kind document")?, &names(signers, "signers")?))
+    }
+    /// A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
+    /// signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
+    /// for keys the new law adds. The steps then sign the body. No entropy.
+    fn begin_law(change_json: String, keys_json: Vec<String>, signers: Vec<String>, evidence: Vec<Signature>) Law |e, s| {
+        no_entropy(s)?;
+        let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
+        let signers = names(signers, "signers")?;
+        let evidence = cv::signatures(evidence)?;
+        let account = e.account();
+        let made = account.begin_law_evidence(law_change(&change_json)?, keys, &signers)?;
+        done(account.begin_law(made, evidence))
+    }
+    /// Enact a held law change whose delay has passed (the home records it). No entropy.
+    fn begin_law_enact(proposal: String) Law |e, s| {
+        no_entropy(s)?;
+        done(e.account().begin_law_enact(&proposal))
+    }
+    /// Prepare this person's controller signature on a project member-link proof. No entropy.
+    fn begin_member_link_proof(project: String, member: String, home: String) MemberLinkProof |e, s| {
+        no_entropy(s)?;
+        done(e.account().begin_member_link_proof(&project, &member, &home))
+    }
+    /// Store a member-link proof in the project under its control rule. No entropy.
+    fn begin_link_member(proof_json: String, signers: Vec<String>) LinkMember |e, s| {
+        no_entropy(s)?;
+        done(e.account().begin_link_member(auth_json(&proof_json, "the member-link proof")?, &names(signers, "signers")?))
     }
     /// An immediate additive `keyring` entry: controllers (typed), already-built slots (JSON
     /// each, at most 1 MiB in all) and policy fields (JSON, or empty). No entropy.
@@ -907,6 +1024,68 @@ begin_methods! {
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 impl AccountEngine {
+    /// Counts in this source member's readable snapshot.
+    pub fn copy_plan_json(&self) -> Result<String, AccountError> {
+        self.acct(|from| {
+            serde_json::to_string(&from.copy_plan()?)
+                .map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// The signed deadline of a temporary library, if it has one.
+    pub fn test_copy_expiry_ms(&self) -> Result<Option<u64>, AccountError> {
+        self.acct(|library| Ok(library.test_copy_expiry()))
+    }
+
+    /// Draft for the fresh library's ordinary law-adoption flow.
+    pub fn test_copy_law_json(&self, expires_ms: u64) -> Result<String, AccountError> {
+        self.acct(|copy| {
+            Ok(colophon_law::file::law_json(&copy.test_copy_law(expires_ms)?).to_string())
+        })
+    }
+
+    /// Return the detached publications for the destination host to sign with begin_import.
+    pub fn copy_run(&self, into: &AccountEngine) -> Result<String, AccountError> {
+        self.with_destination(into, |from, copy| {
+            let writes = copy.copy_run(&from.copy_plan()?)?;
+            serde_json::to_string(&writes).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// Preview a combine with this engine as source signer and other engines as source readers.
+    pub fn combine_plan_json(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<String, AccountError> {
+        self.with_combine(into, &readers, into, |from, readers, kept, _| {
+            let plan = Account::combine_plan(from, readers, kept, &keep_keys)?;
+            serde_json::to_string(&plan).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// Preview a combine into a new library.
+    pub fn combine_new_plan_json(&self, readers: Vec<CombineReader>, expires: Option<LibraryExpirySpec>) -> Result<String, AccountError> {
+        self.with_combine(self, &readers, self, |from, readers, _, _| {
+            let expires = expires.map(|expiry| expiry.checked(from.now_ms())).transpose()?;
+            Ok(from.combine_new_preview(readers, expires.as_ref())?.to_string())
+        })
+    }
+
+    /// The content this device is permitted to bring into the library during a combine.
+    pub fn combine_import_scope(&self) -> Result<Vec<String>, AccountError> {
+        self.acct(|account| Ok(account.combine_import_scope()))
+    }
+
+    /// Whether access for this signed request is waiting to take effect.
+    pub fn combine_import_pending(&self, request: Vec<u8>) -> Result<bool, AccountError> {
+        self.acct(|account| Ok(account.pending_combine_import(&request).is_some()))
+    }
+
+    /// Check that the destination admitted these exact imported records.
+    pub fn has_import(&self, space: String, batch_json: String) -> Result<bool, AccountError> {
+        let value = json(&batch_json, "the import batch")?;
+        let batch = serde_json::from_value(value)
+            .map_err(|_| AccountError::bad("the imported items are invalid"))?;
+        self.acct(|account| Ok(account.has_import(&space, &batch)?))
+    }
+
     /// The account ID (64 hex).
     pub fn id(&self) -> Result<String, AccountError> {
         self.acct(|a| Ok(a.id().as_str().to_string()))
@@ -1241,6 +1420,36 @@ impl AccountEngine {
     pub fn namespaces_json(&self) -> Result<String, AccountError> {
         self.run(|e| write_json!(e.account().declared_namespaces()))
     }
+    /// The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+    pub fn law_statement(&self, change_json: String, keys_json: Vec<String>, signers: Vec<String>) -> Result<Vec<u8>, AccountError> {
+        let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
+        let signers = names(signers, "signers")?;
+        let change = law_change(&change_json)?;
+        self.run(|e| Ok(e.account().begin_law_evidence(change, keys, &signers)?.statement_bytes()))
+    }
+    /// The law in force: `{"law", "text"}`, the rules as data and in words.
+    pub fn law_show_json(&self) -> Result<String, AccountError> {
+        self.run(|e| law_view(e.account().law_show()))
+    }
+    /// The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
+    pub fn law_graph_json(&self) -> Result<String, AccountError> {
+        self.run(|e| law_view(e.account().law_graph()))
+    }
+    /// The warnings a draft law would raise: `{"warnings", "text"}`.
+    pub fn law_check_json(&self, draft_json: String) -> Result<String, AccountError> {
+        let draft = law_draft(&draft_json)?;
+        self.run(|e| law_view(e.account().law_check(&draft)))
+    }
+    /// What a draft law would newly allow and refuse for every key, what adopting it needs and
+    /// its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
+    pub fn law_preview_json(&self, draft_json: String) -> Result<String, AccountError> {
+        let draft = law_draft(&draft_json)?;
+        self.run(|e| law_view(e.account().law_preview(&draft)))
+    }
+    /// The stored proof for one member, pending verification against the person's home.
+    pub fn member_link_proof_json(&self, member: String) -> Result<Option<String>, AccountError> {
+        self.run(|e| Ok(e.account().member_link_proof(&member).map(Value::to_string)))
+    }
     /// A namespace's folded view: JSON `{"ok":true,"value":{..}}` or `{"ok":false,"reason",..}`.
     pub fn view_json(&self, namespace: String) -> Result<String, AccountError> {
         self.run(|e| outcome_json!(e.view(&namespace)?))
@@ -1441,16 +1650,6 @@ impl AccountEngine {
     pub fn exchange_homes(&self) -> Result<Vec<Home>, AccountError> {
         self.run(|e| Ok(e.exchange_homes().iter().map(cv::home).collect()))
     }
-    /// Set (or clear, with an empty string) the storage bearer token for a home.
-    pub fn exchange_set_bearer(&self, home: String, token: String) -> Result<(), AccountError> {
-        if token.len() > 8192 {
-            return Err(AccountError::bound("a bearer token is at most 8 KiB"));
-        }
-        self.run(|e| {
-            e.exchange_set_bearer(&home, (!token.is_empty()).then_some(token));
-            Ok(())
-        })
-    }
     /// The next step of a pass with `home`: a request to send, a request that needs a fresh
     /// call, a request to wait for, or done.
     pub fn exchange_next(&self, home: String) -> Result<ExchangeStep, AccountError> {
@@ -1548,6 +1747,23 @@ impl AccountEngine {
     /// Homes whose verified receipt of `object` the account holds.
     pub fn receipted_by(&self, object: String) -> Result<Vec<String>, AccountError> {
         self.run(|e| Ok(e.receipted_by(&object)))
+    }
+}
+
+#[cfg(feature = "web05")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+impl AccountEngine {
+    /// Check whether this combine is already complete.
+    pub fn combine_run(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<(), AccountError> {
+        self.with_combine(into, &readers, into, |from, readers, kept, _| {
+            let _ = Account::combine_plan(from, readers, kept, &keep_keys)?;
+            if from.is_combined_frozen() && from.combined_into().is_some_and(|s| &s.into == kept.id()) {
+                return Ok(());
+            }
+            Err(colophon_core::v05::Failure::Unavailable(
+                "Combining needs signing sessions for both libraries.".into(),
+            ).into())
+        })
     }
 }
 

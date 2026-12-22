@@ -201,6 +201,8 @@ pub struct Session {
     heard_holding: BTreeMap<MemberId, u64>,
     presence: BTreeMap<MemberId, (Bytes, u64)>,
     clocks: BTreeMap<MemberId, Samples>,
+    /// Recent directed pings awaiting their first matching reply, oldest first.
+    pending_pings: VecDeque<(MemberId, u64)>,
     /// Freshness (§S3): the seed `fresh` values derive from, how many were made, the last
     /// ones sent, open windows per (member, key) with their lowest accepted `n`, and the
     /// last `fresh` answered per member.
@@ -305,6 +307,7 @@ impl Session {
             heard_holding: BTreeMap::new(),
             presence: BTreeMap::new(),
             clocks: BTreeMap::new(),
+            pending_pings: VecDeque::new(),
             fresh_seed: None,
             fresh_count: 0,
             own_fresh: VecDeque::new(),
@@ -643,6 +646,9 @@ impl Session {
             (k, v, age(*t)).hash(h);
         }
         self.clocks.hash(h);
+        for (peer, echo) in &self.pending_pings {
+            (peer, age(*echo)).hash(h);
+        }
         self.fresh_seed.hash(h);
         self.fresh_count.hash(h);
         for (id, t, c) in &self.own_fresh {
@@ -1698,6 +1704,10 @@ impl Session {
                 );
             }
             Body::Pong { t, echo, hold } => {
+                let Some(i) = self.pending_pings.iter().position(|(peer, t)| peer == &from && *t == echo) else {
+                    return;
+                };
+                self.pending_pings.remove(i);
                 let s = sample(now, t, echo, hold);
                 if let Some(best) = self.clocks.entry(from.clone()).or_default().push(s) {
                     Self::event(
@@ -2362,6 +2372,7 @@ impl Session {
                 }
                 self.send(out, None, false, Body::Bye { claim, leaving: true });
                 self.joined = false;
+                self.pending_pings.clear();
                 self.want = None;
                 self.gate = None;
             }
@@ -2545,7 +2556,16 @@ impl Session {
                 self.send(out, None, false, Body::Presence { payload });
             }
             Command::Ping { to } => {
-                self.send(out, Some(&to), false, Body::Ping { t: now.min(MAX_INT) });
+                const MAX_PENDING_PINGS: usize = 64;
+                let t = now.min(MAX_INT);
+                let key = (to.clone(), t);
+                if !self.pending_pings.contains(&key) {
+                    if self.pending_pings.len() == MAX_PENDING_PINGS {
+                        self.pending_pings.pop_front();
+                    }
+                    self.pending_pings.push_back(key);
+                }
+                self.send(out, Some(&to), false, Body::Ping { t });
             }
         }
     }

@@ -1,4 +1,4 @@
-# Known issues in 0.5.2
+# Known issues in 0.6.0
 
 What 0.5.0 does not do as a protocol is [spec §21.1](../spec/colophon-0.5.md#211-what-050-does-not-do),
 and the freeze conditions still open are in [§21](../spec/colophon-0.5.md#21-conformance-and-freeze).
@@ -82,6 +82,13 @@ in 0.5.x or in a host.
   runner on 19 November 2026 with code unchanged since the freeze, whose check passed, and it
   passes on the Macs (in the release workspace run and five repeats). Several homes are
   experimental (§21.1 item 3).
+- The Swift `swift-apple` check is not reliably green at v0.6.0. On 6 December 2026 it failed on
+  the hosted runner three times with different tests each time, and three local runs on a Mac at
+  the tagged commit (1a7a6809) had one to three failures each, never the same set. The tests are
+  `DeviceLibraryFlowTests.aSiblingOpensWhileTheSharedHistoryMovesAhead(competing: false)` (failed
+  two of three local runs), `EndToEndTests` restart-offline-past-the-timeout (one of three) and
+  `MainActorTests.aLargeBlobIsWrittenAndReadWithoutHoldingTheMainActor` (one of three). Each
+  waits on wall-clock timing; none points at a product fault. They are fixed in 0.7.
 - `scripts/test-js.sh` fails a run whose tests all passed when it finds a relay or browser
   process left behind; on 19 November 2026 two of four runs on a Mac were failed that way and
   the next was clean. The leftovers looked like the headless browser's helpers outliving the run.

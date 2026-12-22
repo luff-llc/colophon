@@ -570,6 +570,29 @@ impl Renew {
     }
 }
 
+/// A controller-approved increase in a current member's record access.
+pub(crate) struct Widen {
+    pub member: String,
+    pub records: Vec<super::terms::RecordsEntry>,
+    pub shares: Vec<EpochSeals>,
+}
+
+impl Widen {
+    pub fn parse(mut fields: Obj) -> Result<Self> {
+        let member = fields.key_id("member")?;
+        let records = Self::parse_records(fields.value("records")?)?;
+        let shares = parse_epochs(fields.array("shares")?, "shares", &mut Unknown::default())?;
+        fields.finish_closed()?;
+        Ok(Self { member, records, shares })
+    }
+
+    pub fn parse_records(value: Value) -> Result<Vec<super::terms::RecordsEntry>> {
+        let terms = Terms::parse(serde_json::json!({"records": value}), TermsKind::Member)?;
+        terms.unknown().check()?;
+        Ok(terms.records().ok_or_else(|| malformed("widen needs records"))?.to_vec())
+    }
+}
+
 /// One `revoke.heads` item: a header of the member in a namespace (§9.5).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RevokeHead {

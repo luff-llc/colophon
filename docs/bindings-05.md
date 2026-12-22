@@ -156,7 +156,7 @@ operation_at_json blob_manifest_json`. Progress: `load refresh(listing) apply_pa
 finish_unlock_slot(index, list<UnlockSecret>) finish_unlock_epochs(list<EpochAnswer>) apply_live stale_live
 live_verdicts missing_covered budget_scope_unavailable rejudged save(nonce_seed) verify_batch(limit)`. Blobs:
 `begin_blob open_blob_chunk blob_chunk read_blob blob_availability required_blob_fetches`. Live: `begin_live_write
-finish_live_write`. Exchange: `exchange_homes exchange_set_bearer exchange_next(home) exchange_begin_call exchange_provide_call
+finish_live_write`. Exchange: `exchange_homes exchange_next(home) exchange_begin_call exchange_provide_call
 exchange_answer(home, ticket, HttpAnswer) exchange_want_blob receipted_by`. Session: `record_due set_read_scope lock is_locked
 transfer_seed accept_seed_transfer exchange_abort source_faults version_paths
 begin_link begin_call` (a link or call's envelope is `Written.artifact`).
@@ -456,8 +456,8 @@ scales with it is parsed or allocated.
 * Binary argument: 40 MiB (a `ListedPath`, `ByteString`, `Store` list: 262,144 items; the objects of
   `AuthorityObjects` and `earlier_attempts` 40 MiB in all). Name lists (signers, namespaces, slot
   controllers, shown transitions, local keys): 256. Entropy: exactly the 32, 64 or 96 bytes the call says;
-  the sealed-state key 32. Signatures list 256; signature or assertion field 64 KiB. Bearer token 8 KiB;
-  call 16 KiB; HTTP response body 128 MiB; headers 256; blob chunk 64 KiB (writer) and 1 MiB (open); QR
+  the sealed-state key 32. Signatures list 256; signature or assertion field 64 KiB.
+  Call 16 KiB; HTTP response body 128 MiB; headers 256; blob chunk 64 KiB (writer) and 1 MiB (open); QR
   payload 4 KiB; limiter state 64 KiB; a request or entry blob 40 MiB. The core adds its own bounds.
 
 A callback that returns garbage is judged by the core. A callback that fails is `Host` with its message. A

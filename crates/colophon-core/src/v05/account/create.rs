@@ -8,7 +8,7 @@
 //! signs the genesis (the control rule, plus a possession proof for every other controller),
 //! then signs the `rekey`. The new seed is made from the host's bytes and lives inside the
 //! [`Creation`] and, afterwards, the [`Account`]; it is never returned.
-use super::{Account, Identity};
+use super::{Account, Identity, LawChange, LawEvidence, PendingAction};
 use crate::crypto::Entropy;
 use crate::v05::descriptor::{Controller, Role};
 use crate::v05::history::Objects;
@@ -17,10 +17,85 @@ use crate::v05::slots::{PrfRequest, PrfResult, SlotBuild, SlotPlan, SlotTarget};
 use crate::v05::vault::VaultSeed;
 use crate::v05::write::authority::{prepare_genesis, GenesisParams, PendingBatch};
 use crate::v05::write::records::prepare_rekey;
-use crate::v05::write::{SignatureResult, SigningStep};
+use crate::v05::write::{SignatureResult, SigningStep, StepRole};
 use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+/// A signed test-library deadline and the home it is intended for.
+#[derive(Clone, Debug)]
+pub struct LibraryExpiry {
+    expires_ms: u64,
+    origin: String,
+}
+
+fn home_origin(home: &str) -> Option<&str> {
+    let (scheme, rest) = home.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    if !matches!(scheme, "http" | "https")
+        || authority.is_empty()
+        || home.contains(['?', '#', '@', '\\'])
+        || home.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    Some(&home[..scheme.len() + 3 + authority.len()])
+}
+
+/// Return the origin if the address is the configured staging home or a loopback home.
+pub fn check_expiring_home<'a>(home: &'a str, staging_prefix: Option<&str>) -> Result<&'a str> {
+    let allowed = home_origin(home).filter(|origin| {
+        let (scheme, authority) = origin.split_once("://").unwrap_or_default();
+        let local = authority.eq_ignore_ascii_case("localhost")
+            || authority.rsplit_once(':').is_some_and(|(host, port)| {
+                host.eq_ignore_ascii_case("localhost") && port.parse::<u16>().is_ok()
+            })
+            || authority.trim_matches(['[', ']']).parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+            || authority.parse::<std::net::SocketAddr>().is_ok_and(|addr| addr.ip().is_loopback());
+        let staging = staging_prefix.is_some_and(|prefix| {
+            let prefix = prefix.trim_end_matches('/');
+            prefix.strip_suffix("/v1/libraries").unwrap_or(prefix) == *origin
+        });
+        local || (scheme == "https" && staging && crate::v05::terms::valid_audience(home))
+    });
+    allowed.ok_or_else(|| malformed(
+        "library expiry requires a loopback home or the HTTPS staging home set by COLOPHON_STAGING_PREFIX",
+    ))
+}
+
+impl LibraryExpiry {
+    /// Validate the home and a future deadline, using the signed law's second precision.
+    pub fn new(home: &str, staging_prefix: Option<&str>, expires_ms: u64, now_ms: i64) -> Result<Self> {
+        let origin = check_expiring_home(home, staging_prefix)?.to_owned();
+        let expiry = Self { expires_ms: expires_ms / 1000 * 1000, origin };
+        expiry.check_time(now_ms)?;
+        Ok(expiry)
+    }
+
+    /// The validated deadline in milliseconds since the Unix epoch.
+    pub fn expires_ms(&self) -> u64 {
+        self.expires_ms
+    }
+
+    pub(crate) fn check_time(&self, now_ms: i64) -> Result<()> {
+        require(
+            self.expires_ms > now_ms.max(0) as u64 && self.expires_ms <= 253_402_300_799_000,
+            "the library expiry must be a future date",
+        )
+    }
+
+    pub(crate) fn check_destination(&self, into: &Account) -> Result<()> {
+        self.check_time(into.now_ms)?;
+        require(
+            into.test_copy_expiry() == Some(self.expires_ms)
+                && matches!(into.homes().as_slice(), [home]
+                    if matches!(home.endpoints.as_slice(), [endpoint]
+                        if home_origin(endpoint) == Some(self.origin.as_str()))),
+            "the kept library needs the requested expiry and home",
+        )
+    }
+}
 
 /// What to create. Everything here is public except the vault seed and the two entropy seeds,
 /// which the host draws fresh for this one action; `Debug` prints none of them.
@@ -98,13 +173,24 @@ pub fn default_policy() -> Value {
 
 /// A creation in progress.
 pub struct Creation {
+    modules: crate::domain::ModuleRegistry,
     params: CreateParams,
     me: Identity,
     now_ms: i64,
-    seed: VaultSeed,
+    seed: Option<VaultSeed>,
     stage: CStage,
+    expires: Option<LibraryExpiry>,
 }
 enum CStage {
+    ExpiryEvidence {
+        account: Box<Account>,
+        evidence: LawEvidence,
+        steps: Vec<SigningStep>,
+    },
+    ExpiryLaw {
+        account: Box<Account>,
+        action: Box<PendingAction>,
+    },
     Prf {
         builds: Vec<SlotBuild>,
         requests: Vec<PrfRequest>,
@@ -137,6 +223,7 @@ impl std::fmt::Debug for Creation {
             "Creation({})",
             match &self.stage {
                 CStage::Prf { .. } => "awaiting PRF",
+                CStage::ExpiryEvidence { .. } | CStage::ExpiryLaw { .. } => "awaiting expiry signatures",
                 CStage::Genesis { .. } => "awaiting the genesis signatures",
                 CStage::Rekey { .. } => "awaiting the rekey signatures",
             }
@@ -146,9 +233,33 @@ impl std::fmt::Debug for Creation {
 
 impl Creation {
     /// Start a creation at the clock `now_ms`, to be opened as `me` (a controller of the new
-    /// keyring, or a member the account will have).
+    /// keyring, or a member the account will have). The new account has no data modules.
     pub fn begin(params: CreateParams, me: Identity, now_ms: i64) -> Result<Self> {
+        Self::begin_with_modules(params, me, now_ms, crate::domain::ModuleRegistry::default())
+    }
+
+    /// Start a creation with the registry the new account will use.
+    pub fn begin_with_modules(
+        params: CreateParams,
+        me: Identity,
+        now_ms: i64,
+        modules: crate::domain::ModuleRegistry,
+    ) -> Result<Self> {
+        Self::begin_at_home(params, me, now_ms, modules, None)
+    }
+
+    /// Start creation, optionally signing the same expiry law as a test copy before returning.
+    pub fn begin_at_home(
+        params: CreateParams,
+        me: Identity,
+        now_ms: i64,
+        modules: crate::domain::ModuleRegistry,
+        expires: Option<LibraryExpiry>,
+    ) -> Result<Self> {
         crate::v05::write::check_issued(now_ms)?;
+        if let Some(expiry) = &expires {
+            expiry.check_time(now_ms)?;
+        }
         require(
             (1..=200).contains(&params.label.len()),
             "the label is 1 to 200 bytes",
@@ -198,10 +309,12 @@ impl Creation {
             .flat_map(|b| b.prf_requests().iter().cloned())
             .collect();
         let c = Self {
+            modules,
             params,
             me,
             now_ms,
-            seed,
+            seed: Some(seed),
+            expires,
             stage: CStage::Prf {
                 builds,
                 requests,
@@ -225,19 +338,28 @@ impl Creation {
     /// The exact bodies to sign now: the genesis with its possession proofs, then the `rekey`.
     pub fn steps(&self) -> &[SigningStep] {
         match &self.stage {
-            CStage::Genesis { steps, .. } | CStage::Rekey { steps, .. } => steps,
+            CStage::Genesis { steps, .. } | CStage::Rekey { steps, .. }
+            | CStage::ExpiryEvidence { steps, .. } => steps,
+            CStage::ExpiryLaw { action, .. } => action.steps(),
             CStage::Prf { .. } => &[],
         }
+    }
+
+    /// Whether the remaining signatures are for the test-library law.
+    pub fn signing_expiry(&self) -> bool {
+        matches!(self.stage, CStage::ExpiryEvidence { .. } | CStage::ExpiryLaw { .. })
     }
 
     /// Give the PRF assertions and outputs, one per request in order: the slots are built,
     /// opened again and checked, and the genesis body is made.
     pub fn provide_prf(self, mut results: Vec<PrfResult>) -> Result<Self> {
         let Self {
+            modules,
             params,
             me,
             now_ms,
             seed,
+            expires,
             stage,
         } = self;
         let CStage::Prf {
@@ -252,11 +374,12 @@ impl Creation {
             results.len() == requests.len(),
             "one assertion and output per PRF request",
         )?;
+        let seed_ref = seed.as_ref().ok_or_else(|| malformed("missing creation seed"))?;
         let mut slots = Vec::new();
         for b in builds {
             let n = b.prf_requests().len();
             let mine: Vec<PrfResult> = results.drain(..n).collect();
-            slots.push(b.finish(&seed, &mine)?.to_value()?);
+            slots.push(b.finish(seed_ref, &mine)?.to_value()?);
         }
         let any_recover = controllers.values().any(|c| c.has(&Role::Recover));
         let mut keyed: Vec<(String, Value)> = Vec::new();
@@ -271,7 +394,7 @@ impl Creation {
             "addThreshold": params.add_threshold.unwrap_or(1),
             "countBy": if params.count_by_holders { "holders" } else { "keys" },
             "policy": params.policy.clone().unwrap_or_else(default_policy),
-            "vault": seed.public()?.to_value(),
+            "vault": seed_ref.public()?.to_value(),
             "slots": slots,
         });
         let batch = prepare_genesis(
@@ -285,10 +408,12 @@ impl Creation {
             now_ms,
         )?;
         Ok(Self {
+            modules,
             params,
             me,
             now_ms,
             seed,
+            expires,
             stage: CStage::Genesis {
                 steps: batch.steps().to_vec(),
                 batch,
@@ -300,13 +425,26 @@ impl Creation {
     /// second round (the first `rekey`) when namespaces are declared; then the account.
     pub fn provide_signatures(self, signatures: Vec<SignatureResult>) -> Result<CreateProgress> {
         let Self {
+            modules,
             params,
             me,
             now_ms,
             seed,
+            expires,
             stage,
         } = self;
         match stage {
+            CStage::ExpiryEvidence { account, evidence, .. } => {
+                let action = account.begin_law(evidence, signatures)?;
+                Ok(CreateProgress::Continue(Box::new(Self {
+                    modules, params, me, now_ms, seed, expires,
+                    stage: CStage::ExpiryLaw { account, action: Box::new(action) },
+                })))
+            }
+            CStage::ExpiryLaw { mut account, action } => {
+                account.finish(*action, signatures)?;
+                Ok(CreateProgress::Done(account))
+            }
             CStage::Prf { .. } => Err(malformed("the PRF assertions have not been provided")),
             CStage::Genesis { batch, .. } => {
                 let records = batch.finish(signatures)?;
@@ -315,8 +453,7 @@ impl Creation {
                     ..Objects::default()
                 };
                 if params.namespaces.is_empty() {
-                    let account = open_created(objects, me, now_ms, seed)?;
-                    return Ok(CreateProgress::Done(Box::new(account)));
+                    return Self::after_initial_signatures(objects, modules, params, me, now_ms, seed, expires);
                 }
                 let (batch, keys) = prepare_rekey(
                     &objects,
@@ -328,10 +465,12 @@ impl Creation {
                 )?;
                 let steps = batch.steps().to_vec();
                 Ok(CreateProgress::Continue(Box::new(Self {
+                    modules,
                     params,
                     me,
                     now_ms,
                     seed,
+                    expires,
                     stage: CStage::Rekey {
                         objects,
                         batch,
@@ -351,15 +490,52 @@ impl Creation {
                     .entries
                     .extend(records.entries.iter().map(|(_, e)| e.clone()));
                 drop(keys);
-                let account = open_created(objects, me, now_ms, seed)?;
-                Ok(CreateProgress::Done(Box::new(account)))
+                Self::after_initial_signatures(objects, modules, params, me, now_ms, seed, expires)
             }
         }
     }
+
+    fn after_initial_signatures(
+        objects: Objects,
+        modules: crate::domain::ModuleRegistry,
+        params: CreateParams,
+        me: Identity,
+        now_ms: i64,
+        seed: Option<VaultSeed>,
+        expires: Option<LibraryExpiry>,
+    ) -> Result<CreateProgress> {
+        let account = Box::new(open_created(objects, me.clone(), now_ms,
+            seed.ok_or_else(|| malformed("missing creation seed"))?, &modules)?);
+        let Some(expiry) = &expires else { return Ok(CreateProgress::Done(account)); };
+        let evidence = account.begin_law_evidence(
+            LawChange::Amend(account.test_copy_law(expiry.expires_ms())?),
+            vec![],
+            &params.signers,
+        )?;
+        let body = evidence.statement_bytes();
+        let steps = evidence.signers().iter().enumerate().map(|(i, id)| {
+            let descriptor = account.d.auth.state().signer_directory().get(id)
+                .ok_or_else(|| malformed("library expiry needs a key that can change the library"))?
+                .key();
+            require(descriptor.webauthn().is_none(), "library expiry needs a device key")?;
+            let role = if i == 0 { StepRole::Primary } else { StepRole::Cosignature };
+            Ok(SigningStep::new("".into(), body.clone(), id.clone(), role, descriptor.clone(), false))
+        }).collect::<Result<_>>()?;
+        Ok(CreateProgress::Continue(Box::new(Self {
+            modules, params, me, now_ms, seed: None, expires,
+            stage: CStage::ExpiryEvidence { account, evidence, steps },
+        })))
+    }
 }
 
-fn open_created(objects: Objects, me: Identity, now_ms: i64, seed: VaultSeed) -> Result<Account> {
-    let mut account = Account::open(objects, Vec::new(), None, me, now_ms)?;
+fn open_created(
+    objects: Objects,
+    me: Identity,
+    now_ms: i64,
+    seed: VaultSeed,
+    modules: &crate::domain::ModuleRegistry,
+) -> Result<Account> {
+    let mut account = Account::open_with_modules(objects, Vec::new(), None, me, now_ms, modules)?;
     let id = account.id().clone();
     account.adopt_seed(seed, &id)?;
     Ok(account)

@@ -4,8 +4,8 @@ import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.j
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
-  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type WriteReceipt, type ServiceGrant,
+  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
+  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
 import { canonicalJson, narrowedTerms, SessionWorker } from './worker.js';
@@ -279,13 +279,28 @@ export class ColophonSession {
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.worker.revoke(memberId, signal)); }
-  /**
-   * Declares namespaces after creation with the owner controller: each `{namespace, kinds}` carries the namespace's kind
-   * documents (name, version, fields, required, maxBytes and a merge rule: `replace`, `fields` or `append`). The entry
-   * is signed history, so every member and home holds the same documents. No member gains access by it.
-   */
+  /** Declares namespaces with kind documents. Open one to an existing member afterwards with widen. */
   addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
     return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal));
+  }
+  /** Replaces one kind document with an additive higher version. */
+  updateKind(namespace: string, document: unknown): Promise<void> {
+    return this.owner(signal => this.worker.updateKind(namespace, JSON.stringify(document), signal));
+  }
+  /** Signs an attestation from this person's account for a member key in a project account. */
+  async memberLinkProof(project: string, member: string, home: string): Promise<Uint8Array> {
+    this.worker.requireOwnerController();
+    await this.restore();
+    return this.worker.memberLinkProof(project, member, home, this.life.signal);
+  }
+  /** Verifies a member-link attestation at the person's home and stores it in this project. */
+  linkMember(proof: Uint8Array, transport?: HomeTransport): Promise<void> {
+    return this.owner(signal => this.worker.linkMember(proof, transport, signal));
+  }
+  /** Resolves a project member's stored link at the person's home. */
+  async linkedPerson(member: string, transport?: HomeTransport): Promise<LinkedPerson | undefined> {
+    await this.restore();
+    return this.worker.linkedPerson(member, transport, this.life.signal);
   }
   /** Admits this device's member key with the owner controller it also holds, for this session's namespaces. */
   admitThisDevice(): Promise<void> { return this.owner(signal => this.worker.admitOwnDevice(signal)); }
@@ -327,6 +342,39 @@ export class ColophonSession {
     await this.restore();
     if (!this.hasUsableContent) throw new SessionError('notReady');
     try { return this.worker.query(namespace, name, argumentsJson); } catch (error) { this.handleCommandError(error); throw error; }
+  }
+  /** Operations rejected by the current kind fold, in fold order. */
+  async invalidOperations(namespace: string): Promise<InvalidOperation[]> {
+    const result: unknown = JSON.parse(await this.query(namespace, 'invalidOperations'));
+    if (!Array.isArray(result)) {
+      throw new SessionError('invalidCommand', { message: `Cannot read invalid operations for ${namespace}.`, cause: result });
+    }
+    return result as InvalidOperation[];
+  }
+  /** Writes a display label after this member has write access and a local controller link. */
+  async rename(id: string, name: string): Promise<WriteReceipt> {
+    await this.restore();
+    const observed = this.observedRevision;
+    const record: { ok?: boolean; value?: { labels?: Record<string, string> } } | null =
+      JSON.parse(await this.query('library.names', 'get', '{"kind":"names","id":"names"}'));
+    if (record?.ok === false) throw new SessionError('invalidCommand', { message: 'This device cannot read library.names.' });
+    return this.perform({
+      namespace: 'library.names', kind: 'names',
+      payloadJson: JSON.stringify({ id: 'names', labels: { ...record?.value?.labels, [id]: name } }),
+    }, observed);
+  }
+
+  /** A verified display label or the short ID. Keep the ID visible when confirming an identity. */
+  async displayName(id: string): Promise<string> {
+    await this.restore();
+    const fallback = [...id].slice(0, 8).join('');
+    if (!this.hasUsableContent) return fallback;
+    try {
+      const result: { name?: string } = JSON.parse(this.worker.query('library.names', 'displayName', JSON.stringify({ id })));
+      return result.name ?? fallback;
+    } catch {
+      return fallback;
+    }
   }
   /** The verified reason this member may not write a namespace, or undefined when allowed. */
   async writeDenial(namespace: string): Promise<AccountDenial | undefined> {
@@ -443,44 +491,65 @@ export class ColophonSession {
   // Exchange with the homes
 
   /**
-   * Runs one exchange with every home now and refreshes when something arrived. False when it failed. Passes never
-   * overlap: callers queue. Aborting `signal` ends the pass in flight; the engine is left ready for the next one.
+   * Limits passes per home. Requires a positive integer for `maxPasses`.
+   * A result with `more: true` means a home reached the limit and its exchange may still need a follow-up.
    */
-  syncNow(signal?: AbortSignal): Promise<boolean> {
-    if (!this.homesConfigured) return Promise.resolve(false);
-    const run = this.syncTail.then(() => this.runSync(signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal));
+  syncNow(options: SyncNowOptions): Promise<SyncNowResult>;
+  /**
+   * Exchanges with every home now, repeating each home's pass until it makes no progress, up to four passes.
+   * Refreshes when something arrives and returns false if the exchange fails. Calls queue and can be aborted.
+   */
+  syncNow(signal?: AbortSignal | null): Promise<boolean>;
+  syncNow(signalOrOptions?: AbortSignal | SyncNowOptions | null): Promise<boolean | SyncNowResult> {
+    const input = signalOrOptions ?? undefined;
+    if (input !== undefined && typeof input !== 'object') {
+      return Promise.reject(new TypeError('syncNow expects an AbortSignal or sync options'));
+    }
+    const limited = input !== undefined && !('aborted' in input);
+    const maxPasses = limited ? input.maxPasses : undefined;
+    const signal = limited ? input.signal : input;
+    if (limited && (maxPasses === undefined || !Number.isInteger(maxPasses) || maxPasses < 1)) {
+      return Promise.reject(new RangeError('maxPasses must be a positive integer'));
+    }
+    if (!this.homesConfigured) return Promise.resolve(limited ? { ok: false, more: false } : false);
+    const run = this.syncTail.then(async () => {
+      const cancel = signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal;
+      const result = await this.runSync(cancel, maxPasses);
+      return limited ? result : result.ok;
+    });
     this.syncTail = run.catch(() => {});
     return run;
   }
-  private async runSync(signal: AbortSignal): Promise<boolean> {
+  private async runSync(signal: AbortSignal, maxPasses?: number): Promise<SyncNowResult> {
     await this.restore();
-    if (signal.aborted) return false;
+    if (signal.aborted) return { ok: false, more: false };
     // With no library there is nothing to exchange. A pass here would refresh to `noLibrary` and erase what a failed
     // `create()` just published (its `failed` phase and error), which an app would see as a missing error.
-    if (this.current.libraryId === undefined) return false;
+    if (this.current.libraryId === undefined) return { ok: false, more: false };
     // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
-    if (this.phase.kind === 'stopped') { this.set({ syncState: { kind: 'disabled' } }); return true; }
+    if (this.phase.kind === 'stopped') { this.set({ syncState: { kind: 'disabled' } }); return { ok: true, more: false }; }
     this.set({ syncState: { kind: 'syncing' } });
+    let more = false;
     try {
-      const result = await this.worker.exchange(signal);
-      if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return true; }
+      const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
+      if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
       // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as this
       // device being stopped, which only its own verified history decides).
       if (result.homeUnavailable && !result.changed) {
         this.set({ homeFaults: result.faults, homeIssues: result.issues, syncState: { kind: 'offline', reason: HomeWords.unavailable } });
-        return false;
+        return { ok: false, more };
       }
       this.set({ homeFaults: result.faults, homeIssues: result.issues, lastSyncedMs: Date.now(),
         syncState: result.unauthorized ? { kind: 'unauthorized' } : result.failed ? { kind: 'error', reason: 'a pass could not finish: the engine was still waiting' } : { kind: 'idle' } });
       if (result.changed || this.phase.kind !== 'ready') await this.refreshKeeping(true);
       else { try { this.apply(await this.worker.currentSnapshot()); } catch { /* the next refresh shows it */ } }
-      return !result.unauthorized && !result.failed;
+      return { ok: !result.unauthorized && !result.failed, more };
     } catch (error) {
-      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return false; }
-      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return false; }
+      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return { ok: false, more }; }
+      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return { ok: false, more }; }
       this.set({ syncState: { kind: 'error', reason: describe(error) } });
       if (isAccountFault(error) && (error.kind === 'NewerFormat' || error.kind === 'Locked')) this.fail(error);
-      return false;
+      return { ok: false, more };
     }
   }
 
@@ -566,7 +635,9 @@ export class ColophonSession {
     this.set({ lastError: describe(error) });
     let phase: SessionPhase;
     if (isAccountFault(error)) {
-      if (error.kind === 'NewerFormat') phase = { kind: 'updateRequired' };
+      // An entry this version can't read stops the account for writes only: the refresh finds the stop and shows the stopped
+      // phase, whose content stays readable. It never hides what the device holds (galley issue 178, gap 1).
+      if (error.kind === 'NewerFormat') { void this.refresh(); return; }
       else if (error.kind === 'Denied') phase = error.reason === 'notReadable' || error.reason === 'unavailable' ? { kind: 'unavailable', reason: error.detail } : { kind: 'denied' };
       else if (error.kind === 'Host' || error.kind === 'Unavailable' || error.kind === 'Reentered' || error.kind === 'Integrity') { this.set({ phase: { kind: 'retry' } }); return; }
       else if (error.kind === 'Locked') phase = { kind: 'locked' };

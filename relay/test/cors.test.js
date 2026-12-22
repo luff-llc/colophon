@@ -63,7 +63,7 @@ function assertPlain(r, what) {
 function assertListed(r, origin, what) {
   assertPlain(r, what);
   assert.equal(r.headers['access-control-allow-origin'], origin, `${what}: Allow-Origin`);
-  assert.equal(r.headers['access-control-expose-headers'], 'ETag, Retry-After, WWW-Authenticate', `${what}: Expose-Headers`);
+  assert.equal(r.headers['access-control-expose-headers'], 'ETag, Retry-After, WWW-Authenticate, Colophon-Version, Colophon-Required-Version, Colophon-Refused-Seq, Colophon-Diagnostic', `${what}: Expose-Headers`);
   assert.equal(r.headers.vary, 'Origin', `${what}: Vary`);
 }
 

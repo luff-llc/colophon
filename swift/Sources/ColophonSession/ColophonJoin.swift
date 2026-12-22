@@ -129,6 +129,13 @@ public struct ColophonJoin: Sendable {
         return raw
     }
 
+    /// Stores an admitted history (from `fetchHistory()`) in this join's storage beside this device's request, so a
+    /// `ColophonSession` opened on the same configuration restores the library. An app that joins with its own keys (not
+    /// the shared device flow) calls this once, then opens the session. An entry already stored must hold the same bytes.
+    public func store(_ history: AdmittedHistory) async throws {
+        try await Self.store(history.files, request: history.request, member: try await memberID(), medium: try configuration.location.resolve())
+    }
+
     /// Fetch and verify the history. `.notAdmitted` while this member is not (or no longer) admitted; `JoinError` for any
     /// other refusal or a history that is not accepted; a transport failure is thrown as it came (`HomeTransportError`).
     /// A home whose signed head moved while the history was read (`unavailable`: behind; `refused:rollback`: beyond what
@@ -144,6 +151,15 @@ public struct ColophonJoin: Sendable {
         try await fetchHistory(using: nil)
     }
 
+    #if DEBUG
+    func fetchExistingMemberHistory(request: Data) async throws -> [String: Data] {
+        guard case .admitted(let history) = try await fetchHistory(using: request) else {
+            throw SessionError.notReady
+        }
+        return history.files
+    }
+    #endif
+
     private func fetchHistory(using original: Data?) async throws -> JoinHistory {
         let member = try await memberID()
         var attempt = 0
@@ -151,15 +167,16 @@ public struct ColophonJoin: Sendable {
             attempt += 1
             guard let entries = try await readHistory() else { return .notAdmitted }
             let signedHead = try await get("/head", authorization: nil)
-            guard signedHead.status == 200 else { throw refused(signedHead) }
+            let headBytes = signedHead.status == 200 ? signedHead.body : Data()
             let raw: Data
             if let granted = original ?? Self.grantedRequest(in: entries, member: member) { raw = granted }
             else { raw = try await request() }
             let verdict: JoinedHistory
             do {
                 verdict = try accountVerifyAtHead(account: account, seq: seq, head: head, member: member, request: raw, base: base,
-                                                  signedHead: signedHead.body, entries: entries, nowMs: nowMs)
+                                                  signedHead: headBytes, entries: entries, nowMs: nowMs)
             } catch {
+                if signedHead.status != 200 { throw refused(signedHead) }
                 let e = ColophonError.wrap(error)
                 guard let typed = e as? ColophonError else { throw e }
                 if typed.code == "unavailable" || typed.code == "refused:rollback", attempt < Self.attempts { continue }

@@ -80,7 +80,10 @@ public enum ColophonError: Error, Equatable, Hashable, Sendable {
 }
 
 extension ColophonError: LocalizedError {
-    public var errorDescription: String? { code + ": " + detail }
+    public var errorDescription: String? {
+        if isNewerFormat { return detail }
+        return code + ": " + detail
+    }
 }
 
 /// Fixed-text descriptions for the three records that carry a host secret, so that printing one, a

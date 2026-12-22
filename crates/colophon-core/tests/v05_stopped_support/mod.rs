@@ -24,7 +24,13 @@ pub fn fixture(history: &str, homes: &[(&HomeKeys, &str)]) -> Fixture {
     params.controllers[1]["roles"] = json!(["approve", "control"]);
     params.controllers[2]["roles"] = json!(["control", "recover"]);
     params.policy.as_mut().unwrap()["history"] = json!(history);
-    let mut c = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
+    let mut c = Creation::begin_with_modules(
+        params,
+        Identity::Controller(d.clone()),
+        T0,
+        crate::support::data_modules::registry(),
+    )
+    .unwrap();
     let prf = host.answer_prf(c.prf_requests());
     c = c.provide_prf(prf).unwrap();
     let sigs = host.sign(c.steps());

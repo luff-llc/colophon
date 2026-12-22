@@ -2,8 +2,8 @@ import Foundation
 import Observation
 import ColophonSession
 
-/// Runs a library's home streams for as long as its gate holds the open session.
-@MainActor package final class SessionStreams {
+/// Runs a library’s home streams for as long as the app holds the open session.
+@MainActor public final class SessionStreams {
     private let session: ColophonSession
     private let socket: SocketFactory?
     private let fallback: Duration
@@ -12,7 +12,7 @@ import ColophonSession
     private var retryOnUnlock = false
     private var homes: [String: (task: Task<Void, Never>, host: HomeStreamHost?, live: Bool)] = [:]
 
-    package convenience init(session: ColophonSession) {
+    public convenience init(session: ColophonSession) {
         self.init(session: session, socket: nil, fallback: .seconds(60))
     }
 
@@ -31,12 +31,12 @@ import ColophonSession
 
     isolated deinit { stop() }
 
-    package func foreground() {
+    public func foreground() {
         reconcile()
         for entry in homes.values { entry.host?.retryNow() }
     }
 
-    package func stop() {
+    public func stop() {
         guard !stopped else { return }
         stopped = true
         stopHosts()

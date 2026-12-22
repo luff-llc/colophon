@@ -109,6 +109,17 @@ impl std::fmt::Debug for PreparedKeys {
     }
 }
 impl PreparedKeys {
+    /// Snapshot the cache for a candidate that introduces new verification keys.
+    /// The existing tables are shared, while new entries belong to the candidate.
+    pub(super) fn fork(&self) -> Self {
+        let keys = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Self(std::sync::Arc::new(std::sync::Mutex::new(keys)))
+    }
+
     fn get(&self, signing: &[u8]) -> Result<Option<std::sync::Arc<PreparedVerifyKey>>, SigFailure> {
         let mut keys = self
             .0
@@ -130,6 +141,15 @@ impl PreparedKeys {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
+    }
+    #[cfg(test)]
+    pub(crate) fn points(&self) -> std::collections::BTreeSet<Vec<u8>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
     }
     pub(crate) fn verify_raw(
         &self,

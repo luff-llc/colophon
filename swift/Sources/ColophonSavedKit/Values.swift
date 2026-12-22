@@ -1544,10 +1544,10 @@ public struct ConnectionRow: Codable, Equatable, Sendable, Identifiable {
 
 public struct Endpoint: Codable, Equatable, Sendable {
     public var item: String
-    public var source: String
+    public var source: String?
     public var annotation: String?
     public var additionalFields: [String: DomainJSON]
-    public init(item: String, source: String, annotation: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
+    public init(item: String, source: String? = nil, annotation: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
         self.item = item
         self.source = source
         self.annotation = annotation
@@ -1556,7 +1556,7 @@ public struct Endpoint: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: DomainCodingKey.self)
         item = try c.decode(String.self, forKey: .init("item"))
-        source = try c.decode(String.self, forKey: .init("source"))
+        source = try c.decodeIfPresent(String.self, forKey: .init("source"))
         annotation = try c.decodeIfPresent(String.self, forKey: .init("annotation"))
         additionalFields = [:]
         let known: Set<String> = ["item", "source", "annotation"]
@@ -1569,7 +1569,7 @@ public struct Endpoint: Codable, Equatable, Sendable {
         let known: Set<String> = ["item", "source", "annotation"]
         for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
         try c.encode(item, forKey: .init("item"))
-        try c.encode(source, forKey: .init("source"))
+        try c.encodeIfPresent(source, forKey: .init("source"))
         try c.encodeIfPresent(annotation, forKey: .init("annotation"))
     }
 }
