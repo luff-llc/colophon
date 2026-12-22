@@ -94,6 +94,21 @@ magnitude. Never run against a staging or production home.
   `unavailable` (too few fresh heads) should answer 503 with Retry-After, as provisioning does, not
   403; and a home coming back must re-sign stale heads first, ahead of other scheduled work.
 
+- **Rerun on main 5c55f4c (22 December 2026), state kept in the module.** Same container class (4
+  x86 cores, Bun 1.4.4), admission on (defaults), one address per device, distinct libraries, 20 s
+  hold, fan-out every 5 s. One run each.
+
+  | Libraries at once | Devices in | Until the last was in | Device p50 / p99 | Worst loop delay | Relay CPU (rush) | Idle streams, CPU per 20 s |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 1,000 | 1,000 of 1,000 | 63 s | 44.6 / 59.2 s | 1.2 s | 90 s over 85 s | 16.3 s |
+  | 2,000 | 835 of 2,000 | 79 s | 59.2 / 73.7 s | 1.5 s | 96 s over 94 s | 17.7 s |
+
+  At 1,000 every device got in (5 December: 84 s with admission on, worst delay 34 s). At 2,000 the
+  1,166 that failed were answered 403 `unavailable` (stale heads, as above) and did not retry: that
+  answer is still a 403. The relay used one full core for the whole rush in both runs. The largest
+  module costs at 1,000 were `access` (20.4 s), `stream_standing` (19.3 s), `record_due` (17.4 s)
+  and `finish_head` (13.7 s).
+
 Reproduce:
 
 ```sh
