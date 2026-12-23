@@ -3864,50 +3864,27 @@ pub fn parse_key_request(line: &str) -> CliResult<(String, Value)> {
     Ok((account, v["controller"].clone()))
 }
 
-/// The bytes a device signs with the key it asks to add, so the request proves the device holds that key:
-/// the purpose, the library, the key's two points as the request spells them, its roles (sorted) and its label,
-/// one per line. Swift's `keyRequestLine` builds the same bytes.
-pub fn key_request_proof_body(account: &str, controller: &Value) -> Vec<u8> {
-    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
-    let mut roles: Vec<String> = controller["roles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r.as_str().map(str::to_string))
-        .collect();
-    roles.sort();
-    format!(
-        "colophon/key-request/1\n{account}\n{}\n{}\n{}\n{}",
-        text(&controller["key"]["signing"]),
-        text(&controller["key"]["agreement"]),
-        roles.join(","),
-        text(&controller["label"]),
-    )
-    .into_bytes()
-}
-
-/// Whether the key request carries the device's proof that it holds the key (`proof`: 64-byte raw ES256 over
-/// `key_request_proof_body`, by the key asked for). `Ok(false)`: no proof, from an app made before proofs. A proof
-/// that is there and does not verify is refused.
-pub fn key_request_proven(line: &str, signing: &[u8]) -> CliResult<bool> {
+/// The key a request asks to add, with the device's proof that it holds it (`proof`, over
+/// `new_key_statement`): what the change of law carries. `None`: the request has no proof. One
+/// that is there and is not that key's own is refused.
+pub fn key_request_proven(line: &str) -> CliResult<Option<Value>> {
     let bad = || usage("that is not a key request: copy it from the device's Library page");
     let bytes = URL_SAFE_NO_PAD
         .decode(line.trim().trim_end_matches('='))
         .map_err(|_| bad())?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
-    let Some(proof) = v.get("proof") else { return Ok(false) };
-    let refused = || {
-        CliError::refused(
-            "notGranted",
-            "that key request isn't signed by the key it asks to add: nothing changed. Make a new request \
-             on the device (Library > Make This Device a Key)",
-        )
-    };
-    let signature = proof.as_str().and_then(|p| STANDARD.decode(p).ok()).ok_or_else(refused)?;
-    let account = v["account"].as_str().unwrap_or("");
-    let body = key_request_proof_body(account, &v["controller"]);
-    colophon_core::v05::signature::verify_raw(signing, &body, &signature).map_err(|_| refused())?;
-    Ok(true)
+    let Some(proof) = v.get("proof") else { return Ok(None) };
+    let mut key = v["controller"].clone();
+    key.as_object_mut().ok_or_else(bad)?.insert("proof".into(), proof.clone());
+    colophon_core::v05::account::read_offered_key(v["account"].as_str().unwrap_or(""), &key)
+        .map_err(|_| {
+            CliError::refused(
+                "notGranted",
+                "that key request isn't signed by the key it asks to add: nothing changed. Make a new request \
+                 on the device (Library > Make This Device a Key)",
+            )
+        })?;
+    Ok(Some(key))
 }
 
 /// `key_change_line` with, for Sign on Both over a permission this computer signed alone, the stop of that permission
@@ -4004,7 +3981,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         ));
     }
     // Checked before anything else: a proof that is there must be the key's own.
-    let proven = key_request_proven(line, parsed.key().signing())?;
+    let proven = key_request_proven(line)?;
     let id = parsed.id();
     let label = controller["label"].as_str().unwrap_or("Device").to_string();
     let roles: Vec<String> = controller["roles"]
@@ -4032,7 +4009,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
 
     // Under an installed law nothing else in the change shows the device holds the key (the
     // transition below has it sign the change itself), so the request's own proof is required.
-    if s.engine.account().law_installed() && !proven {
+    if s.engine.account().law_installed() && proven.is_none() {
         return Err(CliError::refused(
             "notGranted",
             "that key request has no proof that the device holds the key: nothing changed. Update \
@@ -4108,7 +4085,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             env,
             &mut s,
             "device.add",
-            &json!({"key": controller, "standing": standing}),
+            &json!({"key": proven.unwrap_or(controller), "standing": standing}),
         )?;
         if let Some(proposal) = done.proposal {
             return Ok(held(
