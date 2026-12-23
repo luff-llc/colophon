@@ -103,6 +103,10 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     let let_in = give(&wanted, &staging).unwrap();
     assert!(let_in["granted"]["expires"].is_string(), "an end by default: {let_in}");
 
+    let keys = run(&owner, p, &["keys"]);
+    let lead_row = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] == "Lead agent").unwrap();
+    assert_eq!(lead_row["letIn"].as_array().unwrap().len(), 1, "the owner sees how many: {keys}");
+
     // Production, another purpose and the library's records are not the lead's to give.
     let prod = ask("Production", &tmp.join("a2"), PRODUCTION, "deploy");
     let e = give(&prod, &["--service", PRODUCTION, "--purposes", "deploy"]).unwrap_err();

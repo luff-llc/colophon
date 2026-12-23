@@ -857,6 +857,20 @@ impl Account {
         options
     }
 
+    /// The members in now that came in through the law's grant `id` (a limited approver's), and
+    /// go when it does.
+    pub fn members_through(&self, id: &str) -> Vec<String> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .filter(|m| m.revoked_seq.is_none() && m.expires_ms.is_none_or(|end| self.now_ms <= end))
+            .filter(|m| m.via.as_ref().is_some_and(|via| via.grant == id))
+            .map(|m| m.request.member_id())
+            .collect()
+    }
+
     /// The services a member was let in to: each audience and its purposes (`*` is any), as its
     /// signed terms list them.
     pub fn member_services(&self, id: &str) -> Vec<(String, Vec<String>)> {

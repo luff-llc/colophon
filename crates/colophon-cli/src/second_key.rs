@@ -272,11 +272,12 @@ pub fn approver_row(account: &Account, key: &str, g: &Grant, me: &str) -> (Value
     if key == me {
         line.push_str(", this computer");
     }
-    line.push_str(&format!(", may let others in, only to: {words}"));
+    let let_in = account.members_through(&g.id);
+    line.push_str(&format!(", may let others in, only to: {words}; {} in through it now", let_in.len()));
     (
         json!({"key": key, "label": label, "approver": true, "acts": g.acts,
                "expires": g.expires, "longest": g.cap, "thisComputer": key == me,
-               "changesKeys": false, "hasSlot": false}),
+               "changesKeys": false, "hasSlot": false, "letIn": let_in}),
         line,
     )
 }

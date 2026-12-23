@@ -148,7 +148,8 @@ The lead then runs `approve` like an owner. Every copy of the library, and every
 it signs against its grant: another service or purpose, an end past its own, no end at all, or more
 than `--longest` at a time is refused. Without `--expires` it gives the most it may, up to 30
 days. It opens none of the library, so it can't give anyone the library's records. `colophon keys`
-shows its limits. `colophon keys remove 'Lead agent'` ends it and everyone it let in; adding it
+shows its limits and how many are in through it; their number is not limited, only what each may do
+and for how long. `colophon keys remove 'Lead agent'` ends it and everyone it let in; adding it
 again with other limits does the same. `--unlimited` gives a key the right to let anyone in to anything.
 
 ## Check a call before acting on it
