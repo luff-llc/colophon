@@ -4,6 +4,7 @@ import com.luff.colophon.AccessKind
 import com.luff.colophon.AccountMember
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountPairing
+import com.luff.colophon.Controller
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.Home
 import com.luff.colophon.Notices
@@ -208,6 +209,14 @@ data class AccessRequest(
     val access: Set<AccessKind> get() = if (records.any { it.second == "write" }) setOf(AccessKind.READ, AccessKind.WRITE) else setOf(AccessKind.READ)
     /** The services the request asks for (spec §10.1), read from its terms. */
     val services: List<ServiceTerms> get() = SessionWorker.requestedServices(termsJson)
+    /** The namespaces it asks to change. */
+    val writeNamespaces: List<String> get() = records.filter { it.second == "write" }.map { it.first }
+    /** The namespaces it asks only to suggest changes to (`propose`): its changes wait for a person. */
+    val proposeNamespaces: List<String> get() = records.filter { it.second == "propose" }.map { it.first }
+    /** The end the request itself asks for (`terms.expires`), in ms, if any. */
+    val requestedEndMs: Long? get() = Json.obj(termsJson)?.string("expires")?.let {
+        try { java.time.Instant.parse(it).toEpochMilli() } catch (_: java.time.format.DateTimeParseException) { null }
+    }
     private val records: List<Pair<String, String>>
         get() = Json.obj(termsJson)?.list("records")?.mapNotNull { e ->
             @Suppress("UNCHECKED_CAST") val m = e as? Map<String, Any?> ?: return@mapNotNull null
@@ -266,6 +275,17 @@ data class HostDuties(
     val pollIntervalMs: Long = 600_000,
 )
 
+/** Show the two libraries and publication counts before asking the person to confirm Undo. */
+class ImportRemovalReview internal constructor(
+    val sourceLibrary: String,
+    val keptLibrary: String,
+    val counts: Map<String, Long>,
+    internal val token: String,
+)
+
+/** The kept library named by the source library's signed history. */
+data class LibrarySuccessor(val into: String, val address: String, val at: String, val label: String?)
+
 /** Everything the session publishes, as one value. */
 data class SessionState(
     val phase: SessionPhase = SessionPhase.Opening,
@@ -284,4 +304,9 @@ data class SessionState(
     val lastSyncedMs: Long? = null,
     val homeFaults: List<HomeFault> = listOf(),
     val homeIssues: List<HomeIssue> = listOf(),
+    val combinedInto: LibrarySuccessor? = null,
+    /** The library's keys, as its verified history names them (passkeys, security keys, device keys). */
+    val libraryKeys: List<Controller> = listOf(),
+    /** The slots that open the library and hold a key that changes keys, each as its keys' IDs. */
+    val libraryOwnerSlots: List<Set<String>> = listOf(),
 )

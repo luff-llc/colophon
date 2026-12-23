@@ -11,6 +11,11 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     var history: DeviceAuthorityCopy?
     var ownerPasskey: Data?
     var pendingLibraryKey: PendingLibraryKey?
+    var joiningKeptLabel: String?
+    var joiningKeptFrom: String?
+    /// While this device asks to join this library: the library it was in before (its ID) and where its records were
+    /// set aside, so a failed or stopped join puts that library back.
+    var joiningInsteadOf: String?
 
     public init(account: String, home: URL?, homeLabel: String) {
         self.account = account; self.home = home; self.homeLabel = homeLabel
@@ -54,8 +59,8 @@ public struct DeviceKeychain: Sendable {
         KeychainKeys(service: Self.service + ".combine", account: scope, accessGroup: accessGroup, backend: backend, items: items)
     }
 
-    func removeCombineKey(for scope: String) throws {
-        try items.remove(KeychainItem(service: Self.service + ".combine", account: scope, accessGroup: accessGroup))
+    func hasCombineKey(for scope: String) throws -> Bool {
+        try items.read(KeychainItem(service: Self.service + ".combine", account: scope, accessGroup: accessGroup)) != nil
     }
 
     private var note: KeychainItem { KeychainItem(service: Self.service, account: "account", accessGroup: accessGroup) }
@@ -64,11 +69,21 @@ public struct DeviceKeychain: Sendable {
         try items.read(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup)) != nil
     }
 
+    /// A device that was removed from its library comes back with a new key: the removed one stays removed there. The
+    /// next use makes the new key; every app on this device then uses it.
+    func replaceMemberKey() throws {
+        try items.remove(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup))
+    }
+
     func hasOwnerKey() throws -> Bool {
         try items.read(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup)) != nil
     }
 
     public func account() throws -> DeviceAccount? { try readNote()?.currentAccount }
+
+    func savedLibrary(_ id: String) throws -> DeviceAccount? {
+        try readNote()?.accounts.first { $0.account == id }
+    }
 
     private struct Note: Codable {
         var revision: UUID
@@ -106,6 +121,11 @@ public struct DeviceKeychain: Sendable {
         try storeAccount(account, replacing: old)
     }
 
+    func selectSuccessor(_ library: DeviceAccount, replacing id: String) throws {
+        guard let old = try readNote(), old.current == id else { throw SessionError.destinationChanged }
+        try storeAccount(library, replacing: old)
+    }
+
     func setAccountForAdoption(_ account: DeviceAccount) throws {
         let old = try readNote()
         guard old?.current == nil else { throw SessionError.destinationChanged }
@@ -118,9 +138,10 @@ public struct DeviceKeychain: Sendable {
         try writeNote(new, replacing: old)
     }
 
-    func updateAccount(_ id: String, _ update: (inout DeviceAccount) throws -> Void) throws {
+    func updateAccount(_ id: String, requiringSelection: Bool = true, _ update: (inout DeviceAccount) throws -> Void) throws {
         for _ in 0..<8 {
-            guard let old = try readNote(), old.current == id, let index = old.currentIndex else {
+            guard let old = try readNote(), !requiringSelection || old.current == id,
+                  let index = old.accounts.firstIndex(where: { $0.account == id }) else {
                 throw SessionError.destinationChanged
             }
             var new = old
@@ -162,11 +183,31 @@ public struct DeviceKeychain: Sendable {
         try writeNote(new, replacing: old)
     }
 
+    /// A removed device has no open session. Bind Leave to the selection that showed the removal.
+    func selectionRevision(for account: String, member: String) throws -> UUID {
+        guard let note = try readNote(), let selected = note.currentAccount, selected.account == account,
+              selected.memberID == member else { throw SessionError.destinationChanged }
+        return note.revision
+    }
+
     /// Clears this library’s selection while keeping its note and keys for records saved aside.
-    func deselect(_ account: String) throws {
-        guard let old = try readNote(), old.current == account else { throw SessionError.destinationChanged }
+    func deselect(_ account: String, revision: UUID? = nil) throws {
+        guard let old = try readNote(), old.current == account, revision == nil || old.revision == revision else {
+            throw SessionError.destinationChanged
+        }
         var new = old
         new.current = nil
+        try writeNote(new, replacing: old)
+    }
+
+    /// Selects `id` again after a join was given up: its note was kept by `deselect`. Drops the given-up join's note
+    /// (`abandoning`) when it is the current one. Refused when another library has been selected meanwhile.
+    func reselect(_ id: String, abandoning target: String?) throws {
+        guard let old = try readNote(), old.accounts.contains(where: { $0.account == id }),
+              old.current == nil || (target != nil && old.current == target) else { throw SessionError.destinationChanged }
+        var new = old
+        if let target, target != id { new.accounts.removeAll { $0.account == target } }
+        new.current = id
         try writeNote(new, replacing: old)
     }
 
@@ -196,5 +237,44 @@ extension DeviceKeychain {
         let status = items.add(historyItem(digest, index), secret: SecretBytes(copying: bytes), tag: nil)
         if status == errSecDuplicateItem, try readHistoryChunk(digest, index) == bytes { return }
         guard status == errSecSuccess else { throw StorageError.unavailable("Shared authority write failed") }
+    }
+}
+
+// The names the person gave libraries on this device (`LibraryFlow.nameLibrary`), by library ID: one item in the
+// device's shared group, so a name given in one LUFF app is the name every other app on the device shows.
+extension DeviceKeychain {
+    private var namesItem: KeychainItem { KeychainItem(service: Self.service, account: "library-names", accessGroup: accessGroup) }
+
+    private struct GivenNames: Codable {
+        var revision: UUID
+        var names: [String: String]
+        var tag: Data { Data(revision.uuidString.utf8) }
+    }
+
+    private func readNames() throws -> GivenNames? {
+        guard let value = try items.read(namesItem) else { return nil }
+        return try JSONDecoder().decode(GivenNames.self, from: value.withUnsafeBytes { Data($0) })
+    }
+
+    func libraryNames() -> [String: String] { (try? readNames())?.names ?? [:] }
+
+    func setLibraryName(_ name: String, for id: String) throws {
+        for _ in 0..<3 {
+            let old = try readNames()
+            var new = old ?? GivenNames(revision: UUID(), names: [:])
+            new.names[id] = name
+            new.revision = UUID()
+            let bytes = try JSONEncoder().encode(new)
+            let status = if let old {
+                items.update(namesItem, data: bytes, matchingTag: old.tag, newTag: new.tag)
+            } else {
+                items.add(namesItem, secret: SecretBytes(copying: bytes), tag: new.tag)
+            }
+            if status == errSecSuccess { return }
+            guard status == errSecItemNotFound || status == errSecDuplicateItem else {
+                throw StorageError.unavailable("Keychain names write failed")
+            }
+        }
+        throw SessionError.staleRevision
     }
 }

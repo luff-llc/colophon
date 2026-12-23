@@ -4,6 +4,7 @@
  */
 export { init, glue, isAccountFault, plain, type AccountFault } from './wasm.js';
 export * from './errors.js';
+export { libraryAddress, parseAddress, type LibraryAddress } from './address.js';
 export * from './records.js';
 export { SecretBytes, withEntropy } from './secrets.js';
 export { MemoryMedium, RecordPaths, type MediumEntry, type MediumWrite, type RecordMedium } from './medium.js';
@@ -15,8 +16,9 @@ export { FetchHomeTransport, HomeLimits, HomeWords, homeRefusal, isResultCode, t
 export * from './types.js';
 export { ColophonSession } from './session.js';
 export { blobAvailability, blobData, downloadRequiredBlobs, prefetchBlob, putBlob, setBlobReference, type BlobAvailabilityState, type ColophonBlob } from './blobs.js';
-export { attachPageLifecycle, gateContent, performGateAction, StoppedWords, type GateAction, type GateContent, type PageLifecycleOptions } from './gate.js';
+export { attachPageLifecycle, dayWords, gateContent, GateActionWords, momentWords, performGateAction, StoppedWords, TestLibraryWords, WaitingWords, type GateAction, type GateContent, type PageLifecycleOptions } from './gate.js';
 export { ColophonEngine } from './engine.js';
 export type { ExchangeResult } from './worker.js';
 export { narrowedTerms } from './worker.js';
 export { signRequest, type RequestToSign } from './request.js';
+export { mountWebLibrary, requestText, webLibraryWords, type WebButtonVariant, type WebLibraryAction, type WebLibraryContent, type WebLibraryHandle, type WebLibraryMember, type WebLibraryOptions, type WebLibraryPage, type WebLibraryRenderer, type WebLibraryScreen, type WebLibraryStatus, type WebLibraryTone } from './web-library.js';

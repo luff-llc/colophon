@@ -112,6 +112,8 @@ export class SessionJournal {
 /** The sealed state an engine saves between sessions, as plain values. */
 export interface SavedStateData { verifier: Uint8Array; checkpoint: Uint8Array; parts: { namespace: string; bytes: Uint8Array }[] }
 
+export interface SavedUpdate extends SavedStateData { kept: string[] }
+
 /**
  * The engine's sealed saved state per account, in the private store. It is sealed under the device key by the core; a
  * file that fails its seal is ignored by the engine (the history replays), and a file this code cannot parse is
@@ -129,7 +131,14 @@ export class SavedStateCache {
       return bytes ? decodeSaved(bytes) : undefined;
     } catch { return undefined; }
   }
-  async save(account: string, state: SavedStateData): Promise<void> { await this.store.write(this.name(account), encodeSaved(state)); }
+  async save(account: string, state: SavedUpdate): Promise<void> {
+    // The engine emits changed parts only. Store one complete snapshot for the next open.
+    const keep = new Set(state.kept);
+    for (const part of state.parts) keep.delete(part.namespace);
+    const previous = keep.size ? await this.load(account) : undefined;
+    const retained = previous?.parts.filter(part => keep.has(part.namespace)) ?? [];
+    await this.store.write(this.name(account), encodeSaved({ ...state, parts: [...state.parts, ...retained] }));
+  }
 }
 
 export function encodeSaved(s: SavedStateData): Uint8Array {

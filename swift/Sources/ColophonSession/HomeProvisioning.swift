@@ -31,6 +31,38 @@ public struct HomeProvisioning: Sendable {
     /// The home refused (any answer but 200), or was asked for an address that is not one of its libraries.
     public struct Refused: Error, Sendable, Equatable {
         public let status: Int?
+        /// The `result` the home named (`notSubscribed`, `lapsed`, `boundElsewhere`, `overQuota`, with or without
+        /// `refused:`), when it is a short plain word. Nothing else of the body is kept.
+        public var result: String? = nil
+        /// The home's `Retry-After`, in seconds.
+        public var retryAfterSeconds: Int? = nil
+
+        /// What the refusal means for the person.
+        public var reason: Reason {
+            // A busy home says when to come back (HomeBusy, retried by the scheduler); a purchase bound to another library
+            // is the buying screen's own answer. Every other code is the core's one table.
+            if status == 429 || status == 503 { return .busy }
+            let code = result ?? ""
+            if code.hasSuffix("boundElsewhere") { return .purchaseUsedElsewhere }
+            switch LibraryReason.HomeRefusal(code: code) {
+            case .full: return .full
+            case .accessEnded: return .accessEnded
+            case .needsAccess: return .needsAccess
+            case .unnamed, nil: return .other
+            }
+        }
+        public enum Reason: Sendable, Equatable { case needsAccess, accessEnded, purchaseUsedElsewhere, full, busy, other }
+
+        init(status: Int?, body: Data = Data(), headers: [AnyHashable: Any] = [:]) {
+            self.status = status
+            if body.count <= 4096, let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let text = object["result"] as? String, (1...56).contains(text.utf8.count),
+               text.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == ":") }) {
+                result = text
+            }
+            let retry = headers.first { ($0.key as? String)?.lowercased() == "retry-after" }?.value as? String
+            retryAfterSeconds = retry.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.flatMap { (1...86_400).contains($0) ? $0 : nil }
+        }
     }
 
     /// Asks the home to make the slot for `account` at `home` and returns the home's signed answer.
@@ -51,8 +83,8 @@ public struct HomeProvisioning: Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
         let (data, response) = try await URLSession(configuration: configuration).data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode
-        guard status == 200 else { throw Refused(status: status) }
+        let http = response as? HTTPURLResponse
+        guard http?.statusCode == 200 else { throw Refused(status: http?.statusCode, body: data, headers: http?.allHeaderFields ?? [:]) }
         return data
     }
 
@@ -65,22 +97,44 @@ public struct HomeProvisioning: Sendable {
         return Self.located(data, account: account)?.home
     }
 
-    /// The library a purchase pays for, or a rented home's setup code sets up, and its place: the way back in for someone
-    /// whose passkey isn't on this device. With no setup code, the app's purchase (`entitlement`) is the proof.
-    public func locate(setupCode: String?) async -> (account: String, home: URL)? {
+    /// What looking for a hosted library found: the library, or why there is none (the flow's notice says it).
+    public enum HostedLookup: Sendable, Equatable {
+        case found(account: String, home: URL)
+        case failed(HomeLookupFailure)
+    }
+
+    /// Looks for the library a purchase pays for, or a rented home's setup code sets up. Asking does not use the code up;
+    /// whether the service spends it on a lookup is the service's own rule.
+    public func find(setupCode: String?) async -> HostedLookup {
         let proof: [String: String]
         if let setupCode = setupCode?.trimmingCharacters(in: .whitespacesAndNewlines), !setupCode.isEmpty {
             proof = ["store": "site", "siteGrant": setupCode]
         } else if let entitlement, let jws = await entitlement(), !jws.isEmpty {
             proof = ["store": "appstore", "signedTransaction": jws]
         } else {
-            return nil
+            return .failed(.noPurchase)
         }
-        guard let data = await ask(locate: ["proof": proof]) else { return nil }
-        return Self.located(data, account: nil)
+        guard let (status, data) = await answer(locate: ["proof": proof]) else { return .failed(.unreachable) }
+        switch status {
+        case 200:
+            if let found = Self.located(data, account: nil) { return .found(account: found.account, home: found.home) }
+            let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return .failed(answer?["found"] as? Bool == false ? .notFound : .unreachable)
+        case 404: return .failed(.notFound)
+        case 409, 410:
+            let refused = Refused(status: status, body: data)
+            let used = ["used", "spent", "refused:used", "refused:spent"].contains(refused.result ?? "") || status == 410
+            return .failed(used ? .codeUsed : .notFound)
+        default: return .failed(.unreachable)
+        }
     }
 
     private func ask(locate body: [String: Any]) async -> Data? {
+        guard let (status, data) = await answer(locate: body), status == 200 else { return nil }
+        return data
+    }
+
+    private func answer(locate body: [String: Any]) async -> (status: Int, data: Data)? {
         var request = URLRequest(url: origin.appending(path: "v1/locate"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -89,8 +143,8 @@ public struct HomeProvisioning: Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         guard let (data, response) = try? await URLSession(configuration: configuration).data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return data
+              let http = response as? HTTPURLResponse else { return nil }
+        return (http.statusCode, data)
     }
 
     /// The library and its first https home in a locate answer; when `account` is given, only if it is that library.
@@ -109,10 +163,13 @@ public extension LibraryFlowSettings {
     /// Settings whose default home is a reference home at `home.origin`, provisioned through its own API.
     init(appName: String, home: HomeProvisioning, homeLabel: String, relyingParty: String, otherApps: [String] = [],
          itemCount: (@MainActor @Sendable (ColophonSession) -> Int)? = nil) {
+        // Only an app that sells access (it hands over its purchase) offers to find a library by it.
+        let findHosted: (@Sendable (_ setupCode: String?) async -> HomeProvisioning.HostedLookup)? =
+            home.entitlement == nil ? nil : { @Sendable code in await home.find(setupCode: code) }
         self.init(appName: appName, defaultHomeBase: home.libraries, defaultHomeLabel: homeLabel,
                   relyingParty: relyingParty, otherApps: otherApps, itemCount: itemCount,
                   homeRequest: { account, url in try await home.request(account: account, home: url) },
                   locate: { account in await home.locate(account: account) },
-                  findHosted: { code in await home.locate(setupCode: code) })
+                  findHosted: findHosted)
     }
 }

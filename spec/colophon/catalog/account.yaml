@@ -1,0 +1,477 @@
+- id: account.create
+  title: Create a library
+  summary: Provision an owner and a device at the reference home.
+  surfaces: [library]
+  interactions: [{trigger: Create a library, result: Return the account ID and an address derived from it}]
+  control:
+    argv: [--json, --dir, owner, create, --home, https://home.test]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [library]}
+  copy: []
+  accessibility: {label: Create a library, identifier: account.create, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#create]}
+  acceptance:
+    - {given: No existing library, when: Create a library, then: Return the account ID and an address derived from it}
+
+- id: account.homes
+  title: List the homes
+  summary: Find the primary endpoint appointed by the owner.
+  surfaces: [library]
+  interactions: [{trigger: List the homes, result: The main home uses the library address}]
+  control:
+    argv: [--json, --dir, owner, homes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: List the homes, identifier: account.homes, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#homes_list]}
+  acceptance:
+    - {given: A new library, when: List the homes, then: The main home uses the library address}
+
+- id: account.request
+  title: Request device access
+  summary: Ask to save progress in a podcast library from a second device.
+  surfaces: [library]
+  interactions: [{trigger: Request device access, result: Return a pending request tied to this device}]
+  control:
+    inputs:
+      - {name: account, label: Library ID, type: string}
+      - {name: home, label: Home URL, type: string}
+    argv: [--json, --dir, player, request, --account, {input: account}, --home, {input: home}, --role, device, --label, Player, --write, listening.podcasts]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [request]}
+  copy: []
+  accessibility: {label: Request device access, identifier: account.request, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#request]}
+  acceptance:
+    - {given: An address copied from the owner, when: Request device access, then: Return a pending request tied to this device}
+
+- id: account.suggest
+  title: Request permission to suggest books
+  summary: Ask to suggest changes to the book collection as an agent.
+  surfaces: [library]
+  interactions: [{trigger: Request permission to suggest books, result: Ask for proposal access only}]
+  control:
+    inputs:
+      - {name: account, label: Library ID, type: string}
+      - {name: home, label: Home URL, type: string}
+    argv: [--json, --dir, helper, request, --account, {input: account}, --home, {input: home}, --role, agent, --label, Helper, --propose, reading.books]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [request]}
+  copy: []
+  accessibility: {label: Request permission to suggest books, identifier: account.suggest, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#request]}
+  acceptance:
+    - {given: An address copied from the owner, when: Request permission to suggest books, then: Ask for proposal access only}
+
+- id: account.preview
+  title: Preview read access
+  summary: Narrow the request to reading podcasts and show the proposed grant.
+  surfaces: [library]
+  interactions: [{trigger: Preview read access, result: Leave membership unchanged}]
+  control:
+    inputs:
+      - {name: request, label: Request line, type: string}
+    argv: [--json, --dir, owner, approve, {input: request}, --read, listening.podcasts, --dry-run]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: Preview read access, identifier: account.preview, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: A device asking to write, when: Preview read access, then: Leave membership unchanged}
+
+- id: account.approve
+  title: Allow reading podcasts
+  summary: Let this device read the podcast collection.
+  surfaces: [library]
+  interactions: [{trigger: Allow reading podcasts, result: Grant read access to the requesting key}]
+  control:
+    inputs:
+      - {name: request, label: Request line, type: string}
+    argv: [--json, --dir, owner, approve, {input: request}, --read, listening.podcasts, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Allow reading podcasts, identifier: account.approve, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: A request for more access, when: Allow reading podcasts, then: Grant read access to the requesting key}
+
+- id: account.allow-suggestions
+  title: Allow book suggestions
+  summary: Allow an agent to suggest books for the owner to review.
+  surfaces: [library]
+  interactions: [{trigger: Allow book suggestions, result: Grant proposal access to the requesting key}]
+  control:
+    inputs:
+      - {name: request, label: Request line, type: string}
+    argv: [--json, --dir, owner, approve, {input: request}, --propose, reading.books, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Allow book suggestions, identifier: account.allow-suggestions, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: An agent asking to suggest books, when: Allow book suggestions, then: Grant proposal access to the requesting key}
+
+- id: account.members
+  title: List members
+  summary: See which keys have access and what each may do.
+  surfaces: [library]
+  interactions: [{trigger: List members, result: Exclude unapproved devices}]
+  control:
+    argv: [--json, --dir, owner, members]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: List members, identifier: account.members, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#members]}
+  acceptance:
+    - {given: A pending request, when: List members, then: Exclude unapproved devices}
+
+- id: account.access
+  title: Allow saving progress
+  summary: Give an approved reader permission to write podcasts with the same key.
+  surfaces: [library]
+  interactions: [{trigger: Allow saving progress, result: Return the same key with write permission}]
+  control:
+    inputs:
+      - {name: member, label: Member ID, type: string}
+    argv: [--json, --dir, owner, access, {input: member}, --write, listening.podcasts, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Allow saving progress, identifier: account.access, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#access]}
+  acceptance:
+    - {given: An approved reader, when: Allow saving progress, then: Return the same key with write permission}
+
+- id: account.revoke
+  title: Remove a member
+  summary: End access and rotate keys for the namespaces the member could read.
+  surfaces: [library]
+  interactions: [{trigger: Remove a member, result: Refuse further changes and keep the accepted position readable}]
+  control:
+    inputs:
+      - {name: member, label: Member ID, type: string}
+    argv: [--json, --dir, owner, revoke, {input: member}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Remove a member, identifier: account.revoke, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#revoke]}
+  acceptance:
+    - {given: A member that has saved progress, when: Remove a member, then: Refuse further changes and keep the accepted position readable}
+
+- id: account.sync
+  title: Sync a member
+  summary: Fetch authority and records from the home.
+  surfaces: [library]
+  interactions: [{trigger: Sync a member, result: Report the agent’s identity without sync faults}]
+  control:
+    inputs:
+      - {name: actor, label: Member directory, type: string, choices: [owner, player, helper]}
+    argv: [--json, --dir, {input: actor}, sync]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [replica]}
+  copy: []
+  accessibility: {label: Sync a member, identifier: account.sync, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#run]}
+  acceptance:
+    - {given: An approved agent, when: Sync a member, then: Report the agent’s identity without sync faults}
+
+- id: account.leave
+  title: Leave this library
+  summary: Remove the local agent replica and explain how to end its access.
+  surfaces: [library]
+  interactions: [{trigger: Leave this library, result: Forget the local key and identify the member to revoke}]
+  control:
+    argv: [--json, --dir, helper, leave, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [replica]}
+  copy: []
+  accessibility: {label: Leave this library, identifier: account.leave, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#leave]}
+  acceptance:
+    - {given: A joined agent, when: Leave this library, then: Forget the local key and identify the member to revoke}
+
+- id: account.status
+  title: List local memberships
+  summary: See which libraries this directory can use.
+  surfaces: [library]
+  interactions: [{trigger: List local memberships, result: List no local memberships}]
+  control:
+    inputs:
+      - {name: actor, label: Member directory, type: string, choices: [owner, player, helper]}
+    argv: [--json, --dir, {input: actor}, status]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: List local memberships, identifier: account.status, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/commands.rs#status]}
+  acceptance:
+    - {given: A member that left, when: List local memberships, then: List no local memberships}
+
+- id: account.changes
+  title: See what is waiting to change
+  summary: Every waiting change of keys, homes, access or the library's rules, with when it takes effect and until when it can be refused, and what changed since the last look that no key here signed. `changes refuse <id>` says no.
+  surfaces: [library]
+  interactions:
+    - {trigger: See what is waiting to change, result: List each waiting change with its date and the command that finishes or refuses it}
+  control:
+    inputs:
+      - {name: actor, label: Key directory, type: string, choices: [owner, player, helper]}
+    argv: [--json, --dir, {input: actor}, changes, --keep]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership, law], writes: []}
+  copy: ["Nothing is waiting to change.", "Waiting to change:", "Changed since you last looked, by no key on this computer:"]
+  accessibility: {label: See what is waiting to change, identifier: account.changes, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/changes.rs#cli, crates/colophon-core/src/v05/account/read.rs#law_waiting]}
+  acceptance:
+    - {given: A library whose rules hold changes for a delay, when: A device is approved, then: approve says when it takes effect and changes lists it with the enact and cancel commands}
+
+- id: account.address
+  title: Print the library's address
+  summary: The library's address (`<library ID> <home>`) again, with where another device pastes it.
+  surfaces: [library]
+  interactions:
+    - {trigger: Print the library's address, result: The address and Use a Library You Already Have}
+  control:
+    argv: [--json, --dir, owner, address]
+  states: [ready, completed]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: ["On a phone or tablet: Settings > Library > Use a Library You Already Have, and paste this address."]
+  accessibility: {label: Print the library's address, identifier: account.address, notes: []}
+  design: []
+  depends_on: [ways-in.address]
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#run]}
+  acceptance:
+    - {given: A library made with create, when: Print the library's address, then: The same address create printed}
+
+- id: account.mcp-waiting
+  title: An agent's MCP server while it waits to be let in
+  summary: colophon mcp starts for a key that waits, ended or was removed, lists library_status, which says what it waits for, since when and where a person approves it, and serves the key's tools once it is let in. Joined keys also get library_status, library_changes, library_homes and library_proposals.
+  surfaces: [library]
+  interactions:
+    - {trigger: A chat app lists the tools before the owner approved, result: "library_status alone, saying where to approve and the request line"}
+    - {trigger: The owner approves, result: The next listing serves the key's tools}
+  states: [waiting, joined, ended]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: ["Waiting since <date> for the library's owner to let \"<label>\" in"]
+  accessibility: {label: Library status, identifier: account.mcp-waiting, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/mcp.rs#serve], tests: [crates/colophon-cli/tests/journey.rs#a_waiting_agent_gets_a_server_that_says_what_it_waits_for]}
+  acceptance:
+    - {given: A key whose request waits, when: A chat app starts colophon mcp, then: The server answers and library_status says where to approve it}
+
+- id: account.homes-change
+  title: Make another home main, or remove a home
+  summary: "`homes main <home>` makes another home the one that orders the library's changes, and `homes remove <home>` removes one that is not main and not the last, as an app's Library > Homes does. Signed by one key it waits the recovery delay and says the date; `changes` lists it and another key can refuse it."
+  surfaces: [library]
+  interactions:
+    - {trigger: Make another home main, result: "It is main now, or the date it becomes main"}
+    - {trigger: Remove the main or the last home, result: Refused with the command to run first}
+  control:
+    inputs:
+      - {name: home, label: Home address, type: string}
+    argv: [--json, --dir, owner, homes, main, {input: home}, --yes]
+  states: [ready, waiting, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [homes]}
+  copy: ["is the main home now.", "Waiting:", "is the main home: make another one main first"]
+  accessibility: {label: Make another home main, identifier: account.homes-change, notes: []}
+  design: []
+  depends_on: [account.homes]
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#homes_change, crates/colophon-core/src/v05/account/read.rs#main_home]}
+  acceptance:
+    - {given: A library with one home, when: Remove it, then: Refused; it is the last home}
+    - {given: A library with one home, when: Make it main, then: It is already the main home}
+
+- id: account.access-narrow
+  title: Give a key less, in place
+  summary: "`access <key>` with `--read`, `--propose` or `--write` below what it has, `--none` for a part, or an earlier `--until` holds a device, app or agent to less with the same key, by the library's law (member.limit). The parts it stops reading get a new key; writing it loses is closed after this computer's device syncs. Leaving nothing points to revoke."
+  surfaces: [library]
+  interactions:
+    - {trigger: Let an agent only read notes and not saved articles, result: The preview says what it may do now and from then on; members shows it reading notes only}
+    - {trigger: Give it write on notes again, result: The hold lets up to its terms}
+  control:
+    inputs:
+      - {name: member, label: Member ID, type: string}
+    argv: [--json, --dir, owner, access, {input: member}, --read, notes, --none, reading.saved, --until, 1d, --yes]
+  states: [ready, held, completed, refused]
+  settings: []
+  data: {reads: [membership, law], writes: [law]}
+  copy: ["may now", "From then on:", "It stops reading", "that leaves"]
+  accessibility: {label: Give a key less, identifier: account.access-narrow, notes: []}
+  design: []
+  depends_on: [account.access]
+  impact: high
+  applies_to: [cli, core]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#access]}
+    core: {status: implemented, source: [crates/colophon-core/src/v05/history/law.rs#law_allows_records_at, crates/colophon-core/src/v05/account/action/law.rs#act_members]}
+  acceptance:
+    - {given: "A device that writes books, saved articles and notes", when: "access --read notes --none reading.saved --until 1d", then: "It reads notes, no saved articles, still writes books, and ends in a day"}
+
+- id: account.purchases
+  title: See what the library's purchases cover
+  summary: Each proof of purchase the library keeps, in words - the app that bought it, the product, what it covers (that app's kind of data, or the whole library for a rented home), live until a date, renewing, or ended. No receipt is printed. MCP library_purchases answers the same.
+  surfaces: [library]
+  interactions:
+    - {trigger: See the purchases, result: One line per purchase with its end date and state}
+  control:
+    argv: [--json, --dir, owner, purchases]
+  states: [ready, completed]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: ["The library keeps no purchases.", "Covers", "live until", "ended"]
+  accessibility: {label: See what the library's purchases cover, identifier: account.purchases, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/purchases.rs#report]}
+  acceptance:
+    - {given: A library keeping one live purchase, when: See the purchases, then: "It is live, named by app, and no receipt is printed"}
+
+- id: account.conflicts
+  title: See what changed on two devices, and keep one
+  summary: "`conflicts` lists the competing versions of a reading plan or note. `conflicts keep <alternative or current> --review <review>` keeps one only for the same library, key, part, head and alternatives."
+  surfaces: [library]
+  interactions:
+    - {trigger: See what changed on two devices, result: "The book, its plan now and the version kept aside, with the keep command"}
+    - {trigger: Keep the version kept aside, result: "The book has one plan again; a change made meanwhile is reported, not overwritten"}
+  control:
+    argv: [--json, --dir, owner, conflicts]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: [records]}
+  copy: ["Nothing was changed on two devices at once", "was changed on two devices at once", "Kept."]
+  accessibility: {label: See what changed on two devices, identifier: account.conflicts, notes: []}
+  design: []
+  depends_on: [records.books]
+  impact: medium
+  applies_to: [cli, core]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/conflicts.rs#report]}
+    core: {status: implemented, source: [crates/colophon-books/src/lib.rs#open_conflicts, crates/colophon-books/src/specs.rs#fields]}
+  acceptance:
+    - {given: A book whose plan was changed on two devices, when: A further change arrives before Keep, then: The old review is refused without writing and a fresh choice settles exactly the versions shown}

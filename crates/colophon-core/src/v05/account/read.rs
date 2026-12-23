@@ -11,7 +11,7 @@ use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{transition_timing, HomeStatus, Objects, State};
 use crate::v05::records::{Level, Outcome as Admission, OwedShare, ProposalState};
 use crate::v05::slots::Slot;
-use crate::v05::terms::Access;
+use crate::v05::terms::{Access, RecordsEntry};
 use crate::v05::write::authority::choose_transition_receipts;
 use crate::v05::write::format_date;
 use crate::v05::Result;
@@ -59,6 +59,16 @@ pub struct MemberInfo {
     /// The 0.4-shaped member: ID, label, kind, grant (the `records` entries as namespaces and
     /// access), admission seq, revocation seq and the count of admitted records.
     pub member: Member,
+    /// Writes in the signed terms, before a stop, expiry or later law can narrow them.
+    pub declared_writable: Vec<String>,
+    /// A record ceiling imposed by the current law, even if it still covers every existing namespace.
+    pub limited: bool,
+    /// Namespaces this member may read under its terms and the current law, regardless of key custody.
+    pub readable: Vec<String>,
+    /// Namespaces this member may write under its terms and the current law. Proposing alone is insufficient.
+    pub writable: Vec<String>,
+    /// Namespaces where the current terms and law allow proposals but no direct writes.
+    pub proposal_only: Vec<String>,
     /// The current expiry, ms.
     pub expires_ms: Option<i64>,
     /// Added by an activation that is not final yet.
@@ -115,6 +125,29 @@ pub struct PolicyInfo {
     pub primary_home: Option<String>,
 }
 pub use PolicyInfo as Policy;
+
+/// A signed change of law waiting out the law's delay. `law enact <id>` records it once
+/// `due_ms` has passed; until then whoever may cancel a waiting change can (`law cancel`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WaitingLaw {
+    /// The proposal's ID (`law enact <id>`).
+    pub id: String,
+    /// The key that signed it.
+    pub by: String,
+    /// When it was signed, ms.
+    pub issued_ms: i64,
+    /// The earliest it can take effect, ms: signed plus the law's delay. The home's recording
+    /// may come a little after signing, and the delay counts from that.
+    pub due_ms: i64,
+    /// A recovery (it waits the recovery delay).
+    pub recovery: bool,
+    /// The keys it lets in: `(ID, label)`.
+    pub admits: Vec<(String, String)>,
+    /// The keys whose access it ends.
+    pub removes: Vec<String>,
+    /// The keys it gives more record access.
+    pub widens: Vec<String>,
+}
 
 /// A pending transition, as §17.5 says it must be shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -622,20 +655,130 @@ impl Account {
         out
     }
 
+    /// When each of `seqs` was signed: the `issued` time of the authority entry at that seq on
+    /// the verified branch, in milliseconds. A seq the branch doesn't hold is left out. For a
+    /// host to date a key (`ControllerInfo::added_seq`) or a member (`since`, `revoked_at`).
+    pub fn entry_issued_ms(&self, seqs: &BTreeSet<u64>) -> BTreeMap<u64, i64> {
+        let wanted: BTreeMap<&String, u64> = seqs
+            .iter()
+            .filter_map(|seq| {
+                let i = usize::try_from(*seq).ok()?.checked_sub(1)?;
+                Some((self.d.verdict.branch.get(i)?, *seq))
+            })
+            .collect();
+        let mut out = BTreeMap::new();
+        if wanted.is_empty() {
+            return out;
+        }
+        for b in &self.objects.entries {
+            let Ok(e) = crate::v05::history::envelope::AuthEnvelope::parse(
+                b,
+                crate::v05::encoding::bounds::AUTHORITY_BODY,
+                crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
+                false,
+            ) else {
+                continue;
+            };
+            let Some(seq) = wanted.get(&e.digest) else { continue };
+            if let Some(ms) = e
+                .value
+                .get("issued")
+                .and_then(serde_json::Value::as_str)
+                .and_then(crate::v05::encoding::parse_date)
+            {
+                out.insert(*seq, ms);
+            }
+        }
+        out
+    }
+
+    /// Whether a current member's grant carries a write budget, which is counted across every
+    /// namespace it names (so widening it changes what the budget spans).
+    pub fn has_write_budget(&self, member: &str) -> bool {
+        self.d.auth.state().members().iter().any(|m| {
+            m.revoked_seq.is_none() && m.request.member_id() == member && m.terms.writes().is_some()
+        })
+    }
+
+    /// Highest record level allowed by the signed grant and current library rules.
+    /// The caller separately decides whether the member's term is active.
+    fn record_level(&self, id: &str, entry: &RecordsEntry) -> Option<Access> {
+        [Access::Write, Access::Propose, Access::Read]
+            .into_iter()
+            .find(|level| self.record_allowed(id, entry, *level))
+    }
+
+    /// Preview a date-only renewal. Keep the signed restrictions, including kind lists,
+    /// but show only declared records allowed by the current law. The old expiry is
+    /// unchanged. This is never a check of current access.
+    pub fn renewal_scope(&self, id: &str) -> Option<crate::v05::terms::Terms> {
+        let st = self.d.auth.state();
+        let m = st.members().iter().rev().find(|m| m.request.member_id() == id)?;
+        if m.revoked_seq.is_some()
+            || m.provisional.is_some()
+            || m.terms.import()
+            || !st.member_granted_at(id, false, self.now_ms)
+        {
+            return None;
+        }
+        let mut scope = m.terms.clone();
+        if let Some(records) = m.terms.records() {
+            let declared = self.d.auth.namespaces();
+            let allowed = records
+                .iter()
+                .filter(|e| declared.contains(&e.namespace))
+                .filter_map(|entry| {
+                    let access = self.record_level(id, entry)?;
+                    Some(RecordsEntry { access, ..entry.clone() })
+                })
+                .collect();
+            scope.replace_records(allowed);
+        }
+        Some(scope)
+    }
+
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.
     pub fn members(&self) -> Vec<MemberInfo> {
         let st = self.d.auth.state();
         let granted: BTreeSet<u64> = st.members().iter().map(|m| m.granted_seq).collect();
         let signers = self.entry_signers(&granted);
+        let declared: BTreeSet<_> = self.d.auth.namespaces().iter().collect();
         st.members()
             .iter()
-            .filter(|m| {
-                m.revoked_seq.is_some()
-                    || st.member_granted_at(&m.request.member_id(), false, self.now_ms)
-            })
-            .map(|m| {
+            .filter_map(|m| {
                 let id = m.request.member_id();
-                MemberInfo {
+                if m.revoked_seq.is_none() && !st.member_granted_at(&id, false, self.now_ms) {
+                    return None;
+                }
+                // A revoked row keeps its own terms, never a later grant to the same ID.
+                let active = m.revoked_seq.is_none()
+                    && m.provisional.is_none()
+                    && m.expires_ms.is_none_or(|end| self.now_ms <= end);
+                let mut declared_writable = Vec::new();
+                let mut readable = Vec::new();
+                let mut writable = Vec::new();
+                let mut proposal_only = Vec::new();
+                for entry in m.terms.records().unwrap_or_default() {
+                    if entry.access >= Access::Write {
+                        declared_writable.push(entry.namespace.clone());
+                    }
+                    if !active || !declared.contains(&entry.namespace) {
+                        continue;
+                    }
+                    if self.record_allowed(&id, entry, Access::Read) {
+                        readable.push(entry.namespace.clone());
+                    }
+                    match self.record_level(&id, entry) {
+                        Some(Access::Write) => writable.push(entry.namespace.clone()),
+                        Some(Access::Propose) => proposal_only.push(entry.namespace.clone()),
+                        _ => {}
+                    }
+                }
+                declared_writable.sort_unstable();
+                readable.sort_unstable();
+                writable.sort_unstable();
+                proposal_only.sort_unstable();
+                Some(MemberInfo {
                     member: Member {
                         id: id.clone(),
                         label: m.request.label.clone(),
@@ -645,6 +788,13 @@ impl Account {
                         revoked_at: m.revoked_seq,
                         writes: self.d.durable.writes_of(&id),
                     },
+                    declared_writable,
+                    limited: m.revoked_seq.is_none()
+                        && colophon_law::modules::grants::member_grant(st.law_in_force(), &id)
+                            .is_some_and(colophon_law::modules::grants::limited),
+                    readable,
+                    writable,
+                    proposal_only,
                     // A renew to the last date there is (9999-12-31T23:59:59Z) is how a member is
                     // given no end after it had one: shown as none, like a member that never had one.
                     expires_ms: m.expires_ms.filter(|at| *at < NO_END_MS),
@@ -652,7 +802,7 @@ impl Account {
                     home: m.home != HomeStatus::NotHome,
                     session: m.end_sessions.len() as u64,
                     granted_by: signers.get(&m.granted_seq).cloned().unwrap_or_default(),
-                }
+                })
             })
             .collect()
     }
@@ -671,6 +821,85 @@ impl Account {
                 None => Standing::Unknown(id),
             },
         }
+    }
+
+    /// Operation lists the level editor can offer an agent. An existing record is
+    /// replaced as a whole on widening. Never drop its limit, or silently turn a
+    /// proposal-only operation into a direct write. Only a new collection gets defaults.
+    pub fn agent_edit_options(&self, id: &str) -> Vec<RecordsEntry> {
+        let Some(m) = self.d.auth.state().members().iter().rev().find(|m| m.request.member_id() == id)
+        else { return Vec::new() };
+        if model_kind(&m.request.kind) != crate::model::MemberKind::Agent
+            || m.revoked_seq.is_some() || m.provisional.is_some() || m.terms.import()
+        {
+            return Vec::new();
+        }
+        let mut options = Vec::new();
+        for ns in self.d.auth.namespaces() {
+            let prior = m.record_entry_at(ns, u64::MAX);
+            for (access, name) in [(Access::Propose, "propose"), (Access::Write, "write")] {
+                let allowed = self.modules().default_agent_kinds(ns, name);
+                let kinds = match prior {
+                    None => allowed,
+                    Some(entry) => {
+                        let Some(kinds) = &entry.kinds else { continue };
+                        if !kinds.iter().all(|k| allowed.contains(k)) {
+                            continue;
+                        }
+                        kinds.clone()
+                    }
+                };
+                if !kinds.is_empty() {
+                    options.push(RecordsEntry { namespace: ns.clone(), access, kinds: Some(kinds) });
+                }
+            }
+        }
+        options
+    }
+
+    /// A member's signed record terms: each namespace and the most it was given there (0 read,
+    /// 1 propose, 2 write), before any law holds it to less.
+    pub fn member_terms(&self, id: &str) -> Vec<(String, u8)> {
+        use crate::v05::terms::Access;
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+            .and_then(|m| m.terms.records().map(<[_]>::to_vec))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| {
+                let rank = match e.access {
+                    Access::Read => 0,
+                    Access::Propose => 1,
+                    Access::Write => 2,
+                };
+                (e.namespace, rank)
+            })
+            .collect()
+    }
+
+    /// When the law ends a member's membership (`member.limit` with an end), ms; none when
+    /// only its terms end it.
+    pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
+        colophon_law::modules::grants::member_grant(self.d.auth.state().law_in_force(), id)
+            .and_then(|g| g.expires)
+            .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
+    }
+
+    /// The home that orders this library's changes: the law's main home while it is current,
+    /// else the policy's `primaryHome`, else the first current home.
+    pub fn main_home(&self) -> Option<String> {
+        self.d.auth.state().main_home()
+    }
+
+    /// Whether the law in force names the library's homes (`home.add`): its homes then change
+    /// by the law's `home.main` and `home.remove`, not by a change of the keyring's homes.
+    pub fn law_names_homes(&self) -> bool {
+        !colophon_law::modules::places::homes(self.d.auth.state().law_in_force()).is_empty()
     }
 
     /// The homes (§13.1), current and pending removal.
@@ -916,6 +1145,15 @@ impl Account {
     // -----------------------------------------------------------------------------------------
     // Namespaces.
 
+    fn record_allowed(&self, id: &str, entry: &RecordsEntry, need: Access) -> bool {
+        entry.access >= need
+            && self
+                .d
+                .auth
+                .state()
+                .law_allows_records_at(id, &entry.namespace, need, self.now_ms)
+    }
+
     /// Why `namespace` may not be read or written now, as 0.4's `authorize` says it.
     pub(super) fn authorize(&self, namespace: &str, need: Access) -> Option<Denial> {
         let deny = |r: &str, d: &str| Some(Denial::new(r, d));
@@ -954,7 +1192,7 @@ impl Account {
                 }
                 let ok = m.terms.records().is_some_and(|r| {
                     r.iter()
-                        .any(|e| e.namespace == namespace && e.access >= need)
+                        .any(|e| e.namespace == namespace && self.record_allowed(id, e, need))
                 });
                 if ok {
                     None
@@ -1048,6 +1286,36 @@ impl Account {
             }
         }
         Ok(Outcome::success(view))
+    }
+
+    /// The saved fold of `namespace` when this member may read it now: the checks [`Account::query`] makes.
+    pub(crate) fn readable_saved_fold(&self, namespace: &str) -> Option<&crate::engine::Namespace> {
+        if self.authorize(namespace, Access::Read).is_some() || self.notreadable(namespace).is_some() {
+            return None;
+        }
+        self.saved_fold(namespace)
+    }
+
+    /// [`Account::query`] over the fold a saved state restored, before the records are loaded: the same access
+    /// checks, answered from what this device folded when it saved. `None` when no saved fold was made under the
+    /// standing the account holds now (then only a load answers).
+    pub fn query_saved(&self, namespace: &str, name: &str, args: Value) -> Result<Option<Outcome<Value>>> {
+        if !args.is_object() {
+            return Err(crate::v05::malformed("query arguments must be an object"));
+        }
+        if let Some(d) = self.authorize(namespace, Access::Read) {
+            return Ok(Some(Outcome::failure(d)));
+        }
+        if let Some(d) = self.notreadable(namespace) {
+            return Ok(Some(Outcome::failure(d)));
+        }
+        let Some(fold) = self.saved_fold(namespace) else {
+            return Ok(None);
+        };
+        match fold.query(name, &args) {
+            Ok(v) => Ok(Some(Outcome::success(v))),
+            Err(e) => Err(crate::v05::malformed(e.to_string())),
+        }
     }
 
     /// A bounded projection of a namespace by a domain query (docs/engine.md).
@@ -1236,6 +1504,57 @@ impl Account {
                 }
             })
             .collect()
+    }
+
+    /// Whether the library runs under a law it installed, not the one read from its first
+    /// keys: from then on a key is added by a change of law.
+    pub fn law_installed(&self) -> bool {
+        self.d.auth.state().adopted()
+    }
+
+    /// Every change of law signed and waiting out the law's delay (see [`WaitingLaw`]).
+    pub fn law_waiting(&self) -> Vec<WaitingLaw> {
+        let st = self.d.auth.state();
+        let law = st.law_in_force();
+        st.waiting_proposals()
+            .into_iter()
+            .map(|(id, by, issued_ms, v)| {
+                let recovery = v["operation"] == "proposeRecovery";
+                let delay = if recovery { law.recovery_delay } else { law.amend_delay };
+                let list = |name: &str| v[name].as_array().cloned().unwrap_or_default();
+                let admits = list("members")
+                    .iter()
+                    .filter_map(|m| {
+                        let raw = decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2 + 4_096).ok()?;
+                        let req = crate::v05::members::Request::parse(&raw, false).ok()?;
+                        Some((req.member_id(), req.label.clone()))
+                    })
+                    .collect();
+                let ids = |name: &str| {
+                    list(name)
+                        .iter()
+                        .filter_map(|m| m["member"].as_str().map(str::to_string))
+                        .collect()
+                };
+                WaitingLaw {
+                    id,
+                    by,
+                    issued_ms,
+                    due_ms: issued_ms.saturating_add(i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX)),
+                    recovery,
+                    admits,
+                    removes: ids("removed"),
+                    widens: ids("access"),
+                }
+            })
+            .collect()
+    }
+
+    /// The namespaces this session's key writes as an everyday act of an app or machine the
+    /// library granted them to (see `State::everyday_writes`). A host may leave those open
+    /// while it locks everything else: nothing there asks for a person.
+    pub fn everyday_writes(&self) -> Vec<String> {
+        self.d.auth.state().everyday_writes(self.me.id(), self.now_ms)
     }
 
     /// The revision of the law in force: a law entry's statement names it.

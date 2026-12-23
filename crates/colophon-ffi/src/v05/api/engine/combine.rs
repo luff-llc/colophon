@@ -127,3 +127,74 @@ impl AccountEngine {
         })
     }
 }
+
+/// The source device signs using the keys selected by the source library's amend rule.
+#[uniffi::export(callback_interface)]
+pub trait CloseAsideSessionHost: Send + Sync {
+    fn sign(&self, steps: Vec<AccountSigningStep>) -> Result<Vec<Signature>, AccountError>;
+    fn sign_law(&self, signers: Vec<String>, body: Vec<u8>)
+        -> Result<Vec<Signature>, AccountError>;
+    fn store(&self, stores: Vec<Store>) -> Result<(), AccountError>;
+    fn publish(&self) -> Result<(), AccountError>;
+}
+
+struct NativeClose<'a> {
+    from: &'a AccountEngine,
+    into: &'a AccountEngine,
+    host: Box<dyn CloseAsideSessionHost>,
+}
+
+impl colophon_core::v05::account::CloseAsideHost for NativeClose<'_> {
+    type Error = AccountError;
+
+    fn libraries<T>(
+        &self,
+        read: impl FnOnce(&Account, &Account) -> colophon_core::v05::Result<T>,
+    ) -> R<T> {
+        self.from
+            .with_destination(self.into, |from, into| Ok(read(from, into)?))
+    }
+
+    fn successor(&mut self, action: PendingAction) -> R<()> {
+        let signatures = cv::signatures(self.host.sign(cv::steps(action.steps()))?)?;
+        let written = self.from.run(|e| Ok(e.finish_write(action, signatures)?))?;
+        self.host.store(cv::store_list(&written.stores))
+    }
+
+    fn freeze_source(&mut self, evidence: LawEvidence) -> R<()> {
+        let signatures = self
+            .host
+            .sign_law(evidence.signers().to_vec(), evidence.statement_bytes())?;
+        let proofs = cv::signatures(signatures)?;
+        let action = self.from.acct(|a| Ok(a.begin_law(evidence, proofs)?))?;
+        self.successor(action)
+    }
+
+    fn publish_close(&mut self) -> R<()> {
+        self.host.publish()
+    }
+}
+
+#[cfg_attr(feature = "native05", uniffi::export)]
+impl AccountEngine {
+    /// Freeze this source separately from bringing in its records.
+    pub fn close_aside_run(
+        &self,
+        into: &AccountEngine,
+        held: Vec<String>,
+        host: Box<dyn CloseAsideSessionHost>,
+    ) -> Result<(), AccountError> {
+        guard(|| {
+            self.run(|e| Ok(e.check_final_sync_reads()?))?;
+            into.run(|e| Ok(e.check_final_sync_reads()?))?;
+            Account::close_aside_run(
+                &mut NativeClose {
+                    from: self,
+                    into,
+                    host,
+                },
+                &held,
+            )
+        })
+    }
+}

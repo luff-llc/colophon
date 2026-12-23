@@ -1,0 +1,40 @@
+- id: law.remove-reader
+  proves: [law.acts, law.show, law.try, law.do, records.write, records.read]
+  steps:
+    - do: account.create
+    - do: records.write
+      with: {actor: owner, namespace: notes, kind: createNotebook, payload: '{"id":"b","title":"Field notes"}'}
+      expect: {json: {$.published: true}}
+    - do: law.acts
+      expect: {stdout: {contains: agent.add}}
+    - do: law.show
+      keep: {revision: "$.law.revision"}
+    - do: law.try
+      with: {act: agent.add, payload: '{"name":"reader","holder":{"key":"k-agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}'}
+      expect: {json: {"$.changes[0].allowed": [notes.read], $.endsReading: []}}
+    - do: law.show
+      expect: {json: {$.law.revision: "{revision}"}, stdout: {not_contains: "agent:reader"}}
+    - do: law.do
+      with: {act: agent.add, payload: '{"name":"reader","holder":{"key":"k-agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}'}
+      keep: {granted: "$.revision"}
+      expect: {json: {$.was: "{revision}", $.held: false, $.rekeyed: false}}
+    - do: law.show
+      expect: {json: {$.law.revision: "{granted}"}, stdout: {contains: "agent:reader"}}
+    - do: law.try
+      with: {act: agent.remove, payload: '{"name":"reader"}'}
+      expect: {json: {"$.changes[0].refused": [notes.read], $.endsReading: [notes]}}
+    - do: law.do
+      with: {act: agent.remove, payload: '{"name":"reader"}'}
+      keep: {removed: "$.revision"}
+      expect: {json: {$.was: "{granted}", $.held: false, $.endsReading: [notes], $.rekeyed: true}}
+    - do: records.read
+      with: {actor: owner, namespace: notes, query: notebooks, payload: '{}'}
+      expect: {json: {"$.value.value.rows[0].title": Field notes, $.value.value.total: 1}}
+    - do: law.show
+      expect: {json: {$.law.revision: "{removed}"}, stdout: {not_contains: "agent:reader"}}
+    - do: records.write
+      with: {actor: owner, namespace: notes, kind: createNotebook, payload: '{"id":"c","title":"After rotation"}'}
+      expect: {json: {$.published: true}}
+    - do: records.read
+      with: {actor: owner, namespace: notes, query: notebooks, payload: '{}'}
+      expect: {json: {"$.value.value.rows[id=b].title": Field notes, "$.value.value.rows[id=c].title": After rotation}}

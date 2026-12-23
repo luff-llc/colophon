@@ -4,6 +4,7 @@ import Foundation
 
 struct LibraryRecords: Sendable {
     let account: String?
+    let verifiedHead: String?
     let hasRecords: Bool
     let unsentItems: Int
     let unsentItemsKnown: Bool
@@ -11,6 +12,11 @@ struct LibraryRecords: Sendable {
     let localOnly: Bool
 
     @concurrent static func inspect(_ location: StorageLocation, now: Date) async throws -> Self {
+        try await inspectListed(location, now: now).records
+    }
+
+    /// Also the listing it read, for the open that follows at once.
+    @concurrent static func inspectListed(_ location: StorageLocation, now: Date) async throws -> (records: Self, listing: [MediumEntry]) {
         let medium = try location.resolve()
         let entries = try medium.listing()
         let files = try DeviceAuthorityCopy.files(in: medium, entries: entries)
@@ -21,8 +27,10 @@ struct LibraryRecords: Sendable {
         } && files.filter { $0.key.hasPrefix("authority/") }.values.allSatisfy(noHomeAppointment)
         // This device's own join request (`requests/`) is not a library's records: a device waiting for approval has only that.
         let hasRecords = entries.contains { !$0.path.hasPrefix("requests/") }
-        return Self(account: report?.account, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
-                    unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
+        let head = report?.kind == .ok && report?.rollback == false ? report?.branch.last : nil
+        let records = Self(account: report?.account, verifiedHead: head, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
+                           unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
+        return (records, entries)
     }
 
     /// The credential IDs of the passkeys of `rp` that this device's copy of the library history names as current
@@ -32,13 +40,13 @@ struct LibraryRecords: Sendable {
     @concurrent static func passkeyCredentials(_ location: StorageLocation, rp: String, now: Date) async -> [Data] {
         guard let medium = try? location.resolve(), let listing = try? medium.listing(),
               let files = try? DeviceAuthorityCopy.files(in: medium, entries: listing) else { return [] }
-        let authority = files.filter { $0.key.hasPrefix("authority/") }.sorted { $0.key < $1.key }
-        let entries = authority.map { ByteString(bytes: $0.value) }
+        let (authority, receipts) = DeviceAuthorityCopy.history(files)
+        let entries = authority + receipts
         // The entries only suggest which key IDs to ask about; whether each is a current controller, and its
         // credential, comes from the verified history.
         var ids: [String] = []
-        for (_, envelope) in authority {
-            for signing in webAuthnSignings(in: body(envelope), rp: rp) {
+        for entry in authority {
+            for signing in webAuthnSignings(in: body(entry.bytes), rp: rp) {
                 let id = SHA256.hash(data: signing).prefix(16).map { String(format: "%02x", $0) }.joined()
                 if !ids.contains(id) { ids.append(id) }
             }
@@ -110,8 +118,22 @@ struct LibraryRecords: Sendable {
         return change["homes"] == nil
     }
 
+    /// What is in the library on this device, by part, for the confirmation shown before it is set aside: the saved
+    /// changes in each namespace, from every app on the device (the records are shared), never only this app's.
+    @concurrent static func contents(_ location: StorageLocation) async throws -> [String: Int] {
+        var parts: [String: Int] = [:]
+        for entry in try location.resolve().listing() {
+            // `ops/<author>/<namespace>/<clock>-<id>.json` and `state/<author>/<namespace>/<slot>.json`.
+            let segments = entry.path.split(separator: "/")
+            guard segments.count == 4, segments[0] == "ops" || segments[0] == "state" else { continue }
+            parts[String(segments[2]), default: 0] += 1
+        }
+        return parts
+    }
+
+    @discardableResult
     @concurrent static func setAside(_ location: StorageLocation, privateContainer: URL, now: Date,
-                                     keepingSource: Bool = false, finish: @Sendable () throws -> Void = {}) async throws {
+                                     keepingSource: Bool = false, finish: @Sendable () throws -> Void = {}) async throws -> SetAsideRecords {
         guard let medium = try location.resolve() as? FolderMedium else { throw SessionError.invalidCommand }
         let timestamp = ISO8601DateFormatter().string(from: now).replacingOccurrences(of: ":", with: "-")
         let suffix = " set aside " + timestamp + " " + UUID().uuidString
@@ -129,7 +151,7 @@ struct LibraryRecords: Sendable {
                 try? files.removeItem(at: destination)
                 throw error
             }
-            return
+            return SetAsideRecords(folder: destination.lastPathComponent, journal: nil)
         }
         let journalMovesWithRecords = journal.standardizedFileURL.path.hasPrefix(source.standardizedFileURL.path + "/")
         let moveJournal = !journalMovesWithRecords && files.fileExists(atPath: journal.path)
@@ -145,5 +167,46 @@ struct LibraryRecords: Sendable {
             if moveJournal { try files.moveItem(at: savedJournal, to: journal) }
             throw error
         }
+        return SetAsideRecords(folder: destination.lastPathComponent, journal: moveJournal ? savedJournal.lastPathComponent : nil)
     }
+
+    /// Puts back records `setAside` moved, when the join they were set aside for failed or was stopped. What stands in
+    /// their place may only be this device's request to join the other library (`requests/`), never records someone
+    /// wrote: anything else is left alone and the call throws.
+    /// `discarding`: more prefixes the given-up join may have left there (a passkey sign-in stores the other library's
+    /// verified history before it opens it). Never `ops/` or `state/`: records someone wrote are never removed.
+    @concurrent static func putBack(_ aside: SetAsideRecords, to location: StorageLocation, privateContainer: URL,
+                                    discarding: [String] = []) async throws {
+        let discardable = ["requests/"] + discarding.filter { !$0.hasPrefix("ops/") && !$0.hasPrefix("state/") }
+        guard let medium = try location.resolve() as? FolderMedium else { throw SessionError.invalidCommand }
+        let source = medium.folder
+        let files = FileManager.default
+        guard aside.folder.hasPrefix(source.lastPathComponent + " set aside "), !aside.folder.contains("/") else {
+            throw SessionError.destinationChanged
+        }
+        let folder = source.deletingLastPathComponent().appendingPathComponent(aside.folder)
+        guard files.fileExists(atPath: folder.path) else { throw SessionError.destinationChanged }
+        if files.fileExists(atPath: source.path) {
+            guard try medium.listing().allSatisfy({ entry in discardable.contains { entry.path.hasPrefix($0) } }) else {
+                throw SessionError.destinationChanged
+            }
+            try files.removeItem(at: source)
+        }
+        try files.moveItem(at: folder, to: source)
+        guard let saved = aside.journal else { return }
+        guard saved.hasPrefix("session set aside "), !saved.contains("/") else { return }
+        let journal = privateContainer.appendingPathComponent("session.json")
+        let savedJournal = privateContainer.appendingPathComponent(saved)
+        guard files.fileExists(atPath: savedJournal.path) else { return }
+        // The journal in its place belongs to the join that was given up.
+        if files.fileExists(atPath: journal.path) { try files.removeItem(at: journal) }
+        try files.moveItem(at: savedJournal, to: journal)
+    }
+}
+
+/// Where `LibraryRecords.setAside` put a library's records: the set-aside folder beside the records folder, and the
+/// session journal saved beside it, by name. Kept with a join's note so a failed or stopped join can put them back.
+struct SetAsideRecords: Codable, Sendable, Equatable {
+    let folder: String
+    let journal: String?
 }

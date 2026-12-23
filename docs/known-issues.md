@@ -89,8 +89,9 @@ in 0.5.x or in a host.
   two of three local runs), `EndToEndTests` restart-offline-past-the-timeout (one of three) and
   `MainActorTests.aLargeBlobIsWrittenAndReadWithoutHoldingTheMainActor` (one of three). Each
   waits on wall-clock timing; none points at a product fault. They are fixed in 0.7.
-- `scripts/test-js.sh` fails a run whose tests all passed when it finds a relay or browser
-  process left behind; on 19 November 2026 two of four runs on a Mac were failed that way and
-  the next was clean. The leftovers looked like the headless browser's helpers outliving the run.
+- In 0.6, the browser check sometimes failed after every test passed. It compared process lists
+  across the whole machine, so the log could not identify which run left a helper behind.
+  The integration script now uses a private directory per run and gives helpers five seconds
+  to exit. Any remaining relay or browser process from that run still fails the check.
 - Several homes per account are experimental; their open issues are in
   [multi-home-open-issues.md](multi-home-open-issues.md).

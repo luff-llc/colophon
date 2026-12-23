@@ -39,18 +39,31 @@ record! {
 }
 cenum! {
     /// What a `GatewayNotice` reports.
-    pub enum GatewayNoticeKind { SelectionCode, PairingRequested, Used }
+    pub enum GatewayNoticeKind { SelectionCode, PairingRequested, Used, CodeUnavailable, Access }
+}
+cenum! {
+    /// Whether the relay serves chat apps for this library (`GatewayNotice.access`): covered (or a
+    /// relay that does not charge, `Free`), or why not.
+    pub enum GatewayAccessState { Covered, NotCovered, OtherKind, Unchecked, Unnamed, BadProof, Free }
 }
 record! {
     /// Something the host shows or logs: the relay's selection code (`code`); a chat app asking
     /// to pair (`name`, `client` and the `code` the person matches); a pairing that called the
-    /// library (`pairing`).
+    /// library (`pairing`); the relay could not give a code yet (`CodeUnavailable`); the relay's
+    /// word on paid access (`Access`: `access`, what pays in `by` — "app" or "home" —, until when
+    /// in `until_ms`, the kinds of data paid for in `kinds`, and the origin to sign a membership
+    /// proof for in `checker`).
     pub struct GatewayNotice {
         pub kind: GatewayNoticeKind,
         pub code: Option<String>,
         pub name: Option<String>,
         pub client: Option<String>,
         pub pairing: Option<String>,
+        pub access: Option<GatewayAccessState>,
+        pub by: Option<String>,
+        pub until_ms: Option<i64>,
+        pub kinds: Vec<String>,
+        pub checker: Option<String>,
     }
 }
 record! {
@@ -156,6 +169,11 @@ fn notice(e: gw::GatewayEvent) -> GatewayNotice {
         name: None,
         client: None,
         pairing: None,
+        access: None,
+        by: None,
+        until_ms: None,
+        kinds: Vec::new(),
+        checker: None,
     };
     match e {
         gw::GatewayEvent::SelectionCode(c) => GatewayNotice {
@@ -171,6 +189,23 @@ fn notice(e: gw::GatewayEvent) -> GatewayNotice {
         gw::GatewayEvent::Used { id } => GatewayNotice {
             pairing: Some(id),
             ..blank(GatewayNoticeKind::Used)
+        },
+        gw::GatewayEvent::CodeUnavailable => blank(GatewayNoticeKind::CodeUnavailable),
+        gw::GatewayEvent::Access(a) => GatewayNotice {
+            access: Some(match a.state {
+                gw::AccessState::Covered => GatewayAccessState::Covered,
+                gw::AccessState::NotCovered => GatewayAccessState::NotCovered,
+                gw::AccessState::OtherKind => GatewayAccessState::OtherKind,
+                gw::AccessState::Unchecked => GatewayAccessState::Unchecked,
+                gw::AccessState::Unnamed => GatewayAccessState::Unnamed,
+                gw::AccessState::BadProof => GatewayAccessState::BadProof,
+                gw::AccessState::Free => GatewayAccessState::Free,
+            }),
+            by: a.by,
+            until_ms: a.until,
+            kinds: a.kinds,
+            checker: a.checker,
+            ..blank(GatewayNoticeKind::Access)
         },
     }
 }
@@ -330,6 +365,16 @@ impl LibraryGateway {
         self.with(|s| {
             gw::Pairings::new(&s.store)
                 .revoke(&id, now_ms)
+                .map(|v| v.to_string())
+                .map_err(gateway_error)
+        })
+    }
+    /// Moves an approved pairing's end to `ends_ms` (never past the device's own access: the host
+    /// passes the earlier of the two). Save `entries` after.
+    pub fn extend(&self, id: String, ends_ms: i64, now_ms: i64) -> Result<String, AccountError> {
+        self.with(|s| {
+            gw::Pairings::new(&s.store)
+                .extend(&id, ends_ms, now_ms)
                 .map(|v| v.to_string())
                 .map_err(gateway_error)
         })

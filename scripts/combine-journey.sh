@@ -22,17 +22,29 @@ write reading.saved capture '{"id":"saved-left","title":"Left"}'
 write notes createNotebook '{"id":"notebook-left","title":"Left"}'
 write notes addNote '{"id":"note-left","notebook":"notebook-left","text":"Left"}'
 write listening.podcasts position '{"id":"episode-left","seconds":12}'
-for source in "$left" "$left/owner" "$left/device"; do
-    c combine --from "$source" --into-new --dry-run | jq -e '
-        .intoNew and (.operationBlockers | length == 0) and
-        .operations["reading.books"].addBook == 1 and
-        .operations["reading.saved"].capture == 1 and .operations.notes.addNote == 1 and
-        .operations["listening.podcasts"].position == 1' >/dev/null
-done
+# Keep provisioning, importing and closing separate. Each approval names its exact preview.
+apply_review() {
+    preview=$1
+    shift
+    review=$(jq -er '.review | select(test("^[0-9a-f]{64}$"))' "$preview")
+    c combine "$@" --yes --review "$review"
+}
 
-c combine --from "$left" --into-new --expires 1d --label kept >"$work/combined.json"
-kept=$(jq -er 'select(.ok).combinedInto.into | select(test("^[0-9a-f]{64}$"))' "$work/combined.json")
-c combine --from "$left" --into "$kept/device" | jq -e --arg kept "$kept" '.ok and .combinedInto.into == $kept'
+set -- --from "$left" --into-new --expires 1d --label kept
+c combine "$@" >"$work/setup.json"
+jq -e '.intoNew and .empty' "$work/setup.json" >/dev/null
+apply_review "$work/setup.json" "$@" >"$work/kept.json"
+kept=$(jq -er 'select(.ok).account | select(test("^[0-9a-f]{64}$"))' "$work/kept.json")
+importer=$(jq -er '.importer' "$work/kept.json")
+set -- --from "$left" --into "$importer" --bring-in
+c combine "$@" >"$work/bring-in.json"
+jq -e '
+    (.operationBlockers | length == 0) and (.blockers | length == 0) and
+    .operations["reading.books"].addBook == 1 and
+    .operations["reading.saved"].capture == 1 and .operations.notes.addNote == 1 and
+    .operations["listening.podcasts"].position == 1' "$work/bring-in.json" >/dev/null
+apply_review "$work/bring-in.json" "$@" | jq -e '.ok' >/dev/null
+c combine "$@" | jq -e '.alreadyImported == 5' >/dev/null
 read_kept() { c --as "$kept/device" read "$@"; }
 read_kept reading.books read | jq -e '.value.books | has("book-left")'
 for ns in reading.books reading.saved notes listening.podcasts; do
@@ -41,6 +53,10 @@ for ns in reading.books reading.saved notes listening.podcasts; do
             length == (if $ns == "notes" then 2 else 1 end) and
             all(.evidence.signedBodyDigest | test("^[0-9a-f]{64}$"))'
 done
+set -- --from "$left" --into "$importer" --close
+c combine "$@" >"$work/close.json"
+jq -e '(.alreadyClosed == false) and (.reason == null)' "$work/close.json" >/dev/null
+apply_review "$work/close.json" "$@" | jq -e --arg kept "$kept" '.ok and .combinedInto.into == $kept'
 if c --as "$left/device" write reading.books addBook     '{"id":"closed","title":"Closed","creator":"Journey"}' >"$work/refusal"; then
     echo "The source accepted a write after combine." >&2
     exit 1

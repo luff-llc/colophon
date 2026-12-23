@@ -11,17 +11,21 @@
 //! ([`verify_at_head`]).
 //!
 //! Sans-IO: no clock, no network, no storage.
+use crate::v05::account::intake::receipt;
 use crate::v05::encoding::{bounds, canonical, is_digest, strict_parse};
+use crate::v05::engine::paths::receipt_path;
 use crate::v05::history::envelope::AuthEnvelope;
+use crate::v05::history::law::recording_target;
 use crate::v05::history::{verify_history, Objects, Persisted, Stop};
 use crate::v05::ids::AccountId;
 use crate::v05::{malformed, require, Failure, Reason, Result};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Entries a home serves in one page of `GET {base}/authority` (the engine's page).
 pub const PAGE: u64 = 64;
 
-/// The most entries a joining device accepts in one history (`2^18`, 4,096 full pages): four
+/// The most envelopes a joining device accepts in one history (`2^18`): four
 /// times the §2.4 portability floor of 65,536 authority entries a verifier must handle, so no
 /// account within the floor is refused. Beyond it the history is `unavailable` (§2.4: "answers
 /// `unavailable` beyond them, never partial validity").
@@ -33,19 +37,17 @@ pub const MAX_ENTRIES: usize = 1 << 18;
 /// `malformed`.
 pub const MAX_ENTRY_BYTES: usize = bounds::AUTHORITY_BODY * 2;
 
-/// The most entry bytes a joining device holds for one history: 256 MiB, the §2.4 portability
+/// The most envelope bytes a joining device holds for one history: 256 MiB, the §2.4 portability
 /// floor for envelopes ("256 MiB of envelopes"), so every account a verifier must accept fits.
 /// Beyond it the history is `unavailable`, checked while paging and again before verifying,
 /// so a home that pages forever or sends large pages costs at most this much memory.
 pub const MAX_HISTORY_BYTES: usize = 256 * 1024 * 1024;
 
-/// Fails `unavailable` when `entries` pass [`MAX_ENTRIES`] or [`MAX_HISTORY_BYTES`], and
-/// `malformed` when one entry passes [`MAX_ENTRY_BYTES`]: the check a host runs while paging
-/// and the core runs again before any copy.
+/// Count both entries and receipts against the history limits while paging and before replay.
 pub fn check_history_size(count: usize, bytes: usize) -> Result<()> {
     if count > MAX_ENTRIES || bytes > MAX_HISTORY_BYTES {
         return Err(Failure::Unavailable(
-            "the history passes what a joining device holds (2^18 entries, 256 MiB)".into(),
+            "the history passes what a joining device holds (2^18 envelopes, 256 MiB)".into(),
         ));
     }
     Ok(())
@@ -61,13 +63,15 @@ pub fn history_page_path(after: u64) -> String {
 pub struct HistoryPage {
     /// The entry envelopes, as canonical bytes, in the order served.
     pub entries: Vec<Vec<u8>>,
+    /// Append these canonical recording receipts to the history, without advancing the cursor.
+    pub receipts: Vec<Vec<u8>>,
     /// The home says more entries follow.
     pub more: bool,
 }
 
 /// Parse one page of `GET {base}/authority`: at most [`PAGE`] entries, each an object written
 /// back as its canonical bytes (an authority envelope is canonical JSON, so these are the bytes
-/// the home holds). Receipts are not read: a joining device needs the entries only.
+/// the home holds). The history fold verifies the recording home and time of a delayed change.
 pub fn parse_history_page(body: &[u8]) -> Result<HistoryPage> {
     let v = strict_parse(body)?;
     let list = match &v["entries"] {
@@ -87,31 +91,47 @@ pub fn parse_history_page(body: &[u8]) -> Result<HistoryPage> {
                 bytes.len() <= MAX_ENTRY_BYTES,
                 "a history entry exceeds the authority envelope bound",
             )?;
+            require(receipt(&bytes).is_err(), "a receipt cannot advance the history cursor")?;
             Ok(bytes)
         })
         .collect::<Result<Vec<_>>>()?;
+    let receipts = match v.get("receipts") {
+        None => Vec::new(),
+        Some(Value::Array(list)) if list.len() as u64 <= PAGE * 8 => list
+            .iter()
+            .map(|r| {
+                let bytes = canonical(r)?;
+                receipt(&bytes)?;
+                Ok(bytes)
+            })
+            .collect::<Result<Vec<_>>>()?,
+        _ => return Err(malformed("a history page has at most 512 receipts in an array")),
+    };
     let more = match &v["more"] {
         Value::Bool(b) => *b,
         Value::Null => false,
         _ => return Err(malformed("`more` is a boolean")),
     };
-    Ok(HistoryPage { entries, more })
+    Ok(HistoryPage {
+        entries,
+        receipts,
+        more,
+    })
 }
 
 /// What [`verify_at_head`] decided about a fetched history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AtHead {
     /// The history verifies, holds the invite's head, ends at the home's signed head and
-    /// grants this member from exactly its request: each entry to store at
-    /// `authority/<seq, eight digits>.json`, in seq order.
+    /// grants this member from exactly its request: authority files in seq order,
+    /// followed by verified recording receipts.
     Admitted(Vec<(String, Vec<u8>)>),
     /// The history verifies and ends at the home's signed head, but names no member with this
     /// ID: not admitted yet (a home whose history is public serves it before the approval).
     NotAdmitted,
 }
 
-/// Verify `entries` (taken, never copied) after the size checks; returns the verdict and the
-/// objects holding the entries.
+/// Verify a bounded history, including any signed recordings needed to replay its laws.
 fn verified(entries: Vec<Vec<u8>>, now_ms: i64) -> Result<(crate::v05::history::Verdict, Objects)> {
     let mut bytes = 0usize;
     for e in &entries {
@@ -122,8 +142,19 @@ fn verified(entries: Vec<Vec<u8>>, now_ms: i64) -> Result<(crate::v05::history::
         bytes = bytes.saturating_add(e.len());
     }
     check_history_size(entries.len(), bytes)?;
-    let objects = Objects {
+    let (mut pending, entries): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|bytes| receipt(bytes).is_ok());
+    // Local controller lookup can supply every receipt in the store, including
+    // unrelated transitions and vetoes. Only law recordings belong in this replay.
+    let mut targets = BTreeMap::<String, i64>::new();
+    if !pending.is_empty() {
+        targets.extend(entries.iter().filter_map(|entry| recording_target(entry)));
+        pending.retain(|bytes| receipt(bytes).is_ok_and(|r| targets.contains_key(&r.object)));
+    }
+    let mut objects = Objects {
         entries,
+        pending,
         ..Default::default()
     };
     let verdict = verify_history(&objects, &Persisted::default(), now_ms);
@@ -135,10 +166,27 @@ fn verified(entries: Vec<Vec<u8>>, now_ms: i64) -> Result<(crate::v05::history::
         }
         Some(Stop::Fork { .. }) => return Err(Failure::Refused(Reason::Fork)),
     }
-    require(
-        verdict.state.is_some(),
-        "the history has no verified genesis",
-    )?;
+    let state = verdict
+        .state
+        .as_ref()
+        .ok_or_else(|| malformed("the history has no verified genesis"))?;
+    // A pending proposal may not need its recording until a later enactment.
+    // Screen even those receipts before storage. As in the fold, keep the earliest.
+    let mut kept = BTreeMap::new();
+    for bytes in objects.pending {
+        let r = receipt(&bytes)?;
+        if targets
+            .get(&r.object)
+            .is_some_and(|&issued| r.verifies_law_recording(state, issued))
+        {
+            let key = (r.object, r.by);
+            let candidate = (r.received, bytes);
+            if kept.get(&key).is_none_or(|old| candidate < *old) {
+                kept.insert(key, candidate);
+            }
+        }
+    }
+    objects.pending = kept.into_values().map(|(_, bytes)| bytes).collect();
     Ok((verdict, objects))
 }
 
@@ -216,6 +264,7 @@ pub fn verify_at_head(
 pub(crate) struct AcceptedAtHead {
     verdict: crate::v05::history::Verdict,
     stored: Vec<Option<Vec<u8>>>,
+    receipts: Vec<Vec<u8>>,
 }
 impl AcceptedAtHead {
     pub(crate) fn state(&self) -> Result<&crate::v05::history::State> {
@@ -224,16 +273,22 @@ impl AcceptedAtHead {
             .as_ref()
             .ok_or_else(|| malformed("the history has no verified genesis"))
     }
-    /// Each entry to store at `authority/<seq, eight digits>.json`, in seq order.
+    /// Authority files in seq order followed by their recording receipts.
     fn files(self) -> Result<Vec<(String, Vec<u8>)>> {
-        self.stored
+        let mut files = self
+            .stored
             .into_iter()
             .enumerate()
             .map(|(i, e)| {
                 let e = e.ok_or_else(|| malformed("an entry on the branch was not fetched"))?;
                 Ok((format!("authority/{:08}.json", i + 1), e))
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        for bytes in self.receipts {
+            let r = receipt(&bytes)?;
+            files.push((receipt_path(&r.object, &r.by), bytes));
+        }
+        Ok(files)
     }
 }
 
@@ -298,7 +353,11 @@ pub(crate) fn accept_at_head(
         }), "the history does not name this home")?;
         // The signed freeze is terminal. A former home can serve the verified history
         // without its own fresh head, and the caller restores it only for an existing member.
-        return Ok(AcceptedAtHead { verdict, stored });
+        return Ok(AcceptedAtHead {
+            verdict,
+            stored,
+            receipts: objects.pending,
+        });
     }
     let homes: Vec<(String, Vec<u8>)> = state
         .current_homes()
@@ -339,7 +398,11 @@ pub(crate) fn accept_at_head(
             "the home's signed head is behind the history it served".into(),
         ));
     }
-    Ok(AcceptedAtHead { verdict, stored })
+    Ok(AcceptedAtHead {
+        verdict,
+        stored,
+        receipts: objects.pending,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -366,7 +429,7 @@ pub struct PasskeyController {
 /// What [`verify_with_passkey`] accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasskeyHistory {
-    /// Each entry to store at `authority/<seq, eight digits>.json`, in seq order.
+    /// Authority files in seq order followed by verified recording receipts.
     pub files: Vec<(String, Vec<u8>)>,
     /// The controller whose passkey signed the reads.
     pub signer: PasskeyController,
@@ -549,8 +612,11 @@ mod tests {
         let page = parse_history_page(br#"{"entries":[{"b":1,"a":2}],"receipts":[],"more":true}"#)
             .expect("a page");
         assert_eq!(page.entries, vec![br#"{"a":2,"b":1}"#.to_vec()]);
+        assert!(page.receipts.is_empty());
         assert!(page.more);
         assert!(parse_history_page(br#"{"entries":[1]}"#).is_err());
+        assert!(parse_history_page(br#"{"entries":[],"receipts":[{}]}"#).is_err());
+        assert!(parse_history_page(br#"{"entries":[],"receipts":true}"#).is_err());
         assert!(parse_history_page(br#"{"more":false}"#).is_err());
         let many = format!("{{\"entries\":[{}]}}", vec!["{}"; 65].join(","));
         assert!(parse_history_page(many.as_bytes()).is_err());

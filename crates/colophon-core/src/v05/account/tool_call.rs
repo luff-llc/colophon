@@ -42,10 +42,8 @@
 //!
 //! # One writer per chain
 //!
-//! A member's author chain (§11.2) forks if two records are prepared from the same chain tip,
-//! which every write prepared before the previous one finished is. A tool call remembers the
-//! tip it was prepared on, and `finish_tool_call` refuses `fork` when the tip has moved since,
-//! so that record is never returned to publish. A host still signs one call per member and
+//! Like every prepared record, a tool call is refused `fork` by [`Account::finish`] if the
+//! author's chain tip moved since preparation. A host still signs one call per member and
 //! namespace at a time, as §11.2 requires of every writer.
 use super::{Account, Finished, PendingAction};
 use crate::domain::{self, Effect, Spec};
@@ -154,15 +152,13 @@ pub enum ToolCall {
 /// A prepared write or proposal awaiting the member key's signature.
 #[derive(Debug)]
 pub struct PendingToolCall {
-    action: PendingAction,
+    pub(crate) action: PendingAction,
     namespace: String,
     effect: Effect,
     request_id: Option<String>,
     operation: String,
     record_id: Option<String>,
     path: String,
-    /// The member's chain tips in the namespace when the record was prepared.
-    tips: Vec<String>,
 }
 
 impl PendingToolCall {
@@ -370,8 +366,21 @@ impl Account {
     pub fn begin_tool_call(
         &mut self,
         tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        seed: [u8; 32],
+    ) -> Result<Outcome<ToolCall>> {
+        self.dispatch_tool(tool, input, request_id, None, seed)
+    }
+
+    /// A chat pairing can only lower the member's access. Its request IDs are
+    /// private to that pairing, including when a device serves several clients.
+    pub(crate) fn dispatch_tool(
+        &mut self,
+        tool: &str,
         mut input: Value,
         request_id: Option<&str>,
+        pairing: Option<&str>,
         seed: [u8; 32],
     ) -> Result<Outcome<ToolCall>> {
         let Some((ns, name)) = tool.split_once("__") else {
@@ -413,6 +422,9 @@ impl Account {
             }
             Some(Resolved::Operation(spec)) => spec,
         };
+        if pairing.is_some_and(|p| !valid_request_id(p)) {
+            return Ok(deny("invalidPayload", "Invalid chat pairing ID"));
+        }
         let reserve = match request_id {
             None => None,
             Some(id) if !valid_request_id(id) => {
@@ -422,6 +434,15 @@ impl Account {
                 ))
             }
             Some(id) => {
+                // Validate the original ID before hashing. NUL cannot occur in
+                // either identifier. Tool and input stay in the conflict digest.
+                let scoped;
+                let id = if let Some(pairing) = pairing {
+                    scoped = digest(format!("colophon/chat\0{pairing}\0{id}").as_bytes());
+                    scoped.as_str()
+                } else {
+                    id
+                };
                 let d = call_digest(tool, &input_bytes)?;
                 self.settle_one(id);
                 if let Some(entry) = self.tool_ledger.get(id) {
@@ -458,6 +479,7 @@ impl Account {
                 "This tool is not offered to this member",
             ));
         };
+        let effect = if pairing.is_some() { Effect::Propose } else { effect };
         let keyed_kind = kinds.as_ref().and_then(|k| k.get(name)).map(|k| k.keyed());
         let record_id = if module.is_some_and(|m| m.generates_id(name)) || keyed_kind == Some(true)
         {
@@ -504,7 +526,6 @@ impl Account {
         let operation = operation_of(&path)
             .ok_or_else(|| malformed("a tool call prepares one record"))?
             .to_string();
-        let tips = self.chain_tips(ns);
         let request_id = if let Some((id, digest)) = reserve {
             self.tool_ledger.insert(
                 id.clone(),
@@ -532,7 +553,6 @@ impl Account {
             operation,
             record_id,
             path,
-            tips,
         })))
     }
 
@@ -602,7 +622,6 @@ impl Account {
             operation,
             record_id,
             path,
-            tips,
         } = pending;
         if let Some(id) = &request_id {
             let ours = matches!(
@@ -613,12 +632,7 @@ impl Account {
                 return Err(Failure::Refused(Reason::Conflict));
             }
         }
-        let outcome = if self.chain_tips(&namespace) != tips {
-            Err(Failure::Refused(Reason::Fork))
-        } else {
-            self.finish(action, signatures)
-        };
-        let finished = match outcome {
+        let finished = match self.finish(action, signatures) {
             Ok(f) => f,
             Err(e) => {
                 if let Some(id) = &request_id {
@@ -722,9 +736,15 @@ impl Account {
     /// prune: a request ID forgotten here is no longer protected against a repeat. Returns how
     /// many receipts were forgotten.
     pub fn prune_tool_receipts(&mut self, before_ms: i64) -> usize {
+        self.prune_tool_receipts_where(|_, finished| finished < before_ms)
+    }
+
+    /// Forget only finished receipts selected by request ID and completion time.
+    /// A host can retire its own batch without disturbing other callers or reservations.
+    pub fn prune_tool_receipts_where(&mut self, remove: impl Fn(&str, i64) -> bool) -> usize {
         let before = self.tool_ledger.len();
-        self.tool_ledger.retain(|_, e| match e.state {
-            ToolLedgerState::Finished { finished_ms, .. } => finished_ms >= before_ms,
+        self.tool_ledger.retain(|id, e| match e.state {
+            ToolLedgerState::Finished { finished_ms, .. } => !remove(id, finished_ms),
             ToolLedgerState::InFlight { .. } => true,
         });
         before - self.tool_ledger.len()
@@ -767,18 +787,6 @@ impl Account {
             .is_some_and(|j| !matches!(j.outcome, crate::v05::records::Outcome::Invalid(_)))
     }
 
-    /// This member's chain tips in `namespace` (empty for a controller session).
-    fn chain_tips(&self, namespace: &str) -> Vec<String> {
-        let super::Identity::Member(me) = &self.me else {
-            return Vec::new();
-        };
-        self.d
-            .windex
-            .tips
-            .get(&(me.clone(), namespace.to_string()))
-            .cloned()
-            .unwrap_or_default()
-    }
 }
 
 fn result_of(effect: Effect, namespace: String, operation: String, id: Option<String>) -> CallResult {

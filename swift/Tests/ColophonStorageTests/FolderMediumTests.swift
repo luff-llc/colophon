@@ -30,6 +30,24 @@ struct FolderMediumTests {
         #expect(try medium.listing().first { $0.path == "authority/00000001.json" }?.version == before)
     }
 
+    @Test func packedRecordsListAndReadAsTheyWereWritten() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let ops = (1 ... 300).map { MediumWrite(path: String(format: "ops/a/notes/%012d-b.json", $0), bytes: Data("op \($0)".utf8)) }
+        try medium.write(ops + [MediumWrite(path: "state/a/notes/slot.json", bytes: Data([5]))])
+        let before = try medium.listing().map(\.path)
+        #expect(try medium.pack(minimumLoose: 256) == 300)
+        #expect(try medium.pack(minimumLoose: 256) == 0, "nothing is loose any more")
+        #expect(try medium.listing().map(\.path) == before, "a pack changes how records are kept, not which")
+        #expect(try medium.read(ops[41].path) == ops[41].bytes)
+        let some = try medium.read([ops[0].path, ops[299].path, "state/a/notes/slot.json"])
+        #expect(some == [ops[0].path: ops[0].bytes, ops[299].path: ops[299].bytes, "state/a/notes/slot.json": Data([5])])
+        try medium.write([ops[7]]) // the same bytes again: nothing to do
+        #expect(throws: StorageError.conflict(ops[7].path)) {
+            try medium.write([MediumWrite(path: ops[7].path, bytes: Data([0]))])
+        }
+    }
+
     @Test func aBatchThatConflictsPublishesNothing() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let medium = FolderMedium(folder: root, coordinated: false)
@@ -58,7 +76,7 @@ struct FolderMediumTests {
         #expect(scoped.map(\.path) == ["requests/a.json", "requests/nested/b.json", "requests/z.json"])
         #expect(try medium.listing(prefix: "requests") == scoped)
         #expect(try medium.listing(prefix: "requests/nested/").map(\.path) == ["requests/nested/b.json"])
-        #expect(throws: StorageError.unavailable("iCloud download pending: .two.json.icloud")) { try medium.listing() }
+        #expect(throws: StorageError.downloading(1)) { try medium.listing() }
 
         try FileManager.default.removeItem(at: unrelated)
         #expect(try medium.listing(prefix: "") == medium.listing())
@@ -92,7 +110,7 @@ struct FolderMediumTests {
         #expect(throws: StorageError.invalidPath("requests")) { try medium.listing(prefix: "requests/nested/") }
         try FileManager.default.removeItem(at: requests)
         try Data().write(to: root.appendingPathComponent(".requests.icloud"))
-        #expect(throws: StorageError.unavailable("iCloud download pending: .requests.icloud")) {
+        #expect(throws: StorageError.downloading(1)) {
             try medium.listing(prefix: "requests/nested/")
         }
     }
@@ -121,6 +139,64 @@ struct FolderMediumTests {
         #expect(throws: StorageError.self) { _ = try medium.listing() }
     }
 
+    /// Many paths read in one pass give what reading each alone gives, and nothing a single read would refuse: a
+    /// linked file, a file under a linked directory, an iCloud placeholder or an invalid path is left out.
+    @Test func readingManyPathsAtOnceKeepsEveryCheck() throws {
+        let root = try folder(), outside = try folder()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: outside) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let good = ["ops/a/n/1.json", "ops/a/n/2.json", "ops/b/n/1.json", "authority/00000001.json"]
+        try medium.write(good.map { MediumWrite(path: $0, bytes: Data($0.utf8)) })
+        try Data([7]).write(to: outside.appendingPathComponent("target.json"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("ops/a/n/3.json"),
+                                                   withDestinationURL: outside.appendingPathComponent("target.json"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("ops/c"), withDestinationURL: outside)
+        try Data().write(to: root.appendingPathComponent("ops/a/n/.4.json.icloud"))
+        let asked = good + ["ops/a/n/3.json", "ops/c/target.json", "ops/a/n/4.json", "ops/a/n/missing.json", "../x.json"]
+        let found = try medium.read(asked)
+        #expect(Set(found.keys) == Set(good))
+        for path in good { #expect(found[path] == (try medium.read(path)), "\(path)") }
+    }
+
+    /// One listing finds everything iCloud holds, so all of it can be asked for at once. A folder it holds counts as one
+    /// until it arrives and shows what is in it. (Placeholders stand in for iCloud: its own "dataless" flag can't be set
+    /// by a test.)
+    @Test func aListingFindsEveryFileICloudHoldsAtOnce() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        try medium.write(["authority/00000001.json", "ops/a/n/1.json"].map { MediumWrite(path: $0, bytes: Data($0.utf8)) })
+        let held = ["authority/.00000002.json.icloud", "ops/a/n/.2.json.icloud", "ops/a/n/.3.json.icloud", ".receipts.icloud"]
+        for path in held { try Data().write(to: root.appendingPathComponent(path)) }
+        #expect(throws: StorageError.downloading(4)) { try medium.listing() }
+        #expect(throws: StorageError.downloading(2)) { try medium.listing(prefix: "ops/") }
+        for path in held.prefix(3) { try FileManager.default.removeItem(at: root.appendingPathComponent(path)) }
+        #expect(throws: StorageError.downloading(1)) { try medium.listing() }
+        try FileManager.default.removeItem(at: root.appendingPathComponent(held[3]))
+        #expect(try medium.listing().map(\.path) == ["authority/00000001.json", "ops/a/n/1.json"])
+    }
+
+    @Test func aFolderICloudCallsNotDownloadedStillCountsItsFiles() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        try medium.write([MediumWrite(path: "ops/a/n/1.json", bytes: Data([1]))])
+        let held = root.appendingPathComponent("ops/a/n/.2.json.icloud")
+        let second = root.appendingPathComponent("ops/a/n/.3.json.icloud")
+        for url in [held, second] { try Data().write(to: url) }
+        for status in [URLUbiquitousItemDownloadingStatus.notDownloaded, .downloaded, .current] {
+            medium.folderStatus = { status }
+            #expect(throws: StorageError.downloading(2)) { try medium.listing() }
+        }
+        try FileManager.default.removeItem(at: held)
+        medium.folderStatus = { .notDownloaded }
+        #expect(throws: StorageError.downloading(1)) { try medium.listing() }
+        try FileManager.default.removeItem(at: second)
+        #expect(throws: StorageError.downloading(1)) { try medium.listing() }
+        #expect(throws: StorageError.downloading(1)) { try medium.read("ops/a/n/1.json") }
+        medium.folderStatus = { .downloaded }
+        #expect(try medium.listing().map(\.path) == ["ops/a/n/1.json"])
+        #expect(try medium.read("ops/a/n/1.json") == Data([1]))
+    }
+
     @Test func anICloudPlaceholderIsUnavailableNeverAbsent() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let library = root.appendingPathComponent("library")
@@ -128,9 +204,9 @@ struct FolderMediumTests {
         #expect(try medium.listing().isEmpty)
         try FileManager.default.createDirectory(at: library.appendingPathComponent("authority"), withIntermediateDirectories: true)
         try Data().write(to: library.appendingPathComponent("authority/.00000002.json.icloud"))
-        #expect(throws: StorageError.unavailable("iCloud download pending: .00000002.json.icloud")) { _ = try medium.listing() }
-        #expect(throws: StorageError.unavailable("iCloud download pending: .00000002.json.icloud")) { _ = try medium.read("authority/00000002.json") }
-        #expect(throws: StorageError.unavailable("iCloud download pending: .00000002.json.icloud")) {
+        #expect(throws: StorageError.downloading(1)) { _ = try medium.listing() }
+        #expect(throws: StorageError.downloading(1)) { _ = try medium.read("authority/00000002.json") }
+        #expect(throws: StorageError.downloading(1)) {
             try medium.write([MediumWrite(path: "authority/00000002.json", bytes: Data([2]))])
         }
     }

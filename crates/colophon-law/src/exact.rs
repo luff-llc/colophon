@@ -59,6 +59,5 @@ impl Speakers {
     }
 }
 
-
 /// The amend check, exactly, with the reason for a refusal. Same as `model::amend_checked`.
 pub use crate::model::amend_checked as amend;

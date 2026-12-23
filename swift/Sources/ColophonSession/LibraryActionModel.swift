@@ -1,3 +1,4 @@
+import ColophonKeys
 import Foundation
 import Observation
 
@@ -10,7 +11,18 @@ import Observation
     func report(_ failure: any Error) {
         let cocoa = failure as NSError
         if failure is CancellationError || (cocoa.domain == NSCocoaErrorDomain && cocoa.code == NSUserCancelledError) { return }
-        error = failure.localizedDescription
+        if case KeyProviderError.cancelled = failure { return }
+        error = Self.words(for: failure)
+    }
+    /// A sentence for the person: why it didn't finish and what to do, never the error's own text.
+    static func words(for failure: any Error) -> String {
+        switch failure {
+        case HomeTransportError.offline, SessionError.syncRequired, SessionError.publicationUncertain, SessionError.noHome:
+            NoticeWords.offline
+        case SessionError.ownerRequired: NoticeWords.needsKey
+        case SessionError.staleRevision, SessionError.destinationChanged: NoticeWords.changed
+        default: NoticeWords.didNotFinish
+        }
     }
     @discardableResult func run(_ operation: @MainActor () async throws -> Void) async -> Bool {
         guard !isWorking else { return false }

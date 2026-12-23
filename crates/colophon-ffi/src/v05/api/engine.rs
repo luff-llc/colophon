@@ -50,6 +50,9 @@ pub struct AccountEngine {
     pub(crate) gate: super::sessions::SessionGate,
     versions: Versions,
     fault: HostFault,
+    /// The saved folds a fast open answers from, outside the engine's lock: set when the keys open before the load,
+    /// dropped by the first call that finds the engine loaded. Taken alone, never while waiting on the engine.
+    saved: Mutex<Option<Arc<colophon_core::v05::engine::SavedReader>>>,
 }
 
 /// The 32-byte seeds cut from a call's entropy: held in one exact-size heap block that is
@@ -273,6 +276,45 @@ fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
         _ => Err(AccountError::bad("the law change names an operation")),
     }
 }
+/// The statement to sign for a law entry. Besides `law_change`'s shapes, `change_json` may be
+/// one named act with its arguments, `{"operation": "do", "act": name, "args": {…}}`: the core
+/// builds the change the act makes to the law in force.
+fn law_evidence(
+    engine: &Engine<Source>,
+    change_json: &str,
+    keys: Vec<Value>,
+    signers: &[String],
+    seed: Option<[u8; 32]>,
+) -> R<colophon_core::v05::account::LawEvidence> {
+    let v = auth_json(change_json, "the law change")?;
+    let account = engine.account();
+    let evidence = if v["operation"].as_str() == Some("do") {
+        let act = v["act"].as_str().ok_or_else(|| AccountError::bad("a named act names its act"))?;
+        account.begin_act(act, &v["args"], keys, signers, seed)?
+    } else {
+        account.begin_law_evidence(law_change(change_json)?, keys, signers)?
+    };
+    // The statement and the entry both pass through here. Never ask a key to
+    // sign a loss that the host did not confirm before the final exchange.
+    let approved = match v.get("approvedFinalSync") {
+        None => &[][..],
+        Some(Value::Array(scopes)) => scopes.as_slice(),
+        Some(_) => return Err(AccountError::bad("approvedFinalSync must list the approved permissions")),
+    };
+    if !approved.is_empty() {
+        engine.check_final_sync_reads()?;
+    }
+    Ok(evidence.approve_final_sync(approved)?)
+}
+/// A draft law to check or preview: a law file, or `{"act": name, "args": {…}}` for the law a
+/// named act would leave in force.
+fn law_draft_for(account: &colophon_core::v05::account::Account, draft_json: &str) -> R<colophon_law::Law> {
+    let v = auth_json(draft_json, "the draft law")?;
+    match v["act"].as_str() {
+        Some(act) => Ok(account.act_draft(act, &v["args"])?),
+        None => law_draft(draft_json),
+    }
+}
 fn law_view(view: colophon_core::v05::Result<colophon_core::v05::account::LawView>) -> R<String> {
     let view = view?;
     let mut value = view.value;
@@ -302,6 +344,34 @@ pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account:
         AccountIdentityKind::Member => Identity::Member(i.id.clone()),
     })
 }
+impl AccountEngine {
+    fn save_with(&self, nonce_seed: Vec<u8>, compact: bool, folds: bool) -> Result<SavedState, AccountError> {
+        let mut nonce_seed = nonce_seed;
+        let r = self.run(|e| {
+            let n = fixed::<32>(&nonce_seed, "the nonce seed")?;
+            let s = if compact {
+                e.compact(n)?
+            } else if folds {
+                e.save_for_next_open(n)?
+            } else {
+                e.save(n)?
+            };
+            Ok(SavedState {
+                verifier: s.verifier,
+                checkpoint: s.checkpoint,
+                parts: s
+                    .parts
+                    .into_iter()
+                    .map(|(namespace, bytes)| SavedPart { namespace, bytes })
+                    .collect(),
+                kept: s.kept.into_iter().collect(),
+            })
+        });
+        wipe(&mut nonce_seed);
+        r
+    }
+}
+
 fn saved_in(s: SavedState) -> R<Option<Saved>> {
     if s.verifier.is_empty() && s.checkpoint.is_empty() {
         return Ok(None);
@@ -318,6 +388,7 @@ fn saved_in(s: SavedState) -> R<Option<Saved>> {
             .into_iter()
             .map(|p| (p.namespace, p.bytes))
             .collect(),
+        kept: Default::default(),
     }))
 }
 
@@ -325,7 +396,17 @@ impl AccountEngine {
     /// Run a call over the locked engine. A host callback that failed during the call and left
     /// the call unable to finish is reported as `Host` with the host's message; an engine that
     /// has become unusable is reported as `Integrity`.
+    /// Runs `f` on the engine, after the load a fast open deferred (`unlock_epochs_before_load`): every call that
+    /// may need the records sees them loaded.
     pub(crate) fn run<T>(&self, f: impl FnOnce(&mut Engine<Source>) -> R<T>) -> R<T> {
+        self.run_with(true, f)
+    }
+    /// [`run`](Self::run) without forcing a deferred load: only for reads that are answered from the authority side
+    /// or the saved state (the first screen while the records load).
+    pub(crate) fn run_early<T>(&self, f: impl FnOnce(&mut Engine<Source>) -> R<T>) -> R<T> {
+        self.run_with(false, f)
+    }
+    fn run_with<T>(&self, load: bool, f: impl FnOnce(&mut Engine<Source>) -> R<T>) -> R<T> {
         guard(|| {
             if let Ok(mut h) = self.fault.lock() {
                 *h = None;
@@ -340,7 +421,16 @@ impl AccountEngine {
                     poisoned.detail()
                 )));
             }
-            let r = f(&mut g);
+            let r = match if load { g.ensure_loaded().map_err(AccountError::from) } else { Ok(()) } {
+                Ok(()) => f(&mut g),
+                Err(e) => Err(e),
+            };
+            // Loaded, locked or unusable: the saved reader answers no more.
+            if !g.is_load_deferred() || g.is_locked() || !g.is_usable() {
+                if let Ok(mut saved) = self.saved.lock() {
+                    *saved = None;
+                }
+            }
             // A new authority head or key set becomes visible to session endpoints here, while
             // this call still holds the engine: the call returns only once it is installed.
             self.gate.publish(g.account(), g.is_locked());
@@ -419,7 +509,8 @@ impl AccountEngine {
     }
 
     pub(crate) fn acct<T>(&self, f: impl FnOnce(&Account) -> R<T>) -> R<T> {
-        self.run(|e| f(e.account()))
+        // Account reads come from the authority side, which `open` reads whole: they need no deferred load.
+        self.run_early(|e| f(e.account()))
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_inner(
@@ -437,7 +528,7 @@ impl AccountEngine {
         let identity = identity_of(&identity);
         Self::open_with(host, listing, account, namespaces, batch, key, |src, paths, options| {
             let saved = saved?;
-            Ok(Engine::open(src, paths, identity?, options, saved.as_ref(), now_ms)?)
+            Ok(Engine::open_owned(src, paths, identity?, options, saved, now_ms)?)
         })
     }
     /// An engine over the stores a creation returned, keeping the created account unlocked
@@ -505,6 +596,7 @@ impl AccountEngine {
                 gate,
                 versions,
                 fault,
+                saved: Mutex::new(None),
             })
         });
         wipe(&mut key);
@@ -852,21 +944,26 @@ begin_methods! {
         no_entropy(s)?;
         done(e.account().begin_update_kind(&namespace, auth_json(&document_json, "the kind document")?, &names(signers, "signers")?))
     }
-    /// A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
-    /// signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
-    /// for keys the new law adds. The steps then sign the body. No entropy.
+    /// A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
+    /// signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
+    /// passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
+    /// for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+    /// `member.add`.
     fn begin_law(change_json: String, keys_json: Vec<String>, signers: Vec<String>, evidence: Vec<Signature>) Law |e, s| {
-        no_entropy(s)?;
+        // 32 bytes of entropy seal the epoch shares of a member the change admits (`member.add`).
+        let seed = if s.is_empty() { None } else { Some(seeds32(s, 1)?[0]) };
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
         let evidence = cv::signatures(evidence)?;
-        let account = e.account();
-        let made = account.begin_law_evidence(law_change(&change_json)?, keys, &signers)?;
-        done(account.begin_law(made, evidence))
+        let made = law_evidence(e, &change_json, keys, &signers, seed)?;
+        done(e.account().begin_law(made, evidence))
     }
     /// Enact a held law change whose delay has passed (the home records it). No entropy.
     fn begin_law_enact(proposal: String) Law |e, s| {
         no_entropy(s)?;
+        if e.account().proposal_effects(&proposal)?.1 {
+            e.check_final_sync_reads()?;
+        }
         done(e.account().begin_law_enact(&proposal))
     }
     /// Prepare this person's controller signature on a project member-link proof. No entropy.
@@ -1008,6 +1105,14 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         done(e.account().begin_resolution(&namespace, accept, &names(proposals, "proposals")?, sd[0]))
     }
+    /// Retract verified publications from one source library. 32 bytes of entropy.
+    fn begin_take_back(namespace: String, source_library: String) Write |e, s| {
+        let seed = seeds32(s, 1)?[0];
+        Ok(match e.begin_take_back(&namespace, &source_library, seed)? {
+            Ok(action) => Prepared::Action(action),
+            Err(denial) => Prepared::Denied(denial),
+        })
+    }
     /// An import batch (the 0.4 batch JSON) under a grant that carries `import`. 32 bytes.
     fn begin_import(namespace: String, batch_json: String) Import |e, s| {
         let sd = seeds32(s, 1)?;
@@ -1024,6 +1129,14 @@ begin_methods! {
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 impl AccountEngine {
+    /// Number of import publications that take-back will retract, by collection.
+    pub fn take_back_plan_json(&self, source_library: String) -> Result<String, AccountError> {
+        self.acct(|kept| {
+            let (counts, review) = kept.take_back_review(&source_library)?;
+            Ok(serde_json::json!({"counts": counts, "review": review}).to_string())
+        })
+    }
+
     /// Counts in this source member's readable snapshot.
     pub fn copy_plan_json(&self) -> Result<String, AccountError> {
         self.acct(|from| {
@@ -1050,6 +1163,35 @@ impl AccountEngine {
             let writes = copy.copy_run(&from.copy_plan()?)?;
             serde_json::to_string(&writes).map_err(|e| AccountError::internal(&e.to_string()))
         })
+    }
+
+    /// Preview a source-only bring-in within this app's record scope.
+    pub fn bring_in_plan_json(
+        &self,
+        into: &AccountEngine,
+        spaces: Vec<String>,
+    ) -> Result<String, AccountError> {
+        self.with_destination(into, |from, kept| {
+            let plan = Account::bring_in_plan(from, kept, &spaces)?;
+            serde_json::to_string(&plan).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// The ordinary import batches the kept reader can publish under existing access.
+    pub fn bring_in_batches_json(
+        &self,
+        into: &AccountEngine,
+        spaces: Vec<String>,
+    ) -> Result<String, AccountError> {
+        self.with_destination(into, |from, kept| {
+            let batches = Account::bring_in_batches(from, kept, &spaces)?;
+            serde_json::to_string(&batches).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+
+    /// The local keys selected for closing this source, or the reason it needs more authority.
+    pub fn close_aside_keys_json(&self, held: Vec<String>) -> Result<String, AccountError> {
+        self.acct(|from| Ok(serde_json::json!(from.close_aside_keys(&held)).to_string()))
     }
 
     /// Preview a combine with this engine as source signer and other engines as source readers.
@@ -1170,7 +1312,8 @@ impl AccountEngine {
     }
     /// Open proposals of a namespace (JSON array).
     pub fn proposals_json(&self, namespace: String) -> Result<String, AccountError> {
-        self.acct(|a| write_json!(a.proposals(&namespace)))
+        // Proposals are judged from the records.
+        self.run(|e| write_json!(e.account().proposals(&namespace)))
     }
     /// The tools this session can call (JSON array).
     pub fn tools_json(&self) -> Result<String, AccountError> {
@@ -1269,10 +1412,12 @@ impl AccountEngine {
     }
     /// Work the engine did.
     pub fn stats(&self) -> Result<EngineStats, AccountError> {
-        self.run(|e| {
+        // Counters only: never forces a deferred load (before it, held and unread count what `open` read).
+        self.run_early(|e| {
             let s = e.stats();
             Ok(EngineStats {
                 records_read: s.records_read,
+                skipped_reads: s.skipped_reads,
                 signatures_verified: s.signatures_verified,
                 payloads_decrypted: s.payloads_decrypted,
                 walked_last: s.walked_last,
@@ -1280,12 +1425,28 @@ impl AccountEngine {
                 ignored_paths: s.ignored_paths,
                 held_paths: s.held_paths as u64,
                 unread_paths: s.unread_paths as u64,
+                refused_parts: s.refused_parts,
             })
         })
     }
     /// Read every listed record not yet read and judge them (the unlock calls do this too).
+    /// Read the records. After `unlock_epochs_before_load` this runs the deferred load (or answers what a call that
+    /// needed the records already loaded, once).
     pub fn load(&self) -> Result<Changes, AccountError> {
-        self.run(|e| Ok(cv::changes(&e.load()?)))
+        self.run_early(|e| {
+            if e.is_load_deferred() {
+                e.ensure_loaded()?;
+            } else if let Some(c) = e.take_load_changes() {
+                return Ok(cv::changes(&c));
+            } else {
+                return Ok(cv::changes(&e.load()?));
+            }
+            Ok(cv::changes(&e.take_load_changes().unwrap_or_default()))
+        })
+    }
+    /// Whether the load waits (after `unlock_epochs_before_load`, before anything needed the records).
+    pub fn is_load_deferred(&self) -> Result<bool, AccountError> {
+        self.run_early(|e| Ok(e.is_load_deferred()))
     }
     /// Take a fresh listing and read what is new.
     pub fn refresh(&self, listing: Vec<ListedPath>) -> Result<Changes, AccountError> {
@@ -1371,6 +1532,25 @@ impl AccountEngine {
         }
         r
     }
+    /// [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+    /// saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+    pub fn unlock_epochs_before_load(&self, answers: Vec<EpochAnswer>) -> Result<Changes, AccountError> {
+        let mut answers = answers;
+        let r = self.run(|e| {
+            let want = e.begin_unlock_epochs();
+            let s = cv::epoch_secrets(want, &mut answers)?;
+            let c = cv::changes(&e.unlock_epochs_before_load(s)?);
+            let reader = e.saved_reader().map(Arc::new);
+            if let Ok(mut g) = self.saved.lock() {
+                *g = reader;
+            }
+            Ok(c)
+        });
+        for a in &mut answers {
+            wipe(&mut a.shared);
+        }
+        r
+    }
     /// Paths a checkpoint covered that the listing no longer names.
     pub fn missing_covered(&self) -> Result<Vec<String>, AccountError> {
         self.run(|e| Ok(e.missing_covered()))
@@ -1385,7 +1565,7 @@ impl AccountEngine {
     }
     /// Why `namespace` is not readable now, or none.
     pub fn access(&self, namespace: String) -> Result<Option<AccountDenial>, AccountError> {
-        self.run(|e| Ok(e.access(&namespace)?.as_ref().map(cv::denial)))
+        self.run_early(|e| Ok(e.access(&namespace)?.as_ref().map(cv::denial)))
     }
     /// The revision of a namespace's fold.
     pub fn revision(&self, namespace: String) -> Result<u64, AccountError> {
@@ -1393,7 +1573,8 @@ impl AccountEngine {
     }
     /// Every namespace's revision.
     pub fn revisions(&self) -> Result<Vec<NamespaceRevision>, AccountError> {
-        self.run(|e| {
+        // Before a deferred load: the revisions the saved state recorded.
+        self.run_early(|e| {
             Ok(e.revisions()
                 .into_iter()
                 .map(|(namespace, revision)| NamespaceRevision {
@@ -1405,11 +1586,32 @@ impl AccountEngine {
     }
     /// What this session is in the verified history.
     pub fn me(&self) -> Result<Standing, AccountError> {
-        self.run(|e| cv::standing(&e.me()))
+        self.run_early(|e| Ok(cv::standing(&e.me())))
     }
     /// Members with their terms and standing.
     pub fn members(&self) -> Result<Vec<AccountMember>, AccountError> {
-        self.run(|e| e.members().iter().map(cv::member).collect())
+        self.run_early(|e| Ok(e.members().iter().map(cv::member).collect()))
+    }
+    /// Terms a date-only renewal would restore, separate from the current member's access.
+    /// Include the library and grant sequence so a review cannot travel to a different grant.
+    pub fn renewal_scope_json(&self, member: String) -> Result<Option<String>, AccountError> {
+        self.acct(|a| {
+            let Some(scope) = a.renewal_scope(&member) else { return Ok(None) };
+            let Some(row) = a.members().into_iter().find(|m| m.member.id == member
+                && m.member.revoked_at.is_none() && !m.provisional && !m.home)
+                else { return Ok(None) };
+            // This screen describes record and service grants, not conditional or delegated ones.
+            if scope.conditions().is_some() || scope.depth() != 0 { return Ok(None) }
+            Ok(Some(serde_json::json!({
+                "account": a.id().as_str(), "member": member, "since": row.member.since,
+                "name": row.member.label, "expires": row.expires_ms,
+                "limit": a.member_law_end_ms(&member),
+                "records": scope.records().unwrap_or_default(),
+                "agentOptions": a.agent_edit_options(&member),
+                "services": scope.services().unwrap_or_default(),
+                "remaining": scope.writes().map(|n| n.saturating_sub(row.member.writes))
+            }).to_string()))
+        })
     }
     /// The ledger (JSON array, the 0.4 ledger shape).
     pub fn ledger_json(&self) -> Result<String, AccountError> {
@@ -1420,16 +1622,16 @@ impl AccountEngine {
     pub fn namespaces_json(&self) -> Result<String, AccountError> {
         self.run(|e| write_json!(e.account().declared_namespaces()))
     }
-    /// The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+    /// The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+    /// law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
     pub fn law_statement(&self, change_json: String, keys_json: Vec<String>, signers: Vec<String>) -> Result<Vec<u8>, AccountError> {
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
-        let change = law_change(&change_json)?;
-        self.run(|e| Ok(e.account().begin_law_evidence(change, keys, &signers)?.statement_bytes()))
+        self.run(|e| Ok(law_evidence(e, &change_json, keys, &signers, None)?.statement_bytes()))
     }
     /// The law in force: `{"law", "text"}`, the rules as data and in words.
     pub fn law_show_json(&self) -> Result<String, AccountError> {
-        self.run(|e| law_view(e.account().law_show()))
+        self.run_early(|e| law_view(e.account().law_show()))
     }
     /// The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
     pub fn law_graph_json(&self) -> Result<String, AccountError> {
@@ -1437,14 +1639,18 @@ impl AccountEngine {
     }
     /// The warnings a draft law would raise: `{"warnings", "text"}`.
     pub fn law_check_json(&self, draft_json: String) -> Result<String, AccountError> {
-        let draft = law_draft(&draft_json)?;
-        self.run(|e| law_view(e.account().law_check(&draft)))
+        self.run(|e| law_view(e.account().law_check(&law_draft_for(e.account(), &draft_json)?)))
     }
     /// What a draft law would newly allow and refuse for every key, what adopting it needs and
     /// its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
     pub fn law_preview_json(&self, draft_json: String) -> Result<String, AccountError> {
-        let draft = law_draft(&draft_json)?;
-        self.run(|e| law_view(e.account().law_preview(&draft)))
+        self.run(|e| {
+            let v = auth_json(&draft_json, "the draft law")?;
+            match v["act"].as_str() {
+                Some(act) => law_view(e.account().act_preview(act, &v["args"])),
+                None => law_view(e.account().law_preview(&law_draft(&draft_json)?)),
+            }
+        })
     }
     /// The stored proof for one member, pending verification against the person's home.
     pub fn member_link_proof_json(&self, member: String) -> Result<Option<String>, AccountError> {
@@ -1463,6 +1669,28 @@ impl AccountEngine {
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
         self.run(|e| outcome_json!(e.query(&namespace, &name, a)?))
+    }
+    /// [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+    /// records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+    pub fn query_saved_json(
+        &self,
+        namespace: String,
+        name: String,
+        args_json: String,
+    ) -> Result<String, AccountError> {
+        let a = json_or_null(&args_json, "args")?;
+        // From the saved reader without the engine's lock: never behind a load or an exchange.
+        let reader = self.saved.lock().ok().and_then(|g| g.clone());
+        if let Some(r) = reader {
+            let early = guard(|| match r.query(&namespace, &name, &a) {
+                Some(answer) => Ok(Some(outcome_json!(answer?)?)),
+                None => Ok(None),
+            })?;
+            if let Some(out) = early {
+                return Ok(out);
+            }
+        }
+        self.run_early(|e| outcome_json!(e.query_saved(&namespace, &name, a)?))
     }
     /// One page (1 to 200) of admitted operations in fold order, as a JSON outcome whose value
     /// is `{"items":[..],"nextOffset":n|null}`.
@@ -1498,7 +1726,8 @@ impl AccountEngine {
     }
     /// Live candidates refused for being below their witness.
     pub fn stale_live(&self) -> Result<Vec<StaleLive>, AccountError> {
-        self.run(|e| {
+        // What the last read found stale: never forces a deferred load.
+        self.run_early(|e| {
             Ok(e.stale_live()
                 .iter()
                 .map(|(p, g)| StaleLive {
@@ -1537,22 +1766,22 @@ impl AccountEngine {
     /// The sealed state to store atomically (caches sealed under the key given at open).
     /// `nonce_seed` is 32 fresh bytes, wiped.
     pub fn save(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {
-        let mut nonce_seed = nonce_seed;
-        let r = self.run(|e| {
-            let n = fixed::<32>(&nonce_seed, "the nonce seed")?;
-            let s = e.save(n)?;
-            Ok(SavedState {
-                verifier: s.verifier,
-                checkpoint: s.checkpoint,
-                parts: s
-                    .parts
-                    .into_iter()
-                    .map(|(namespace, bytes)| SavedPart { namespace, bytes })
-                    .collect(),
-            })
-        });
-        wipe(&mut nonce_seed);
-        r
+        self.save_with(nonce_seed, false, false)
+    }
+    /// [`save`](Self::save), with the record memo rewritten as one chunk per kind and every fold sealed where it
+    /// stands: a background job, run when [`wants_compaction`](Self::wants_compaction) says so.
+    pub fn compact(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {
+        self.save_with(nonce_seed, true, false)
+    }
+    /// [`save`](Self::save), sealing every fold that is behind, so the next open shows its first rows from the saved
+    /// folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
+    pub fn save_for_next_open(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {
+        self.save_with(nonce_seed, false, true)
+    }
+    /// Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays. Never
+    /// forces a deferred load (before it, no: nothing is folded past the saved state).
+    pub fn wants_compaction(&self) -> Result<bool, AccountError> {
+        self.run_early(|e| Ok(e.wants_compaction()))
     }
     /// Recheck up to `limit` held paths against the source; a change is a sticky integrity
     /// failure (`Integrity` from then on).
@@ -1746,7 +1975,7 @@ impl AccountEngine {
     }
     /// Homes whose verified receipt of `object` the account holds.
     pub fn receipted_by(&self, object: String) -> Result<Vec<String>, AccountError> {
-        self.run(|e| Ok(e.receipted_by(&object)))
+        self.run_early(|e| Ok(e.receipted_by(&object)))
     }
 }
 

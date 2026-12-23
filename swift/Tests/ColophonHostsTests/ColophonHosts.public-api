@@ -1,5 +1,6 @@
 swift.class CellSession: final class CellSession
 swift.class HomeStreamHost: actor HomeStreamHost
+swift.class Library: final class Library
 swift.class MemoryClaimStore: final class MemoryClaimStore
 swift.class SQLiteClaimStore: final class SQLiteClaimStore
 swift.class SendFence: final class SendFence
@@ -15,6 +16,7 @@ swift.enum FailReason: enum FailReason
 swift.enum HostError: enum HostError
 swift.enum KeptInput: enum KeptInput
 swift.enum LeaveOutcome: enum LeaveOutcome
+swift.enum LibraryEntry: enum LibraryEntry
 swift.enum RebuildReason: enum RebuildReason
 swift.enum SaveOutcome: enum SaveOutcome
 swift.enum SessionCellHost.Phase: enum Phase
@@ -75,6 +77,8 @@ swift.enum.case KeptInput.link: case link
 swift.enum.case KeptInput.tick: case tick
 swift.enum.case LeaveOutcome.closedBeforeWritten: case closedBeforeWritten
 swift.enum.case LeaveOutcome.released: case released
+swift.enum.case LibraryEntry.background: case background
+swift.enum.case LibraryEntry.screen: case screen
 swift.enum.case RebuildReason.clockBackwards: case clockBackwards
 swift.enum.case RebuildReason.sessionChanged: case sessionChanged
 swift.enum.case RebuildReason.wrongView: case wrongView
@@ -93,31 +97,7 @@ swift.enum.case StreamHostEvent.status(_:): case status(StreamStatus)
 swift.enum.case StreamHostEvent.ticketCallFailed(code:): case ticketCallFailed(code: String)
 swift.enum.case StreamHostEvent.unrouted(reason:): case unrouted(reason: String)
 swift.func compareAndSet(held:record:expected:): func compareAndSet(held: StoredClaim?, record: StoredClaim, expected: Fence?) -> StoredClaim?
-swift.func.op CellEvent.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op CellHostError.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op CellHostError.Code.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op CellHostEvent.PersistPhase.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op CellState.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op Claim.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op ClaimStoreError.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op FailReason.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op Fence.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op Fence....(_:): static func ... (maximum: Self) -> PartialRangeThrough<Self>
-swift.func.op Fence....(_:): static func ... (minimum: Self) -> PartialRangeFrom<Self>
-swift.func.op Fence....(_:_:): static func ... (minimum: Self, maximum: Self) -> ClosedRange<Self>
-swift.func.op Fence...<(_:): static func ..< (maximum: Self) -> PartialRangeUpTo<Self>
-swift.func.op Fence...<(_:_:): static func ..< (minimum: Self, maximum: Self) -> Range<Self>
 swift.func.op Fence.<(_:_:): static func < (a: Fence, b: Fence) -> Bool
-swift.func.op Fence.<=(_:_:): static func <= (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op Fence.>(_:_:): static func > (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op Fence.>=(_:_:): static func >= (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op HostError.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op KeptInput.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op LeaveOutcome.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op RebuildReason.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op SaveOutcome.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op SessionCellHost.Phase.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
-swift.func.op StoredClaim.!=(_:_:): static func != (lhs: borrowing Self, rhs: borrowing Self) -> Bool
 swift.init CellEvent.init(event:json:): init(event: String, json: String)
 swift.init CellHostError.Code.init(rawValue:): init?(rawValue: String)
 swift.init CellHostError.init(_:_:): init(_ code: Code, _ message: String)
@@ -131,6 +111,7 @@ swift.init HomeStreamHost.init(account:home:transport:socket:clock:configure:cur
 swift.init HostTimer.init(cancel:): init(cancel: @escaping @Sendable () -> Void)
 swift.init KeptInput.init(rawValue:): init?(rawValue: String)
 swift.init LeaveOutcome.init(rawValue:): init?(rawValue: String)
+swift.init Library.init(app:settings:ceremonies:): @MainActor init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies())
 swift.init MemoryClaimStore.init(_:): init(_ initial: StoredClaim? = nil)
 swift.init RebuildReason.init(rawValue:): init?(rawValue: String)
 swift.init SQLiteClaimStore.init(path:name:busyTimeout:): init(path: URL, name: String, busyTimeout: Duration = .seconds(5)) async throws
@@ -147,8 +128,6 @@ swift.method CellCarrier.onPass(_:): func onPass(_ listener: @escaping @Sendable
 swift.method CellCarrier.sendSession(_:): func sendSession(_ frame: String) async -> Bool
 swift.method CellCarrier.sendSession(_:fence:): func sendSession(_ frame: String, fence: SendFence) async -> Bool
 swift.method CellCommand.value(): func value() async throws
-swift.method CellHostError.Code.hash(into:): func hash(into hasher: inout Hasher)
-swift.method CellHostEvent.PersistPhase.hash(into:): func hash(into hasher: inout Hasher)
 swift.method CellSession.ask(): func ask() async throws
 swift.method CellSession.close(): func close()
 swift.method CellSession.decline(_:): func decline(_ to: String) async throws
@@ -166,45 +145,42 @@ swift.method ClaimStore.fence(): func fence() async throws -> Fence?
 swift.method ClaimStore.load(): func load() async throws -> StoredClaim?
 swift.method ClaimStore.save(_:expected:): func save(_ record: StoredClaim, expected: Fence?) async throws -> SaveOutcome
 swift.method ColophonHostAccount.transport(home:): func transport(home: String) async -> (any HomeTransport)?
-swift.method FailReason.hash(into:): func hash(into hasher: inout Hasher)
-swift.method HomeStreamHost.assertIsolated(_:file:line:): @backDeployed(before: macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0) nonisolated func assertIsolated(_ message: @autoclosure () -> String = String(), file: StaticString = #fileID, line: UInt = #line)
-swift.method HomeStreamHost.assumeIsolated(_:file:line:): nonisolated func assumeIsolated<T>(_ operation: (isolated Self) throws -> T, file: StaticString = #fileID, line: UInt = #line) rethrows -> T where T : Sendable
 swift.method HomeStreamHost.attach(_:): func attach(_ cell: any StreamCell) throws
 swift.method HomeStreamHost.detach(_:): func detach(_ cell: any StreamCell)
 swift.method HomeStreamHost.historyChanged(): nonisolated func historyChanged()
 swift.method HomeStreamHost.on(_:): nonisolated func on(_ listener: @escaping @Sendable (StreamHostEvent) -> Void) -> ListenerToken
 swift.method HomeStreamHost.onPass(_:): func onPass(_ listener: @escaping @Sendable () -> Void) -> ListenerToken?
-swift.method HomeStreamHost.preconditionIsolated(_:file:line:): @backDeployed(before: macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0) nonisolated func preconditionIsolated(_ message: @autoclosure () -> String = String(), file: StaticString = #fileID, line: UInt = #line)
 swift.method HomeStreamHost.retryNow(): nonisolated func retryNow()
 swift.method HomeStreamHost.sendSession(_:): func sendSession(_ frame: String) -> Bool
 swift.method HomeStreamHost.sendSession(_:fence:): func sendSession(_ frame: String, fence: SendFence) -> Bool
 swift.method HomeStreamHost.start(): nonisolated func start()
 swift.method HomeStreamHost.stop(): nonisolated func stop()
-swift.method HomeStreamHost.withSerialExecutor(_:): nonisolated func withSerialExecutor<T, E>(_ operation: (any SerialExecutor) throws(E) -> T) throws(E) -> T where E : Error, T : ~Copyable
-swift.method HomeStreamHost.withSerialExecutor(_:): nonisolated func withSerialExecutor<T, E>(_ operation: nonisolated(nonsending) (any SerialExecutor) async throws(E) -> T) async throws(E) -> T where E : Error, T : ~Copyable
 swift.method HostClock.monoMs(): func monoMs() -> Int64
 swift.method HostClock.schedule(after:_:): func schedule(after ms: Int64, _ run: @escaping @Sendable () -> Void) -> HostTimer
 swift.method HostClock.wallMs(): func wallMs() -> Int64
 swift.method HostSocket.close(code:): func close(code: UInt32)
 swift.method HostSocket.send(_:): func send(_ text: String)
 swift.method HostTimer.cancel(): func cancel()
-swift.method KeptInput.hash(into:): func hash(into hasher: inout Hasher)
-swift.method LeaveOutcome.hash(into:): func hash(into hasher: inout Hasher)
+swift.method Library.backgroundRefresh(): @discardableResult func backgroundRefresh() async -> Bool
+swift.method Library.projection(_:format:of:in:): func projection<Value>(_ kind: String, format: Int, of _: Value.Type, in folder: URL) -> LibraryProjection<Value> where Value : Decodable, Value : Encodable, Value : Sendable
+swift.method Library.publish(_:to:): func publish<Value>(_ value: Value, to projection: LibraryProjection<Value>) async throws where Value : Decodable, Value : Encodable, Value : Sendable
+swift.method Library.ready(_:): func ready(_ entry: LibraryEntry = .background) async throws -> LibraryHandle
+swift.method Library.setPlaying(_:): func setPlaying(_ playing: Bool)
+swift.method Library.settled(_:within:): func settled(_ ticket: OutboxTicket, within limit: Duration) async -> OutboxFate
+swift.method Library.write(_:to:observed:coalescing:): @discardableResult func write(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxTicket
+swift.method Library.write(_:to:observed:coalescing:waitingAtMost:): func write(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil, waitingAtMost limit: Duration) async -> OutboxFate
+swift.method Library.writeAndWait(_:to:observed:coalescing:): func writeAndWait(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxFate
 swift.method ListenerToken.cancel(): func cancel()
 swift.method MemoryClaimStore.fence(): func fence() async throws -> Fence?
 swift.method MemoryClaimStore.load(): func load() async throws -> StoredClaim?
 swift.method MemoryClaimStore.save(_:expected:): func save(_ new: StoredClaim, expected: Fence?) async throws -> SaveOutcome
-swift.method RebuildReason.hash(into:): func hash(into hasher: inout Hasher)
 swift.method SQLiteClaimStore.fence(): func fence() async throws -> Fence?
 swift.method SQLiteClaimStore.load(): func load() async throws -> StoredClaim?
 swift.method SQLiteClaimStore.save(_:expected:): func save(_ record: StoredClaim, expected: Fence?) async throws -> SaveOutcome
 swift.method SendFence.close(): func close()
 swift.method SendFence.ifOpen(_:): func ifOpen<T>(_ body: () -> T) -> T? where T : Sendable
-swift.method SessionCellHost.Phase.hash(into:): func hash(into hasher: inout Hasher)
 swift.method SessionCellHost.abort(): nonisolated func abort()
 swift.method SessionCellHost.accountChanged(): nonisolated func accountChanged()
-swift.method SessionCellHost.assertIsolated(_:file:line:): @backDeployed(before: macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0) nonisolated func assertIsolated(_ message: @autoclosure () -> String = String(), file: StaticString = #fileID, line: UInt = #line)
-swift.method SessionCellHost.assumeIsolated(_:file:line:): nonisolated func assumeIsolated<T>(_ operation: (isolated Self) throws -> T, file: StaticString = #fileID, line: UInt = #line) rethrows -> T where T : Sendable
 swift.method SessionCellHost.close(): nonisolated func close()
 swift.method SessionCellHost.command(_:json:): nonisolated func command(_ name: String, json: String) async throws
 swift.method SessionCellHost.deliver(_:): nonisolated func deliver(_ frame: String)
@@ -212,10 +188,7 @@ swift.method SessionCellHost.leave(): @discardableResult func leave() async thro
 swift.method SessionCellHost.linkDown(): nonisolated func linkDown()
 swift.method SessionCellHost.linkUp(): nonisolated func linkUp()
 swift.method SessionCellHost.on(_:): nonisolated func on(_ listener: @escaping @Sendable (CellHostEvent) -> Void) -> ListenerToken
-swift.method SessionCellHost.preconditionIsolated(_:file:line:): @backDeployed(before: macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0) nonisolated func preconditionIsolated(_ message: @autoclosure () -> String = String(), file: StaticString = #fileID, line: UInt = #line)
 swift.method SessionCellHost.submit(_:json:): nonisolated func submit(_ name: String, json: String) -> CellCommand
-swift.method SessionCellHost.withSerialExecutor(_:): nonisolated func withSerialExecutor<T, E>(_ operation: (any SerialExecutor) throws(E) -> T) throws(E) -> T where E : Error, T : ~Copyable
-swift.method SessionCellHost.withSerialExecutor(_:): nonisolated func withSerialExecutor<T, E>(_ operation: nonisolated(nonsending) (any SerialExecutor) async throws(E) -> T) async throws(E) -> T where E : Error, T : ~Copyable
 swift.method SessionStreams.foreground(): @MainActor func foreground()
 swift.method SessionStreams.stop(): @MainActor func stop()
 swift.method StreamCell.deliver(_:): func deliver(_ frame: String)
@@ -225,12 +198,9 @@ swift.method SystemClock.monoMs(): func monoMs() -> Int64
 swift.method SystemClock.schedule(after:_:): func schedule(after ms: Int64, _ run: @escaping @Sendable () -> Void) -> HostTimer
 swift.method SystemClock.wallMs(): func wallMs() -> Int64
 swift.property CellEvent.name: var name: String { get }
-swift.property CellHostError.Code.hashValue: var hashValue: Int { get }
 swift.property CellHostError.code: let code: Code
 swift.property CellHostError.description: var description: String { get }
-swift.property CellHostError.localizedDescription: var localizedDescription: String { get }
 swift.property CellHostError.message: let message: String
-swift.property CellHostEvent.PersistPhase.hashValue: var hashValue: Int { get }
 swift.property CellHostOptions.carrier: var carrier: any CellCarrier
 swift.property CellHostOptions.carrierTimeoutMs: var carrierTimeoutMs: Int64
 swift.property CellHostOptions.cell: var cell: String
@@ -262,10 +232,8 @@ swift.property Claim.holder: let holder: String
 swift.property Claim.rank: let rank: Int
 swift.property Claim.term: let term: Int64
 swift.property Claim.via: let via: String?
-swift.property ClaimStoreError.localizedDescription: var localizedDescription: String { get }
 swift.property ColophonHostAccount.account: var account: String { get }
 swift.property ColophonHostAccount.member: var member: String { get }
-swift.property FailReason.hashValue: var hashValue: Int { get }
 swift.property Fence.description: var description: String { get }
 swift.property Fence.generation: let generation: Int64
 swift.property Fence.seq: let seq: Int64
@@ -274,13 +242,16 @@ swift.property HomeStreamHost.home: nonisolated let home: String
 swift.property HomeStreamHost.live: var live: Bool { get }
 swift.property HomeStreamHost.polling: var polling: Bool { get }
 swift.property HomeStreamHost.status: var status: StreamStatus? { get }
-swift.property HostError.localizedDescription: var localizedDescription: String { get }
-swift.property KeptInput.hashValue: var hashValue: Int { get }
-swift.property LeaveOutcome.hashValue: var hashValue: Int { get }
-swift.property RebuildReason.hashValue: var hashValue: Int { get }
+swift.property Library.flow: let flow: DeviceLibraryFlow
+swift.property Library.outbox: let outbox: LibraryOutbox
+swift.property Library.scheduler: let scheduler: LibraryScheduler
+swift.property Library.state: var state: LibraryState { get async }
+swift.property LibraryHandle.libraryID: let libraryID: String
+swift.property LibraryHandle.session: let session: ColophonSession
+swift.property LibraryUnavailable.reason: let reason: LibraryReason
+swift.property LibraryUnavailable.state: let state: LibraryState
 swift.property SQLiteClaimStore.name: let name: String
 swift.property SendFence.isOpen: var isOpen: Bool { get }
-swift.property SessionCellHost.Phase.hashValue: var hashValue: Int { get }
 swift.property SessionCellHost.Stats.calls: var calls: Int
 swift.property SessionCellHost.Stats.drops: var drops: Int
 swift.property SessionCellHost.Stats.held: var held: Int
@@ -320,6 +291,8 @@ swift.struct Claim: struct Claim
 swift.struct ColophonHostAccount: struct ColophonHostAccount
 swift.struct Fence: struct Fence
 swift.struct HostTimer: struct HostTimer
+swift.struct LibraryHandle: struct LibraryHandle
+swift.struct LibraryUnavailable: struct LibraryUnavailable
 swift.struct ListenerToken: struct ListenerToken
 swift.struct SessionCellHost.Stats: struct Stats
 swift.struct SocketHandlers: struct SocketHandlers
@@ -335,5 +308,6 @@ swift.type.method SessionCellHost.open(_:listener:): static func open(_ options:
 swift.type.method SessionFrames.cell(ofFrame:): static func cell(ofFrame frame: String) -> (namespace: String, cell: String)?
 swift.type.method SessionFrames.frameText(ofMessage:): static func frameText(ofMessage message: String) -> String?
 swift.type.property Fence.maximum: static let maximum: Int64
+swift.type.property Library.shared: static var shared: Library? { get }
 swift.type.property SQLiteClaimStore.schema: static let schema: String
 swift.typealias SocketFactory: typealias SocketFactory = @Sendable (_ url: String, _ handlers: SocketHandlers) throws -> any HostSocket

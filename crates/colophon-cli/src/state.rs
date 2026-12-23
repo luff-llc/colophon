@@ -183,9 +183,7 @@ pub struct MemberFile {
     /// first use and are confirmed only by the approving device's pairing check.
     #[serde(default)]
     pub pinned: bool,
-    /// This key is a controller of the account, not a member: it opens the account through its
-    /// own slot. Only a development owner (`examples/rehearsal_owner.rs`) keeps one; `colophon`
-    /// never makes one.
+    /// The owner's controller key opens the account through its own sealed slot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub controller: bool,
 }
@@ -286,6 +284,7 @@ impl SavedState {
             verifier: STANDARD.decode(&self.verifier).ok()?,
             checkpoint: STANDARD.decode(&self.checkpoint).ok()?,
             parts,
+            kept: Default::default(),
         })
     }
 }
@@ -307,6 +306,9 @@ pub struct StateFile {
     pub last_sync_ms: Option<i64>,
     /// The home asked us not to call before then.
     pub backoff_until_ms: Option<i64>,
+    /// The newest change `colophon changes` has shown (spec §17.5's marker).
+    #[serde(default)]
+    pub shown_seq: u64,
 }
 
 /// Read the state file; none yet is an empty state.
@@ -382,6 +384,7 @@ mod tests {
             verifier: vec![1, 2],
             checkpoint: vec![3],
             parts: [("notes".to_string(), vec![4])].into_iter().collect(),
+            kept: Default::default(),
         }));
         commit(&d, &s).unwrap();
         let back = load(&d).unwrap();

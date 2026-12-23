@@ -1,0 +1,624 @@
+[
+  {
+    "id": "keys.waiting",
+    "title": "A key that waits says until when, and can be finished later",
+    "summary": "Adding a passkey or security key that must wait the library's recovery delay shows the date, lists the key as waiting in Keys, and keeps the step on the device so Finish Adding works after a relaunch. Other passkeys and security keys co-sign when the device can ask them, so it takes effect at once.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Keys > Add a Key on a library whose other key is another device's",
+        "result": "A notice and a Keys row say “becomes a key on 16 Dec at 14:05”; after that date Keys offers Finish Adding"
+      }
+    ],
+    "states": [
+      "waiting",
+      "ready to finish",
+      "done"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library keys"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "“LUFF library, made in Sepia…” becomes a key on 16 Dec at 14:05.",
+      "Finish Adding"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.keys.finishPending",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#pendingKey",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#finishPendingKey",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#addHostedKey"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library whose keys include another device's key",
+        "when": "A passkey is added",
+        "then": "The notice names the passkey and the date it becomes a key, and Keys lists it as waiting"
+      },
+      {
+        "given": "The app was relaunched during the wait",
+        "when": "The date has passed",
+        "then": "Keys offers Finish Adding, which asks for the passkey once and makes it a key"
+      }
+    ]
+  },
+  {
+    "id": "keys.list-remove",
+    "title": "List and remove keys from the computer",
+    "summary": "`colophon keys` lists every key with its name, kind, the date it was added, whether it can change keys and any waiting change's date; `colophon keys remove` removes a lost one after asking.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "colophon keys; colophon keys remove Yubi",
+        "result": "Each key with its dates; the removal with its date if it waits"
+      }
+    ],
+    "states": [
+      "listed",
+      "removed",
+      "waiting",
+      "refused"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library keys"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "Removed “Yubi”: it no longer opens your library."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "keys.list",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/owner.rs#keys_list",
+          "crates/colophon-cli/src/owner.rs#keys_remove"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library with a lost security key",
+        "when": "colophon keys remove names it and the person agrees",
+        "then": "It no longer opens the library, or the reply says when it stops being a key"
+      },
+      {
+        "given": "The key is the last that can change keys",
+        "when": "colophon keys remove names it",
+        "then": "It is refused: add another first"
+      }
+    ]
+  },
+  {
+    "id": "keys.held-dates",
+    "title": "A change the library's rules hold says when",
+    "summary": "revoke, access, keys add and keys remove under a law with a delay reply “Proposed: … at <date>” with the law enact command, and carry dueAt in --json.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "colophon access Agent --read notes under a law with a delay",
+        "result": "Proposed, with the date and `colophon law enact <id>`"
+      }
+    ],
+    "states": [
+      "held",
+      "done"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library keys"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "Proposed: “Agent” gets read notes at 2026-12-16T14:05:00Z."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "keys.held",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#changeAccess"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/owner.rs#held_reply",
+          "crates/colophon-cli/src/owner.rs#held_due",
+          "crates/colophon-cli/src/owner.rs#access",
+          "crates/colophon-cli/src/owner.rs#revoke"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A law with a delay",
+        "when": "colophon access widens a member",
+        "then": "The reply says it is proposed and when, not that it is done"
+      }
+    ]
+  },
+  {
+    "id": "keys.become-key",
+    "title": "A device made a key from the computer can change keys at once",
+    "summary": "Make This Device a Key: the request names this device as its key's holder; once the key is current the device signs with it without a relaunch and says so. Under a law the computer says there is nothing to paste.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "colophon keys add <request> on the computer",
+        "result": "The phone says “This iPhone is a key of your library now” and offers Add Passkey"
+      }
+    ],
+    "states": [
+      "asked",
+      "waiting",
+      "became a key"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library keys"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "This iPhone is a key of your library now. Add a passkey so your library opens anywhere."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.keys.becomeKey",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#keyRequest",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#adoptDeviceKey"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/owner.rs#keys_command"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A phone let in to read",
+        "when": "The computer adds its key and the phone syncs",
+        "then": "canChangeKeys becomes true without a relaunch"
+      }
+    ]
+  },
+  {
+    "id": "devices.remove-with-key",
+    "title": "Removing a device removes its key",
+    "summary": "A device that is also a key of the library (named as its key's holder, or the one device key with its name) loses its key when it is removed, and the confirmation says so.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Library > Devices > Remove on a lost phone that was made a key",
+        "result": "Both the device and its key are gone, or the key's removal shows its date"
+      }
+    ],
+    "states": [
+      "removed",
+      "key removal waiting"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library keys",
+        "members"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "It is also a key of your library: its key is removed too, so it can’t change your library’s keys."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.device.remove.confirm",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#removeDevice",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#deviceKey(of:among:devices:)"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A phone that was made a key",
+        "when": "It is removed from Devices",
+        "then": "Its key is removed too"
+      }
+    ]
+  },
+  {
+    "id": "devices.removed-come-back",
+    "title": "A removed device can come back with the library's passkey",
+    "summary": "The removed screen says when the device was removed, offers Use Passkey to Come Back (a fresh key for this device, let in by the passkey) where the library has a passkey, and Start a New Library Here.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "The removed device opens",
+        "result": "“This iPhone was removed from your library on 12 Dec” with Use Passkey to Come Back"
+      }
+    ],
+    "states": [
+      "removed",
+      "coming back",
+      "new library"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library keys"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "Use Passkey to Come Back",
+      "Start a New Library Here"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.removed.passkey",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#prepareComeBack",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#signInWithPasskey(typedHome:)"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A device removed by mistake from a library with a passkey",
+        "when": "Use Passkey to Come Back",
+        "then": "It gets a new key and the passkey lets it in; the removed key stays removed"
+      }
+    ]
+  },
+  {
+    "id": "access.edit",
+    "title": "Give a device, app or agent more access, or access again",
+    "summary": "Edit Access on a device, app or agent widens what it reads, suggests to or changes, and sets a new end; access that ended stays listed as “Access ended 3 Dec” with Give Access Again.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Library > Access > Agent > Edit Access",
+        "result": "It reads notes too; or its ended access starts again"
+      }
+    ],
+    "states": [
+      "current",
+      "ended",
+      "proposed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "members"
+      ],
+      "writes": [
+        "members"
+      ]
+    },
+    "copy": [
+      "Give Access Again",
+      "Access ended 3 Dec"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.access.edit",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#changeAccess",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#access",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#devices"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/owner.rs#access"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "An agent whose access ended",
+        "when": "Give Access Again with 30 days",
+        "then": "It has access again until then"
+      },
+      {
+        "given": "A device that can't read saved links",
+        "when": "Edit Access adds saved links",
+        "then": "It reads them after it syncs"
+      }
+    ]
+  },
+  {
+    "id": "letin.code-reasons",
+    "title": "Let a Device In says why a code was refused",
+    "summary": "A key request, another library's code, this device's own code and an unreadable code each get their own sentence.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Paste a key request in Let a Device In",
+        "result": "“That’s a key request. Paste it on the computer that made your library, with colophon keys add.”"
+      }
+    ],
+    "states": [
+      "key request",
+      "another library",
+      "own code",
+      "unreadable"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library keys"
+      ],
+      "writes": []
+    },
+    "copy": [
+      "That code is for a different library."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.letIn.problem",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+LetIn.swift#read(code:)"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A key request from Make This Device a Key",
+        "when": "It is pasted in Let a Device In",
+        "then": "The sentence says to use it on the computer"
+      }
+    ]
+  }
+]

@@ -1,5 +1,5 @@
 import { KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
-import { keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
+import { base64url, keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
 import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
@@ -10,11 +10,6 @@ import {
 import { glue, isAccountFault } from './wasm.js';
 import { canonicalJson, narrowedTerms, SessionWorker } from './worker.js';
 
-const base64url = (bytes: Uint8Array): string => {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-};
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise(resolve => {
   if (signal.aborted) { resolve(); return; }
@@ -81,6 +76,8 @@ export class ColophonSession {
   get requests(): AccessRequest[] { return this.current.requests; }
   get notices(): SessionNotices { return this.current.notices; }
   get homes(): Home[] { return this.current.homes; }
+  /** When this test library ends (ms since the epoch), or undefined for a lasting library. */
+  get testLibraryEndsMs(): number | undefined { return this.current.testLibraryEndsMs; }
   get duties(): HostDuties { return this.current.duties; }
   get homeFaults(): HomeFault[] { return this.current.homeFaults; }
   get homeIssues(): HomeIssue[] { return this.current.homeIssues; }
@@ -278,7 +275,11 @@ export class ColophonSession {
   async abandonApproval(pairing: glue.AccountPairing): Promise<void> { this.worker.requireOwnerController(); return this.worker.abandonApproval(pairing); }
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
-  revoke(memberId: string): Promise<void> { return this.owner(signal => this.worker.revoke(memberId, signal)); }
+  /** What one named act of the library's law would change, before anyone signs. `args` is the act's one object. */
+  async previewAct(act: string, args: unknown): Promise<string> { await this.restore(); return this.worker.previewAct(act, args); }
+  /** Does one named act of the library's law, signed by the owner key on this device. */
+  performAct(act: string, args: unknown): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal))); }
+  revoke(memberId: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.revoke(memberId, signal))); }
   /** Declares namespaces with kind documents. Open one to an existing member afterwards with widen. */
   addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
     return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal));
@@ -512,11 +513,14 @@ export class ColophonSession {
       return Promise.reject(new RangeError('maxPasses must be a positive integer'));
     }
     if (!this.homesConfigured) return Promise.resolve(limited ? { ok: false, more: false } : false);
-    const run = this.syncTail.then(async () => {
+    return this.queueSync(async () => {
       const cancel = signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal;
       const result = await this.runSync(cancel, maxPasses);
       return limited ? result : result.ok;
     });
+  }
+  private queueSync<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.syncTail.then(operation);
     this.syncTail = run.catch(() => {});
     return run;
   }
@@ -533,17 +537,15 @@ export class ColophonSession {
     try {
       const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
-      // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as this
-      // device being stopped, which only its own verified history decides).
-      if (result.homeUnavailable && !result.changed) {
-        this.set({ homeFaults: result.faults, homeIssues: result.issues, syncState: { kind: 'offline', reason: HomeWords.unavailable } });
-        return { ok: false, more };
-      }
-      this.set({ homeFaults: result.faults, homeIssues: result.issues, lastSyncedMs: Date.now(),
-        syncState: result.unauthorized ? { kind: 'unauthorized' } : result.failed ? { kind: 'error', reason: 'a pass could not finish: the engine was still waiting' } : { kind: 'idle' } });
+      // Keep records received from a reachable home, but only date a successful exchange.
+      const ok = !result.unauthorized && !result.failed && !result.homeUnavailable;
+      this.set({ homeFaults: result.faults, homeIssues: result.issues, ...(ok ? { lastSyncedMs: Date.now() } : {}),
+        syncState: result.unauthorized ? { kind: 'unauthorized' }
+          : result.failed ? { kind: 'error', reason: 'A home exchange could not finish.' }
+          : result.homeUnavailable ? { kind: 'offline', reason: HomeWords.unavailable } : { kind: 'idle' } });
       if (result.changed || this.phase.kind !== 'ready') await this.refreshKeeping(true);
       else { try { this.apply(await this.worker.currentSnapshot()); } catch { /* the next refresh shows it */ } }
-      return { ok: !result.unauthorized && !result.failed, more };
+      return { ok, more };
     } catch (error) {
       if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return { ok: false, more }; }
       if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return { ok: false, more }; }
@@ -610,14 +612,14 @@ export class ColophonSession {
     this.set({
       phase: s.phase, revision: s.revision, namespaceRevisions: s.namespaceRevisions, libraryId: s.libraryId ?? this.current.libraryId,
       memberId: s.memberId ?? this.current.memberId, members: s.members, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
-      duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
+      testLibraryEndsMs: s.testLibraryEndsMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
     });
     this.usable = !lost;
     if (!lost) this.scheduleCheckpoint();
   }
   private invalidateContext(): void {
     this.usable = false;
-    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices });
+    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
   }
   private handleCommandError(error: unknown): void {
     if (isAccountFault(error) && error.kind === 'Denied') {

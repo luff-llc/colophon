@@ -174,27 +174,26 @@ final class ScriptedAccount: HostAccount {
     func exchanging(_ run: @escaping @Sendable () async throws -> Void) { state.withLock { $0.exchange = run } }
 }
 
-/// A claim store whose writes complete when the test says (`hold`, `hang`), after a delay, or fail. It applies the
+/// A claim store whose writes complete when the test says, after a delay, or fail. It applies the
 /// compare-and-set when a write lands, as the contract requires, and records how many saves were ever in flight at once.
 final class TestStore: ClaimStore {
     struct State {
         var value: String?
         var heldFence: Fence?
         var fenceFailures = 0
-        var fenceHang = false
+        var fenceGate: OneShot<Void>?
         var fenceReads = 0
         var writes: [String] = []
         var fences: [Fence] = []
         var hold = false
         var delayMs: Int64 = 0
         var failures = 0
-        var hang = 0
+        var nextSaveGate: OneShot<Void>?
         var inflight = 0
         var maxInflight = 0
         var refused = 0
         var loadHang = false
         var waiting: [CheckedContinuation<Void, Never>] = []
-        var hung: [CheckedContinuation<Void, Never>] = []
     }
     let state = OSAllocatedUnfairLock(initialState: State())
     /// Runs the store's delays (a manual clock's timers, or real time).
@@ -212,27 +211,27 @@ final class TestStore: ClaimStore {
         return state.withLock { s in s.heldFence.map { StoredClaim(claim: s.value, fence: $0) } }
     }
     func fence() async throws -> Fence? {
-        let (fail, hang, fence) = state.withLock { s -> (Bool, Bool, Fence?) in
+        let (fail, gate, fence) = state.withLock { s -> (Bool, OneShot<Void>?, Fence?) in
             s.fenceReads += 1
-            if s.fenceFailures > 0 { s.fenceFailures -= 1; return (true, false, nil) }
-            return (false, s.fenceHang, s.heldFence)
+            if s.fenceFailures > 0 { s.fenceFailures -= 1; return (true, nil, nil) }
+            return (false, s.fenceGate, s.heldFence)
         }
         if fail { throw ClaimStoreError.storage("the disk is busy") }
-        if hang { await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }
+        await gate?.wait()
         return fence
     }
     func save(_ record: StoredClaim, expected: Fence?) async throws -> SaveOutcome {
-        let (fail, hang) = state.withLock { s -> (Bool, Bool) in
+        let (fail, gate) = state.withLock { s -> (Bool, OneShot<Void>?) in
             s.inflight += 1; s.maxInflight = max(s.maxInflight, s.inflight)
             if let claim = record.claim { s.writes.append(claim) }
             s.fences.append(record.fence)
-            if s.failures > 0 { s.failures -= 1; return (true, false) }
-            if s.hang > 0 { s.hang -= 1; return (false, true) }
-            return (false, false)
+            if s.failures > 0 { s.failures -= 1; return (true, nil) }
+            defer { s.nextSaveGate = nil }
+            return (false, s.nextSaveGate)
         }
         defer { state.withLock { $0.inflight -= 1 } }
         if fail { throw ClaimStoreError.storage("the disk is full") }
-        if hang { await withCheckedContinuation { c in state.withLock { $0.hung.append(c) } } }
+        await gate?.wait()
         if state.withLock({ $0.hold }) {
             await withCheckedContinuation { c in
                 let resume = state.withLock { s -> Bool in if s.hold { s.waiting.append(c); return false }; return true }
@@ -258,6 +257,4 @@ final class TestStore: ClaimStore {
         let waiting = state.withLock { s -> [CheckedContinuation<Void, Never>] in s.hold = false; let w = s.waiting; s.waiting = []; return w }
         for w in waiting { w.resume() }
     }
-    /// Lets the oldest hung save continue.
-    func releaseHung() { state.withLock { $0.hung.isEmpty ? nil : $0.hung.removeFirst() }?.resume() }
 }

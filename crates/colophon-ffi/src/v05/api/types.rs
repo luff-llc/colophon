@@ -447,10 +447,14 @@ record! {
     }
 }
 record! {
-    /// What a grant allows (the 0.4 shape).
+    /// Declared namespaces and the permissions in force under the current law.
     pub struct AccountGrant {
         pub namespaces: Vec<String>,
-        pub access: Vec<AccessKind>,
+        pub declared_writable: Vec<String>,
+        pub limited: bool,
+        pub readable: Vec<String>,
+        pub writable: Vec<String>,
+        pub proposal_only: Vec<String>,
         pub expires: Option<String>,
         pub write_budget: Option<u64>,
         pub import: bool,
@@ -602,6 +606,7 @@ record! {
     /// Work the engine did.
     pub struct EngineStats {
         pub records_read: u64,
+        pub skipped_reads: u64,
         pub signatures_verified: u64,
         pub payloads_decrypted: u64,
         pub walked_last: u64,
@@ -609,11 +614,21 @@ record! {
         pub ignored_paths: u64,
         pub held_paths: u64,
         pub unread_paths: u64,
+        /// Saved parts the open refused (failed their seal or did not parse): log it, what they covered opened cold.
+        pub refused_parts: u64,
     }
 }
 record! {
     /// How the open treated saved state: `mode`, and why when it was invalidated.
     pub struct OpenInfo { pub mode: OpenMode, pub reason: Option<String> }
+}
+record! {
+    /// One path's answer to `HostSource::read_many`: its bytes, or why it cannot be read now (it reaches the caller as
+    /// `Host`). `bytes` is empty when `error` is set.
+    pub struct HostRead {
+        pub bytes: Vec<u8>,
+        pub error: Option<String>,
+    }
 }
 record! {
     /// One sealed part of saved state.
@@ -625,7 +640,11 @@ record! {
     pub struct SavedState {
         pub verifier: Vec<u8>,
         pub checkpoint: Vec<u8>,
+        /// From a save: only the parts it made. To an open: every part the host holds.
         pub parts: Vec<SavedPart>,
+        /// From a save: the parts from before that it still names. Keep those files; write `parts`, then the
+        /// checkpoint, and only then delete the part files named in neither. Ignored on an open.
+        pub kept: Vec<String>,
     }
 }
 record! {
@@ -857,9 +876,10 @@ record! {
     }
 }
 record! {
-    /// One page of a home's history: entries as canonical bytes, and whether more follow.
+    /// Advance by entries only. Include both arrays in the bounded history for verification.
     pub struct HistoryPage {
         pub entries: Vec<ByteString>,
+        pub receipts: Vec<ByteString>,
         pub more: bool,
     }
 }

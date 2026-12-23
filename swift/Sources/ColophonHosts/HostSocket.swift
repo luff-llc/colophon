@@ -35,9 +35,8 @@ public typealias SocketFactory = @Sendable (_ url: String, _ handlers: SocketHan
 /// What it reports: `open` from `didOpenWithProtocol`; every text message in order (binary messages are ignored: the
 /// home sends only text); the close code from `didCloseWith` (1006, abnormal closure, which is never sent on the wire,
 /// is reported as none). A refused upgrade is reported with `refused` and its status and headers: `URLSession` keeps the
-/// HTTP response of a failed handshake on the task (`response`), but not its body, so the answer's body is empty (a
-/// `403 refused:revoked` therefore reads as an unrecognised refusal, which the core backs off from within its ticket
-/// budget; close 1008 still ends a live stream). A transport failure without a response is `closed(nil)`.
+/// HTTP response of a failed handshake on the task (`response`), without its body. The core reads `Colophon-Result`
+/// to distinguish revoked access from an expired ticket. A transport failure without a response is `closed(nil)`.
 ///
 /// `close(code:)` sends the code given (`URLSessionWebSocketTask.CloseCode` is an open enumeration). Only `wss` is
 /// opened, and `ws` to a loopback address when `allowingLoopback` is set (tests).

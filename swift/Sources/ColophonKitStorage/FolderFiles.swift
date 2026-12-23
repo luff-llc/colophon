@@ -61,6 +61,35 @@ final class DirectoryHandle: @unchecked Sendable {
         return data
     }
 
+    /// `length` bytes at `offset` of the regular file `name` (a record inside a pack); nil when the file is absent.
+    func readRange(_ name: String, offset: Int, length: Int) throws -> Data? {
+        let fd = openat(self.fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            if errno == ENOENT { return nil }
+            throw FolderFiles.failure(errno, name)
+        }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw FolderFiles.failure(errno, name) }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { throw StorageError.invalidPath(name) }
+        guard offset >= 0, length >= 0, offset + length <= Int(info.st_size) else {
+            throw StorageError.unavailable("Short pack: \(name)")
+        }
+        var data = Data(count: length)
+        var done = 0
+        try data.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            while done < length {
+                let got = pread(fd, base + done, length - done, off_t(offset + done))
+                if got < 0 { if errno == EINTR { continue }; throw FolderFiles.failure(errno, name) }
+                if got == 0 { break }
+                done += got
+            }
+        }
+        guard done == length else { throw StorageError.unavailable("Short read: \(name)") }
+        return data
+    }
+
     /// Creates `name` exclusively (0600), writes `bytes`, synchronises it. Never follows a link, never replaces.
     func create(_ name: String, bytes: Data) throws {
         let fd = openat(self.fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -149,18 +178,33 @@ enum FolderFiles {
         private let activity: LockActivity.Token
         init(_ journal: DirectoryHandle, exclusive: Bool) throws {
             let activity = LockActivity.hold("Colophon library lock")
+            // While the app is being suspended no lock is taken: the caller stops between reads.
+            try LockActivity.admitLock()
+            var admitted = true
+            defer { if admitted { LockActivity.releaseLock() } }
             let fd = openat(journal.fd, "lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw FolderFiles.failure(errno, "lock") }
-            while flock(fd, exclusive ? LOCK_EX : LOCK_SH) != 0 {
-                if errno == EINTR { continue }
+            // A suspended app or extension can keep its lock until foregrounded.
+            // Allow short batches to finish, but bound every shared and exclusive wait.
+            let deadline = ContinuousClock.now + .seconds(1)
+            let mode = (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB
+            while flock(fd, mode) != 0 {
                 let code = errno
-                close(fd)
-                throw FolderFiles.failure(code, "lock")
+                guard code == EWOULDBLOCK || code == EINTR else {
+                    close(fd)
+                    throw FolderFiles.failure(code, "lock")
+                }
+                guard ContinuousClock.now < deadline else {
+                    close(fd)
+                    throw StorageError.busy
+                }
+                if code == EWOULDBLOCK { usleep(2_000) }
             }
             self.fd = fd
             self.activity = activity
+            admitted = false
         }
-        deinit { flock(fd, LOCK_UN); close(fd); activity.release() }
+        deinit { flock(fd, LOCK_UN); close(fd); LockActivity.releaseLock(); activity.release() }
     }
 }
 

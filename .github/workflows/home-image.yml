@@ -19,7 +19,7 @@ name: Home image
     paths-ignore: ['docs/**', '**/*.md']
   pull_request:
     branches: [main, 'release/**']
-    paths: ['relay/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', '.dockerignore', '.github/workflows/home-image.yml']
+    paths: ['relay/**', 'crates/**', 'kinds/*.kinds.json', 'Cargo.toml', 'Cargo.lock', '.dockerignore', '.github/workflows/home-image.yml']
   workflow_dispatch:
 
 permissions:
@@ -48,6 +48,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # These checks pull only public images. Keep the runner's Docker Hub
+      # login out of both the BuildKit bootstrap and the two base image pulls.
+      - name: Use a clean Docker configuration for public pulls
+        run: |
+          config=$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Build
         id: build

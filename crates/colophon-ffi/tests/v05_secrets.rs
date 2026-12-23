@@ -172,7 +172,7 @@ fn empty() -> SavedState {
     SavedState {
         verifier: vec![],
         checkpoint: vec![],
-        parts: vec![],
+        parts: vec![], kept: vec![],
     }
 }
 fn open(src: &MemSource, account: &str, identity: &str) -> Arc<AccountEngine> {
@@ -358,6 +358,15 @@ fn every_rust_api_path_leaves_no_copy_in_a_freed_block_and_the_scaffolding_copy_
         result: Arc<Mutex<Option<String>>>,
     }
     impl HostSource for Reenter {
+        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                })
+                .collect())
+        }
         fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
             let second = self.second.lock().unwrap().take();
             if let Some(a) = second {

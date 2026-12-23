@@ -72,6 +72,13 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         // Lock and unlock: back to stopped.
         await device.session.lock()
         #expect(device.session.phase == .locked)
+        let last = device.session.lastSynced
+        device.session.onPass = { Issue.record("a locked session attempted a pass") }
+        #expect(await !device.session.syncNow())
+        device.session.onPass = nil
+        #expect(device.session.lastSynced == last)
+        #expect(device.session.syncState == .disabled)
+        #expect(home.requestLog.isEmpty)
         await device.session.unlock()
         #expect(device.session.phase.isStopped, "\(device.session.phase)")
 
@@ -187,7 +194,7 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
     /// account ready; the rest of the pass goes on.
     @Test func unknownAndReservedRefusalsAreShownRawAndRefuseOnlyThatRequest() async throws {
         for (code, status) in [("refused:overQuota", UInt32(507)), ("refused:noEntitlement", 402), ("refused:closed", 410),
-                               ("refused:somethingNew", 409)] {
+                               ("refused:somethingNew", 409), ("refused:notGranted", 403)] {
             let home = SimHome()
             let device = device(home)
             await device.session.create()
@@ -201,6 +208,7 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
             _ = await device.session.syncNow()
             await device.session.drainSync()
             #expect(device.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: code) }, "\(code): \(device.session.homeIssues)")
+            #expect(device.session.syncState != .unauthorized, "a refused PUT applies only to that record")
             #expect(!device.session.homeIssues.description.contains("SECRET"), "the body is never echoed")
             #expect(device.session.phase == .ready, "\(code) is not a state of the account: \(device.session.phase)")
             #expect(home.requestLog.contains { $0.hasPrefix("GET /changes") || $0.hasPrefix("GET /records") || $0.hasPrefix("PUT /records/heads") }
@@ -218,28 +226,53 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
         home.answer = { request in request.url.hasSuffix("/head") ? nil : HttpAnswer(status: 403, headers: [], body: refusalBody("refused:notProvisioned")) }
         _ = await device.session.syncNow()
+        // A local refresh can still be in flight when the exchange returns. Check the settled session.
+        await device.session.drainSync()
         #expect(device.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: "refused:notProvisioned") }, "\(device.session.homeIssues) log \(home.requestLog) sync \(device.session.syncState)")
         // A refusal by name to a request that carried no call is not retried with a call.
         #expect(!device.session.homeIssues.contains { if case .callRefused = $0.problem { true } else { false } }, "\(device.session.homeIssues)")
-        #expect(device.session.phase == .ready && device.session.hasUsableContent)
+        #expect(device.session.phase == .ready)
+        #expect(device.session.hasUsableContent)
     }
 
     /// `Retry-After` is honoured: the home is not contacted again before then, and nothing loops.
-    @Test func retryAfterIsHonoured() async throws {
+    @Test(arguments: [401, 429, 503] as [UInt32]) func retryAfterIsHonoured(status: UInt32) async throws {
         let home = SimHome()
         let device = device(home)
         await device.session.create()
         device.session.stopSync()
         // One clean pass first: the background loop is stopped and nothing races the answers below.
         try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
-        home.answer = { _ in HttpAnswer(status: 429, headers: [Header(name: "Retry-After", value: "120")], body: refusalBody("refused:window")) }
-        _ = await device.session.syncNow()
-        #expect(device.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: "refused:window", retryAfterSeconds: 120) },
-                "\(device.session.homeIssues) log \(home.requestLog) sync \(device.session.syncState) error \(device.session.lastError ?? "-")")
+        let last = device.session.lastSynced
+        let named = status != 503
+        let body = named ? refusalBody("refused:window") : Data()
+        home.answer = { _ in HttpAnswer(status: status, headers: [Header(name: "Retry-After", value: "120")], body: body) }
+        let problem: HomeProblem = named ? .remoteCallRefused(code: "refused:window", retryAfterSeconds: 120)
+            : .homeUnavailable(retryAfterSeconds: 120)
+        #expect(await device.session.syncNow() == false)
+        #expect(device.session.homeIssues.map(\.problem) == [problem])
         let sent = home.requestLog.count
-        _ = await device.session.syncNow()
-        _ = await device.session.syncNow()
+        #expect(await device.session.syncNow() == false)
+        #expect(device.session.homeIssues.map(\.problem) == [problem])
+        #expect(device.session.lastSynced == last)
         #expect(home.requestLog.count == sent, "not contacted again before the time it asked for")
+    }
+
+    @Test(arguments: [403, 422] as [UInt32]) func authorityUploadHonoursRetryAfter(status: UInt32) async throws {
+        let home = SimHome()
+        let device = device(home)
+        home.answer = { request in
+            guard request.method == .post, request.url.hasSuffix("/authority") else { return nil }
+            return HttpAnswer(status: status, headers: [Header(name: "Retry-After", value: "120")], body: refusalBody("refused:window"))
+        }
+        await device.session.create()
+        device.session.stopSync()
+        #expect(await device.session.syncNow() == false)
+        try #require(home.requestLog.contains("ANSWERED " + home.base + "/authority"))
+        let sent = home.requestLog.count
+        #expect(await device.session.syncNow() == false)
+        #expect(home.requestLog.count == sent)
+        #expect(device.session.homeIssues.map(\.problem) == [.remoteCallRefused(code: "refused:window", retryAfterSeconds: 120)])
     }
 
     /// `503 {"result":"unavailable"}`: the home is not available, retried with backoff; never the device being stopped.
@@ -278,10 +311,21 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(joining.session.homeIssues.contains { $0.problem == .waitingForApproval }, "\(joining.session.homeIssues)")
         #expect(!joining.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: "refused:revoked") })
         #expect(joining.session.phase == .waitingForApproval)
-        // The approved owner device, given the same answer, sees the home's refusal as received.
+        // The approved owner sees the same refusal as received.
         _ = await first.session.syncNow()
         #expect(first.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: "refused:revoked") }, "\(first.session.homeIssues)")
         #expect(first.session.phase == .ready)
+        // A delayed challenge carries no verdict about the joining member.
+        home.answer = { _ in HttpAnswer(status: 401, headers: [Header(name: "Retry-After", value: "120")],
+                                      body: refusalBody("refused:revoked")) }
+        let last = joining.session.lastSynced
+        for _ in 0..<2 {
+            #expect(await joining.session.syncNow() == false)
+            #expect(joining.session.phase == .waitingForApproval)
+            #expect(joining.session.homeIssues.map(\.problem) == [.waitingForApproval])
+            #expect(joining.session.syncState == .offline(reason: HomeWords.unavailable))
+            #expect(joining.session.lastSynced == last)
+        }
     }
 }
 

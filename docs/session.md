@@ -20,6 +20,18 @@ engine's; the session only chooses what to show and what to call next. The contr
 | `ColophonSession` | The session, the gate's source, blobs, the in-flight exchange loop, the owner operations. |
 | `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. |
 
+## Shared folders
+
+Each folder lock attempt waits up to one second. If the app or an extension still holds
+the lock, the medium throws `StorageError.busy`. Retry on a later refresh. A busy write did
+not start its batch. An unavailable write may already be recorded, so let the session
+reconcile it before repeating the command. The bound applies to lock acquisition only.
+
+Keep medium calls synchronous and short. The SDK holds an expiring process activity
+while locking and releases the lock before requesting an iCloud download. Finish work
+before suspension. Extensions should defer a busy operation to the next foreground
+refresh and leave the shared journal intact.
+
 ## Configuration
 
 Call from the main actor with the expanded Keychain access group named in each app's entitlement.
@@ -102,20 +114,24 @@ that arrive later are not admitted (the engine ignores them as well). The sessio
 state the moment it sees it, so a relaunch whose store has lost the raise is still stopped (see `docs/bindings-05.md`).
 The existing `updateRequired` remains for an account the engine cannot open at all.
 
-**A home's refusals.** A home's error answer is read for its `result` only, validated against the §1 grammar (a named
-result, or `refused:` and a reason of a lower-case letter then letters and digits, at most 48 characters) from a JSON body
-of at most 64 KiB; no other byte of the body is kept (`HomeRefusal`, JS `homeRefusal`). A `refused:<name>` the session does
-not know, the reserved `refused:overQuota`, `refused:noEntitlement`, `refused:closed`, `refused:notProvisioned` and
-`refused:subscriptionLapsed`
-included, is the existing home issue `remoteCallRefused`, now with the name as given and the home's `Retry-After`: it
-refuses only that request (the pass goes on), except a refusal of this device's signed call (403), which ends the pass as
-before; a 403 that names a refusal for a request that carried no call is not retried with a call. It is never a state of
-the account. A `Retry-After` (whole seconds, 1 to 86,400) is honoured, as session policy (0.5 specifies it only for 429 and a home that
-cannot sign a due head): the home is not
-contacted again before then, and its refusal stays shown meanwhile. `503 {"result":"unavailable"}`, which a stopped home
-answers (§13.6), is the issue `homeUnavailable`: the sync state is offline with "The home is not available right now"
-(`HomeWords`), the loop backs off, and the device is not stopped. The retry signal of a refusal body is deferred (§16 of
-the design), so `Retry-After` is the only signal honoured.
+**A home's refusals.** The session reads only a validated `result` from at most 64 KiB of JSON. A refusal has
+the prefix `refused:` and a reason of at most 48 characters beginning with a lower-case letter, followed by
+letters or digits. Unknown and reserved names appear as received in `remoteCallRefused`. A named 403 on a
+PUT or batch rejects that request alone. The engine distinguishes those refusals from a rejected signed
+read, which ends the pass.
+Only verified account history can revoke local access.
+
+**When to retry.** A 401 can request a signed call immediately unless the home supplies a valid `Retry-After`
+(1 through 86,400 whole seconds). During a delay the session preserves the reason and avoids contacting that
+home, including for a public head requested by a peer. An unsigned challenge with a delay leaves a joining
+device waiting for approval. A bare 429 with a delay, a 503 reporting `unavailable`, or a timed-out exchange
+leaves sync incomplete. Verified changes from other homes remain visible and the last successful sync time
+stays unchanged. The loop backs off and tries again.
+
+During ordinary sync an unavailable peer head contributes nothing to a quorum. Other homes can still
+exchange records when enough verified heads remain. An owner narrowing access needs a final exchange
+with every home. A home that requests a delay on an authority upload also pauses, except when it needs
+a newer format. In that case the engine defers only the upload and keeps independent reads and writes running.
 
 **Waiting for approval.** 0.5 keeps `refused:revoked` for a call by a member no grant names (`refused:notGranted` is
 reserved). A device that asked to join and holds no grant for itself (its standing is unknown) shows a home's or its own
@@ -199,9 +215,11 @@ head (at `headQuorum` above 1 also the other homes' heads, each sent to the home
 the history from before its approval learns the approval through the home even under `policy.history: members`: its call is
 judged at what it holds, and the home decides. A brand-new device with nothing can fetch only the head under `members` (it
 cannot name an `asOf`): it needs the history from the shared folder or another source. `More` and every other fault are the engine's: faults are published as `homeFaults`.
-A transport failure aborts the pass (`exchange_abort`) and the loop backs off (capped, jittered); a local change or
-`requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four), because the engine plans the next
-stage from what the home just said.
+A connection failure aborts that pass (`exchange_abort`). Ordinary multi-home sync tries the other homes.
+An unreachable peer can still prevent a required quorum. Records verified during a partial sync remain
+available, but `syncNow()` returns false and `lastSynced` stays unchanged. An owner collecting the final
+edits before changing access needs every home. The loop backs off after failure with a capped, randomized delay. A local change or
+`requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four).
 
 `record_due` runs on every refresh and on a 60-second schedule. The background loop polls every 20 s on success (spec §17.5:
 at least every `recoveryDelay / 6`).

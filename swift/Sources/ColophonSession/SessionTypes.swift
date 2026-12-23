@@ -56,7 +56,7 @@ public enum HomesAppointment: Sendable, Equatable {
 }
 
 public enum SessionError: Error, Equatable, Sendable {
-    case notReady, staleRevision, destinationChanged, publicationUncertain
+    case notReady, staleRevision, destinationChanged, syncRequired, publicationUncertain, finalSyncDeclined
     case invalidCommand(String)
     public static var invalidCommand: Self { .invalidCommand("This command or extension envelope is invalid.") }
     /// New in 0.5: the account was created without a home and the host did not opt out (spec §18).
@@ -128,8 +128,9 @@ public struct HomeConfiguration: Sendable {
                 registerRoutes: (@Sendable (_ account: String, _ routes: [DeliveryRoute]) async throws -> Bool)? = nil) {
         self.endpoint = endpoint; self.label = label; self.request = request
         self.deliveryRoutes = deliveryRoutes; self.registerRoutes = registerRoutes
-        self.transport = transport ?? URLSessionHomeTransport(allowingLoopbackHTTP: allowsLoopbackHTTP)
-        self.allowsLoopbackHTTP = allowsLoopbackHTTP
+        let loopback = allowsLoopbackHTTP || transport?.allowsLoopbackHTTP == true
+        self.transport = transport ?? URLSessionHomeTransport(allowingLoopbackHTTP: loopback)
+        self.allowsLoopbackHTTP = loopback
     }
     /// Whether this endpoint may be used (`https`, or loopback `http` with the testing option).
     public var isAllowed: Bool { HomeLimits.isAllowed(endpoint, allowingLoopbackHTTP: allowsLoopbackHTTP) }
@@ -186,6 +187,11 @@ public enum HistoryAccess: String, Sendable {
 }
 
 public struct SessionConfiguration: Sendable {
+    /// Use the member alone when the device has no owner credential for this library.
+    public static var noOwner: any AsyncKeyProvider { NoOwnerHere() }
+
+    /// Inspect an existing local library without creating a request if its key has lost access.
+    var combineSourceOnly = false
     #if DEBUG
     var rehearsal = false
     #endif
@@ -232,6 +238,9 @@ public struct SessionConfiguration: Sendable {
     public let history: HistoryAccess?
     /// `policy.headQuorum` for a new account (spec §12.3): how many homes' fresh heads a call needs. Nil: the default.
     public let headQuorum: Int?
+    /// The process's one owner of background work (`Library` hands its own to every session it opens). A session made
+    /// alone gets one of its own.
+    public var scheduler = LibraryScheduler()
     /// Every namespace this member opens and reads: the ones it reads or writes, then the ones it proposes in.
     public var openedNamespaces: [String] { namespaces + proposeNamespaces }
     /// Whether the owner key alone is enough to sign the controller's own steps (no other control key).
@@ -336,12 +345,12 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
         self.id = id; self.label = label; self.kind = kind; self.termsJSON = termsJSON; self.record = record
     }
     /// The namespaces the request asks for, read from its terms.
-    public var namespaces: [String] { records.map(\.0) }
+    public var namespaces: [String] { records.map(\.namespace) }
     /// The access it asks for: read, plus write when any record entry asks for it.
     public var access: [AccessKind] { writeNamespaces.isEmpty ? [.read] : [.read, .write] }
-    var writeNamespaces: [String] { records.filter { $0.1 == "write" }.map(\.0) }
+    var writeNamespaces: [String] { records.filter { $0.access == "write" }.map(\.namespace) }
     /// The namespaces it asks to suggest changes to (`propose` access, spec §11.6): its changes wait for a person.
-    var proposeNamespaces: [String] { records.filter { $0.1 == "propose" }.map(\.0) }
+    var proposeNamespaces: [String] { records.filter { $0.access == "propose" }.map(\.namespace) }
     /// The end the request itself asks for (`terms.expires`), if any.
     var requestedEnd: Date? {
         guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
@@ -350,10 +359,17 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
-    private var records: [(String, String)] {
-        guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
-              let list = object["records"] as? [[String: Any]] else { return [] }
-        return list.compactMap { entry in (entry["namespace"] as? String).map { ($0, (entry["access"] as? String) ?? "read") } }
+    struct Record: Decodable, Sendable {
+        let namespace: String
+        let access: String
+        let kinds: [String]?
+    }
+    private struct Terms: Decodable {
+        let records: [Record]?
+    }
+    private var records: [Record] { (try? readRecords()) ?? [] }
+    func readRecords() throws -> [Record] {
+        try JSONDecoder().decode(Terms.self, from: Data(termsJSON.utf8)).records ?? []
     }
 }
 
@@ -389,6 +405,8 @@ public struct SessionNotices: Equatable, Sendable {
 extension SessionError: LocalizedError {
     public var errorDescription: String? {
         switch self {
+        case .syncRequired: "Sync with all of this library’s homes before changing access."
+        case .finalSyncDeclined: "The owner declined the final sync. Access is unchanged."
         case .publicationUncertain: "Publication needs review. Refresh and inspect the ledger before retrying this action."
         case .notReady: "The library is not ready. Restore access and retry."
         case .staleRevision: "The library changed while this action was open. Review the current values and try again."

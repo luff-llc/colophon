@@ -215,6 +215,11 @@ pub struct Kind {
     pub document: Value,
 }
 impl Kind {
+    pub(crate) fn can_retract(&self, payload: &Value, author: &str, controller: bool) -> bool {
+        self.rules.can_retract(payload, self.merge, author, controller)
+    }
+
+
     /// Parse one kind document.
     pub fn parse(document: Value) -> Result<Self> {
         Self::parse_with_rules_format(document, true)

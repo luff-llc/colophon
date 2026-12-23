@@ -59,6 +59,9 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         if account == nil, let a = inner["account"] as? String { account = a }
         return (inner["seq"] as? NSNumber)?.uint64Value
     }
+    // Like the relay, serve the stored signature. Two witnesses of the same
+    // head must embed identical evidence when they independently record final.
+    private var signedHead: (body: Data, envelope: Data)?
     private func headEnvelope() -> Data? {
         guard let seq = entries.keys.max(), let entry = entries[seq], let account,
               let object = try? JSONSerialization.jsonObject(with: entry) as? [String: Any], let body = object["body"] as? String,
@@ -66,8 +69,11 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         let head: [String: Any] = ["protocol": "colophon/head/5", "account": account, "authority": ["seq": seq, "digest": Self.hex(decoded)],
                                    "by": id, "issued": (try? accountFormatDate(ms: now())) ?? ""]
         let headBody = Self.canonical(head)
+        if let signedHead, signedHead.body == headBody { return signedHead.envelope }
         guard let signature = try? key.signature(for: headBody).rawRepresentation else { return nil }
-        return Self.canonical(["body": headBody.base64EncodedString(), "signature": signature.base64EncodedString()])
+        let envelope = Self.canonical(["body": headBody.base64EncodedString(), "signature": signature.base64EncodedString()])
+        signedHead = (headBody, envelope)
+        return envelope
     }
     private func response(_ status: Int, _ value: Any = [String: Any]()) -> HttpAnswer {
         HttpAnswer(status: UInt32(status), headers: [], body: Self.canonical(value))
@@ -149,6 +155,8 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                               let inner = try? JSONSerialization.jsonObject(with: body) as? [String: Any], let account,
                               let proto = inner["protocol"] as? String, proto.hasSuffix("/transition/5") || proto.hasSuffix("/veto/5") else { continue }
                         let digest = Self.hex(body)
+                        // Like the relay, keep the first envelope and sign only newly admitted objects.
+                        if pendingList.contains(where: { $0["digest"] as? String == digest }) { continue }
                         let issuedMs = Self.parseDate((inner["issued"] as? String) ?? "") ?? now()
                         let receiptBody = Self.canonical(["protocol": "colophon/receipt/5", "account": account, "object": digest,
                                                           "received": (try? accountFormatDate(ms: max(now(), issuedMs))) ?? "", "by": id])
@@ -226,7 +234,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         let listing = held.keys.sorted().map { ListedPath(path: $0, version: nil) }
         guard let engine = try? withEntropy(32, { key in
             try AccountEngine.open(source: source, listing: listing, identity: AccountIdentity(kind: .member, id: id), account: account,
-                                   namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: []), key: key, nowMs: now())
+                                   namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: [], kept: []), key: key, nowMs: now())
         }), let list = try? engine.members() else { return [:] }
         let result = Dictionary(list.map { ($0.id, $0.revokedAt == nil) }, uniquingKeysWith: { $1 })
         membersCache = (entries.count, result)
@@ -253,6 +261,12 @@ private final class HeldSource: HostSource, @unchecked Sendable {
     func read(path: String) throws -> Data {
         guard let bytes = files[path] else { throw StorageError.unavailable("Missing record: " + path) }
         return bytes
+    }
+    func readMany(paths: [String]) throws -> [HostRead] {
+        paths.map { path in
+            do { return HostRead(bytes: try read(path: path), error: nil) }
+            catch { return HostRead(bytes: Data(), error: String(describing: error)) }
+        }
     }
     func readBlob(path: String) throws -> Data { Data() }
 }

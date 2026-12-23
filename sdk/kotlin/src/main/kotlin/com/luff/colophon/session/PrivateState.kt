@@ -112,7 +112,13 @@ internal class SavedStateCache(private val directory: File) {
     } catch (_: Exception) {
         null
     }
-    fun save(account: String, state: SavedState) = AtomicFile.write(file(account), encode(state))
+    /** A save hands only the parts it made and names the earlier ones it still uses (`kept`): this one file holds them all. */
+    fun save(account: String, state: SavedState) {
+        val made = state.parts.map { it.namespace }.toSet()
+        val keep = state.kept.toSet()
+        val earlier = if (keep.isEmpty()) emptyList() else load(account)?.parts.orEmpty().filter { it.namespace in keep && it.namespace !in made }
+        AtomicFile.write(file(account), encode(SavedState(state.verifier, state.checkpoint, state.parts + earlier, listOf())))
+    }
 
     private fun encode(s: SavedState): ByteArray {
         val out = ByteArrayOutputStream()
@@ -135,6 +141,6 @@ internal class SavedStateCache(private val directory: File) {
         val verifier = field(); val checkpoint = field()
         val count = d.readInt(); require(count in 0..4096)
         val parts = (0 until count).map { SavedPart(field().toString(Charsets.UTF_8), field()) }
-        return SavedState(verifier, checkpoint, parts)
+        return SavedState(verifier, checkpoint, parts, listOf())
     }
 }

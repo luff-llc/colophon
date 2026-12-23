@@ -165,7 +165,7 @@
   {
     "id": "sharing.marks-query",
     "title": "List marks across reading.saved, reading.books and listening.podcasts",
-    "summary": "Each built-in reading domain answers a `marks` query: its live highlights and notes, newest first, as {ref, mark, quote, note, place, via, author, authorLabel, authorKind, at, clock}, paged by offset and limit. The ref's anchor says where the mark lives (saved: the annotation anchor; books: {location}; podcasts: {seconds}).",
+    "summary": "Each built-in reading domain answers a `marks` query: its live highlights and notes, newest first, as {ref, mark, quote, note, place, via, author, authorLabel, authorKind, at, clock}, paged by offset and limit. The ref's anchor says where the mark lives (saved: the annotation anchor; books: {note} identifying the exact note on its book, with any page label in place; podcasts: {seconds}).",
     "surfaces": [
       "library"
     ],

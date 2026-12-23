@@ -178,12 +178,12 @@ fn saved_connection_creation_checks_the_writers_observed_items() {
     }
 }
 
-/// F-1 (checkpoint): a covered immutable record whose bytes changed between sessions is
-/// silently replaced on a resumed open. In a session the same change is equivocation and
-/// poisons the engine; across a restart it drops the verified record without a word, the
-/// open still says `Resumed`, nothing is listed as missing, and the integrity audit passes.
+/// F-1 (checkpoint): the folder's bytes at a covered immutable path change outside the medium's rules (a sync
+/// conflict, a hostile folder). A running session's listing refresh does not read a held record again (a path the
+/// host names as changed is, and fails closed: `different_bytes_at_an_immutable_path_fail_closed`). A resumed open
+/// reads the bytes, finds they are not the ones the checkpoint saw, judges that path again and says so.
 #[test]
-fn check_resume_accepts_changed_bytes_at_a_covered_immutable_path() {
+fn check_resume_judges_again_a_covered_path_whose_bytes_changed() {
     let w = notes(10);
     let mut e = open_notes(&w, &w.src, None).unwrap();
     assert_eq!(admitted_ids(&e, NOTES).len(), 10);
@@ -194,17 +194,10 @@ fn check_resume_accepts_changed_bytes_at_a_covered_immutable_path() {
         .into_iter()
         .find(|p| p.starts_with("ops/"))
         .unwrap();
-    // The folder's bytes at that path change (a sync conflict, a hostile folder) to bytes that
-    // are no record at all.
-    let twin = b"{}".to_vec();
-    // In a running session: fail closed.
-    w.src.put(&victim, twin.clone());
-    let in_session = e.refresh(w.src.listing());
-    assert!(
-        in_session.is_err(),
-        "in a session it is equivocation: {in_session:?}"
-    );
-    // After a restart with the checkpoint: accepted, the record is gone, no fault.
+    w.src.put(&victim, b"{}".to_vec());
+    e.refresh(w.src.listing())
+        .expect("a listing refresh does not read a held record again");
+    assert_eq!(admitted_ids(&e, NOTES).len(), 10);
     let mut r = open_notes(&w, &w.src, Some(&saved)).unwrap();
     assert!(
         matches!(r.open_mode(), OpenMode::Invalidated(m) if m.contains("covered")),
@@ -1404,11 +1397,8 @@ fn check_one_call_is_replayed_on_every_request() {
     assert!(matches!(first, Step::NeedCall(_)), "{first:?}");
 }
 
-/// F-11 (exchange): a listed path whose digest differs from the local bytes is neither pulled
-/// nor reported (0.3 §8.4 step 3 asks for a reported conflict). With garbage at the path
-/// locally and the real record on the home, the device never gets the record.
 #[test]
-fn check_a_digest_conflict_with_local_garbage_is_silent_and_the_record_never_arrives() {
+fn exchange_retries_missing_bytes_and_only_replaces_verified_junk() {
     let mut w = home_world();
     let home = w.s.home.clone();
     let written = engine_write(
@@ -1419,12 +1409,26 @@ fn check_a_digest_conflict_with_local_garbage_is_silent_and_the_record_never_arr
         "queue",
         json!({"episodes": ["e9"]}),
     );
-    let (path, _real) = written
+    let (path, real) = written
         .stores
         .iter()
         .find(|(p, _)| p.starts_with("ops/"))
         .unwrap()
         .clone();
+    // The source disappears after ingestion. Do not sign a final sync even
+    // when a later exchange with the same open engine can publish the record.
+    w.phone_src.remove(&path);
+    sync_pass(
+        &mut w.phone,
+        &w.phone_src,
+        &home,
+        &mut w.s.sim,
+        &w.host,
+        NOW + 500,
+    );
+    assert!(!w.s.sim.files.contains_key(&path));
+    assert!(w.phone.stats().skipped_reads > 0);
+    w.phone_src.put(&path, real.clone());
     let f = sync_pass(
         &mut w.phone,
         &w.phone_src,
@@ -1434,17 +1438,24 @@ fn check_a_digest_conflict_with_local_garbage_is_silent_and_the_record_never_arr
         NOW + 1_000,
     );
     assert!(f.is_empty(), "{f:?}");
-    // A device whose folder holds garbage at that path.
+    assert_eq!(w.s.sim.files.get(&path), Some(&real));
+    assert!(w.phone.missing_covered().is_empty());
+    assert!(w.phone.check_final_sync_reads().is_err());
+
+    // An unreadable local copy cannot be replaced, even when the last
+    // successful read saw junk. Once the bytes are back, retry the pull.
     let src = device_source(&w.s);
     src.put(&path, b"{}".to_vec());
     let mut other = member_engine(&w.s.f, &w.host, &src, &w.phone_id, NOW + 2_000);
-    let f = sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000);
-    let _ = f;
-    assert_ne!(
-        src.get(&path),
-        Some(b"{}".to_vec()),
-        "the real record arrives over the garbage"
-    );
+    src.remove(&path);
+    let faults = sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000);
+    assert!(faults.iter().any(|f| matches!(f, Fault::More { feed, .. } if feed == "records")));
+    assert!(src.get(&path).is_none());
+    assert!(other.stats().skipped_reads > 0);
+    assert!(other.check_final_sync_reads().is_err());
+    src.put(&path, b"{}".to_vec());
+    sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 3_000);
+    assert_eq!(src.get(&path), Some(real));
     assert_eq!(
         other.account().record_verdict(&path).as_deref(),
         Some("admitted")

@@ -21,12 +21,20 @@ import Observation
 
     public private(set) var state: LibraryState
     public var session: ColophonSession? { nil }
+    public func suggestions() async -> (rows: [LibrarySuggestion], complete: Bool) { ([], true) }
     public private(set) var isWorking = false
     public private(set) var notice: LibraryNotice?
     public private(set) var protection: LibraryProtection
     public var isOffline = false
     public var passkeyNudgeDue = false
     public internal(set) var canAskAnotherDevice = true
+    /// Devices waiting at the home, for a preview of Let a Device In and the Library page's notice.
+    public var waitingRequests: [LibraryJoinRequest] = []
+    /// The short code From Another Device shows, for a preview of that screen.
+    public var anotherDevice: AnotherDeviceCode?
+    public private(set) var awaitingCodeFrom: String?
+    public private(set) var letInProblem: LetInProblem?
+    public internal(set) var canSignInWithPasskey = true
     public internal(set) var unsentItemsIfLeft: Int?
     public private(set) var keys: [LibraryKey]
     public private(set) var devices: [LibraryDevice]
@@ -113,7 +121,7 @@ import Observation
         if case .open = state { state = .open(.returning) }
     }
     public func dismissNotice() { notice = nil }
-    public func passkeyNudgeShown() { calls.append("passkeyNudgeShown"); passkeyNudgeDue = false }
+    public func passkeyNudgeShown() async { calls.append("passkeyNudgeShown"); passkeyNudgeDue = false }
 
     public func addPasskey() async {
         calls.append("addPasskey")
@@ -166,6 +174,35 @@ import Observation
         }
     }
 
+    /// The library's keys for a preview of "Keys for <library>" ("a computer holds the only key", say).
+    public func showKeys(_ keys: [LibraryKey]) { self.keys = keys }
+    public var keySetup: LibraryKeySetup? {
+        LibraryKeySetup.from(keys, slotted: Set(keys.map(\.id)), deviceName: "This \(Self.device)", computer: { $0.name })
+    }
+    public private(set) var keyApproval: LibraryKeyApproval?
+    public func makeThisDeviceAKey() async {
+        calls.append("makeThisDeviceAKey")
+        let computer = keys.first { $0.kind == .computer }?.name ?? "the computer that made your library"
+        keyApproval = LibraryKeyApproval(computer: computer, command: "colophon keys add eyJrZXlSZXF1ZXN0IjoxfQ")
+    }
+    public func checkKeys() async {
+        calls.append("checkKeys")
+        guard keyApproval != nil else { return }
+        keyApproval = nil
+        keys.removeAll { $0.kind == .thisDevice }
+        keys.insert(LibraryKey(id: "device", kind: .thisDevice, name: "This \(Self.device)", made: Date(), lastUsed: Date(),
+                               changesKeys: true, isLastOwner: false), at: 0)
+    }
+    public func nameLibrary(_ id: String, _ name: String) async {
+        calls.append("nameLibrary")
+    }
+
+    public func retireComputerKeys() async {
+        calls.append("retireComputerKeys")
+        guard let setup = keySetup else { return }
+        keys.removeAll { key in setup.retirable.contains { $0.id == key.id } }
+    }
+
     public func removeKey(_ id: String) async {
         calls.append("removeKey")
         await work {
@@ -206,6 +243,29 @@ import Observation
         await work { devices.append(LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())) }
     }
     public func refuse(_ asking: DeviceAsking) async { calls.append("refuse") }
+    public func dontAllow(_ request: LibraryJoinRequest) async {
+        calls.append("dontAllow")
+        waitingRequests.removeAll { $0.id == request.id }
+    }
+    public func letIn(shortCode: String) async -> DeviceAsking? {
+        calls.append("letInShortCode")
+        guard HomeInbox.meetingID(code: shortCode) != nil else {
+            letInProblem = .codeNotFound
+            return nil
+        }
+        letInProblem = nil
+        return DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+    }
+    public func stopAskingAnotherDevice() async {
+        calls.append("stopAskingAnotherDevice")
+        anotherDevice = nil
+    }
+    /// A sample of a device waiting at the home, asked an hour ago.
+    public static func sampleJoinRequest(now: Date = Date()) -> LibraryJoinRequest {
+        LibraryJoinRequest(id: "0123456789abcdef0123456789abcdef", name: "Sam’s iPad", reads: ["reading.books", "reading.notes"],
+                           changes: ["reading.books"], asked: now.addingTimeInterval(-3600), ends: now.addingTimeInterval(7 * day - 3600),
+                           code: "preview-request")
+    }
     public func removeDevice(_ id: String) async {
         calls.append("removeDevice")
         await work { devices.removeAll { $0.id == id && !$0.isThisDevice } }
@@ -241,11 +301,8 @@ import Observation
 
     public func setAsideAndContinue() async {
         calls.append("setAsideAndContinue")
-        switch state {
-        case .foundRecords(let found): setAside += found.unsentItems
-        case .otherLibrary(let other): setAside += other.unsentItems
-        default: break
-        }
+        guard case .foundRecords(let found) = state else { return }
+        setAside += found.unsentItems
         state = .open(.created)
     }
 

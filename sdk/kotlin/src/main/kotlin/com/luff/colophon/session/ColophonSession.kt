@@ -59,10 +59,13 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     val phase: SessionPhase get() = _state.value.phase
     val revision: Long get() = _state.value.revision
     val libraryId: String? get() = _state.value.libraryId
+    val combinedInto: LibrarySuccessor? get() = _state.value.combinedInto
     val memberId: String? get() = _state.value.memberId
     val requests: List<AccessRequest> get() = _state.value.requests
     val notices: SessionNotices get() = _state.value.notices
     val homes get() = _state.value.homes
+    val libraryKeys: List<com.luff.colophon.Controller> get() = _state.value.libraryKeys
+    val libraryOwnerSlots: List<Set<String>> get() = _state.value.libraryOwnerSlots
     val duties: HostDuties get() = _state.value.duties
     val homeFaults: List<HomeFault> get() = _state.value.homeFaults
     val homeIssues: List<HomeIssue> get() = _state.value.homeIssues
@@ -316,7 +319,30 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun abandonApproval(pairing: AccountPairing) = facade { worker.abandonApproval(pairing) }
     /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
     suspend fun scanRequest(data: ByteArray): ScannedRequest = facade { restore(); worker.scanRequest(data) }
-    suspend fun revoke(memberId: String) = owner { worker.revoke(memberId) }
+    /** What one named act of the library's law would change, before anyone signs. `argsJson` is the act's one JSON object. */
+    suspend fun previewAct(act: String, argsJson: String): String = facade { restore(); worker.previewAct(act, argsJson) }
+    /** Does one named act of the library's law, signed by the owner key on this device. */
+    suspend fun performAct(act: String, argsJson: String) = syncMutex.withLock { owner { worker.performAct(act, argsJson) } }
+    /**
+     * Removes member [memberId] (`device.remove`): what it could read gets a new key, what it wrote stays. Its published
+     * work is collected before the owner key signs; the next sync sends the removal.
+     */
+    suspend fun revoke(memberId: String) = syncMutex.withLock { owner { worker.revoke(memberId) } }
+    /**
+     * Removes the library key [id]. [keeping]: the library's other passkeys and security keys, so their slots are kept
+     * when the vault is rotated. A removal the library holds waits; it shows in `notices.pending`.
+     */
+    suspend fun removeLibraryKey(id: String, keeping: List<AsyncKeyProvider> = listOf()) = syncMutex.withLock { owner { worker.removeLibraryKey(id, keeping) } }
+
+    /** Gives [memberId] a new end for its access (`renew`): later than it had, or again after it ended. */
+    suspend fun renewAccess(memberId: String, untilMs: Long) = owner { worker.renew(memberId, untilMs) }
+
+    /** How long this library's rules make a change wait before it takes effect, in seconds; zero when at once. */
+    suspend fun changeDelaySeconds(): Double = facade { restore(); try { worker.lawDelaySeconds() } catch (e: CancellationException) { throw e } catch (_: Exception) { 0.0 } }
+
+    /** The signed end of a test library (ms), or null for a library that lasts. */
+    suspend fun testLibraryEndMs(): Long? = facade { try { worker.testLibraryEndMs() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
+
     /** Leaves locally; does not revoke the member or delete the person's records. */
     suspend fun leave() = facade {
         restore(); worker.leave(); stopSync(); invalidateContext(); set { copy(phase = SessionPhase.NoLibrary) }
@@ -393,6 +419,56 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** The verified history as the engine reports it (JSON). */
     suspend fun ledger(): String = facade { restore(); worker.ledger() }
 
+    /** A verified source must still be open. A closed source can no longer supply its imported records. */
+    suspend fun previewRemoveImported(source: ColophonSession): ImportRemovalReview =
+        withRemovalPair(source, null) { from, into, checkPair ->
+            worker.previewRemoveImported(from, into).also { checkPair() }
+        }
+
+    /** Apply only the reviewed publications. Preview again to resume after an interruption. */
+    suspend fun removeImported(source: ColophonSession, review: ImportRemovalReview): Unit =
+        removeImported(source, review) {}
+
+    internal suspend fun removeImported(source: ColophonSession, review: ImportRemovalReview,
+                                        checkSelection: () -> Unit): Unit =
+        withRemovalPair(source, review) { _, _, checkPair ->
+            val updated = worker.removeImported(review) { checkPair(); checkSelection() }
+            checkPair()
+            apply(updated)
+            if (homesConfigured && (!syncNow() || homeFaults.isNotEmpty() || homeIssues.isNotEmpty()))
+                throw SessionError.NotReady("The records were taken back here. Sync with the home to finish.")
+        }
+
+    private suspend fun syncForRemoval(): Boolean {
+        val sync = homesConfigured
+        if (sync && (!syncNow() || homeFaults.isNotEmpty() || homeIssues.isNotEmpty()))
+            throw SessionError.NotReady("The library could not sync with its home.")
+        return sync
+    }
+
+    private suspend fun <T> withRemovalPair(source: ColophonSession, review: ImportRemovalReview?,
+                                            body: suspend (String, String, () -> Unit) -> T): T = facade {
+        restore()
+        source.restore()
+        val from = source.libraryId ?: throw SessionError.NotReady()
+        val into = libraryId ?: throw SessionError.NotReady()
+        if (from == into || (review != null && (review.sourceLibrary != from || review.keptLibrary != into)))
+            throw SessionError.DestinationChanged()
+        val lease = context
+        val sourceLease = source.context
+        val synced = syncForRemoval()
+        val sourceSynced = source.syncForRemoval()
+        source.worker.checkRemovalSource(from)
+        fun checkPair() {
+            if (context != lease || source.context != sourceLease || libraryId != into || source.libraryId != from ||
+                homesConfigured != synced || source.homesConfigured != sourceSynced ||
+                combinedInto != null || source.combinedInto != null) throw SessionError.DestinationChanged()
+            if (source.phase != SessionPhase.Ready && source.phase != SessionPhase.Refreshing) throw SessionError.NotReady()
+        }
+        checkPair()
+        body(from, into, ::checkPair)
+    }
+
     // Adding a device, pending changes
 
     /** Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms. */
@@ -436,10 +512,18 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun removeFollowUp(seq: ULong) = owner { worker.removeFollowUp(seq) }
     /** The person keeps what a removed key admitted; the card is not shown again. */
     suspend fun keepFollowUp(seq: ULong) = owner { worker.keepFollowUp(seq) }
-    /** One call to veto a pending transition (§17.5): signs, stores, and submits to every home until each receipted it or 300 s passed. */
+    /** Submit the veto to each home until all acknowledge it, the change settles or 300 s pass (§17.5). */
     suspend fun veto(transition: String) = facade {
-        owner { worker.veto(transition) }
-        submitUntilReceipted(transition, Submission.Kind.VETO)
+        restore()
+        val lease = context
+        val digest = try {
+            val (id, snapshot) = worker.veto(transition)
+            if (lease != context) throw SessionError.StaleRevision()
+            apply(snapshot)
+            id
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { if (lease == context) handleCommandError(e); throw e }
+        submitUntilReceipted(digest, Submission.Kind.VETO, vetoOf = transition)
     }
     /** Proposes a change to the account (spec §8.7: homes, keyring, policy) signed with the owner's keys, and submits it. Returns its digest. */
     suspend fun proposeTransition(changeJson: String): String = facade {
@@ -469,7 +553,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         try { apply(worker.acknowledgeActivation(seq)) } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
     }
     /** How many homes hold a verified receipt for a transition, out of how many the account names. */
-    suspend fun receipts(obj: String): Pair<Int, Int> = worker.receipts(obj)
+    suspend fun receipts(obj: String): Pair<Int, Int> = worker.receipts(obj).let { it.first to it.second }
 
     private suspend fun owner(body: suspend () -> SessionSnapshot) = facade {
         restore()
@@ -478,24 +562,29 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         catch (e: CancellationException) { throw e } catch (e: Exception) { if (lease == context) handleCommandError(e); throw e }
     }
 
-    /** §17.5 submission: exchanges with every home, repeated until each receipted `obj` or `deadlineMs` passed. */
-    internal suspend fun submitUntilReceipted(obj: String, kind: Submission.Kind, deadlineMs: Long = 300_000) {
+    /** §17.5 submission: exchanges with every home, repeated until all acknowledge it, the veto settles or the deadline passes. */
+    internal suspend fun submitUntilReceipted(obj: String, kind: Submission.Kind, deadlineMs: Long = 300_000,
+                                              vetoOf: String? = null) {
         if (!homesConfigured || obj.isEmpty()) return
+        val lease = context
         val end = System.nanoTime() + deadlineMs * 1_000_000
         var wait = 500L
         var last = Submission(obj, kind, 0, homes.size, false)
         record(last)
-        while (System.nanoTime() < end && currentCoroutineContextActive()) {
+        while (System.nanoTime() < end && currentCoroutineContextActive() && lease == context) {
             syncNow()
-            val counts = try { worker.receipts(obj) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            if (counts != null) {
-                last = Submission(obj, kind, counts.first, counts.second, false)
+            try {
+                val (receipted, homes, settled) = worker.receipts(obj, vetoOf)
+                if (lease != context) return
+                last = Submission(obj, kind, receipted, homes, false)
                 record(last)
-                if (counts.second == 0 || counts.first >= counts.second) break
-            }
-            delay(wait); wait = minOf(wait * 2, 15_000)
+                if (homes == 0 || last.complete || settled) break
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Check again while the session is active. */ }
+            delay(minOf(wait, (end - System.nanoTime()) / 1_000_000))
+            wait = minOf(wait * 2, 15_000)
         }
-        record(last.copy(finished = true))
+        if (lease == context) record(last.copy(finished = true))
     }
     private suspend fun currentCoroutineContextActive() = kotlinx.coroutines.currentCoroutineContext().isActive
     private fun record(s: Submission) {
@@ -527,25 +616,31 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         restore()
         // With no library there is nothing to exchange. A pass here would refresh to `NoLibrary` and erase what a failed
         // `create()` just published (its `Failed` phase and error), which an app would see as a missing error.
-        if (_state.value.libraryId == null) return false
+        if (_state.value.libraryId == null || phase == SessionPhase.Locked) return false
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
         if (phase.isStopped) { set { copy(syncState = HomeSyncState.Disabled) }; return true }
+        val previous = _state.value.syncState
         set { copy(syncState = HomeSyncState.Syncing) }
         return try {
             val result = worker.exchange()
-            if (result.stopped) { set { copy(syncState = HomeSyncState.Disabled) }; refresh(true); return true }
-            // A home that answered `503 {"result":"unavailable"}` is not available: shown so, retried with backoff (never as this
-            // device being stopped, which only its own verified history decides).
-            if (result.homeUnavailable && !result.changed) {
-                set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = HomeSyncState.Offline(HomeWords.UNAVAILABLE)) }
+            // Locking can discard the engine after the phase check. Keep the last real exchange.
+            if (result == null || phase == SessionPhase.Locked) {
+                set { copy(syncState = previous) }
                 return false
             }
-            set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), lastSyncedMs = System.currentTimeMillis(),
-                syncState = if (result.unauthorized) HomeSyncState.Unauthorized
-                    else if (result.failed) HomeSyncState.Error("a pass could not finish: the engine was still waiting") else HomeSyncState.Idle) }
+            if (result.stopped) { set { copy(syncState = HomeSyncState.Disabled) }; refresh(true); return true }
+            // A surviving home may have supplied new records while another still needs a retry.
+            val status = when {
+                result.unauthorized -> HomeSyncState.Unauthorized
+                result.failed -> HomeSyncState.Error("A home exchange could not finish.")
+                result.unavailable -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
+                else -> HomeSyncState.Idle
+            }
+            set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = status,
+                lastSyncedMs = if (status == HomeSyncState.Idle) System.currentTimeMillis() else lastSyncedMs) }
             if (result.changed || phase != SessionPhase.Ready) refresh(true)
             else try { apply(worker.currentSnapshot()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            !result.unauthorized && !result.failed
+            status == HomeSyncState.Idle
         } catch (e: CancellationException) { throw e
         } catch (e: HomeTransportException.Offline) { set { copy(syncState = HomeSyncState.Offline(e.reason)) }; false
         } catch (e: AccountException) {
@@ -614,15 +709,15 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         val lost = !s.usable
         set {
             copy(phase = s.phase, revision = s.revision, namespaceRevisions = s.namespaceRevisions,
-                libraryId = s.libraryId ?: libraryId, memberId = s.memberId ?: memberId, members = s.members, requests = s.requests,
-                notices = s.notices, homes = s.homes, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
+                libraryId = s.libraryId ?: libraryId, memberId = s.memberId ?: memberId, members = s.members, requests = s.requests, combinedInto = s.combinedInto,
+                notices = s.notices, homes = s.homes, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
         }
         usable = !lost
         if (!lost) scheduleCheckpoint()
     }
     private fun invalidateContext() {
         usable = false
-        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, notices = SessionNotices.empty) }
+        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
     }
     private fun handleCommandError(e: Exception) {
         when (e) {
