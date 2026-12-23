@@ -439,7 +439,13 @@ actor SessionWorker {
             // How long the job waited for the worker's other steps (a catalog declaration, a sync) before it loaded.
             OpenTiming.note("engine.load.wait", since: asked)
             guard loadDeferred, let engine else { return false }
+            let refused = (try? await engine.run { try $0.stats() })?.refusedParts ?? 0
             try await OpenTiming.measure("engine.load", detail: "deferred") { try await load(engine) }
+            // The saved record notes are checked here, not at the open: one that is damaged is refused now, never silently.
+            if let now = (try? await engine.run { try $0.stats() })?.refusedParts, now > refused {
+                Self.storageLog.notice("saved state: \(now - refused, privacy: .public) parts refused at load")
+                OpenTiming.note("engine.refusedParts", since: ContinuousClock.now, detail: "\(now - refused) at load")
+            }
             return true
         }) ?? false
     }
