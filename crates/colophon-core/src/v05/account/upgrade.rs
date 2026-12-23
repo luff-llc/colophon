@@ -82,6 +82,12 @@ impl Account {
         (self.genesis_label(), self.library_display_label())
     }
 
+    /// Accounts of apps and machines this library owns. Each one's ID is derived from the library
+    /// that owns it, so the new library founds them again.
+    pub fn owned_accounts(&self) -> Vec<String> {
+        self.d.auth.state().owned_laws_in_force().into_keys().collect()
+    }
+
     /// Suggestions nobody has answered. They have no result to move, so they are answered first.
     pub fn unanswered_proposals(&self) -> usize {
         self.d.auth.namespaces().iter()

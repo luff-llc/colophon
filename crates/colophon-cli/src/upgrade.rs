@@ -206,6 +206,7 @@ impl Old {
                 .filter(|c| !here.contains(c.id.as_str()))
                 .map(|c| json!({"label": c.label, "form": c.form, "roles": c.roles}))
                 .collect::<Vec<_>>(),
+            "ownedAccounts": account.owned_accounts(),
             "otherHomes": account.homes().len().saturating_sub(1),
             "thresholds": {"control": policy.threshold, "recover": policy.recover_threshold, "add": policy.add_threshold},
             "law": account.law_installed(),
@@ -393,6 +394,10 @@ fn text(v: &Value) -> String {
         if rows.as_array().is_some_and(|r| !r.is_empty()) {
             out.push_str(&format!("\n{what}: {}.", labels(rows)));
         }
+    }
+    let owned = again["ownedAccounts"].as_array().map_or(0, Vec::len);
+    if owned != 0 {
+        out.push_str(&format!("\n{owned} accounts of apps or machines are made again."));
     }
     if let Some(spaces) = v["check"]["namespaces"].as_object() {
         for (ns, c) in spaces.iter().filter(|(_, c)| count(&c["missing"]) + count(&c["differences"]) != 0) {
