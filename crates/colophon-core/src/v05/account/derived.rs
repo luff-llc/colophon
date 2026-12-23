@@ -629,11 +629,25 @@ impl Derived {
         let accepted = self.accepted_proposals();
         let mut by_ns: BTreeMap<String, Vec<FoldItem>> = BTreeMap::new();
         let mut full_fold = ext.proposals_refolded;
+        // A saved fold waiting for its records is matched by the full path, which collects every operation itself: on a
+        // library's first load these items would be a second copy of all of it.
+        let seeded: BTreeSet<&str> = self
+            .folded
+            .iter()
+            .filter(|(ns, f)| {
+                f.keys.is_empty() && f.fold.order.is_empty() && inputs.fold_seed.contains_key(*ns)
+            })
+            .map(|(ns, _)| ns.as_str())
+            .collect();
         for &at in &new_at {
             let Some(j) = self.judgement.records.get(at) else {
                 continue;
             };
             full_fold |= self.removals.add(j);
+            full_fold |= j.namespace.as_deref().is_some_and(|ns| seeded.contains(ns));
+            if full_fold {
+                continue;
+            }
             if let (Some(item), Some(ns)) = (self.fold_item(j, &accepted), j.namespace.as_ref()) {
                 by_ns.entry(ns.clone()).or_default().push(item);
             }
@@ -684,6 +698,7 @@ impl Derived {
             }
         }
         if full_fold {
+            drop(by_ns);
             let old = std::mem::take(&mut self.folded);
             self.fold(inputs, Some((&old, self.print)));
             return true;
@@ -1313,20 +1328,10 @@ impl Derived {
                 }),
                 (a, b) => a.or(b),
             };
-            let (mut fold, mut admitted, start) = match chosen {
-                Some(f) => {
-                    let start = f.fold.order.len();
-                    // A stored fold keeps no views: they are the views of its operations, here in `ops`.
-                    let admitted = if f.admitted.len() == start {
-                        f.admitted.clone()
-                    } else {
-                        ops[..start].iter().map(|o| o.1.clone()).collect()
-                    };
-                    (f.fold.clone(), admitted, start)
-                }
+            let (mut fold, start) = match chosen {
+                Some(f) => (f.fold.clone(), f.fold.order.len()),
                 None => (
                     Namespace::new(&ns, self.auth.kinds(&ns), self.auth.modules()),
-                    Vec::new(),
                     0,
                 ),
             };
@@ -1355,7 +1360,6 @@ impl Derived {
                     grant: Some(grant_of(m)),
                 });
                 fold.append(dg, view, ctx, self.kind_context(&ns, view, pos), &policy);
-                admitted.push(view.clone());
                 self.fold_applied += 1;
                 let n = i + 1;
                 if n % every == 0 && n >= keep_from && n < ops.len() + 1 {
@@ -1368,8 +1372,8 @@ impl Derived {
             // A change token, not a counter: a function of the folded operations and their
             // order, so it is the same however the objects arrived. Zero for no operations.
             let revision = Self::revision_of(&fold);
-            let keys: Vec<(u64, String, String, String)> =
-                ops.iter().map(|o| o.0.clone()).collect();
+            // The views and positions move out of `ops`: at this size a copy of them is most of the load's peak memory.
+            let (keys, admitted) = ops.into_iter().map(|(key, view, _, _)| (key, view)).unzip();
             self.folded.insert(
                 ns,
                 Folded {
