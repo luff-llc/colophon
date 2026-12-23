@@ -109,6 +109,15 @@ import Observation
     @ObservationIgnored private var lockTask: Task<Void, Never>?
     @ObservationIgnored private var lockGeneration: UInt64 = 0
     @ObservationIgnored private(set) var checkpointTask: Task<Void, Never>?
+    /// The launch's own listing of the records, used by the first restore instead of a second walk of the folder.
+    @ObservationIgnored var openingListing: [MediumEntry]?
+    /// The open used it: the folder is looked at once more after the first rows, for what another process wrote meanwhile.
+    @ObservationIgnored private var rechecksFolder = false
+    @ObservationIgnored private var packTask: Task<Void, Never>?
+    /// How long syncing stays quiet before what it brought is packed.
+    nonisolated static let packDelay: Duration = .seconds(30)
+    /// The library holds saved changes on this device. Known without reading the folder.
+    private(set) var hasItems = false
     @ObservationIgnored private var usable = false
     @ObservationIgnored private var caches: [UUID: @MainActor (Set<String>, Bool) -> Void] = [:]
     @ObservationIgnored private(set) var homesConfigured: Bool
@@ -149,7 +158,7 @@ import Observation
         }
     }
     deinit {
-        checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel()
+        checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel(); packTask?.cancel()
         let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob, packJob, loadJob, resealJob], previous = schedulerChain
         Task { await previous?.value; for job in jobs { await scheduler.remove(job) } }
     }
@@ -194,7 +203,10 @@ import Observation
             await startWatching()
             guard canPublish(lease, generation) else { return }
             do {
-                let snapshot = try await worker.restore()
+                let listing = openingListing
+                openingListing = nil
+                rechecksFolder = listing != nil
+                let snapshot = try await worker.restore(listing: listing)
                 guard canPublish(lease, generation), !Task.isCancelled else { return }
                 apply(snapshot)
             } catch { if canPublish(lease, generation) { fail(error) } }
@@ -206,7 +218,10 @@ import Observation
             // per open, and never beside the deferred load (two whole-library passes at once doubled the peak memory):
             // after it (`deferredLoadFinished`), or now when nothing was deferred. Not a timed run: the budget would
             // defer it behind the load and the sync for as long as the app is open.
-            if await !worker.hasDeferredLoad { let packJob = packJob; schedule { await $0.fire(packJob, .foreground) } }
+            if await !worker.hasDeferredLoad {
+                let packJob = packJob; schedule { await $0.fire(packJob, .foreground) }
+                recheckFolder()
+            }
         }
         restoreTask = task
         await task.value
@@ -970,8 +985,28 @@ import Observation
 
     // MARK: Lock
 
+    private func recheckFolder() {
+        guard rechecksFolder else { return }
+        rechecksFolder = false
+        externalChange()
+    }
+
+    /// Packs what a big sync wrote once syncing has been quiet for `packDelay`: otherwise every open until the next
+    /// packing walks each record as its own file. Each later pass that wrote more starts the wait again.
+    private func packAfterSync() async {
+        guard await worker.wantsPacking, !suspended else { return }
+        packTask?.cancel()
+        packTask = Task { [weak self] in
+            do { try await Task.sleep(for: Self.packDelay) } catch { return }
+            guard let self, !suspended, await !worker.hasDeferredLoad else { return }
+            let packJob = packJob
+            schedule { await $0.fire(packJob, .foreground) }
+        }
+    }
+
     private func deferredLoadFinished(_ loaded: Bool) async {
-        if loaded { await refresh() }
+        // A refresh lists the folder; without one, the open's borrowed listing still has to be checked.
+        if loaded { rechecksFolder = false; await refresh() } else { recheckFolder() }
         let packJob = packJob
         schedule { await $0.fire(packJob, .foreground) }
     }
@@ -1071,6 +1106,7 @@ import Observation
             _ = await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
             guard let self, !Task.isCancelled else { return false }
             let ok = await self.runSync()
+            await self.packAfterSync()
             await self.finishWaitingSlots()
             return ok
         }
@@ -1335,6 +1371,7 @@ import Observation
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
         combinedInto = snapshot.combinedInto
+        if hasItems != snapshot.hasItems { hasItems = snapshot.hasItems }
         if snapshot.usable { everydayNamespaces = snapshot.everyday }
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes

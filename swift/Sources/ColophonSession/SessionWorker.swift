@@ -43,6 +43,8 @@ struct SessionSnapshot: Sendable {
     var duties: HostDuties = .none
     var combinedInto: LibrarySuccessor? = nil
     var everyday: [String] = []
+    /// The folder holds saved changes (`ops/`, `state/`), by the worker's last listing and what it wrote since.
+    var hasItems = false
     var usable: Bool { [.ready, .refreshing, .waitingForDownload, .retry].contains(phase) || phase.isStopped }
 }
 
@@ -306,6 +308,7 @@ actor SessionWorker {
     /// the worker's other steps, never inside them; a failure leaves every record where it was and is tried on the next trigger.
     static let packBatch = 1_000
     func packRecords() async {
+        looseWrites = 0
         // In short batches, off the worker: packing never changes what the engine reads (a record keeps its bytes; only
         // its version token moves), so it needs the folder's own lock, not this worker's gate. Run through the gate, the
         // batches held every worker step behind them (a load waited 4.9 s at 40,000). Each batch holds the folder's lock
@@ -456,7 +459,18 @@ actor SessionWorker {
 
     // MARK: Opening
 
-    func restore() async throws -> SessionSnapshot { try await gated { try await reconcile() } }
+    /// `listing`: the records as the launch just listed them, so opening doesn't walk the whole folder again. The caller
+    /// looks at the folder once more after the first rows (`ColophonSession.restore`), for what was written in between.
+    func restore(listing: [MediumEntry]? = nil) async throws -> SessionSnapshot {
+        try await gated {
+            try loadJournal()
+            // A sibling's history joins the records before they are listed: with news in it, the listing is out of date.
+            if let listing, !journal.left, !locked, try !importDeviceAuthority(into: storage()) {
+                return try await reconcile(listing: listing)
+            }
+            return try await reconcile()
+        }
+    }
     func refresh() async throws -> SessionSnapshot { try await gated { try await reconcile() } }
 
     func lock() async throws -> SessionSnapshot {
@@ -495,6 +509,7 @@ actor SessionWorker {
             try importDeviceAuthority(into: medium)
             entries = try medium.listing()
         }
+        hasItems = LibraryRecords.itemCount(entries) > 0
         guard entries.contains(where: { $0.path.hasPrefix("authority/") }) else {
             if journal.account != nil { throw StorageError.unavailable("Selected library is unavailable") }
             return snapshot(phase: .noLibrary)
@@ -547,10 +562,11 @@ actor SessionWorker {
         }
     }
 
-    private func importDeviceAuthority(into medium: any RecordMedium) throws {
+    /// True when it wrote records into the folder.
+    @discardableResult private func importDeviceAuthority(into medium: any RecordMedium) throws -> Bool {
         guard let expectedAccount, let deviceKeychain, let note = try deviceKeychain.account(),
               note.account == expectedAccount, note.home == nil, let copy = note.history,
-              copy != importedDeviceAuthority else { return }
+              copy != importedDeviceAuthority else { return false }
         let shared = try copy.load(from: deviceKeychain)
         guard try DeviceAuthorityCopy.verify(shared, now: now)?.account == expectedAccount else {
             throw SessionError.destinationChanged
@@ -566,6 +582,7 @@ actor SessionWorker {
         }
         if !writes.isEmpty { try medium.write(writes.sorted { $0.path < $1.path }) }
         importedDeviceAuthority = copy
+        return !writes.isEmpty
     }
 
     func saveDeviceAuthority(to keychain: DeviceKeychain) async throws -> DeviceAuthorityCopy {
@@ -822,7 +839,7 @@ actor SessionWorker {
                           controllers: [Controller] = [], ownerSlots: [Set<String>] = [], notices: SessionNotices = .empty, revisions: [String: UInt64] = [:], homes: [Home] = [], duties: HostDuties = .none, combinedInto: LibrarySuccessor? = nil) -> SessionSnapshot {
         advanceRevision(phase: phase, revisions: revisions)
         return SessionSnapshot(phase: phase, revision: revision, namespaceRevisions: revisions, libraryID: accountID, memberID: memberID,
-                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties, combinedInto: combinedInto, everyday: everyday)
+                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties, combinedInto: combinedInto, everyday: everyday, hasItems: hasItems)
     }
 
     /// The revision counter moves whenever the published phase or namespace revisions change.
@@ -3439,7 +3456,16 @@ actor SessionWorker {
     /// Whether an exchange that ended without publishing left a refresh owed to a hint it answered.
     var owesRefresh: Bool { deferredHint }
 
+    /// Whether the folder holds saved changes, by the last listing and the writes since.
+    private var hasItems = false
+    /// Records written since the last packing: a big sync leaves thousands of loose files.
+    private var looseWrites = 0
+    /// Enough loose records were written that the folder is worth packing.
+    var wantsPacking: Bool { looseWrites >= Self.packBatch }
+
     private func noteOwnWrites(_ stores: [Store]) {
+        looseWrites += stores.count
+        if !hasItems { hasItems = stores.contains { $0.path.hasPrefix("ops/") || $0.path.hasPrefix("state/") } }
         for store in stores {
             ownWrites[store.path] = RecordPaths.isReplaceable(store.path) ? .replaceable(SHA256.hash(data: store.bytes)) : .immutable
         }

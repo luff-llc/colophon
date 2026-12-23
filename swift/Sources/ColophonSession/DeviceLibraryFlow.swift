@@ -50,20 +50,23 @@ import os
     public var canAskAnotherDevice: Bool { canUseAnotherLibrary && HomeInbox.meetingPlace(settings.defaultHomeBase) != nil }
     public var unsentItemsIfLeft: Int? {
         guard allowsDeviceLibraryActions, let session, session.hasUsableContent else { return nil }
-        // Screens read this from their bodies (a confirmation's message is built with the view), and the count lists the
-        // library's folder: about 50 ms on the main thread at 4,000 episodes, on every pass. The folder changes only with
-        // the session's records, so the answer is kept until the session, its revision or its homes change.
-        let key = UnsentKey(session: ObjectIdentifier(session), revision: session.revision, hasHomes: !session.homes.isEmpty)
+        // Screens read this from their bodies (a confirmation's message is built with the view), so it comes from what the
+        // session holds: listing the folder here held the main thread 0.4 s at 40,000 episodes.
+        guard session.hasItems else { return 0 }
+        guard session.homes.isEmpty else { return nil }
+        // The app's own count of its items (a book, not its operation and state files), when the app gives one.
+        if let count = settings.itemCount?(session) { return count }
+        // Only an app with no count of its own lists the folder. It changes only with the session's records, so the
+        // answer is kept until the session or its revision changes.
+        let key = UnsentKey(session: ObjectIdentifier(session), revision: session.revision)
         if let cached = unsentItemsCache, cached.key == key { return cached.value }
         guard let entries = try? app.records.resolve().listing() else { return nil }
-        // The app's own count of its items (a book, not its operation and state files), when the app gives one.
-        let count = LibraryRecords.itemCount(entries) == 0 ? 0 : settings.itemCount?(session) ?? LibraryRecords.itemCount(entries)
-        let value = session.homes.isEmpty || count == 0 ? count : nil
+        let value = LibraryRecords.itemCount(entries)
         unsentItemsCache = (key, value)
         return value
     }
-    private struct UnsentKey: Equatable { let session: ObjectIdentifier; let revision: UInt64; let hasHomes: Bool }
-    @ObservationIgnored private var unsentItemsCache: (key: UnsentKey, value: Int?)?
+    private struct UnsentKey: Equatable { let session: ObjectIdentifier; let revision: UInt64 }
+    @ObservationIgnored private var unsentItemsCache: (key: UnsentKey, value: Int)?
     public var protection: LibraryProtection { protection(for: session?.libraryKeys ?? []) }
 
     /// A key held on this device changes the library's keys: the device's own key, or a passkey stored for it here.
@@ -428,6 +431,8 @@ import os
     /// This device's request while it waits to be let in.
     @ObservationIgnored private var pendingRequest: DeviceRequest?
     @ObservationIgnored private var launchRecords: LibraryRecords?
+    /// The listing `launchRecords` was read from, until the launch opens the library or does anything else to the records.
+    @ObservationIgnored private var launchListing: [MediumEntry]?
     @ObservationIgnored private var launchMember: String?
     @ObservationIgnored private var launchExpiry: Duration?
     @ObservationIgnored private var launchQuietPasskey = true
@@ -2457,7 +2462,7 @@ import os
             if let note, note.account != existing.account {
                 // The device belongs to another library, which its other apps use. An app adopts on every launch until
                 // the journey settles, so this runs mid-journey too.
-                let records = try await arrivedRecords()
+                let records = try await arrivedRecords().records
                 guard records.account == existing.account else {
                     // None of the app's earlier records are on this device: it opens the device's library like any app.
                     state = .starting
@@ -2623,11 +2628,11 @@ import os
 
     /// The app's records, once all of them are here. Everything a launch or adoption decides follows from this read, so
     /// a file iCloud holds is never taken for a library that isn't there.
-    private func arrivedRecords() async throws -> LibraryRecords {
-        do { return try await LibraryRecords.inspect(app.records, now: settings.now()) }
+    private func arrivedRecords() async throws -> (records: LibraryRecords, listing: [MediumEntry]) {
+        do { return try await LibraryRecords.inspectListed(app.records, now: settings.now()) }
         catch StorageError.downloading {
             try await downloadRecords()
-            return try await LibraryRecords.inspect(app.records, now: settings.now())
+            return try await LibraryRecords.inspectListed(app.records, now: settings.now())
         }
     }
 
@@ -2645,7 +2650,10 @@ import os
         launchQuietPasskey = tryQuietPasskey
         launchSelected = selectedLibrary
         unfinishedRejected = false
-        let records = try await OpenTiming.measure("launch.inspect") { try await arrivedRecords() }
+        launchListing = nil
+        let (records, listing) = try await OpenTiming.measure("launch.inspect") { try await arrivedRecords() }
+        launchListing = listing
+        defer { launchListing = nil }
         let facts = try await deviceFacts(records)
         if let selectedLibrary {
             guard facts.note?.library == selectedLibrary, records.account == nil || records.account == selectedLibrary
@@ -2813,6 +2821,9 @@ import os
     /// One effect, done on this device. Returns the event that reports how it went, or nil for an effect with nothing
     /// to report.
     private func perform(_ effect: DeviceMachine.Effect) async -> DeviceMachine.Event? {
+        // Only an open that comes first may use the launch's listing: any other effect can write records.
+        let listing = launchListing
+        launchListing = nil
         do {
             switch effect {
             case .tryQuietPasskey:
@@ -2829,7 +2840,8 @@ import os
                 openedNow = true
                 return .created(library: library)
             case .openLibrary(let library, let owner, let syncBrieflyMs, let switchingFrom):
-                return try await openLibrary(library, owner: owner, syncBrieflyMs: syncBrieflyMs, switchingFrom: switchingFrom)
+                return try await openLibrary(library, owner: owner, syncBrieflyMs: syncBrieflyMs, switchingFrom: switchingFrom,
+                                             listing: switchingFrom == nil ? listing : nil)
             case .finishNote(let library):
                 guard let candidate = try await finishUnfinishedLibrary(library) else {
                     unfinishedRejected = true
@@ -2904,7 +2916,7 @@ import os
     /// `syncBrieflyMs`: a home that takes the connection and never answers held launch on the skeleton for 40 s and
     /// more. Past it the app opens from this device's copy, and the pass goes on behind it.
     private func openLibrary(_ library: String, owner: DeviceMachine.Owner, syncBrieflyMs: Int64?,
-                             switchingFrom: String?) async throws -> DeviceMachine.Event {
+                             switchingFrom: String?, listing: [MediumEntry]?) async throws -> DeviceMachine.Event {
         if let opened = pendingOpened {
             // The passkey opened it already.
             pendingOpened = nil
@@ -2929,7 +2941,7 @@ import os
         case .none: provider = NoOwnerHere()
         }
         launchMember = try await KeyCustody.keyID(of: app.keychain.keys)
-        switch try await OpenTiming.measure("launch.deviceOpen", { try await ColophonDevice.open(app, owner: provider) }) {
+        switch try await OpenTiming.measure("launch.deviceOpen", { try await ColophonDevice.open(app, owner: provider, listing: listing) }) {
         case .noAccount:
             throw SessionError.destinationChanged
         case .waiting(let request):
