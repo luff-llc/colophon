@@ -66,13 +66,15 @@ export function readLaw(file) {
     need(file.version === 1, `law version ${file.version}`, "newerFormat");
   }
   closed(file, ["use", "sensitive", "amend", "defaultLevel"],
-    ["levels", "grants", "revision", "amendDelay", "veto", "recovery", "recoveryDelay", "version"]);
+    ["levels", "grants", "revision", "amendDelay", "veto", "recovery", "recoveryDelay", "proveNewKeys", "version"]);
   const law = { levels: {}, grants: [], revision: 0, amendDelay: 0, veto: "nobody", recovery: "nobody",
     recoveryDelay: 0, version: 1, ...file };
   RULES.forEach((r) => checkRule(law[r]));
   need(LEVELS.includes(law.defaultLevel), "defaultLevel");
   need(isObject(law.levels) && Object.values(law.levels).every((l) => LEVELS.includes(l)), "levels");
   for (const f of ["revision", "amendDelay", "recoveryDelay"]) need(isNat(law[f]), f);
+  need(!("proveNewKeys" in law) || typeof law.proveNewKeys === "boolean", "proveNewKeys");
+  if (law.proveNewKeys) delete law.proveNewKeys; // written only when it is false
   need(Array.isArray(law.grants), "grants");
   law.grants = law.grants.map((given) => {
     closed(given, ["id", "holder", "acts"], ["passOn", "reach", "since", "expires", "cap", "budget"]);

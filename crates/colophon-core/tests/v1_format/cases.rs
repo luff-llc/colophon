@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 const DOMAIN: &str = "colophon-law/v1";
 const PLAIN: u8 = 0x05;
+/// Present, and its user not verified.
+const PRESENT: u8 = 0x01;
 
 pub fn key(id: &dyn Signer) -> Value {
     json!({"key": id.id()})
@@ -72,6 +74,41 @@ pub fn law_digest(law: &Value) -> String {
     sha(&canonical(law))
 }
 
+/// A library founded in 1.0: its genesis has the marker every later entry has.
+pub fn found(chain: &mut Chain, ring: &Value, owner: &Key) {
+    genesis(chain, ring, &[owner as &dyn Signer], Gen { label: "Library", ..Gen::default() });
+    let body = with(&body_json(&chain.envs[0]), json!({"protocol": "colophon/authority/6"}));
+    chain.envs[0] = seal(&body, owner, Opt::default());
+}
+
+/// Every key the cases bring into a library.
+fn cast() -> Vec<Box<dyn Signer>> {
+    vec![
+        Box::new(A.clone()),
+        Box::new(B.clone()),
+        Box::new(K1.clone()),
+        Box::new(K2.clone()),
+        Box::new(derived("v1/session")),
+        Box::new(passkey()),
+    ]
+}
+fn passkey() -> Authenticator {
+    Authenticator::new("v1/passkey", "id.example", json!({}))
+}
+
+/// What a new key signs to prove it is held.
+fn key_statement(library: &str, descriptor: &Value) -> Value {
+    json!({"domain": "colophon-law/key/v1", "target": library, "key": descriptor})
+}
+/// A signature as `evidence` and `proofs` carry it.
+fn proof(k: &dyn Signer, over: &Value, flags: u8) -> Value {
+    let item = k.sig_item(&canonical(over), None, flags);
+    match item.get("assertion") {
+        None => item["signature"].clone(),
+        Some(a) => with(a, json!({"signature": item["signature"]})),
+    }
+}
+
 /// One law entry before it is signed. `edit` changes the body the envelope signs.
 struct Entry<'a> {
     operation: &'a str,
@@ -113,7 +150,7 @@ impl Case {
             Kr::default(),
         );
         ring["slots"][0]["controllers"] = json!([owner.id]);
-        genesis(&mut chain, &ring, sg![*owner], Gen { label: "Library", ..Gen::default() });
+        found(&mut chain, &ring, owner);
         Case {
             title,
             rule,
@@ -179,14 +216,21 @@ impl Case {
         let mut evidence = Map::new();
         for s in &e.signers {
             let signed = e.evidence_over.get(&s.id()).unwrap_or(&e.statement);
-            let item = s.sig_item(&canonical(signed), None, e.flags);
-            let proof = match item.get("assertion") {
-                None => item["signature"].clone(),
-                Some(a) => with(a, json!({"signature": item["signature"]})),
-            };
-            evidence.insert(s.id(), proof);
+            evidence.insert(s.id(), proof(*s, signed, e.flags));
         }
         body["evidence"] = Value::Object(evidence);
+        // Each key it brings in proves it is held, unless it signs the entry itself.
+        let mut proofs = Map::new();
+        for d in &e.keys {
+            let held = cast().into_iter().find(|k| d["key"] == k.descriptor());
+            if let Some(k) = held.filter(|k| e.signers.iter().all(|s| s.id() != k.id())) {
+                let flags = if d["verification"] == true { PLAIN } else { PRESENT };
+                proofs.insert(k.id(), proof(&*k, &key_statement(&self.id(), d), flags));
+            }
+        }
+        if !proofs.is_empty() {
+            body["proofs"] = Value::Object(proofs);
+        }
         (e.edit)(&mut body);
         self.seal(&body, &e.signers, e.flags)
     }
@@ -256,7 +300,7 @@ impl Case {
             "issued": ts(at), "by": owner.id, "signers": [owner.id],
             "change": {"homes": {"appoint": [{"request": request, "terms": {"serves": ["home"]}}]}}});
         let transition = envelope(&body, owner);
-        let body = json!({"protocol": "colophon/authority/5", "kind": "activate",
+        let body = json!({"protocol": "colophon/authority/6", "kind": "activate",
             "seq": self.chain.envs.len() + 1, "previous": sha(&self.chain.last()),
             "issued": ts(at), "by": owner.id, "transition": emb(&transition), "receipts": []});
         self.accept(json!({"body": b64(&canonical(&body))}));
@@ -330,6 +374,9 @@ pub fn build(format: &Value) -> Out {
     laws(&mut out);
     grants(&mut out);
     keys(&mut out);
+    key_proofs(&mut out);
+    session_keys(&mut out);
+    markers(&mut out);
     libraries(&mut out);
     delays(&mut out);
     acts(&mut out);
@@ -398,7 +445,7 @@ fn amendments(out: &mut Out) {
 
     let mut c = Case::new(
         "Where a law entry stands",
-        "A law entry follows the entry it names, is not earlier than it, names the revision in force and is signed by the key it names; its version marker is colophon/authority/6 and only a law entry has it. An entry that names a predecessor this history does not have belongs to another history: it is not judged here.",
+        "A law entry follows the entry it names, is not earlier than it, names the revision in force and is signed by the key it names; its marker is the one the genesis has. An entry that names a predecessor this history does not have belongs to another history: it is not judged here.",
         &a,
     );
     let wanted = law(key(&a));
@@ -408,7 +455,6 @@ fn amendments(out: &mut Out) {
         ("by", json!(b.id), "malformed"),
         ("protocol", json!("colophon/authority/5"), "malformed"),
         ("protocol", json!("colophon/authority/7"), "malformed"),
-        ("kind", json!("rekey"), "malformed"),
         ("operation", json!("replace"), "malformed"),
         ("operation", json!(1), "malformed"),
     ];
@@ -586,7 +632,7 @@ fn grants(out: &mut Out) {
 
 fn keys(out: &mut Out) {
     let (a, b) = (A.clone(), B.clone());
-    let passkey = Authenticator::new("v1/passkey", "id.example", json!({}));
+    let passkey = passkey();
 
     let mut c = Case::new(
         "A change of law brings the keys it names",
@@ -651,6 +697,187 @@ fn keys(out: &mut Out) {
     }
     c.amend(&wanted, sg![passkey], 180);
     c.write(out, "passkey");
+}
+
+fn key_proofs(out: &mut Out) {
+    let (a, b, pass) = (A.clone(), B.clone(), passkey());
+    let title = "A new key proves it is held";
+    let mut c = Case::new(
+        title,
+        "Each key an entry brings in signs it, or signs its own descriptor for this library: proofs, by key ID, over {domain colophon-law/key/v1, target, key}. A passkey need only be present. The proof gives the key no say in the change.",
+        &a,
+    );
+    let me = c.id();
+    let good = descriptor(&b, "Second");
+    let wanted = law(at_least(1, &[key(&a), key(&b)]));
+    let brings = |c: &Case, proofs: Option<Value>| {
+        let mut e = c.change("amend", &wanted, sg![A], 60);
+        e.keys = vec![good.clone()];
+        e.edit = Box::new(move |body| match &proofs {
+            Some(p) => body["proofs"] = p.clone(),
+            None => {
+                body.as_object_mut().unwrap().remove("proofs");
+            }
+        });
+        c.sign(&e)
+    };
+    let of = |k: &dyn Signer, over: &Value| json!({b.id.clone(): proof(k, over, PLAIN)});
+    let right = key_statement(&me, &good);
+    c.refuse(brings(&c, None), "badSignature");
+    for (proofs, code) in [
+        (of(&a, &right), "badSignature"),
+        (of(&b, &key_statement(&"0".repeat(64), &good)), "badSignature"),
+        (of(&b, &key_statement(&me, &descriptor(&b, "Another name"))), "badSignature"),
+        (of(&b, &with(&right, json!({"domain": DOMAIN}))), "badSignature"),
+        (of(&b, &c.statement(json!({"amend": law_digest(&wanted)}))), "badSignature"),
+        (json!({b.id.clone(): "not base64"}), "badSignature"),
+        (json!({b.id.clone(): 1}), "malformed"),
+        (json!({}), "malformed"),
+        (json!([]), "malformed"),
+        (with(&of(&b, &right), json!({a.id.clone(): proof(&a, &right, PLAIN)})), "malformed"),
+        (with(&of(&b, &right), json!({K1.id.clone(): proof(&*K1, &right, PLAIN)})), "malformed"),
+    ] {
+        c.refuse(brings(&c, Some(proofs)), code);
+    }
+    // A key that signs the entry has proved itself: a second proof is one too many.
+    let mut e = c.change("amend", &wanted, sg![A, B], 60);
+    e.keys = vec![good.clone()];
+    let twice = of(&b, &right);
+    e.edit = Box::new(move |body| body["proofs"] = twice.clone());
+    c.refuse(c.sign(&e), "malformed");
+    // Its proof is not a vote.
+    let mut e = c.change("amend", &law(key(&b)), sg![B], 60);
+    e.keys = vec![good.clone()];
+    c.refuse(c.sign(&e), "badSignature");
+    c.amend_with(&wanted, vec![good.clone()], sg![a], 120);
+    c.answer(sg![b], "publish", 120, true);
+    c.write(out, "key-proof");
+
+    let mut c = Case::new(title, "A new key that signs the entry beside the owner needs no proof of its own.", &a);
+    c.amend_with(&wanted, vec![good.clone()], sg![a, b], 60);
+    c.answer(sg![b], "publish", 60, true);
+    c.write(out, "key-proof-by-signing");
+
+    let mut c = Case::new(
+        "A passkey proves it is held",
+        "A passkey's or security key's proof is an assertion with its user present. Its user is verified only when its descriptor asks for that every time.",
+        &a,
+    );
+    let wanted = law(at_least(1, &[key(&a), key(&pass)]));
+    let d = descriptor(&pass, "Security key");
+    let id = pass.id.clone();
+    let over = key_statement(&c.id(), &d);
+    for (p, code) in [
+        (proof(&pass, &over, 0x04), "badSignature"),
+        (proof(&pass, &over, PRESENT)["signature"].clone(), "badSignature"),
+        (with(&proof(&pass, &over, PRESENT), json!({"note": "more"})), "malformed"),
+    ] {
+        let mut e = c.change("amend", &wanted, sg![a], 60);
+        e.keys = vec![d.clone()];
+        let id = id.clone();
+        e.edit = Box::new(move |body| body["proofs"][&id] = p.clone());
+        c.refuse(c.sign(&e), code);
+    }
+    let strict = with(&d, json!({"verification": true}));
+    let present = proof(&pass, &key_statement(&c.id(), &strict), PRESENT);
+    let mut e = c.change("amend", &wanted, sg![a], 60);
+    e.keys = vec![strict];
+    e.edit = Box::new(move |body| body["proofs"][&id] = present.clone());
+    c.refuse(c.sign(&e), "badSignature");
+    c.amend_with(&wanted, vec![d], sg![a], 60);
+    c.answer(sg![pass], "publish", 60, true);
+    c.write(out, "key-proof-passkey");
+
+    let mut c = Case::new(
+        "A library that asks for no proof",
+        "proveNewKeys is true unless the law says false, and is written only then. The law in force decides, not the one proposed, so turning it off and bringing an unproven key take two changes. A proof that is given is still checked.",
+        &a,
+    );
+    let off = |l: &Value| with(l, json!({"proveNewKeys": false}));
+    let both = law(at_least(1, &[key(&a), key(&b)]));
+    let unproven = |c: &Case, l: &Value, at| {
+        let mut e = c.change("amend", l, sg![A], at);
+        e.keys = vec![good.clone()];
+        e.edit = Box::new(|body| {
+            body.as_object_mut().unwrap().remove("proofs");
+        });
+        c.sign(&e)
+    };
+    for value in [json!(true), json!(0), json!("no"), json!(null)] {
+        let l = with(&both, json!({"proveNewKeys": value}));
+        c.refuse(c.sign(&c.change("amend", &l, sg![a], 60)), "malformed");
+    }
+    c.refuse(unproven(&c, &off(&both), 60), "badSignature");
+    c.amend(&off(&law(key(&a))), sg![a], 60);
+    let mut e = c.change("amend", &both, sg![a], 120);
+    e.keys = vec![good.clone()];
+    let wrong = of(&a, &key_statement(&c.id(), &good));
+    e.edit = Box::new(move |body| body["proofs"] = wrong.clone());
+    c.refuse(c.sign(&e), "badSignature");
+    let env = unproven(&c, &both, 120);
+    c.installed(env, &both);
+    let mut e = c.change("amend", &both, sg![a], 180);
+    e.keys = vec![descriptor(&*K1, "Third")];
+    e.edit = Box::new(|body| {
+        body.as_object_mut().unwrap().remove("proofs");
+    });
+    c.refuse(c.sign(&e), "badSignature");
+    c.answer(sg![b], "publish", 120, true);
+    c.write(out, "key-proof-off");
+}
+
+/// Sign once with the key that is a trouble to reach, then work with one that is not.
+fn session_keys(out: &mut Out) {
+    let (pass, session) = (passkey(), derived("v1/session"));
+    let mut c = Case::new(
+        "A session key works for the owner",
+        "One change of law, signed once by the owner's passkey, lets a session key do everyday acts until a date. It proves itself like any new key, signs each act itself, and never reaches a sensitive act, the law or a day past its end. Dropping its grant ends it at once.",
+        &A,
+    );
+    c.amend_with(&law(key(&pass)), vec![descriptor(&pass, "Passkey")], sg![A], 30);
+    let grants = json!([with(&grant("session:phone", key(&session), &["note", "publish", "change"]),
+                             json!({"expires": 1794391200u64}))]);
+    let open = with(&c.law, json!({"grants": grants}));
+    let end = 7200;
+    assert_eq!(ts(end), "2026-11-11T10:00:00Z");
+    c.amend_with(&open, vec![descriptor(&session, "Phone session")], sg![pass], 60);
+    let wanted = law(key(&session));
+    c.refuse(c.sign(&c.change("amend", &wanted, sg![session], 90)), "badSignature");
+    let mut closed = Case {
+        title: "The owner ends a session",
+        chain: c.chain.clone(),
+        law: c.law.clone(),
+        ..Case::new("", c.rule, &A)
+    };
+    c.answer(sg![session], "note", end, true);
+    c.answer(sg![session], "note", end + 1, false);
+    c.answer(sg![session], "publish", end, false);
+    c.answer(sg![session], "change", end, false);
+    c.answer(sg![pass], "publish", end + 1, true);
+    c.write(out, "session-key");
+    let shut = with(&closed.law, json!({"grants": []}));
+    closed.amend(&shut, sg![pass], 120);
+    closed.answer(sg![session], "note", 120, false);
+    closed.write(out, "session-key-ended");
+}
+
+fn markers(out: &mut Out) {
+    let mut c = Case::new(
+        "Every entry has its library's marker",
+        "A library founded in 1.0 has colophon/authority/6 on every entry. Its owner's signature does not make an entry with another marker part of it.",
+        &A,
+    );
+    for (marker, kind) in [
+        ("colophon/authority/5", "vault"),
+        ("colophon/authority/5", "somethingNew"),
+        ("colophon/authority/4", "law"),
+    ] {
+        let mut chain = c.chain.clone();
+        let env = chain.add(kind, &*A, &ts(60), &*A, Opt::default(), json!({"protocol": marker}));
+        c.refuse(env, "malformed");
+    }
+    c.amend(&law(key(&*A)), sg![A], 120);
+    c.write(out, "marker");
 }
 
 fn libraries(out: &mut Out) {
@@ -753,6 +980,12 @@ fn delays(out: &mut Out) {
     let wanted = c.next(json!({"sensitive": key(&b)}));
     c.refuse(c.sign(&c.change("amend", &wanted, sg![a], SENT)), "badSignature");
     c.refuse(c.sign(&c.change("propose", &wanted, sg![b], SENT)), "badSignature");
+    let mut unproven = c.change("propose", &wanted, sg![a], SENT);
+    unproven.keys = vec![descriptor(&*K2, "Another")];
+    unproven.edit = Box::new(|body| {
+        body.as_object_mut().unwrap().remove("proofs");
+    });
+    c.refuse(c.sign(&unproven), "badSignature");
     c.refuse(c.sign(&c.change("proposeRecovery", &wanted, sg![a], SENT)), "badSignature");
     c.propose("propose", &wanted, sg![a], SENT);
     c.answer(sg![b], "publish", SENT, false);
@@ -1128,6 +1361,7 @@ fn fields(out: &mut Out, format: &Value) {
                 "accounts" => json!({"x": wanted}),
                 "proposal" => json!(sha(&body_of(&proposal))),
                 "keys" => json!([]),
+                "proofs" => json!({b.id.clone(): "AA=="}),
                 "evidence" | "statement" => json!({}),
                 "note" => json!("more"),
                 _ => json!([{"member": b.id}]),

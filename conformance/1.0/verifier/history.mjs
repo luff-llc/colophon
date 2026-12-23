@@ -14,6 +14,8 @@ export class NotRead extends Error {}
 class Held extends Error {}
 
 const DOMAIN = "colophon-law/v1";
+const KEY_DOMAIN = "colophon-law/key/v1";
+const MARKER = "colophon/authority/6";
 const KEY_ID = /^[0-9a-f]{32}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const WINDOW = 300_000;
@@ -62,8 +64,10 @@ function publicKey(point) {
 const signed = (point, message, signature, dsaEncoding) =>
   verifySignature("sha256", message, { key: publicKey(point), dsaEncoding }, signature);
 
-/** One signature by a controller; a passkey's needs its user present and verified. */
-function checkSignature(controller, message, signature, assertion) {
+/**
+ * One signature by a controller; a passkey's needs its user present, and verified unless
+ * being `present` will do and the key itself does not ask for more. */
+function checkSignature(controller, message, signature, assertion, present = false) {
   const bad = (ok, why) => need(ok, why, "badSignature");
   const { key } = controller;
   const point = bytes(key.signing);
@@ -83,7 +87,8 @@ function checkSignature(controller, message, signature, assertion) {
   bad(client.challenge === createHash("sha256").update(message).digest("base64url"), "challenge");
   bad(client.origin === `https://${key.rp}`, "origin");
   bad(data.length >= 37 && data.subarray(0, 32).equals(createHash("sha256").update(key.rp).digest()), "rp");
-  bad((data[32] & 0x05) === 0x05, "user present and verified");
+  const flags = present && controller.verification !== true ? 0x01 : 0x05;
+  bad((data[32] & flags) === flags, "user present and verified");
   const over = Buffer.concat([data, createHash("sha256").update(assertion.clientData).digest()]);
   bad(signed(point, over, signature, "der"), "signature");
 }
@@ -133,7 +138,7 @@ function readEntry(env) {
   const e = readEnvelope(env);
   const b = e.body;
   for (const f of HEADER) need(Object.hasOwn(b, f), `${f} is missing`);
-  need(b.protocol === (b.kind === "law" ? "colophon/authority/6" : "colophon/authority/5"), "marker");
+  need(b.protocol === MARKER, "marker");
   need(Number.isSafeInteger(b.seq) && b.seq > 0, "seq");
   need(b.seq === 1 ? b.previous === null : DIGEST.test(b.previous), "previous");
   need(KEY_ID.test(b.by), "by");
@@ -238,10 +243,10 @@ function recordedAt(s, home, entry, branch, evidence) {
 
 const VOTE = ["keys", "evidence", "statement"];
 const CHANGE = ["law", ...VOTE];
-const CARRIED = ["accounts", "members", "access", "removed", "retained"];
+const CARRIED = ["accounts", "members", "access", "removed", "retained", "proofs"];
 const OPERATIONS = {
   amend: [CHANGE, CARRIED], propose: [CHANGE, CARRIED], proposeRecovery: [CHANGE, CARRIED],
-  cancel: [VOTE, []], act: [VOTE, []], enact: [["proposal"], []],
+  cancel: [VOTE, ["proofs"]], act: [VOTE, []], enact: [["proposal"], []],
 };
 
 function readOperation(e) {
@@ -250,6 +255,29 @@ function readOperation(e) {
   const [required, optional] = OPERATIONS[operation];
   closed(e.body, [...HEADER, "revision", "operation", ...required], optional);
   return operation;
+}
+
+function readProof(proof) {
+  if (typeof proof === "string") return { signature: bytes(proof, "badSignature") };
+  const { signature, ...assertion } = closed(proof, ["signature", "authenticatorData", "clientData"]);
+  return { signature: bytes(signature), assertion: readAssertion(assertion) };
+}
+
+/** Each key the entry brings in signs it, or signs its own descriptor for this library. */
+function newKeys(s, brought, { evidence, proofs }) {
+  if (proofs !== undefined) {
+    need(proofs !== null && typeof proofs === "object" && !Array.isArray(proofs), "proofs");
+    const ids = Object.keys(proofs);
+    need(ids.length > 0, "an empty proofs is left out");
+    need(ids.every((id) => brought.some((c) => c.id === id) && !Object.hasOwn(evidence, id)), "a proof too many");
+  }
+  for (const c of brought) {
+    if (proofs && Object.hasOwn(proofs, c.id)) {
+      const { signature, assertion } = readProof(proofs[c.id]);
+      const statement = { domain: KEY_DOMAIN, target: s.library, key: c.value };
+      checkSignature(c.value, Buffer.from(canonical(statement)), signature, assertion, true);
+    } else need(Object.hasOwn(evidence, c.id) || s.law.proveNewKeys === false, "an unproven key", "badSignature");
+  }
 }
 
 /** The keys that signed both the entry and exactly this statement. */
@@ -261,15 +289,7 @@ function votes(e, keys) {
   return e.votes.map((v) => {
     const controller = keys.get(v.signer);
     need(controller, "unknown signer", "badSignature");
-    const proof = evidence[v.signer];
-    let signature, assertion;
-    if (typeof proof === "string") signature = bytes(proof, "badSignature");
-    else {
-      closed(proof, ["signature", "authenticatorData", "clientData"]);
-      const { signature: text, ...rest } = proof;
-      signature = bytes(text);
-      assertion = readAssertion(rest);
-    }
+    const { signature, assertion } = readProof(evidence[v.signer]);
     checkSignature(controller, e.raw, v.signature, v.assertion);
     checkSignature(controller, Buffer.from(canonical(statement)), signature, assertion);
     return v.signer;
@@ -347,11 +367,13 @@ function applyLaw(s, e, evidence, now) {
   const keys = new Map(s.keys);
   const points = new Set(s.points);
   need(Array.isArray(b.keys), "keys");
-  for (const c of b.keys.map(readController)) {
+  const brought = b.keys.map(readController);
+  for (const c of brought) {
     c.points.forEach((p) => take(points, p));
     keys.set(c.id, c.value);
   }
   const signers = votes(source, keys);
+  newKeys(s, brought, b);
   const owned = readOwned(s, b.accounts, evidence.libraries);
   const admitted = readMembers({ ...s, points }, b.members);
   const removed = readRemoved(b.removed);

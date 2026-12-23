@@ -31,7 +31,7 @@ fn take(home: HomeState, keys: &HomeKeys, object: &[u8], now: i64) -> HomeState 
 // The same later-kind construction as the core's f2-unknown-kind-control-rule vector:
 // an ordinary authority header and unknown content, signed by a current control key.
 fn unknown_entry(f: &support::Fixture, seq: u64, previous: &str) -> Vec<u8> {
-    let bytes = canonical(&json!({"protocol":"colophon/authority/5", "seq":seq,
+    let bytes = canonical(&json!({"protocol":colophon_core::v05::write::AUTHORITY_PROTOCOL, "seq":seq,
         "previous":previous, "issued":format_date(NOW), "by":f.d,
         "kind":"later", "value":1}))
     .unwrap();

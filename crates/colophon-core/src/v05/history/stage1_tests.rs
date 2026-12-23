@@ -49,6 +49,7 @@ fn admit_fixture() -> (Fixture, String, State) {
 fn sign(f: &Fixture, before: &State, signer: &str, kind: &Kind) -> Entry {
     let body = kind
         .body(&Header {
+                protocol: crate::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: before.seq() + 1,
             previous: before.history().last().cloned(),
             issued: format_date(ISSUED),

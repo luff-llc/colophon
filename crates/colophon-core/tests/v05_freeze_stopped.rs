@@ -300,7 +300,7 @@ fn unreadable_entry_never_widens() {
     let notes = notebook_titles(&reader);
     let attempted = f.host.ids[&f.d].public().signing;
     let raw = canonical(&json!({
-        "protocol": "colophon/authority/5", "kind": "synthetic.futureGrant",
+        "protocol": colophon_core::v05::write::AUTHORITY_PROTOCOL, "kind": "synthetic.futureGrant",
         "seq": before.0 + 1, "previous": before.1, "by": f.d,
         "issued": format_date(reader.now_ms()),
         "member": f.member,

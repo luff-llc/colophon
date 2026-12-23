@@ -942,7 +942,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
                 let body = state::raw_body(bytes);
                 let seq = body.as_ref().and_then(|v| v["seq"].as_u64()).unwrap_or(0);
                 let d = crate::v05::encoding::digest(bytes);
-                if body.is_some_and(|v| v["kind"] == "law") {
+                if body.is_some_and(|v| v["protocol"] == law::PROTOCOL || v["kind"] == "law") {
                     set_aside.insert(d, f);
                     continue;
                 }
@@ -1128,9 +1128,7 @@ impl Folder<'_> {
                             if frozen
                                 || e.is_law()
                                 || e.kind == CombinedLibrary::KIND
-                                || st.as_ref().is_some_and(|s| {
-                                    !s.is_v1() && e.protocol() == law::PROTOCOL
-                                }) =>
+                                || st.as_ref().is_some_and(|s| s.protocol() != e.protocol()) =>
                         {
                             verdict
                                 .set_aside

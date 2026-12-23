@@ -114,7 +114,8 @@ fn the_list_names_every_version_marker_the_source_has() {
 /// `newerFormat`; a known one without its fields is something else.
 fn reads_kind(genesis: &Chain, kind: &str) -> bool {
     let mut chain = genesis.clone();
-    chain.add(kind, &*A, &ts(60), &*A, Opt::default(), json!({}));
+    let marker = json!({"protocol": "colophon/authority/6"});
+    chain.add(kind, &*A, &ts(60), &*A, Opt::default(), marker);
     let objects = Objects {
         entries: chain.envs.iter().map(env_bytes).collect(),
         ..Objects::default()
@@ -126,9 +127,12 @@ fn reads_kind(genesis: &Chain, kind: &str) -> bool {
 #[test]
 fn the_reader_knows_exactly_the_entry_kinds_listed() {
     let format = format();
-    let five = &format["entries"]["authority/5"];
+    let entries = &format["entries"];
     let listed: BTreeSet<String> =
-        strings(&five["staying"]).union(&strings(&five["retiring"])).cloned().collect();
+        strings(&entries["staying"]).union(&strings(&entries["retiring"])).cloned().collect();
+    for part in entries["retiringInPart"].as_object().unwrap().keys() {
+        assert!(strings(&entries["staying"]).contains(part), "{part} stays in part");
+    }
     // Every word the source quotes is tried as a kind, so a kind the list forgot is found.
     let mut words = listed.clone();
     for text in sources() {
@@ -141,13 +145,10 @@ fn the_reader_knows_exactly_the_entry_kinds_listed() {
     }
     let mut genesis_chain = Chain::new();
     let ring = keyring(vec![ctrl(&*A, &["approve", "control"], None, json!({}))], Kr::default());
-    genesis(&mut genesis_chain, &ring, sg![A], Gen::default());
-    // `law` under authority/5 is refused by its marker, not read.
-    words.remove("law");
+    cases::found(&mut genesis_chain, &ring, &A);
     let read: BTreeSet<String> =
         words.into_iter().filter(|w| reads_kind(&genesis_chain, w)).collect();
     assert_eq!(read, listed, "left: kinds the reader has a rule for; right: kinds listed");
-    assert_eq!(strings(&format["entries"]["authority/6"]["staying"]), BTreeSet::from(["law".into()]));
 }
 
 #[test]
@@ -327,8 +328,10 @@ fn blockers(format: &Value) -> Vec<String> {
         .iter()
         .map(|o| format!("open: {} (waits for {})", o["id"], o["waitsFor"]))
         .collect();
-    for (version, kinds) in format["entries"].as_object().unwrap() {
-        out.extend(strings(&kinds["retiring"]).iter().map(|k| format!("retiring entry: {version} {k}")));
+    let entries = &format["entries"];
+    out.extend(strings(&entries["retiring"]).iter().map(|k| format!("retiring entry: {k}")));
+    for (kind, what) in entries["retiringInPart"].as_object().unwrap() {
+        out.push(format!("retiring part of {kind}: {what}"));
     }
     let markers = format["markers"].as_object().unwrap();
     out.extend(markers.iter().filter(|(_, c)| *c == "retiring").map(|(m, _)| format!("retiring marker: {m}")));
