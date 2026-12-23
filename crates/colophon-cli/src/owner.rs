@@ -58,6 +58,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         | "write" | "fill" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
         "members" => first == Some("link"),
         "changes" => first == Some("refuse"),
+        "cosign" => !rest.is_empty() && !rest.iter().any(|a| a == "--dry-run"),
         "home" => first != Some("list"),
         "homes" => matches!(first, Some("remove" | "main")) && !rest.iter().any(|a| a == "--dry-run"),
         "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
@@ -138,6 +139,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "keys" => keys_command(env, wanted, rest),
         "proposals" => proposals(env, wanted, rest),
         "changes" => crate::changes::cli(env, wanted, rest),
+        "cosign" => crate::cosign::cli(env, wanted, rest),
         "purchases" => {
             no_more(rest)?;
             crate::purchases::report(&acting(env, wanted)?).map(Reply::from)
@@ -318,7 +320,7 @@ fn namespaces(v: &str) -> CliResult<Vec<String>> {
 
 /// The library key's and the device's directories, for the one library this directory owns
 /// (or the one `--as <account>/…` names).
-fn dirs(env: &Env, wanted: Option<&str>) -> CliResult<(MemberDir, MemberDir)> {
+pub(crate) fn dirs(env: &Env, wanted: Option<&str>) -> CliResult<(MemberDir, MemberDir)> {
     let account = wanted.and_then(|w| w.split_once('/')).map(|(a, _)| a);
     let all = list_members(&env.root)?;
     let owners: Vec<&MemberDir> = all
@@ -2816,6 +2818,10 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         colophon_core::v05::records::Level::Write
     };
     let mut s = acting(env, wanted)?;
+    if !s.member.namespaces.iter().any(|n| n == ns) {
+        // It may have been given that part since it last looked.
+        s.sync(env)?;
+    }
     let action = match s
         .engine
         .account()
@@ -3598,7 +3604,18 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     }
     // Removing a member is a change of law: its key leaves every rule and grant, and the
     // namespaces it read get a new key. What it wrote before stays.
-    let done = crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
+    let me = [s.id().to_owned()];
+    let account = s.engine.account();
+    let done = if crate::cosign::together(account) && account.keys_may("revoke", &me) {
+        // Owners decide together who comes in; each may end a member's access alone.
+        let keep = colophon_core::v05::account::RevokeKeep::Everything;
+        let action = account.begin_revoke(&m.member.id, &keep, &me, fresh()?)?;
+        s.act(action)?;
+        s.sync_required(env)?;
+        crate::law::Done::default()
+    } else {
+        crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?
+    };
     if let Some(id) = done.proposal {
         return Ok(held(
             &s,
@@ -3931,6 +3948,11 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
 /// A device's key request, as its Library page shows it: base64url of
 /// `{"keyRequest": 1, "account", "controller"}`, the controller object (§6.1) it asks to be.
 pub fn parse_key_request(line: &str) -> CliResult<(String, Value)> {
+    parse_owner_request(line).map(|(account, controller, _)| (account, controller))
+}
+
+/// [`parse_key_request`], and whether it asks as another owner.
+fn parse_owner_request(line: &str) -> CliResult<(String, Value, bool)> {
     let bad = || usage("that is not a key request: copy it from the device's Library page");
     let bytes = URL_SAFE_NO_PAD
         .decode(line.trim().trim_end_matches('='))
@@ -3947,13 +3969,19 @@ pub fn parse_key_request(line: &str) -> CliResult<(String, Value)> {
         .filter(|a| colophon_core::v05::encoding::is_lower_hex(a, 64))
         .ok_or_else(bad)?
         .to_string();
-    Ok((account, v["controller"].clone()))
+    Ok((account, v["controller"].clone(), v["together"] == true))
 }
 
 /// The bytes a device signs with the key it asks to add, so the request proves the device holds that key:
 /// the purpose, the library, the key's two points as the request spells them, its roles (sorted) and its label,
 /// one per line. Swift's `keyRequestLine` builds the same bytes.
 pub fn key_request_proof_body(account: &str, controller: &Value) -> Vec<u8> {
+    proof_body(account, controller, false)
+}
+
+/// `together`: the key asks as another owner, who decides with the others. The proof covers it,
+/// so nobody on the way can turn it into a key that decides alone.
+pub(crate) fn proof_body(account: &str, controller: &Value, together: bool) -> Vec<u8> {
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let mut roles: Vec<String> = controller["roles"]
         .as_array()
@@ -3963,11 +3991,12 @@ pub fn key_request_proof_body(account: &str, controller: &Value) -> Vec<u8> {
         .collect();
     roles.sort();
     format!(
-        "colophon/key-request/1\n{account}\n{}\n{}\n{}\n{}",
+        "colophon/key-request/1\n{account}\n{}\n{}\n{}\n{}{}",
         text(&controller["key"]["signing"]),
         text(&controller["key"]["agreement"]),
         roles.join(","),
         text(&controller["label"]),
+        if together { "\ntogether" } else { "" },
     )
     .into_bytes()
 }
@@ -3991,7 +4020,7 @@ pub fn key_request_proven(line: &str, signing: &[u8]) -> CliResult<bool> {
     };
     let signature = proof.as_str().and_then(|p| STANDARD.decode(p).ok()).ok_or_else(refused)?;
     let account = v["account"].as_str().unwrap_or("");
-    let body = key_request_proof_body(account, &v["controller"]);
+    let body = proof_body(account, &v["controller"], v["together"] == true);
     colophon_core::v05::signature::verify_raw(signing, &body, &signature).map_err(|_| refused())?;
     Ok(true)
 }
@@ -4064,18 +4093,24 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let o = Opts::parse(
         rest,
         &["--service", "--purposes", "--expires", "--longest", "--label"],
-        &["--yes", "-y", "--dry-run", "--unlimited", "--approver"],
+        &["--yes", "-y", "--dry-run", "--unlimited", "--approver", "--owner"],
     )?;
     let limited = ["--service", "--purposes", "--expires", "--longest"].iter().any(|k| o.get(k).is_some());
     let adding = o.positionals.first().is_some_and(|v| v == "add");
     let asking = o.positionals.first().is_some_and(|v| v == "request");
-    if (!adding && (limited || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver"))) {
-        return Err(usage("--service, --purposes, --expires, --longest and --unlimited go with `keys add`; --label and --approver with `keys request`"));
+    if (!adding && (limited || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner"))) {
+        return Err(usage("--service, --purposes, --expires, --longest and --unlimited go with `keys add`; --label, --owner and --approver with `keys request`"));
     }
     let line = match o.positionals.as_slice() {
         [verb, address @ ..] if verb == "request" && !address.is_empty() => {
             let label = o.get("--label").ok_or_else(|| usage("keys request needs --label <this computer's name>"))?;
-            return crate::second_key::request(env, &address.join(" "), label, o.has("--approver"));
+            let role = match (o.has("--owner"), o.has("--approver")) {
+                (true, true) => return Err(usage("choose --owner or --approver, not both")),
+                (true, false) => crate::second_key::Asks::Owner,
+                (false, true) => crate::second_key::Asks::Approver,
+                (false, false) => crate::second_key::Asks::SameOwner,
+            };
+            return crate::second_key::request(env, &address.join(" "), label, role);
         }
         [] => return keys_list(env, wanted),
         [verb] if verb == "list" => return keys_list(env, wanted),
@@ -4092,7 +4127,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             ))
         }
     };
-    let (asked_account, controller) = parse_key_request(line)?;
+    let (asked_account, controller, together) = parse_owner_request(line)?;
     let parsed = Controller::parse(controller.clone(), "controller")
         .map_err(|e| CliError::refused("malformed", &format!("that key request: {e}")))?;
     if !matches!(
@@ -4203,10 +4238,30 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         return Ok(key_waiting(&label, &id, p.due_ms));
     }
 
-    env.say(&format!(
-        "\"{label}\" asks to become a key of library {account}, able to {}.\n  Its key: {id}",
-        describe_roles(&roles)
-    ));
+    let shared = crate::cosign::together(s.engine.account());
+    env.say(&match (together, shared) {
+        (true, _) => format!(
+            "\"{label}\" asks to be an owner of library {account} beside you.\n  Its key: {id}\nFrom then on the \
+             owners decide together: letting anyone in, giving more access and changing the rules need each \
+             owner's signature. Each still reads and writes, and can end an agent's or a device's access, alone. \
+             An owner whose only key is lost can't sign: give each owner a second key."
+        ),
+        (false, true) => format!(
+            "\"{label}\" asks to become a key of library {account}, able to {}.\n  Its key: {id}\nIt will speak \
+             as you do: this library's owners decide together, and your keys count as one owner.",
+            describe_roles(&roles)
+        ),
+        (false, false) => format!(
+            "\"{label}\" asks to become a key of library {account}, able to {}.\n  Its key: {id}",
+            describe_roles(&roles)
+        ),
+    });
+    if together && !s.engine.account().law_installed() {
+        return Err(CliError::refused(
+            "unavailable",
+            "this library has no rules of its own yet, so its owners can't decide together",
+        ));
+    }
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
@@ -4224,12 +4279,14 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             _ if roles.iter().any(|r| r == "approve") => "approve",
             _ => "use",
         };
-        let done = crate::law::do_act(
-            env,
-            &mut s,
-            "device.add",
-            &json!({"key": controller, "standing": standing}),
-        )?;
+        let (act, args) = if together {
+            ("owner.add", json!({"key": controller}))
+        } else if shared {
+            ("device.add", json!({"key": controller, "standing": standing, "beside": me}))
+        } else {
+            ("device.add", json!({"key": controller, "standing": standing}))
+        };
+        let done = crate::law::do_act(env, &mut s, act, &args)?;
         if let Some(proposal) = done.proposal {
             return Ok(held(
                 &s,
@@ -4357,7 +4414,7 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
 
 /// Gives a key that is in force its own sealed way into the library (its slot), so the device opens the library and
 /// signs for it on its own. Done in the command that made it a key whenever the change took effect at once.
-fn give_key_slot(env: &mut Env, s: &mut Session, me: &str, id: &str, label: &str) -> CliResult<Reply> {
+pub(crate) fn give_key_slot(env: &mut Env, s: &mut Session, me: &str, id: &str, label: &str) -> CliResult<Reply> {
     let action = s.engine.account().begin_add_slot_with_signers(
         &[me.to_owned()],
         SlotPlan {
@@ -4484,12 +4541,16 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         rows.push(row);
         lines.push(line);
     }
+    let together = crate::cosign::together(account);
+    if together {
+        lines.push("The owners decide together: a change needs each owner's signature (`colophon cosign`).".into());
+    }
     let text = if lines.is_empty() {
         "This library has no keys this computer can see.".to_string()
     } else {
         lines.join("\n")
     };
-    Ok(ok(json!({"ok": true, "keys": rows}), text))
+    Ok(ok(json!({"ok": true, "keys": rows, "together": together}), text))
 }
 
 /// `keys remove <name|start of its ID> [--yes]`: a key stops opening the library or changing
@@ -4553,7 +4614,10 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     }
     agree(env, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
     if s.engine.account().law_installed() {
-        let done = crate::law::do_act(env, &mut s, "key.remove", &json!({"key": key.id}))?;
+        // Where owners decide together, one who leaves takes their voice along: the others
+        // decide without them, instead of waiting for a signature nobody can give.
+        let act = if crate::cosign::together(s.engine.account()) { "owner.remove" } else { "key.remove" };
+        let done = crate::law::do_act(env, &mut s, act, &json!({"key": key.id}))?;
         if let Some(proposal) = done.proposal {
             return Ok(held(
                 &s,

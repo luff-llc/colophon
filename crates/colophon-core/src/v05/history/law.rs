@@ -615,7 +615,9 @@ impl State {
                     // Letting someone in is judged on the history and lands at a home, so a key
                     // that may do it may read and write there. What it wrote is judged as ever.
                     || (HOME_PURPOSES.contains(&purpose)
-                        && self.permits_at(&[id], "grant", at_ms)))
+                        && (self.permits_at(std::slice::from_ref(&id), "grant", at_ms)
+                            // An owner who decides with others still syncs alone.
+                            || self.controller_in_law(&id))))
         } else {
             crate::v05::calls::controller_allows_call(controller, controller, audience, purpose)
         }
@@ -989,9 +991,27 @@ impl State {
             }
         }
         if !self.permits_at(keys, act, at_ms) {
+            // More than one voice decides here: say so, for an owner who is one of them.
+            if self.adopted() && keys.iter().any(|id| self.controller_in_law(id)) {
+                return Err(bad_signature("the entry's rule is not met: other owners must sign this too"));
+            }
             return Err(bad_signature("the entry's rule is not met"));
         }
         Ok(())
+    }
+
+    /// The act a `renew` is judged as. One that gives no more time only seals what the law
+    /// already lets the member read, so whoever may start a new key there may do it.
+    pub(crate) fn renew_act(&self, gives_time: bool, keys: &[String], at_ms: i64) -> &'static str {
+        if !gives_time
+            && self.adopted()
+            && !self.permits_at(keys, "renew", at_ms)
+            && self.permits_at(keys, "rekey", at_ms)
+        {
+            "rekey"
+        } else {
+            "renew"
+        }
     }
 
     pub(super) fn update_law_after(&mut self, previous: &State, issued_ms: i64) -> Result<()> {

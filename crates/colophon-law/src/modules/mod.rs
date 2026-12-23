@@ -138,5 +138,11 @@ pub fn without(v: &Validator, gone: &Validator) -> Validator {
 
 /// Does this validator name the source anywhere?
 pub fn names(v: &Validator, source: &Validator) -> bool {
-    without(v, source) != *v
+    // Not `without(v, source) != *v`: taking nothing out of "1 of [a]" still rewrites it as "a".
+    v == source
+        || match v {
+            Validator::Both(a, b) | Validator::Either(a, b) => names(a, source) || names(b, source),
+            Validator::AtLeast(_, vs) => vs.iter().any(|x| names(x, source)),
+            _ => false,
+        }
 }

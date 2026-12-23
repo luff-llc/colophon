@@ -176,16 +176,45 @@ colophon --dir .agent session end      # ends every session this key started
 
 The file holds the session's secret (mode 0600) and is all the helper needs.
 
-## A second owner on another computer
+## Your library on a second computer
 
 ```sh
-colophon keys request "$address" --label 'Second owner'      # on the second computer; prints a line
+colophon keys request "$address" --label 'My other Mac'      # on the second computer; prints a line
 colophon keys add "$line"                                    # where the library was made
 colophon status                                              # on the second: it takes up the key
 ```
 
 The second computer then holds the library's key and a device of its own, as the first does, and
 every owner command works from both. Neither is above the other: each can remove the other's key.
+This is for one person's two computers. Another person joins as below.
+
+## Two owners who decide together
+
+```sh
+colophon keys request "$address" --label 'Robin' --owner     # on Robin's computer; prints a line
+colophon keys add "$line"                                    # where the library was made
+```
+
+From then on letting anyone in, giving more access and changing the rules need each owner's
+signature. Such a command signs its half and prints a line; nothing has changed yet.
+
+```sh
+colophon approve "$request"             # yours: prints `colophon cosign <line>`
+colophon cosign "$line"                 # Robin's: shows the change, asks, prints an answer
+colophon cosign "$answer"               # yours: completes it
+```
+
+`colophon cosign` alone lists what still waits. Robin's first change is their own device, so it
+starts with one line for you. The change is read against each computer's own copy of the library; if
+the library changed in between, make it again.
+
+Alone, each owner still reads and writes, and ends an agent's or a device's access
+(`colophon revoke`). `keys request` without `--owner` adds another computer of the owner who runs
+`keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
+nothing that needs both can change, so give each owner a second key. `keys remove` takes an owner
+out with both signatures, and the rest decide without them. `cosign` asks one other owner: a change
+that needs three signatures, or a passkey's, can't be completed this way. Adding a part to the
+library, and changing its homes, can't be co-signed yet either: do that before the second owner joins.
 
 ## Make a phone a key of your library
 

@@ -53,10 +53,15 @@ keeping a library (in its own --dir):
                       a key that asked only to let others in (keys request --approver): it may
                       give no more than this, no longer than --longest at a time, and whoever
                       it let in goes when it does. --unlimited gives it no such limits
-  keys request <address> --label <name> [--approver]
-                      on another computer: ask to be a key of that library, as its second
-                      owner, or with --approver only to let others in; prints the line for
-                      `keys add`
+  keys request <address> --label <name> [--owner | --approver]
+                      on another computer: ask to be a key of that library: your own second
+                      computer, which decides alone as this one does; with --owner another
+                      person, and from then on the owners decide together; with --approver only
+                      to let others in. Prints the line for `keys add`
+  cosign [<line>] [--yes] [--dry-run]
+                      where owners decide together, a change prints a line for another owner.
+                      Their `cosign <line>` shows the change and prints an answer; `cosign
+                      <answer>` here completes it. Alone, it lists what waits for a signature
   keys remove <name|ID start> [--yes] [--dry-run]
                       a lost passkey, security key or device key stops opening the library;
                       says when, if the library makes the removal wait
@@ -528,7 +533,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "say" | "inbox" | "requests"
-        | "sign" | "session" | "check" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
+        | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),

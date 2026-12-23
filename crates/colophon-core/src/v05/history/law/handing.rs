@@ -143,6 +143,9 @@ impl State {
         ends_ms: Option<i64>,
         more: &[RecordsEntry],
     ) -> Result<Option<Via>> {
+        if act == "rekey" {
+            return Ok(member.via.clone());
+        }
         if self.stands_for(signers, act, issued_ms) {
             let taken_over = act == "renew" && ends_ms.is_some();
             return Ok(member.via.clone().filter(|_| !taken_over));

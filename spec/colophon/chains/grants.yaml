@@ -73,3 +73,49 @@
     - do: records.read
       with: {actor: owner, namespace: notes, query: notebooks, payload: '{}'}
       expect: {json: {"$.value.value.rows[id=b].title": From the second}}
+
+# Neither owner lets anyone in alone. Each signs what the other started, from their own copy.
+- id: owners.decide-together
+  proves: [owners.ask-together, owners.add, owners.keys, owners.waiting, owners.cosign, owners.approve]
+  steps:
+    - do: account.create
+      keep: {account: "$.account", home: "$.home", address: "$.address"}
+    - do: owners.ask-together
+      with: {address: "{address}"}
+      keep: {request: "$.request", key: "$.key"}
+    - do: owners.add
+      with: {request: "{request}"}
+      expect: {json: {$.key: "{key}", $.done: true}}
+    - do: owners.keys
+      expect: {json: {$.together: true}}
+    - do: owners.waiting
+      with: {actor: second}
+      keep: {device: "$.waiting[0].cosign"}
+    - do: owners.cosign
+      with: {actor: second, line: "{device}"}
+      expect: {exit: 2, json: {$.ok: false}, stdout: {contains: "signed that change already"}}
+    - do: owners.cosign
+      with: {actor: owner, line: "{device}"}
+      keep: {answer: "$.answer"}
+    - do: owners.cosign
+      with: {actor: second, line: "{answer}"}
+      expect: {json: {$.done: true}}
+    - do: grants.ask-service
+      with: {actor: agent, account: "{account}", home: "{home}", service: "https://deploy.example/staging"}
+      keep: {agent: "$.request"}
+    - do: owners.approve
+      with: {request: "{agent}"}
+      keep: {change: "$.cosign"}
+      expect: {json: {$.waiting: true}}
+    - do: grants.sign
+      with: {service: "https://deploy.example/staging"}
+      expect: {exit: 3, json: {$.reason: awaitingApproval}}
+    - do: owners.cosign
+      with: {actor: second, line: "{change}"}
+      keep: {signed: "$.answer"}
+    - do: owners.cosign
+      with: {actor: owner, line: "{signed}"}
+      expect: {json: {$.done: true}}
+    - do: grants.sign
+      with: {service: "https://deploy.example/staging"}
+      expect: {json: {$.ok: true}}

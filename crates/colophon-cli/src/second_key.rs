@@ -10,7 +10,7 @@ use crate::dir::{list_members, MemberDir, Replica};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{identity_of, Env, Session};
 use crate::join::{fetch_head, parse_invite, read_history};
-use crate::owner::{key_request_proof_body, make_device, DEVICE, OWNER};
+use crate::owner::{proof_body, make_device, DEVICE, OWNER};
 use crate::state::{KeyFile, MemberFile};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -68,8 +68,20 @@ fn span(seconds: u64) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
-/// `keys request <address> --label <name> [--approver]`. Running it again prints the same line.
-pub fn request(env: &mut Env, address: &str, label: &str, approver: bool) -> CliResult<Reply> {
+/// What a key asks to be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    /// Another computer of an owner who is in: it decides as that owner's keys do.
+    SameOwner,
+    /// Another person: the owners decide together from then on.
+    Owner,
+    /// Only to let others in, within limits.
+    Approver,
+}
+
+/// `keys request <address> --label <name> [--owner | --approver]`. Running it again prints the same line.
+pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResult<Reply> {
+    let (approver, together) = (asks == Asks::Approver, asks == Asks::Owner);
     if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
         return Err(usage("a label is 1 to 200 bytes, without control characters"));
     }
@@ -93,7 +105,8 @@ pub fn request(env: &mut Env, address: &str, label: &str, approver: bool) -> Cli
                     "This computer already has a key of that library.".into(),
                 ));
             }
-            if m.label != label || m.terms["roles"] != json!(roles) {
+            let asked: Value = serde_json::from_slice(&m.request_bytes()?).unwrap_or_default();
+            if m.label != label || m.terms["roles"] != json!(roles) || (asked["together"] == true) != together {
                 return Err(usage(
                     "this computer already asked that library for another key: \
                      `colophon --as owner leave` first",
@@ -120,9 +133,12 @@ pub fn request(env: &mut Env, address: &str, label: &str, approver: bool) -> Cli
                         "agreement": STANDARD.encode(&p.agreement)},
                 "label": label, "roles": roles,
             });
-            let proof = identity.sign(&key_request_proof_body(&account, &controller));
-            let line = json!({"keyRequest": 1, "account": account, "controller": controller,
-                              "proof": STANDARD.encode(proof)});
+            let proof = identity.sign(&proof_body(&account, &controller, together));
+            let mut line = json!({"keyRequest": 1, "account": account, "controller": controller,
+                                  "proof": STANDARD.encode(proof)});
+            if together {
+                line["together"] = json!(true);
+            }
             key.create(&dir)?;
             // The library's ID is the digest of its first entry, which every copy of its
             // history holds: the one head this computer can name before it has read any.
@@ -255,11 +271,18 @@ pub fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
         );
     } else if !device.exists() {
         let now = env.now();
-        make_device(
+        let made = make_device(
             &env.root, &mut owner, &file.account, &file.home,
             &format!("{}'s device", file.label), &spaces, DEVICE, None, now,
-        )?;
-        owner.sync(env)?;
+        );
+        match made {
+            // This computer's device comes in as anyone does where owners decide together.
+            Err(CliError::NeedsOwner { detail, .. }) => env.say(&detail),
+            made => {
+                made?;
+                owner.sync(env)?;
+            }
+        }
     }
     Ok(Some(owner))
 }

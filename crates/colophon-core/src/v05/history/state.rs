@@ -3745,7 +3745,11 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
     if e.kind == CombinedLibrary::KIND {
         s.check_combined_signers(&signers, e.issued)?;
     } else if e.kind != "keyring" || s.adopted() {
-        s.check_immediate_votes(&e.kind, &signers, e.issued)?;
+        let act = match e.kind.as_str() {
+            "renew" => s.renew_act(v.get("expires").is_some(), &signers, e.issued),
+            kind => kind,
+        };
+        s.check_immediate_votes(act, &signers, e.issued)?;
     }
     let (change, rate) = match e.kind.as_str() {
         "grant" => {
@@ -3809,7 +3813,8 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
-            let via = s.check_extension("renew", &signers, e.issued, m, r.expires_ms, &[])?;
+            let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued);
+            let via = s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[])?;
             (ImmediateChange::Renew(r, via), check_rate(s, e, true)?)
         }
         "widen" => {

@@ -13,6 +13,7 @@ mod combine;
 mod conflicts;
 mod copy;
 pub mod commands;
+mod cosign;
 pub mod dir;
 pub mod error;
 pub mod host;
