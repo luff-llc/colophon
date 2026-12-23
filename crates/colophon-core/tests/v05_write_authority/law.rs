@@ -1349,7 +1349,12 @@ fn act_entry(st: &State, change: &colophon_law::modules::Change, k: &Key) -> Vec
     let body = authority::signed_body_with(
         st,
         authority::Change::Amend(&change.law),
-        &authority::Carried { accounts: change.created.clone(), removed, ..Default::default() },
+        &authority::Carried {
+            accounts: change.created.clone(),
+            founded: change.nonces.clone(),
+            removed,
+            ..Default::default()
+        },
         &statement,
         &[],
         &proofs,

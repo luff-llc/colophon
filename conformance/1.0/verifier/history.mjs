@@ -246,7 +246,7 @@ function recordedAt(s, home, entry, branch, evidence) {
 
 const VOTE = ["keys", "evidence", "statement"];
 const CHANGE = ["law", ...VOTE];
-const CARRIED = ["accounts", "members", "access", "links", "removed", "retained", "proofs"];
+const CARRIED = ["accounts", "founded", "members", "access", "links", "removed", "retained", "proofs"];
 const OPERATIONS = {
   amend: [CHANGE, CARRIED], propose: [CHANGE, CARRIED], proposeRecovery: [CHANGE, CARRIED],
   admit: [VOTE, ["members", "access"]], cancel: [VOTE, ["proofs"]], act: [VOTE, []], enact: [["proposal"], []],
@@ -299,7 +299,17 @@ function votes(e, keys) {
   });
 }
 
-function readOwned(s, accounts, libraries) {
+function readOwned(s, accounts, founded, libraries) {
+  if (founded !== undefined) {
+    need(founded !== null && typeof founded === "object" && !Array.isArray(founded), "founded");
+    need(Object.keys(founded).length > 0, "an empty founded is left out");
+    for (const [id, nonce] of Object.entries(founded)) {
+      need(accounts && Object.hasOwn(accounts, id), "a nonce for an account that is not carried");
+      need(typeof nonce === "string", "nonce");
+      const bytes = Buffer.byteLength(nonce);
+      need(bytes >= 1 && bytes <= 128, "nonce");
+    }
+  }
   if (accounts === undefined) return {};
   need(accounts !== null && typeof accounts === "object" && !Array.isArray(accounts), "accounts");
   need(Object.keys(accounts).length > 0, "an empty accounts is left out");
@@ -314,6 +324,12 @@ function readOwned(s, accounts, libraries) {
     need(same(law, file), "the normal form of the law");
     need(id !== s.library && !Object.hasOwn(libraries, id), "another library's ID");
     need(same(law.amend, { account: s.library, level: "amend" }) && law.recovery === "nobody", "amended elsewhere");
+    const isNew = !Object.hasOwn(s.owned, id);
+    need(isNew === Boolean(founded && Object.hasOwn(founded, id)), "exactly the founded accounts have a nonce");
+    if (isNew) {
+      const from = canonical({ domain: "colophon-law/account/v1", law: file, nonce: founded[id] });
+      need(id === `a${sha(from)}`, "the ID its law and nonce give");
+    }
   }
   return accounts;
 }
@@ -381,7 +397,7 @@ function applyLaw(s, e, evidence, now) {
   }
   const signers = votes(source, keys);
   newKeys(s, brought, b);
-  const owned = readOwned(s, b.accounts, evidence.libraries);
+  const owned = readOwned(s, b.accounts, b.founded, evidence.libraries);
   const admitted = readMembers({ ...s, points }, b.members);
   const removed = readRemoved(b.removed);
   const seen = visible(world, statement.seen);

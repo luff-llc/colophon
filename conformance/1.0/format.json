@@ -15,7 +15,17 @@
     {
       "id": "import-written",
       "waitsFor": "Build the library upgrade tool",
-      "what": "The optional evidence.written object of an import batch: created, authorLabel, origin."
+      "what": "The optional evidence.written object of an import batch: author, label, kind, created."
+    },
+    {
+      "id": "retained-heads",
+      "waitsFor": "Write and freeze the 1.0 format",
+      "what": "Writing kept from a member that stays (retained) names record chains by their heads, as removed does, so its size does not grow with the records."
+    },
+    {
+      "id": "epoch-key-sharers",
+      "waitsFor": "Write and freeze the 1.0 format",
+      "what": "A signed case for who may make or share an epoch key: a reader that holds the epoch, signing the whole step."
     }
   ],
   "markers": {
@@ -112,6 +122,7 @@
         ],
         "optional": [
           "accounts",
+          "founded",
           "members",
           "access",
           "links",
@@ -129,6 +140,7 @@
         ],
         "optional": [
           "accounts",
+          "founded",
           "members",
           "access",
           "links",
@@ -146,6 +158,7 @@
         ],
         "optional": [
           "accounts",
+          "founded",
           "members",
           "access",
           "links",
@@ -251,6 +264,7 @@
     "receiptEnvelope": 1024,
     "receiptWindowSeconds": 300,
     "clockLeadSeconds": 60,
+    "foundingNonce": 128,
     "largestInteger": 9007199254740991
   },
   "suites": [

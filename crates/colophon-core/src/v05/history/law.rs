@@ -24,6 +24,9 @@ mod writing;
 
 pub use handing::Via;
 
+/// The longest nonce an owned account's id is derived with.
+pub const MAX_NONCE_BYTES: usize = 128;
+
 /// The marker of 1.0: every entry of a library founded in it, and the law entries of an
 /// earlier one.
 pub const PROTOCOL: &str = "colophon/authority/6";
@@ -172,6 +175,9 @@ pub struct Carried {
     /// The laws of accounts this library owns that the change founds or replaces, by id: its
     /// apps and machines.
     pub accounts: BTreeMap<String, Law>,
+    /// The nonce of each account in `accounts` that this change founds, by id: with the law
+    /// beside it, what the id is derived from.
+    pub founded: BTreeMap<String, String>,
     /// The members the change admits: each its signed request, the terms it is given and the
     /// epoch shares sealed to it.
     pub members: Vec<Value>,
@@ -221,6 +227,9 @@ pub fn signed_body_with(
             .map(|(id, law)| (id.clone(), file::law_json(law)))
             .collect();
         fields["accounts"] = Value::Object(laws);
+    }
+    if state.is_v1() && !carried.founded.is_empty() {
+        fields["founded"] = json!(carried.founded);
     }
     for (name, items) in [
         ("members", &carried.members),
@@ -1177,7 +1186,8 @@ impl State {
         let file::Reading::Law(law) = file::open_law_value(&fields.value("law")?) else {
             return Err(malformed("unreadable proposed law"));
         };
-        let accounts = self.owned_laws(fields.opt_value("accounts")?, true)?;
+        let (accounts, founded) =
+            self.owned_laws(fields.opt_value("accounts")?, fields.opt_value("founded")?, true)?;
         let retained = match fields.opt_value("retained")? {
             Some(Value::Array(rows)) => rows,
             None => Vec::new(),
@@ -1188,7 +1198,7 @@ impl State {
             None => Vec::new(),
             _ => return Err(malformed("invalid removal in proposal")),
         };
-        Ok((law, Carried { accounts, retained, removed, ..Carried::default() }))
+        Ok((law, Carried { accounts, founded, retained, removed, ..Carried::default() }))
     }
 
     /// Every signed change of law still waiting out the law's delay: its ID, who signed it,
@@ -1404,7 +1414,11 @@ impl State {
         )?;
         self.check_new_keys(&new_keys, &carried_keys, &directory, &proofs, key_proofs, &prepared)?;
         let keys = model::keys_for(&signed, &statement);
-        let founded = self.owned_laws(fields.opt_value("accounts")?, law.is_some())?;
+        let (founded, _) = self.owned_laws(
+            fields.opt_value("accounts")?,
+            fields.opt_value("founded")?,
+            law.is_some(),
+        )?;
         let admits = operation == "admit";
         let members = fields.opt_value("members")?;
         let given = fields.opt_value("access")?;
@@ -1962,9 +1976,35 @@ impl State {
     /// The laws an entry founds or replaces for accounts this library owns. Each must leave
     /// its amend rule with this library, so nobody else can change it, and none may take the
     /// id of this library or of another library already known here.
-    fn owned_laws(&self, value: Option<Value>, changes_law: bool) -> Result<BTreeMap<String, Law>> {
+    /// The laws of owned accounts an entry carries, and the nonces of those it founds. In a 1.0
+    /// library an account the library does not own yet is founded: its id must be the one its
+    /// founding law and nonce give, so nobody can choose it.
+    fn owned_laws(
+        &self,
+        value: Option<Value>,
+        nonces: Option<Value>,
+        changes_law: bool,
+    ) -> Result<(BTreeMap<String, Law>, BTreeMap<String, String>)> {
+        let mut founded = BTreeMap::new();
+        match nonces {
+            None => {}
+            Some(Value::Object(given)) if self.is_v1() && !given.is_empty() => {
+                for (id, nonce) in given {
+                    let Value::String(nonce) = nonce else {
+                        return Err(malformed("expected a founding nonce"));
+                    };
+                    require(
+                        (1..=MAX_NONCE_BYTES).contains(&nonce.len()),
+                        "a founding nonce is 1 to 128 bytes",
+                    )?;
+                    founded.insert(id, nonce);
+                }
+            }
+            Some(_) => return Err(malformed("expected the founded accounts' nonces by ID")),
+        }
         let Some(value) = value else {
-            return Ok(BTreeMap::new());
+            require(founded.is_empty(), "a nonce is for an account the entry carries")?;
+            return Ok((BTreeMap::new(), founded));
         };
         require(changes_law, "only a change of law founds accounts")?;
         let Value::Object(laws) = value else {
@@ -1990,9 +2030,26 @@ impl State {
                     && law.recovery == Validator::Nobody,
                 "an owned account is amended only by its library",
             )?;
+            if self.is_v1() {
+                let new = !self.constitution.owned.contains_key(&id);
+                require(
+                    new == founded.contains_key(&id),
+                    "exactly the accounts an entry founds have a nonce",
+                )?;
+                if let Some(nonce) = founded.get(&id) {
+                    require(
+                        id == colophon_law::store::account_id(&law, nonce),
+                        "an owned account's ID is not the one its law and nonce give",
+                    )?;
+                }
+            }
             out.insert(id, *law);
         }
-        Ok(out)
+        require(
+            founded.keys().all(|id| out.contains_key(id)),
+            "a nonce is for an account the entry carries",
+        )?;
+        Ok((out, founded))
     }
 
     /// Whether a key a change of law brings in must prove it is held: in a 1.0 library, unless
