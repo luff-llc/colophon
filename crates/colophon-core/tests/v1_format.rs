@@ -1,0 +1,371 @@
+//! The 1.0 format, held to `conformance/1.0/format.json` and its signed law cases.
+//!
+//! * the list and the source name the same version markers, both ways;
+//! * the reader knows exactly the authority entry kinds the list names;
+//! * the law cases on disk are the ones the generator builds, and the core answers each as it
+//!   says;
+//! * the format can be frozen only when nothing is open and nothing is retiring, and once it is,
+//!   every pinned file is locked.
+//!
+//! ```sh
+//! COLOPHON_WRITE_V1=vectors cargo test -p colophon-core --test v1_format   # rewrite the cases
+//! COLOPHON_WRITE_V1=lock cargo test -p colophon-core --test v1_format      # after the freeze
+//! ```
+#![allow(clippy::unwrap_used)]
+#[allow(dead_code)]
+#[macro_use]
+#[path = "v5_candidate/kit.rs"]
+mod kit;
+#[path = "v1_format/cases.rs"]
+mod cases;
+
+use colophon_core::v05::encoding::{bounds, parse_date};
+use colophon_core::v05::history::law::{enact_body, VerifiedLibraries};
+use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
+use colophon_core::v05::Failure;
+use colophon_law::file;
+use kit::*;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+fn home() -> PathBuf {
+    conformance().join("1.0")
+}
+fn format() -> Value {
+    serde_json::from_slice(&std::fs::read(home().join("format.json")).unwrap()).unwrap()
+}
+fn writes(what: &str) -> bool {
+    std::env::var("COLOPHON_WRITE_V1").as_deref() == Ok(what)
+}
+fn strings(v: &Value) -> BTreeSet<String> {
+    v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_owned()).collect()
+}
+fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+    out.sort();
+}
+/// Every shipped Rust source file of the workspace.
+fn sources() -> Vec<String> {
+    let mut found = Vec::new();
+    for krate in std::fs::read_dir(repo().join("crates")).unwrap() {
+        let src = krate.unwrap().path().join("src");
+        if src.is_dir() {
+            files(&src, &mut found);
+        }
+    }
+    found
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect()
+}
+
+/// `colophon…/name/N` or `colophon-law/…/vN` as it stands anywhere in a source file.
+fn markers_in(text: &str, out: &mut BTreeSet<String>) {
+    for (at, _) in text.match_indices("colophon") {
+        let rest = &text[at..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || "./-_".contains(c)))
+            .unwrap_or(rest.len());
+        let mut parts: Vec<&str> = rest[..end].trim_end_matches(['.', '/']).split('/').collect();
+        if parts.len() < 2 || parts[0].contains(['.', '_']) {
+            continue;
+        }
+        let last = parts.pop().unwrap();
+        let number = last.strip_prefix('v').unwrap_or(last);
+        if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+            out.insert(format!("{}/{last}", parts.join("/")));
+        }
+    }
+}
+
+#[test]
+fn the_list_names_every_version_marker_the_source_has() {
+    let mut found = BTreeSet::new();
+    for text in sources() {
+        markers_in(&text, &mut found);
+    }
+    let format = format();
+    let listed: BTreeSet<String> =
+        format["markers"].as_object().unwrap().keys().cloned().collect();
+    let missing: Vec<_> = found.difference(&listed).collect();
+    let gone: Vec<_> = listed.difference(&found).collect();
+    assert!(
+        missing.is_empty() && gone.is_empty(),
+        "conformance/1.0/format.json and the source differ.\n  in the source, not listed: {missing:?}\n  listed, not in the source: {gone:?}"
+    );
+    for (name, class) in format["markers"].as_object().unwrap() {
+        assert!(
+            ["signed", "derived", "carried", "local", "retiring"].contains(&class.as_str().unwrap()),
+            "{name}: unknown class {class}"
+        );
+    }
+}
+
+/// Whether the reader has a rule for this entry kind. An unknown kind signed by the owner is
+/// `newerFormat`; a known one without its fields is something else.
+fn reads_kind(genesis: &Chain, kind: &str) -> bool {
+    let mut chain = genesis.clone();
+    let marker = json!({"protocol": "colophon/authority/6"});
+    chain.add(kind, &*A, &ts(60), &*A, Opt::default(), marker);
+    let objects = Objects {
+        entries: chain.envs.iter().map(env_bytes).collect(),
+        ..Objects::default()
+    };
+    let verdict = verify_history(&objects, &Persisted::default(), parse_date(&ts(120)).unwrap());
+    !matches!(verdict.stop, Some(Stop::Failed { failure: Failure::NewerFormat(_), .. }))
+}
+
+#[test]
+fn the_reader_knows_exactly_the_entry_kinds_listed() {
+    let format = format();
+    let entries = &format["entries"];
+    let listed: BTreeSet<String> =
+        strings(&entries["staying"]).union(&strings(&entries["retiring"])).cloned().collect();
+    for part in entries["retiringInPart"].as_object().unwrap().keys() {
+        assert!(strings(&entries["staying"]).contains(part), "{part} stays in part");
+    }
+    // Every word the source quotes is tried as a kind, so a kind the list forgot is found.
+    let mut words = listed.clone();
+    for text in sources() {
+        for word in text.split('"') {
+            let plain = word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.');
+            if plain && word.len() <= 40 && word.starts_with(|c: char| c.is_ascii_lowercase()) {
+                words.insert(word.to_owned());
+            }
+        }
+    }
+    let mut genesis_chain = Chain::new();
+    let ring = keyring(vec![ctrl(&*A, &["approve", "control"], None, json!({}))], Kr::default());
+    cases::found(&mut genesis_chain, &ring, &A);
+    let read: BTreeSet<String> =
+        words.into_iter().filter(|w| reads_kind(&genesis_chain, w)).collect();
+    assert_eq!(read, listed, "left: kinds the reader has a rule for; right: kinds listed");
+}
+
+#[test]
+fn the_bounds_listed_are_the_bounds_read() {
+    let b = &format()["bounds"];
+    for (name, value) in [
+        ("authorityBody", bounds::AUTHORITY_BODY as u64),
+        ("receiptBody", bounds::RECEIPT_BODY as u64),
+        ("receiptEnvelope", bounds::RECEIPT_ENVELOPE as u64),
+        ("largestInteger", bounds::MAX_INTEGER),
+    ] {
+        assert_eq!(b[name], value, "{name}");
+    }
+    assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+}
+
+#[test]
+fn the_law_cases_are_the_ones_the_generator_builds() {
+    let built = cases::build(&format());
+    let dir = home().join("law");
+    let mut on_disk = Vec::new();
+    files(&dir, &mut on_disk);
+    if writes("vectors") {
+        on_disk.iter().for_each(|p| std::fs::remove_file(p).unwrap());
+        for (name, bytes) in &built {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        return;
+    }
+    let on_disk: BTreeMap<String, Vec<u8>> = on_disk
+        .iter()
+        .map(|p| (p.file_name().unwrap().to_str().unwrap().to_owned(), std::fs::read(p).unwrap()))
+        .collect();
+    let names = |m: &BTreeMap<String, Vec<u8>>| m.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(names(&on_disk), names(&built));
+    for (name, bytes) in &built {
+        assert!(on_disk[name] == *bytes, "{name} differs from what the generator builds");
+    }
+}
+
+fn envelopes(v: Option<&Value>) -> Vec<Vec<u8>> {
+    v.and_then(Value::as_array).into_iter().flatten().map(env_bytes).collect()
+}
+
+/// The core's answer to a case, in the form the case states it.
+fn answer(case: &Value) -> Value {
+    let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+    let mut libraries = VerifiedLibraries::default();
+    for (id, entries) in case["libraries"].as_object().into_iter().flatten() {
+        let objects = Objects { entries: envelopes(Some(entries)), ..Objects::default() };
+        let verdict = verify_history(&objects, &Persisted::default(), now);
+        assert!(verdict.stop.is_none(), "library {id}: {:?}", verdict.stop);
+        libraries
+            .include(&objects, &Persisted::default(), now)
+            .unwrap_or_else(|e| panic!("library {id}: {e}"));
+    }
+    let objects = Objects {
+        entries: envelopes(case.get("entries")),
+        pending: envelopes(case.get("receipts")),
+        heads: envelopes(case.get("heads")),
+    };
+    let verdict = verify_history(&objects, &Persisted::from_libraries(&libraries), now);
+    // The order in which entries arrive never matters.
+    let mut reversed = objects.clone();
+    reversed.entries.reverse();
+    reversed.pending.reverse();
+    let again = verify_history(&reversed, &Persisted::from_libraries(&libraries), now);
+    assert_eq!((&verdict.branch, &verdict.set_aside), (&again.branch, &again.set_aside));
+
+    let state = verdict.state.as_ref().unwrap();
+    let waiting: Vec<String> = objects
+        .entries
+        .iter()
+        .map(|e| sha(&body_of(&serde_json::from_slice(e).unwrap())))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|id| enact_body(state, id, now).is_ok())
+        .collect();
+    let mut members: Vec<String> = state
+        .members()
+        .iter()
+        .map(|m| m.request.member_id())
+        .filter(|id| state.member_granted_at(id, false, state.last_issued_ms()))
+        .collect();
+    members.sort();
+    let answers: Vec<Value> = case["expect"]["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| {
+            let keys: Vec<String> = strings(&q["keys"]).into_iter().collect();
+            let at = parse_date(q["at"].as_str().unwrap()).unwrap();
+            let mut q = q.clone();
+            q["allowed"] = json!(state.permits_at(&keys, q["act"].as_str().unwrap(), at));
+            q
+        })
+        .collect();
+    let law = file::law_json(state.law_in_force());
+    json!({
+        "result": match &verdict.stop {
+            None => "ok".to_owned(),
+            Some(Stop::Held { .. }) => "held".to_owned(),
+            Some(Stop::Failed { failure, .. }) => failure.code(),
+            Some(Stop::Fork { .. }) => "fork".to_owned(),
+        },
+        "library": state.account().as_str(),
+        "branch": verdict.branch,
+        "setAside": verdict.set_aside.iter().map(|(d, f)| (d.clone(), json!(f.code()))).collect::<serde_json::Map<_, _>>(),
+        "lawDigest": sha(&canonical(&law)),
+        "law": law,
+        "waiting": waiting,
+        "owned": state.owned_laws_in_force().iter().map(|(id, l)| (id.clone(), file::law_json(l))).collect::<serde_json::Map<_, _>>(),
+        "members": members,
+        "answers": answers,
+    })
+}
+
+#[test]
+fn the_core_answers_every_law_case() {
+    if writes("vectors") {
+        return;
+    }
+    let mut paths = Vec::new();
+    files(&home().join("law"), &mut paths);
+    let results = strings(&format()["results"]);
+    let mut seen = BTreeSet::new();
+    let mut wrong = Vec::new();
+    for path in &paths {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let case: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let (got, want) = (answer(&case), &case["expect"]);
+        for (field, want) in want.as_object().unwrap() {
+            if &got[field] == want {
+                continue;
+            }
+            if field == "setAside" {
+                let (g, w) = (got[field].as_object().unwrap(), want.as_object().unwrap());
+                for id in g.keys().chain(w.keys()).collect::<BTreeSet<_>>() {
+                    if g.get(id) != w.get(id) {
+                        let at = case["entries"].as_array().unwrap().iter().position(|e| sha(&env_bytes(e)) == *id);
+                        wrong.push(format!("{name}: entry {at:?}: {:?}, not {:?}", g.get(id), w.get(id)));
+                    }
+                }
+                continue;
+            }
+            wrong.push(format!("{name}: {field}: {}\n    not {want}", got[field]));
+        }
+        assert!(want["setAside"].as_object().unwrap().len() < 60, "{name}: split it");
+        seen.insert(want["result"].as_str().unwrap().to_owned());
+        seen.extend(want["setAside"].as_object().unwrap().values().map(|v| v.as_str().unwrap().to_owned()));
+    }
+    assert!(wrong.is_empty(), "{} differences:\n{}", wrong.len(), wrong.join("\n"));
+    assert_eq!(seen, results, "every listed result has a case");
+}
+
+/// Every file of every pinned suite, and the list itself, by SHA-256.
+fn digests(format: &Value) -> BTreeMap<String, String> {
+    let root = repo();
+    let mut paths = vec![home().join("format.json")];
+    for suite in strings(&format["suites"]) {
+        files(&root.join(suite), &mut paths);
+    }
+    paths
+        .iter()
+        .map(|p| {
+            let rel = p.strip_prefix(&root).unwrap().to_str().unwrap().to_owned();
+            (rel, sha(&std::fs::read(p).unwrap()))
+        })
+        .collect()
+}
+
+/// What still stands between this list and a freeze.
+fn blockers(format: &Value) -> Vec<String> {
+    let mut out: Vec<String> = format["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| format!("open: {} (waits for {})", o["id"], o["waitsFor"]))
+        .collect();
+    let entries = &format["entries"];
+    out.extend(strings(&entries["retiring"]).iter().map(|k| format!("retiring entry: {k}")));
+    for (kind, what) in entries["retiringInPart"].as_object().unwrap() {
+        out.push(format!("retiring part of {kind}: {what}"));
+    }
+    let markers = format["markers"].as_object().unwrap();
+    out.extend(markers.iter().filter(|(_, c)| *c == "retiring").map(|(m, _)| format!("retiring marker: {m}")));
+    out
+}
+
+#[test]
+fn a_frozen_format_has_nothing_open_and_does_not_move() {
+    let format = format();
+    let lock = home().join("lock.json");
+    match format["state"].as_str().unwrap() {
+        "candidate" => {
+            assert!(!lock.exists(), "a candidate has no lock.json");
+            assert!(!writes("lock"), "set state to \"frozen\" before writing the lock");
+            println!("not frozen yet:\n  {}", blockers(&format).join("\n  "));
+        }
+        "frozen" => {
+            let left = blockers(&format);
+            assert!(left.is_empty(), "the format cannot be frozen:\n  {}", left.join("\n  "));
+            let now = digests(&format);
+            if writes("lock") && !lock.exists() {
+                std::fs::write(&lock, serde_json::to_vec_pretty(&now).unwrap()).unwrap();
+            }
+            let locked: BTreeMap<String, String> =
+                serde_json::from_slice(&std::fs::read(&lock).expect("a frozen format has a lock.json")).unwrap();
+            let moved: Vec<_> = locked
+                .keys()
+                .chain(now.keys())
+                .filter(|p| locked.get(*p) != now.get(*p))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            assert!(moved.is_empty(), "1.0 is frozen; these files changed: {moved:?}");
+        }
+        other => panic!("unknown state {other}"),
+    }
+}

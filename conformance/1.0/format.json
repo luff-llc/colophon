@@ -1,0 +1,275 @@
+{
+  "format": "1.0",
+  "state": "candidate",
+  "open": [
+    {
+      "id": "approvals-on-the-law",
+      "waitsFor": "Move approvals onto the law model",
+      "what": "The retiring entry kinds and markers leave the reader, and admitting a member, appointing a home and an approving key's own entry get their law form."
+    },
+    {
+      "id": "joint-act-and-leave",
+      "waitsFor": "Merge and extend the constitution model",
+      "what": "Two added statement shapes: an act that needs several accounts (parts) and a holder ending its own grant (leave)."
+    },
+    {
+      "id": "import-written",
+      "waitsFor": "Build the library upgrade tool",
+      "what": "The optional evidence.written object of an import batch: created, authorLabel, origin."
+    }
+  ],
+  "markers": {
+    "colophon-cli/key/1": "local",
+    "colophon-cli/key/2": "local",
+    "colophon-cli/member/1": "local",
+    "colophon-cli/state/1": "local",
+    "colophon-law/account/v1": "derived",
+    "colophon-law/key/v1": "signed",
+    "colophon-law/v1": "signed",
+    "colophon/authority/5": "retiring",
+    "colophon/authority/6": "signed",
+    "colophon/blob/1": "carried",
+    "colophon/call/5": "signed",
+    "colophon/combine/1": "signed",
+    "colophon/copy/1": "signed",
+    "colophon/engine-checkpoint/5": "local",
+    "colophon/entropy/3": "derived",
+    "colophon/epoch/3": "derived",
+    "colophon/equivocation/5": "signed",
+    "colophon/head/5": "signed",
+    "colophon/home-stream/6": "carried",
+    "colophon/import-occurrence/1": "derived",
+    "colophon/import-output/1": "derived",
+    "colophon/key-request/1": "derived",
+    "colophon/link/5": "signed",
+    "colophon/listening-import-occurrence/1": "derived",
+    "colophon/meeting/1": "derived",
+    "colophon/member.link/1": "retiring",
+    "colophon/notes-import-run/1": "derived",
+    "colophon/notes-import/1": "derived",
+    "colophon/notes-prefix/1": "derived",
+    "colophon/operation-id/3": "derived",
+    "colophon/operation/5": "signed",
+    "colophon/pair-code/5": "derived",
+    "colophon/pair-qr/5": "carried",
+    "colophon/pair/5": "carried",
+    "colophon/pairing-ledger/5": "local",
+    "colophon/persisted-verifier-state/5": "local",
+    "colophon/reading.saved/image/1": "derived",
+    "colophon/reading.saved/import/1": "derived",
+    "colophon/reading.saved/source/1": "derived",
+    "colophon/receipt/5": "signed",
+    "colophon/recovery/3": "derived",
+    "colophon/request/5": "signed",
+    "colophon/session-frame/6": "derived",
+    "colophon/session-key/6": "derived",
+    "colophon/session/5": "signed",
+    "colophon/session/6": "signed",
+    "colophon/transition/5": "retiring",
+    "colophon/vault-part/4": "derived",
+    "colophon/vault-previous/5": "derived",
+    "colophon/vault-slot/4": "derived",
+    "colophon/vault-transfer/5": "derived",
+    "colophon/vault/4": "carried",
+    "colophon/veto/5": "retiring"
+  },
+  "entries": {
+    "staying": [
+      "activate",
+      "endSessions",
+      "genesis",
+      "keyring",
+      "kind.update",
+      "law",
+      "library.combined",
+      "namespace.add",
+      "rekey",
+      "renew",
+      "vault"
+    ],
+    "retiringInPart": {
+      "activate": "every transition but one that only resolves a fork",
+      "keyring": "adding a key and changing the policy; adding a way in (a slot) stays",
+      "renew": "the expires form; the shares form stays"
+    },
+    "retiring": [
+      "final",
+      "grant",
+      "member.link",
+      "namespace.add.v2",
+      "revoke",
+      "suspend",
+      "vetoed",
+      "widen"
+    ]
+  },
+  "lawEntry": {
+    "header": [
+      "protocol",
+      "seq",
+      "previous",
+      "issued",
+      "by",
+      "kind",
+      "revision",
+      "operation"
+    ],
+    "operations": {
+      "amend": {
+        "required": [
+          "law",
+          "keys",
+          "evidence",
+          "statement"
+        ],
+        "optional": [
+          "accounts",
+          "members",
+          "access",
+          "removed",
+          "retained",
+          "proofs"
+        ]
+      },
+      "propose": {
+        "required": [
+          "law",
+          "keys",
+          "evidence",
+          "statement"
+        ],
+        "optional": [
+          "accounts",
+          "members",
+          "access",
+          "removed",
+          "retained",
+          "proofs"
+        ]
+      },
+      "proposeRecovery": {
+        "required": [
+          "law",
+          "keys",
+          "evidence",
+          "statement"
+        ],
+        "optional": [
+          "accounts",
+          "members",
+          "access",
+          "removed",
+          "retained",
+          "proofs"
+        ]
+      },
+      "cancel": {
+        "required": [
+          "keys",
+          "evidence",
+          "statement"
+        ],
+        "optional": [
+          "proofs"
+        ]
+      },
+      "act": {
+        "required": [
+          "keys",
+          "evidence",
+          "statement"
+        ],
+        "optional": []
+      },
+      "enact": {
+        "required": [
+          "proposal"
+        ],
+        "optional": []
+      }
+    }
+  },
+  "law": {
+    "version": 1,
+    "fields": [
+      "use",
+      "sensitive",
+      "amend",
+      "defaultLevel",
+      "levels",
+      "grants",
+      "revision",
+      "amendDelay",
+      "veto",
+      "recovery",
+      "recoveryDelay",
+      "version"
+    ],
+    "grantFields": {
+      "required": [
+        "id",
+        "holder",
+        "acts",
+        "passOn",
+        "reach",
+        "since"
+      ],
+      "optional": [
+        "expires",
+        "cap",
+        "budget"
+      ]
+    },
+    "writtenOnlyWhen": {
+      "proveNewKeys": false
+    }
+  },
+  "statement": {
+    "domain": "colophon-law/v1",
+    "fields": [
+      "domain",
+      "target",
+      "seen"
+    ],
+    "oneOf": [
+      "act",
+      "amend"
+    ]
+  },
+  "results": [
+    "ok",
+    "held",
+    "malformed",
+    "badSignature",
+    "newerFormat"
+  ],
+  "bounds": {
+    "authorityBody": 1048576,
+    "receiptBody": 512,
+    "receiptEnvelope": 1024,
+    "receiptWindowSeconds": 300,
+    "clockLeadSeconds": 60,
+    "largestInteger": 9007199254740991
+  },
+  "suites": [
+    "conformance/0.5",
+    "conformance/0.6-kinds-v2",
+    "conformance/0.6-sessions",
+    "conformance/1.0/law",
+    "conformance/device",
+    "crates/colophon-law/conformance"
+  ],
+  "newKey": {
+    "domain": "colophon-law/key/v1",
+    "fields": [
+      "domain",
+      "target",
+      "key"
+    ],
+    "curve": "P-256",
+    "forms": [
+      "raw",
+      "webauthn"
+    ]
+  }
+}

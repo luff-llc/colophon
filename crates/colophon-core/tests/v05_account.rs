@@ -4767,6 +4767,51 @@ fn law_signatures(host: &Host, evidence: &LawEvidence) -> Vec<SignatureResult> {
         .collect()
 }
 
+fn key_signature(host: &Host, key: &UnprovenKey) -> SignatureResult {
+    SignatureResult { signature: host.ids[&key.id].sign(&key.statement).to_vec(), assertion: None }
+}
+
+/// The evidence with every new key's own proof, by the host that holds them.
+fn prove_keys(host: &Host, mut evidence: LawEvidence) -> LawEvidence {
+    for key in evidence.unproven_keys().unwrap() {
+        let signature = key_signature(host, &key);
+        evidence = evidence.prove_key(&key.id, &signature).unwrap();
+    }
+    assert!(evidence.unproven_keys().unwrap().is_empty());
+    evidence
+}
+
+#[test]
+fn a_device_hands_over_its_key_and_its_proof_in_one_step() {
+    let mut f = create(&["notes"]);
+    let new = f.host.identity(61);
+    let descriptor = f.host.raw_controller(&new, "New phone", &["approve", "control"]);
+    let library = f.account.id().as_str().to_owned();
+    let sign = |library: &str| SignatureResult {
+        signature: f.host.ids[&new].sign(&new_key_statement(library, &descriptor).unwrap()).to_vec(),
+        assertion: None,
+    };
+    // A signature for another library is no proof, whoever checks it.
+    assert!(proven_key(&library, &descriptor, &sign(&"0".repeat(64))).is_err());
+    let offered = proven_key(&library, &descriptor, &sign(&library)).unwrap();
+    let mut renamed = offered.clone();
+    renamed["label"] = json!("Someone else");
+    let me = std::slice::from_ref(&f.d);
+    let add = |key: &Value| {
+        f.account.begin_act("device.add", &json!({"key": key, "standing": "owner"}), vec![], me, None)
+    };
+    assert!(add(&renamed).is_err());
+    // Without the proof the change names the key that still owes one and cannot be written.
+    let bare = add(&descriptor).unwrap();
+    assert_eq!(bare.unproven_keys().unwrap()[0].id, new);
+    assert!(f.account.begin_law(bare.clone(), law_signatures(&f.host, &bare)).is_err());
+    let evidence = add(&offered).unwrap();
+    assert!(evidence.unproven_keys().unwrap().is_empty());
+    let action = f.account.begin_law(evidence.clone(), law_signatures(&f.host, &evidence)).unwrap();
+    run(&mut f.account, &f.host, action);
+    assert!(f.account.controllers().iter().any(|c| c.id == new));
+}
+
 #[test]
 fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
     let mut f = create(&["notes"]);
@@ -4912,6 +4957,10 @@ impl CombineHost for CombineFixture {
             assert!(self.importer.has_import(&namespace, &batch)?);
         }
         Ok(())
+    }
+
+    fn prove(&mut self, key: &UnprovenKey) -> Result<SignatureResult, Failure> {
+        Ok(key_signature(&self.left.host, key))
     }
 
     fn adopt(&mut self, evidence: LawEvidence) -> Result<(), Failure> {
@@ -5234,6 +5283,7 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
     };
     let body = Kind::LibraryCombined(late)
         .body(&Header {
+            protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: seq + 1,
             previous: Some(previous),
             issued: successor.at.clone(),
@@ -5380,6 +5430,12 @@ fn combine_law_is_judged_under_the_kept_librarys_prior_law() {
 
     let evidence = Account::begin_combine_law_evidence(&left.account, &kept.account,
         &labels, &kept.d).unwrap().unwrap();
+    // The key comes in only once it has proved it is held.
+    assert!(matches!(
+        kept.account.begin_law(evidence.clone(), law_signatures(&kept.host, &evidence)),
+        Err(Failure::BadSignature(_))
+    ));
+    let evidence = prove_keys(&left.host, evidence);
     let proofs = law_signatures(&kept.host, &evidence);
     let action = kept.account.begin_law(evidence, proofs).unwrap();
     run(&mut kept.account, &kept.host, action);

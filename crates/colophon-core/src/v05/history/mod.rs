@@ -154,7 +154,7 @@ pub struct Persisted {
 /// 14: the constitution holds the laws of the accounts the library owns (its apps and
 /// machines). An earlier build would drop them, so its checkpoints are folded again.
 /// 15: replay law changes to retire vault slots belonging to removed controllers.
-const CHECKPOINT_VERSION: u32 = 15;
+const CHECKPOINT_VERSION: u32 = 18;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -719,8 +719,13 @@ impl Entry {
         self.is_law() && self.env.value["operation"] == "act"
     }
 
-    fn is_law(&self) -> bool {
-        self.env.value["protocol"] == law::PROTOCOL && self.kind == "law"
+    pub(crate) fn is_law(&self) -> bool {
+        self.protocol() == law::PROTOCOL && self.kind == "law"
+    }
+
+    /// The marker the entry carries, one [`entry_from_envelope`] knows.
+    pub(crate) fn protocol(&self) -> &str {
+        self.env.value["protocol"].as_str().unwrap_or_default()
     }
 }
 
@@ -757,6 +762,9 @@ pub(crate) fn newer_release(version: &str) -> bool {
     })
 }
 
+/// The marker of a library founded before 1.0, on every entry but its law entries.
+pub(crate) const BEFORE_V1: &str = "colophon/authority/5";
+
 pub(crate) fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
     use crate::v05::encoding::bounds::AUTHORITY_BODY;
     let env = AuthEnvelope::parse(
@@ -770,12 +778,8 @@ pub(crate) fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
 
 fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure> {
     let (h, _) = crate::v05::members::AuthorityHeader::split(env.value.clone())?;
-    let expected = if h.kind == "law" {
-        law::PROTOCOL
-    } else {
-        "colophon/authority/5"
-    };
-    if h.protocol != expected {
+    // Whether the marker is this library's is judged in the state, which has read its genesis.
+    if h.protocol != law::PROTOCOL && (h.kind == "law" || h.protocol != BEFORE_V1) {
         return Err(crate::v05::malformed(
             "unknown authority entry version or kind",
         ));
@@ -1120,7 +1124,12 @@ impl Folder<'_> {
                             chosen_ok = Some((*e, next));
                             break;
                         }
-                        Err(state::Outcome::Fail(f)) if frozen || e.is_law() || e.kind == CombinedLibrary::KIND => {
+                        Err(state::Outcome::Fail(f))
+                            if frozen
+                                || e.is_law()
+                                || e.kind == CombinedLibrary::KIND
+                                || st.as_ref().is_some_and(|s| s.protocol() != e.protocol()) =>
+                        {
                             verdict
                                 .set_aside
                                 .insert(crate::v05::encoding::digest(&e.raw), f);

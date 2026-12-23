@@ -1,6 +1,7 @@
 //! Encrypted import publication, immutable evidence and historical alternatives.
 //! The enclosing ordinary operation supplies encryption, signature, admission and namespace scope.
-use super::{Account, LawEvidence, PendingAction};
+use super::{Account, LawEvidence, PendingAction, UnprovenKey};
+use crate::v05::write::SignatureResult;
 use crate::{
     domain::{AuthorContext, DomainModule, ProjectionState},
     ensure,
@@ -989,6 +990,9 @@ pub trait CombineHost {
         &mut self,
         batches: Vec<(String, ImportBatch)>,
     ) -> std::result::Result<(), Self::Error>;
+    /// The signature of a key the kept library takes over, by that key itself, over its
+    /// `statement`: it proves the key is held.
+    fn prove(&mut self, key: &UnprovenKey) -> std::result::Result<SignatureResult, Self::Error>;
     /// Sign and store a kept-library amendment.
     fn adopt(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error>;
     /// Publish the kept replica before closing the source.
@@ -2488,7 +2492,11 @@ impl Account {
             let adoption = host.inspect(|from, _, _, owner| {
                 Self::begin_combine_law_evidence(from, owner, labels, &kept_signer)
             })?;
-            if let Some(adoption) = adoption {
+            if let Some(mut adoption) = adoption {
+                for key in adoption.unproven_keys()? {
+                    let signature = host.prove(&key)?;
+                    adoption = adoption.prove_key(&key.id, &signature)?;
+                }
                 require(
                     prior.change() == adoption.change(),
                     "the kept library's law changed during import",

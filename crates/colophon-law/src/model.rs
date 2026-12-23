@@ -223,6 +223,9 @@ pub struct Law {
     pub recovery: Validator,
     /// Lean: `Law.recoveryDelay`: how long a recovery waits; amend or veto may cancel meanwhile.
     pub recovery_delay: u64,
+    /// Whether a key a change brings in must prove it is held before the change counts. The
+    /// law in force decides, never the one proposed.
+    pub prove_new_keys: bool,
 }
 
 impl Law {
@@ -254,6 +257,7 @@ impl Law {
             veto: Validator::Nobody,
             recovery: Validator::Nobody,
             recovery_delay: 0,
+            prove_new_keys: true,
         }
     }
 
@@ -1131,5 +1135,6 @@ pub fn resolve(layers: &[Layer]) -> Option<Law> {
         veto: first(layers, |l| &l.veto).unwrap_or(Validator::Nobody),
         recovery: first(layers, |l| &l.recovery).unwrap_or(Validator::Nobody),
         recovery_delay: first(layers, |l| &l.recovery_delay).unwrap_or(0),
+        prove_new_keys: true,
     })
 }
