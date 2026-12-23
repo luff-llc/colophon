@@ -43,7 +43,7 @@ impl Account {
         }
     }
 
-    fn genesis_label(&self) -> Option<String> {
+    pub(crate) fn genesis_label(&self) -> Option<String> {
         let genesis = self.branch_digests().first()?;
         self.objects().entries.iter().find_map(|bytes| {
             let entry = crate::v05::history::parse_entry(bytes).ok()?;

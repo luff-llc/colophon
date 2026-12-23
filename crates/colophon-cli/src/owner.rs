@@ -111,6 +111,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "create" => create(env, rest, None),
         "copy" => crate::copy::cli(env, rest),
         "combine" => crate::combine::cli(env, wanted, rest),
+        "upgrade" => crate::upgrade::cli(env, wanted, rest),
         "request" => request(env, wanted, rest),
         "approve" => approve(env, wanted, rest),
         "members" => match rest.first().map(String::as_str) {
@@ -375,8 +376,7 @@ fn create_account(
     owner: &colophon_core::v05::vault::SoftwareIdentity,
     label: &str,
     namespaces: Vec<String>,
-    history: Option<&str>,
-    recovery_delay: Option<u64>,
+    policy: Option<Value>,
     now: i64,
     expires: Option<LibraryExpiry>,
 ) -> CliResult<Account> {
@@ -398,18 +398,7 @@ fn create_account(
         recover_threshold: None,
         add_threshold: None,
         count_by_holders: false,
-        // Who the home serves the history to: the §18 default (members), or anyone, which a
-        // person's library needs for its member links to be checked from another library.
-        policy: (history.is_some() || recovery_delay.is_some()).then(|| {
-            let mut p = colophon_core::v05::account::default_policy();
-            if let Some(h) = history {
-                p["history"] = json!(h);
-            }
-            if let Some(delay) = recovery_delay {
-                p["recoveryDelay"] = json!(delay);
-            }
-            p
-        }),
+        policy,
         signers: vec![me.clone()],
         rekey_signers: vec![me.clone()],
         vault_seed: fresh()?,
@@ -544,10 +533,15 @@ fn provision(
 
 pub(crate) const COMBINE_IMPORTER: &str = "importer";
 
-struct InitialImport<'a> {
-    declarations: &'a [Value],
-    copy: bool,
-    expires: Option<LibraryExpiry>,
+/// A library founded to receive another's records.
+pub(crate) struct InitialImport<'a> {
+    pub declarations: &'a [Value],
+    pub copy: bool,
+    pub expires: Option<LibraryExpiry>,
+    /// The policy it starts with; none is the default one.
+    pub policy: Option<Value>,
+    /// Ask no home for a place and appoint none: a rehearsal's library, kept only on disk.
+    pub homeless: bool,
 }
 
 pub(crate) fn create_import_destination(
@@ -560,10 +554,21 @@ pub(crate) fn create_import_destination(
     expires: Option<LibraryExpiry>,
 ) -> CliResult<Reply> {
     let rows = declarations.as_array().ok_or_else(|| CliError::local("invalid namespaces"))?;
+    found_for_import(env, origin, label, spaces,
+        InitialImport { declarations: rows, copy, expires, policy: None, homeless: false })
+}
+
+pub(crate) fn found_for_import(
+    env: &mut Env,
+    origin: &str,
+    label: &str,
+    spaces: &[String],
+    setup: InitialImport<'_>,
+) -> CliResult<Reply> {
     create(env, &[
         "--home".into(), origin.into(), "--label".into(), label.into(),
         "--namespaces".into(), spaces.join(","),
-    ], Some(InitialImport { declarations: rows, copy, expires }))
+    ], Some(setup))
 }
 
 fn create(
@@ -674,13 +679,32 @@ fn create(
     spaces.extend(catalog.iter().map(|d| d.namespace.clone()));
     spaces.sort();
     let deadline = expires.as_ref().map(LibraryExpiry::expires_ms);
-    let account = create_account(&owner_id, &label, initial, history, recovery_delay, now, expires)?;
+    let homeless = import.as_ref().is_some_and(|setup| setup.homeless);
+    // Who the home serves the history to: the §18 default (members), or anyone, which a
+    // person's library needs for its member links to be checked from another library.
+    let policy = import.as_ref().and_then(|setup| setup.policy.clone()).or_else(|| {
+        (history.is_some() || recovery_delay.is_some()).then(|| {
+            let mut p = colophon_core::v05::account::default_policy();
+            if let Some(h) = history {
+                p["history"] = json!(h);
+            }
+            if let Some(delay) = recovery_delay {
+                p["recoveryDelay"] = json!(delay);
+            }
+            p
+        })
+    });
+    let account = create_account(&owner_id, &label, initial, policy, now, expires)?;
     let account_id = account.id().as_str().to_string();
     let home = library_url(&origin, slot.as_deref(), &account_id);
     let slot = slot.unwrap_or_else(|| account_id.clone());
 
     // 2. The home's place for it, and the home's member request.
-    let (home_request, generation) = provision(env, &origin, &slot, &home, &account_id)?;
+    let (home_request, generation) = if homeless {
+        (Vec::new(), None)
+    } else {
+        provision(env, &origin, &slot, &home, &account_id)?
+    };
 
     // 3. The library key's directory, then its session over it.
     let owner_dir = MemberDir::new(&env.root, &account_id, OWNER)?;
@@ -751,7 +775,9 @@ fn create(
         } else {
             None
         };
-        appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
+        if !homeless {
+            appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
+        }
         if spaces.iter().any(|ns| ns == names::NAMESPACE) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(&mut owner, member)?;
@@ -764,12 +790,13 @@ fn create(
     }
 
     // 7. The first upload, then the device catches up.
-    if !copy {
+    let upload = !copy && !homeless;
+    if upload {
         owner.sync(env)?;
     }
     let (seq, head) = owner.engine.account().head();
     drop(owner);
-    if !copy {
+    if upload {
         let mut device = Session::open(env, device_dir)?;
         device.sync(env)?;
     }
@@ -2671,18 +2698,8 @@ fn acting(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
     Ok(s)
 }
 
-fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
-    const HELP: &str = "colophon rename <id> <name>\n\
-        A write-level change to library.names by a controller-linked member. \
-        Undo it by renaming again.";
-    if matches!(rest, [help] if help == "help") {
-        return Ok(ok(json!({"ok": true, "usage": HELP}), HELP.into()));
-    }
-    let [id, name] = rest else {
-        return Err(usage(HELP));
-    };
-    let name = names::normalize(name)?;
-    let mut s = acting(env, wanted)?;
+/// Write one display name to `library.names`, keeping the others.
+pub(crate) fn write_name(s: &mut Session, id: &str, name: &str) -> CliResult<()> {
     let record = match s
         .engine
         .query(names::NAMESPACE, "get", names::record_args())?
@@ -2696,7 +2713,7 @@ fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         .as_object()
         .cloned()
         .unwrap_or_default();
-    labels.insert(id.clone(), json!(name));
+    labels.insert(id.to_owned(), json!(name));
     let payload = json!({"id": names::RECORD, "labels": labels});
     let level = colophon_core::v05::records::Level::Write;
     let action =
@@ -2708,6 +2725,22 @@ fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             Err(denial) => return Err(CliError::refused(&denial.reason, &denial.detail)),
         };
     s.act(action)?;
+    Ok(())
+}
+
+fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    const HELP: &str = "colophon rename <id> <name>\n\
+        A write-level change to library.names by a controller-linked member. \
+        Undo it by renaming again.";
+    if matches!(rest, [help] if help == "help") {
+        return Ok(ok(json!({"ok": true, "usage": HELP}), HELP.into()));
+    }
+    let [id, name] = rest else {
+        return Err(usage(HELP));
+    };
+    let name = names::normalize(name)?;
+    let mut s = acting(env, wanted)?;
+    write_name(&mut s, id, &name)?;
     let published = match s.sync_active(env) {
         Ok(_) => true,
         Err(e) => {
@@ -2927,17 +2960,23 @@ const PACED_TOTAL_S: u64 = 3_600;
 /// waited out in the run and the publish goes on, so a bulk fill ends published instead of exiting
 /// "asked to wait". A refusal, or a wait longer than [`PACED_WAIT_S`], ends it as before.
 fn publish_paced(env: &mut Env, s: &mut Session, value: Value) -> Reply {
+    let result = paced(env, |env| s.sync_active(env).map(|_| ()));
+    crate::commands::publication_result(env, value, result)
+}
+
+/// Run `step`, waiting out a home that asks to wait, up to [`PACED_TOTAL_S`] in all.
+pub(crate) fn paced(env: &mut Env, mut step: impl FnMut(&mut Env) -> CliResult<()>) -> CliResult<()> {
     let mut waited = 0;
     loop {
-        match s.sync_active(env) {
+        match step(env) {
             Err(CliError::Transport { retry_after: Some(secs), .. })
                 if secs > 0 && secs <= PACED_WAIT_S && waited + secs <= PACED_TOTAL_S =>
             {
                 env.say(&format!("The library's home asked to wait {secs} s; waiting, then going on."));
-                std::thread::sleep(std::time::Duration::from_secs(secs));
+                (env.sleep)(secs * 1_000);
                 waited += secs;
             }
-            result => return crate::commands::publication_result(env, value, result),
+            result => return result,
         }
     }
 }

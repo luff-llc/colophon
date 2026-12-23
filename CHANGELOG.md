@@ -2,6 +2,11 @@
 
 ## 0.8.0 (unreleased)
 
+- **`colophon upgrade` moves a whole library into a new one.** `--rehearse` does it in a temporary folder with no home and compares the two. The real move goes on after an interruption, compares the new library as its home returns it, and leaves the old one open.
+- **Moved records keep their writer and date.** An import now carries who first wrote a record, as what kind of member, and when (`written` in its evidence). Before, `copy` and `combine` gave moved records the importer's name and the day of the move, and an agent's answers were refused as the importer's.
+- **Moved records keep every reference to an earlier change.** Podcast preferences, answers, accepted answers and context, and notes' runs and proposals named changes by IDs that only the old library had, so they were refused after a move.
+- **A change the source library refused stays refused** when it is copied or combined. It could take effect under the importer's wider access.
+
 ## 0.7.0 (10 December 2026)
 
 - **Much faster.** These are Register medians on one Mac mini against 0.7.0-dev at 67f9af08; the records are in `register/records/` and the method is in the perf doc.

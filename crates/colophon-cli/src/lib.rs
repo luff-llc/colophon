@@ -29,6 +29,7 @@ pub mod relay;
 pub mod saved;
 pub mod state;
 pub mod transport;
+mod upgrade;
 pub mod words;
 
 /// Data modules shipped with the Colophon CLI.
