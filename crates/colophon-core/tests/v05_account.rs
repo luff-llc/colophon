@@ -894,20 +894,11 @@ fn appoint_home(f: &mut Fixture) -> String {
         assertion: None,
     };
     let req = finish_request(&prepared, &sig).unwrap();
-    let change = Change::homes(
-        json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}),
+    act(
+        f,
+        "home.add",
+        json!({"request": b64(&req.raw), "terms": {"serves": ["home"]}}),
     );
-    let action = f
-        .account
-        .begin_transition(
-            &change,
-            &[f.d.clone(), f.k.clone()],
-            TransitionRule::Control,
-        )
-        .unwrap();
-    run(&mut f.account, &f.host, action);
-    let rec = f.account.record_due().unwrap();
-    assert_eq!(rec.len(), 1, "no home yet: due when issued");
     assert_eq!(f.account.homes().len(), 1);
     h
 }
@@ -2123,7 +2114,7 @@ fn renew_carries_the_shares_of_epochs_made_while_a_member_was_expired() {
             None,
         )
         .unwrap();
-    let proofs = law_signatures(&f.host, &evidence);
+    let proofs = f.host.vote(&evidence);
     let limit = f.account.begin_law(evidence, proofs).unwrap();
     run(&mut f.account, &f.host, limit);
     // After expiry the new epochs are not sealed to this member.
@@ -4755,18 +4746,6 @@ fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
 // ---------------------------------------------------------------------------------------------
 // Law acts through the account: evidence first, then the entry.
 
-fn law_signatures(host: &Host, evidence: &LawEvidence) -> Vec<SignatureResult> {
-    let bytes = evidence.statement_bytes();
-    evidence
-        .signers()
-        .iter()
-        .map(|id| SignatureResult {
-            signature: host.ids[id].sign(&bytes).to_vec(),
-            assertion: None,
-        })
-        .collect()
-}
-
 #[test]
 fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
     let mut f = create(&["notes"]);
@@ -4795,14 +4774,14 @@ fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
         .account
         .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
         .unwrap();
-    let mut wrong = law_signatures(&f.host, &evidence);
+    let mut wrong = f.host.vote(&evidence);
     wrong[0].signature = f.host.ids[&f.d].sign(b"something else").to_vec();
     assert!(matches!(
         f.account.begin_law(evidence.clone(), wrong),
         Err(Failure::BadSignature(_))
     ));
 
-    let sigs = law_signatures(&f.host, &evidence);
+    let sigs = f.host.vote(&evidence);
     let action = f.account.begin_law(evidence, sigs).unwrap();
     assert_eq!(action.info().name, "law.amend");
     let done = run(&mut f.account, &f.host, action);
@@ -4819,15 +4798,15 @@ fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
         .account
         .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
         .unwrap();
-    let sigs = law_signatures(&f.host, &stale);
+    let sigs = f.host.vote(&stale);
     let again = f.account.begin_law(stale, sigs).unwrap();
     run(&mut f.account, &f.host, again);
     let old = f
         .account
         .begin_law_evidence(LawChange::Amend(law.clone()), vec![], &[f.d.clone()])
         .unwrap();
-    let sigs = law_signatures(&f.host, &old);
-    let next = f.account.begin_law(old.clone(), law_signatures(&f.host, &old)).unwrap();
+    let sigs = f.host.vote(&old);
+    let next = f.account.begin_law(old.clone(), f.host.vote(&old)).unwrap();
     run(&mut f.account, &f.host, next);
     assert!(f.account.begin_law(old, sigs).is_err());
 
@@ -4840,7 +4819,7 @@ fn a_device_key_adopts_a_law_and_the_account_runs_under_it() {
         .account
         .begin_act("key.remove", &args, vec![], signers, None)
         .unwrap();
-    let proofs = law_signatures(&f.host, &evidence);
+    let proofs = f.host.vote(&evidence);
     let removal = f.account.begin_law(evidence, proofs).unwrap();
     run(&mut f.account, &f.host, removal);
     assert!(!f.account.controllers().iter().any(|c| c.id == f.p));
@@ -4915,7 +4894,7 @@ impl CombineHost for CombineFixture {
     }
 
     fn adopt(&mut self, evidence: LawEvidence) -> Result<(), Failure> {
-        let proofs = law_signatures(&self.kept.host, &evidence);
+        let proofs = self.kept.host.vote(&evidence);
         let action = self.kept.account.begin_law(evidence, proofs)?;
         run(&mut self.kept.account, &self.kept.host, action);
         Ok(())
@@ -4934,7 +4913,7 @@ impl CombineHost for CombineFixture {
         if self.interrupt_before_freeze {
             return Err(Failure::Unavailable("interrupted before freeze".into()));
         }
-        let proofs = law_signatures(&self.left.host, &evidence);
+        let proofs = self.left.host.vote(&evidence);
         let action = self.left.account.begin_law(evidence, proofs)?;
         run(&mut self.left.account, &self.left.host, action);
         Ok(())
@@ -5295,7 +5274,7 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
     let evidence = copy.account.begin_law_evidence(
         LawChange::Amend(law), vec![], std::slice::from_ref(&copy.d),
     ).unwrap();
-    let action = copy.account.begin_law(evidence.clone(), law_signatures(&copy.host, &evidence)).unwrap();
+    let action = copy.account.begin_law(evidence.clone(), copy.host.vote(&evidence)).unwrap();
     run(&mut copy.account, &copy.host, action);
     let mut reader = member_session(&copy, &member);
     let key = copy.host.ids[&member].public().signing;
@@ -5343,7 +5322,7 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
         LawChange::Amend(colophon_law::Law::single(colophon_law::Validator::Nobody)),
         vec![], std::slice::from_ref(&copy.d),
     ).unwrap();
-    let action = copy.account.begin_law(evidence.clone(), law_signatures(&copy.host, &evidence)).unwrap();
+    let action = copy.account.begin_law(evidence.clone(), copy.host.vote(&evidence)).unwrap();
     run(&mut copy.account, &copy.host, action);
     let now = T0 + HOUR;
     copy.account.advance(now).unwrap();
@@ -5372,7 +5351,7 @@ fn combine_law_is_judged_under_the_kept_librarys_prior_law() {
     let descriptor = left.host.raw_controller(&left.d, "Mac", &["approve", "control"]);
     let evidence = kept.account.begin_law_evidence(
         LawChange::Amend(draft), vec![descriptor], std::slice::from_ref(&left.d)).unwrap();
-    let proofs = law_signatures(&left.host, &evidence);
+    let proofs = left.host.vote(&evidence);
     let action = kept.account.begin_law(evidence, proofs).unwrap();
     let signatures = left.host.sign(action.steps());
     assert!(kept.account.finish(action, signatures).is_err());
@@ -5380,7 +5359,7 @@ fn combine_law_is_judged_under_the_kept_librarys_prior_law() {
 
     let evidence = Account::begin_combine_law_evidence(&left.account, &kept.account,
         &labels, &kept.d).unwrap().unwrap();
-    let proofs = law_signatures(&kept.host, &evidence);
+    let proofs = kept.host.vote(&evidence);
     let action = kept.account.begin_law(evidence, proofs).unwrap();
     run(&mut kept.account, &kept.host, action);
     assert_eq!(kept.account.law_revision(), revision + 1);
@@ -5398,7 +5377,7 @@ fn combine_frozen_law_denies_new_writes_and_amendments() {
     let frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
     let evidence = f.account.begin_law_evidence(LawChange::Amend(frozen),
         vec![], std::slice::from_ref(&f.d)).unwrap();
-    let action = f.account.begin_law(evidence.clone(), law_signatures(&f.host,&evidence)).unwrap();
+    let action = f.account.begin_law(evidence.clone(), f.host.vote(&evidence)).unwrap();
     run(&mut f.account, &f.host, action);
     let member = Account::open(f.account.objects().clone(), f.account.records().to_vec(), None,
         Identity::Member(device), f.account.now_ms()).unwrap();
@@ -5407,7 +5386,7 @@ fn combine_frozen_law_denies_new_writes_and_amendments() {
     let open = colophon_law::Law::single(colophon_law::Validator::Anyone);
     let evidence = f.account.begin_law_evidence(LawChange::Amend(open), vec![],
         std::slice::from_ref(&f.d)).unwrap();
-    let action = f.account.begin_law(evidence.clone(), law_signatures(&f.host,&evidence)).unwrap();
+    let action = f.account.begin_law(evidence.clone(), f.host.vote(&evidence)).unwrap();
     let signatures = f.host.sign(action.steps());
     assert!(f.account.finish(action, signatures).is_err());
 }

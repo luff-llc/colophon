@@ -96,6 +96,7 @@ pub fn check_receipt(
 /// The members a transition's `change` would add, judged as at activation in `s` with
 /// `issued_ms` (§9.3 "A grant inside a transition"): the same function the verifier applies, so
 /// the write side refuses at prepare what a verifier would find void.
+#[cfg(feature = "v5-writers")]
 pub(crate) fn check_transition_members(
     s: &State,
     change: &serde_json::Map<String, serde_json::Value>,
@@ -155,7 +156,9 @@ pub struct Persisted {
 /// machines). An earlier build would drop them, so its checkpoints are folded again.
 /// 15: replay law changes to retire vault slots belonging to removed controllers.
 /// 16: a member keeps the approver's grant it was let in under.
-const CHECKPOINT_VERSION: u32 = 16;
+/// 17: homes, importers and links come in by a change of law, and a derived law names the acts
+/// that let members in.
+const CHECKPOINT_VERSION: u32 = 17;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {

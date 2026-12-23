@@ -330,6 +330,7 @@ fn every_act_is_reached_by_its_one_name() {
         json!({"member": "reader", "passOn": false}),
         json!({"member": "reader"}),
         json!({"member": "reader", "scope": {"notes": "read"}, "expires": 900}),
+        json!({"member": "reader"}),
         json!({"key": "passkey"}),
         json!({"key": "yubikey"}),
         json!({"key": "passkey"}),
@@ -405,8 +406,8 @@ fn a_member_is_held_to_less_and_let_up_again() {
     let more: Scope = [("notes".to_string(), Access::Write), ("books".to_string(), Access::Read)]
         .into_iter()
         .collect();
-    let widened = member_access(&held, "reader", &more).expect("grant wider access");
+    let widened = member_access(&held, "reader", &more, None).expect("grant wider access");
     assert_eq!(scope_of(member_grant(&widened, "reader").expect("updated grant")), more);
     // A member with no hold is left as it is.
-    assert_eq!(member_access(&law0, "reader", &more).expect("preserve existing terms"), law0);
+    assert_eq!(member_access(&law0, "reader", &more, Some(5)).expect("preserve existing terms"), law0);
 }

@@ -519,7 +519,7 @@ pub fn prepare_signed(
             state.check_kind_update(fields()?)?;
         }
         Kind::LinkMember { .. } => {
-            state.check_member_link(fields()?, issued_ms)?;
+            state.check_member_link(&fields()?.value("proof")?, issued_ms)?;
         }
         _ => {}
     }

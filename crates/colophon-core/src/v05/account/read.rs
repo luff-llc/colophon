@@ -475,7 +475,7 @@ impl Account {
         let signers = self.entry_signers(&added);
         st.signer_directory()
             .values()
-            .filter(|c| st.controller_in_law(&c.id()))
+            .filter(|c| st.controller_in_law(&c.id()) || st.recovery_key(&c.id()))
             .map(|c| ControllerInfo {
                 id: c.id(),
                 key: c.key().clone(),
@@ -649,7 +649,12 @@ impl Account {
                 continue;
             };
             if let Some(seq) = wanted.get(&e.digest) {
-                out.insert(*seq, e.signer_ids());
+                // A recorded change carries no signature of its own: who asked for it did it.
+                let signers = match e.value["operation"].as_str() {
+                    Some("enact") => e.value["by"].as_str().map(str::to_owned).into_iter().collect(),
+                    _ => e.signer_ids(),
+                };
+                out.insert(*seq, signers);
             }
         }
         out
@@ -1585,6 +1590,76 @@ impl Account {
         out
     }
 
+    /// One change of law in the story: what it did to people and keys, or that the rules changed.
+    fn law_line(
+        &self,
+        v: &Value,
+        who: &str,
+        label_of: &impl Fn(&str) -> String,
+    ) -> (&'static str, String) {
+        let list = |name: &str| v[name].as_array().map(Vec::as_slice).unwrap_or_default();
+        let members = |name: &str| -> Vec<String> {
+            list(name)
+                .iter()
+                .filter_map(|m| m["member"].as_str().map(label_of))
+                .collect()
+        };
+        let admitted: Vec<String> = list("members")
+            .iter()
+            .filter_map(|m| {
+                let raw = decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2).ok()?;
+                let request = crate::v05::members::Request::parse(&raw, true).ok()?;
+                let terms = crate::v05::terms::Terms::parse(
+                    m["terms"].clone(),
+                    crate::v05::terms::TermsKind::Member,
+                )
+                .ok()?;
+                Some(if terms.serves_home() {
+                    format!("{} keep the library", request.label)
+                } else {
+                    let records = terms.records().unwrap_or_default();
+                    format!("{} {}", request.label, english_access(records))
+                })
+            })
+            .collect();
+        let added: Vec<String> = list("keys")
+            .iter()
+            .filter_map(|k| k["label"].as_str().map(str::to_owned))
+            .collect();
+        let (removed, given) = (members("removed"), members("access"));
+        let mut did = Vec::new();
+        if !admitted.is_empty() {
+            did.push(("granted", format!("let {}", admitted.join(" and "))));
+        }
+        if !added.is_empty() {
+            did.push(("keyAdded", format!("added the key {}", added.join(" and "))));
+        }
+        if !given.is_empty() {
+            did.push(("widened", format!("gave {} more access", given.join(" and "))));
+        }
+        if !removed.is_empty() {
+            did.push(("revoked", format!("ended the access of {}", removed.join(" and "))));
+        }
+        if !list("links").is_empty() {
+            did.push(("linked", "linked a member to a person".to_owned()));
+        }
+        match v["operation"].as_str() {
+            Some("cancel") => return ("lawCancelled", format!("{who} cancelled the waiting changes.")),
+            Some("enact") => return ("lawEnacted", "A waiting change of the rules took effect.".into()),
+            Some("act") => return ("acted", format!("{who} recorded an act.")),
+            _ => {}
+        }
+        let waits = matches!(v["operation"].as_str(), Some("propose" | "proposeRecovery"));
+        if did.is_empty() {
+            let verb = if waits { "asked to change" } else { "changed" };
+            return ("law", format!("{who} {verb} the library's rules."));
+        }
+        let event = if waits { "proposed" } else { did[0].0 };
+        let text: Vec<String> = did.into_iter().map(|(_, text)| text).collect();
+        let asked = if waits { " (waiting)" } else { "" };
+        (event, format!("{who} {}{asked}.", text.join(", ")))
+    }
+
     /// The plain-language story: authority entries in order, then what each member wrote,
     /// with held and refused records marked.
     pub fn ledger(&self) -> Vec<LedgerEntry> {
@@ -1665,6 +1740,7 @@ impl Account {
                         subject.as_deref().map(label_of).unwrap_or_default()
                     ),
                 ),
+                "law" => self.law_line(v, &who, &label_of),
                 "endSessions" => ("sessionsEnded", format!("{who} ended a member's sessions.")),
                 "keyring" => ("keyring", format!("{who} changed the keyring.")),
                 "vault" => ("vault", format!("{who} rotated the vault.")),

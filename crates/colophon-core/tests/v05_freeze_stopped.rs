@@ -25,7 +25,7 @@ use colophon_core::v05::pairing::FailureLimiter;
 use colophon_core::v05::records::Level;
 use colophon_core::v05::slots::SlotPlan;
 use colophon_core::v05::engine::{Engine as AccountEngine, EngineOptions};
-use support::{Host, MemSource};
+use support::{run, Host, MemSource};
 use colophon_core::v05::write::authority::TransitionRule;
 use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::{format_date, SignatureResult};
@@ -41,11 +41,6 @@ struct Fixture {
     d: String,
     member: String,
     account: Account,
-}
-
-fn run(a: &mut Account, host: &Host, action: PendingAction) -> Finished {
-    let sigs = host.sign(action.steps());
-    a.finish(action, sigs).unwrap()
 }
 
 /// One device key (approve, control), no recovery set and no home: an activation is final at

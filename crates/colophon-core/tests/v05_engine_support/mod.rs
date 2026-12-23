@@ -107,6 +107,28 @@ impl Host {
         seed[..4].copy_from_slice(&self.counter.to_le_bytes());
         seed
     }
+    /// Each signer's signature over the statement of a change of law.
+    pub fn vote(&self, evidence: &LawEvidence) -> Vec<SignatureResult> {
+        let bytes = evidence.statement_bytes();
+        evidence
+            .signers()
+            .iter()
+            .map(|id| match (self.ids.get(id), &self.passkey) {
+                (Some(key), _) => SignatureResult {
+                    signature: key.sign(&bytes).to_vec(),
+                    assertion: None,
+                },
+                (None, Some((auth, passkey))) if passkey == id => {
+                    let a = auth.assertion(&bytes, RP, ORIGIN, 0x05, false).unwrap();
+                    SignatureResult {
+                        signature: a.signature,
+                        assertion: Some((a.assertion.authenticator_data, a.assertion.client_data)),
+                    }
+                }
+                _ => panic!("no key {id}"),
+            })
+            .collect()
+    }
     pub fn sign(&self, steps: &[SigningStep]) -> Vec<SignatureResult> {
         steps
             .iter()
@@ -184,9 +206,36 @@ impl Host {
     }
 }
 
-pub fn run(a: &mut Account, host: &Host, action: PendingAction) -> Finished {
+/// What a host signs: an action, or a change of law that needs its statement signed first.
+pub trait Signed {
+    fn action(self, a: &Account, host: &Host) -> PendingAction;
+}
+impl Signed for PendingAction {
+    fn action(self, _: &Account, _: &Host) -> PendingAction {
+        self
+    }
+}
+impl Signed for LawEvidence {
+    fn action(self, a: &Account, host: &Host) -> PendingAction {
+        let votes = host.vote(&self);
+        a.begin_law(self, votes).unwrap()
+    }
+}
+
+pub fn run(a: &mut Account, host: &Host, action: impl Signed) -> Finished {
+    let action = action.action(a, host);
     let sigs = host.sign(action.steps());
     a.finish(action, sigs).unwrap()
+}
+
+/// Do one named act of the law, signed by the device key.
+pub fn act(f: &mut Fixture, name: &str, args: Value) -> Finished {
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_act(name, &args, vec![], std::slice::from_ref(&f.d), Some(seed))
+        .unwrap();
+    run(&mut f.account, &f.host, evidence)
 }
 
 pub struct Fixture {
@@ -1138,20 +1187,12 @@ pub fn appoint_home(f: &mut Fixture) -> String {
         assertion: None,
     };
     let req = finish_request(&prepared, &sig).unwrap();
-    let change = Change::homes(
-        json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}),
+    act(
+        f,
+        "home.add",
+        json!({"request": b64(&req.raw), "terms": {"serves": ["home"]}}),
     );
-    let action = f
-        .account
-        .begin_transition(
-            &change,
-            &[f.d.clone(), f.k.clone()],
-            TransitionRule::Control,
-        )
-        .unwrap();
-    run(&mut f.account, &f.host, action);
-    let rec = f.account.record_due().unwrap();
-    assert_eq!(rec.len(), 1);
+    assert_eq!(f.account.homes().len(), 1);
     h
 }
 
@@ -1269,8 +1310,9 @@ pub fn engine_finish(
     e: &mut AccountEngine<MemSource>,
     host: &Host,
     src: &MemSource,
-    action: PendingAction,
+    action: impl Signed,
 ) -> colophon_core::v05::engine::Written {
+    let action = action.action(e.account(), host);
     let sigs = host.sign(action.steps());
     let w = e.finish_write(action, sigs).unwrap();
     src.publish_stores(&w.stores);

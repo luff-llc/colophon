@@ -466,13 +466,18 @@ pub(crate) fn parse_transition_grant(
     fields.finish_closed()?;
     check_granted(&request, &terms, namespaces, known_keys, issued_ms)?;
     if home {
-        require(terms.serves_home(), "an appointed home must serve home")?;
-        require(
-            terms.records().is_none() && terms.services().is_none() && !terms.import(),
-            "an appointed home cannot receive records, services or import",
-        )?;
+        check_home_terms(&terms)?;
     }
     Ok((request, terms, unknown))
+}
+
+/// A home carries the account's state and nothing else.
+pub(crate) fn check_home_terms(terms: &Terms) -> Result<()> {
+    require(terms.serves_home(), "an appointed home must serve home")?;
+    require(
+        terms.records().is_none() && terms.services().is_none() && !terms.import(),
+        "an appointed home cannot receive records, services or import",
+    )
 }
 
 impl Grant {
@@ -607,6 +612,38 @@ impl Widen {
         let terms = Terms::parse(serde_json::json!({"records": value}), TermsKind::Member)?;
         terms.unknown().check()?;
         Ok(terms.records().ok_or_else(|| malformed("widen needs records"))?.to_vec())
+    }
+}
+
+/// More for a member already in: a later end, wider record access, or both.
+pub(crate) struct AccessChange {
+    pub member: String,
+    pub expires_ms: Option<i64>,
+    pub records: Vec<super::terms::RecordsEntry>,
+    /// Every epoch of a newly readable namespace, and epochs made while the member had ended.
+    pub shares: Vec<EpochSeals>,
+}
+
+impl AccessChange {
+    pub fn parse(mut fields: Obj) -> Result<Self> {
+        let member = fields.key_id("member")?;
+        let expires_ms = match fields.opt_string("expires")? {
+            Some(s) => Some(crate::v05::encoding::date(&s, "expires")?),
+            None => None,
+        };
+        let records = match fields.opt_value("records")? {
+            Some(records) => Widen::parse_records(records)?,
+            None => Vec::new(),
+        };
+        let mut unknown = Unknown::default();
+        let shares = parse_epochs(fields.array("shares")?, "shares", &mut unknown)?;
+        unknown.check()?;
+        fields.finish_closed()?;
+        require(
+            !records.is_empty() || expires_ms.is_some(),
+            "a change of access gives records or a later end",
+        )?;
+        Ok(Self { member, expires_ms, records, shares })
     }
 }
 

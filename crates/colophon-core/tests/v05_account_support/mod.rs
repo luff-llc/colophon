@@ -88,6 +88,28 @@ impl Host {
         self.counter += 1;
         [self.counter; 32]
     }
+    /// Each signer's signature over the statement of a change of law.
+    pub(super) fn vote(&self, evidence: &LawEvidence) -> Vec<SignatureResult> {
+        let bytes = evidence.statement_bytes();
+        evidence
+            .signers()
+            .iter()
+            .map(|id| match (self.ids.get(id), &self.passkey) {
+                (Some(key), _) => SignatureResult {
+                    signature: key.sign(&bytes).to_vec(),
+                    assertion: None,
+                },
+                (None, Some((auth, passkey))) if passkey == id => {
+                    let a = auth.assertion(&bytes, RP, ORIGIN, 0x05, false).unwrap();
+                    SignatureResult {
+                        signature: a.signature,
+                        assertion: Some((a.assertion.authenticator_data, a.assertion.client_data)),
+                    }
+                }
+                _ => panic!("no key {id}"),
+            })
+            .collect()
+    }
     pub(super) fn sign(&self, steps: &[SigningStep]) -> Vec<SignatureResult> {
         steps
             .iter()
@@ -169,9 +191,36 @@ impl Host {
     }
 }
 
-pub(super) fn run(a: &mut Account, host: &Host, action: PendingAction) -> Finished {
+/// What a host signs: an action, or a change of law that needs its statement signed first.
+pub(super) trait Signed {
+    fn action(self, a: &Account, host: &Host) -> PendingAction;
+}
+impl Signed for PendingAction {
+    fn action(self, _: &Account, _: &Host) -> PendingAction {
+        self
+    }
+}
+impl Signed for LawEvidence {
+    fn action(self, a: &Account, host: &Host) -> PendingAction {
+        let votes = host.vote(&self);
+        a.begin_law(self, votes).unwrap()
+    }
+}
+
+pub(super) fn run(a: &mut Account, host: &Host, action: impl Signed) -> Finished {
+    let action = action.action(a, host);
     let sigs = host.sign(action.steps());
     a.finish(action, sigs).unwrap()
+}
+
+/// Do one named act of the law, signed by the device key.
+pub(super) fn act(f: &mut Fixture, name: &str, args: Value) -> Finished {
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_act(name, &args, vec![], std::slice::from_ref(&f.d), Some(seed))
+        .unwrap();
+    run(&mut f.account, &f.host, evidence)
 }
 
 pub(super) struct Fixture {

@@ -7,8 +7,10 @@
 
 use super::{model_time, State};
 use crate::v05::history::MemberRecord;
-use crate::v05::terms::{Access, RecordsEntry, ServicesEntry, Terms};
-use crate::v05::{bad_signature, Result};
+use crate::v05::encoding::Obj;
+use crate::v05::members::AccessChange;
+use crate::v05::terms::{Access, RecordsEntry, ServicesEntry, Terms, TermsKind};
+use crate::v05::{bad_signature, malformed, require, Result};
 use colophon_law::exact::Speakers;
 use colophon_law::modules::approvers::{may_hand, service_act, Handing};
 use colophon_law::modules::{grant, grants};
@@ -66,7 +68,7 @@ impl State {
         Speakers::compute(&world, signers).speaks(signers, law.validator(law.level_of(act)))
     }
 
-    /// The limits on `grant`, `renew` and `widen`. `None`: the signers' own standing allows
+    /// The limits on `member.add` and `member.access`. `None`: the signers' own standing allows
     /// it. Otherwise the live grant that covers all of `records`, `services` and the end.
     fn handed_under(
         &self,
@@ -131,6 +133,38 @@ impl State {
         )
     }
 
+    /// What `admit` lets the signers do, checked before anyone signs.
+    pub(crate) fn check_admit(
+        &self,
+        act: &str,
+        carried: &super::Carried,
+        signers: &[String],
+        issued_ms: i64,
+    ) -> Result<()> {
+        if !self.permits_at(signers, act, issued_ms) {
+            return Err(bad_signature("the signers may not let members in"));
+        }
+        for member in &carried.members {
+            let terms = Terms::parse(member["terms"].clone(), TermsKind::Member)?;
+            require(
+                !terms.serves_home() && !terms.import(),
+                "a home or an importer is admitted by a change of law",
+            )?;
+            self.check_admission(act, signers, issued_ms, &terms)?;
+        }
+        for item in &carried.access {
+            let change = AccessChange::parse(Obj::new(item.clone(), "access[]")?)?;
+            let member = self
+                .members
+                .iter()
+                .rev()
+                .find(|m| m.request.member_id() == change.member)
+                .ok_or_else(|| malformed("the member does not exist"))?;
+            self.check_extension(act, signers, issued_ms, member, change.expires_ms, &change.records)?;
+        }
+        Ok(())
+    }
+
     /// More time (`ends_ms`) or more records for a member. Under a grant, only for a member
     /// that same grant let in, so nothing it gives outlives it. The answer is the member's
     /// `via` afterwards: an owner who renews a member takes it over.
@@ -144,8 +178,7 @@ impl State {
         more: &[RecordsEntry],
     ) -> Result<Option<Via>> {
         if self.stands_for(signers, act, issued_ms) {
-            let taken_over = act == "renew" && ends_ms.is_some();
-            return Ok(member.via.clone().filter(|_| !taken_over));
+            return Ok(member.via.clone().filter(|_| ends_ms.is_none()));
         }
         let Some(had) = &member.via else {
             return Err(bad_signature(

@@ -151,23 +151,43 @@ pub fn member_add(law: &Law, id: &str, pass_on: bool) -> Result<Law, Refused> {
 
 /// `member.access`: a member already in is given more to read or write. Its terms say what;
 /// they travel in the same entry, and the law itself only has to carry the member's grant. A
-/// member the law holds to less (`member.limit`) is let up to `scope` in those namespaces.
-pub fn member_access(law: &Law, id: &str, scope: &Scope) -> Result<Law, Refused> {
-    let Some(g) = member_grant(law, id) else {
+/// member the law holds to less (`member.limit`) is let up to `scope` in those namespaces, and
+/// one whose grant ends sooner than `expires` (seconds since the Unix epoch) is let in until then.
+pub fn member_access(
+    law: &Law,
+    id: &str,
+    scope: &Scope,
+    expires: Option<u64>,
+) -> Result<Law, Refused> {
+    let Some(had) = member_grant(law, id) else {
         return refuse("that key is not a member");
     };
-    let mut next = law.clone();
-    if limited(g) {
-        let mut held = scope_of(g);
+    let mut g = had.clone();
+    if limited(had) && !scope.is_empty() {
+        let mut held = scope_of(had);
         for (ns, access) in scope {
             let e = held.entry(ns.clone()).or_insert(*access);
             *e = (*e).max(*access);
         }
-        let mut g = g.clone();
         g.acts = std::iter::once(MEMBER.to_owned()).chain(scope_acts(&held)).collect();
+    }
+    if let (Some(ends), Some(expires)) = (g.expires, expires) {
+        g.expires = Some(ends.max(expires));
+    }
+    let mut next = law.clone();
+    if g != *had {
         put_grant(&mut next, g);
     }
     Ok(next)
+}
+
+/// `member.link`: a member already in is said to be a person's own key. The proof the person's
+/// key signed travels in the same entry; the law only has to carry the member's grant.
+pub fn member_link(law: &Law, id: &str) -> Result<Law, Refused> {
+    if member_grant(law, id).is_none() {
+        return refuse("that key is not a member");
+    }
+    Ok(law.clone())
 }
 
 /// The grant that says `id` belongs in this library, if the law carries one.

@@ -762,6 +762,13 @@ impl RecordAuthority {
                     member_links.entry(link.member).or_default().push(*seq);
                 }
             }
+            if kind == Some("law") {
+                for proof in v.get("links").and_then(Value::as_array).into_iter().flatten() {
+                    if let Ok(link) = super::member_link::MemberLink::parse(proof) {
+                        member_links.entry(link.member).or_default().push(*seq);
+                    }
+                }
+            }
             // A change of law that admits members carries each one's shares with it.
             let admitted: Vec<Value> = if kind == Some("law") {
                 ["members", "access"]

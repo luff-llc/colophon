@@ -154,9 +154,10 @@ mod unlock;
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
+#[cfg(feature = "v5-writers")]
+pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 pub use action::{LawChange, LawEvidence, 
-    ActionInfo, AddController, AddMode, CallTarget, Change, Finished, HomeCall, KeyringEdit, PendingAction,
-    RevokeKeep, SignerChoice,
+    ActionInfo, CallTarget, Finished, HomeCall, PendingAction, SignerChoice,
 };
 pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry};
 pub use read::Standing;

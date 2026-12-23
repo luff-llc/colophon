@@ -120,6 +120,20 @@ impl MemberRecord {
         self.terms.records()?.iter().find(|e| e.namespace == namespace)
     }
 
+    /// A later end is for a member that has one: after what it has and after `issued`.
+    pub(crate) fn check_later_end(&self, issued: i64, expires_ms: i64) -> Result<()> {
+        use crate::v05::require;
+        require(
+            self.revoked_seq.is_none() && self.provisional.is_none(),
+            "a later end for a member that isn't current",
+        )?;
+        require(expires_ms > issued, "the later end must be after issued")?;
+        require(
+            self.expires_ms.is_some_and(|current| expires_ms > current),
+            "a later end must extend the member's end",
+        )
+    }
+
     /// Validate the proposed changes and return exactly the namespaces newly readable.
     pub(crate) fn check_widen<'a>(
         &self,
@@ -328,7 +342,7 @@ pub struct State {
     pub(crate) suspensions: Vec<Suspension>,
     rate: Vec<RateItem>,
     retiring: Option<Retiring>,
-    excused: BTreeSet<String>,
+    pub(super) excused: BTreeSet<String>,
     pub(crate) points: BTreeSet<Vec<u8>>,
     /// `(seq, digest)` of the entry each `resolve` activation on this branch kept.
     #[serde(default)]
@@ -752,12 +766,10 @@ impl State {
 
     pub(crate) fn check_member_link(
         &self,
-        mut fields: Obj,
+        proof: &Value,
         issued: i64,
-    ) -> Result<(crate::v05::member_link::MemberLink, Value)> {
-        let proof = fields.value("proof")?;
-        fields.finish_closed()?;
-        let link = crate::v05::member_link::MemberLink::parse(&proof)?;
+    ) -> Result<crate::v05::member_link::MemberLink> {
+        let link = crate::v05::member_link::MemberLink::parse(proof)?;
         crate::v05::require(
             link.project == self.account,
             "member.link: proof names another project",
@@ -767,9 +779,21 @@ impl State {
             "member.link: proof must name a current project member",
         )?;
         if link.person == self.account {
-            crate::v05::member_link::verify_local(&proof, self, issued)?;
+            crate::v05::member_link::verify_local(proof, self, issued)?;
         }
-        Ok((link, proof))
+        Ok(link)
+    }
+
+    /// Keep a person's claim to a member of this library.
+    pub(super) fn link_member(&mut self, proof: Value, seq: u64, issued: i64) -> Result<()> {
+        let link = self.check_member_link(&proof, issued)?;
+        self.member_links.insert(link.member.clone(), proof);
+        if link.person == self.account {
+            self.local_link_signers.insert(link.member, link.controller);
+        } else if self.local_link_signers.remove(&link.member).is_some() {
+            self.record_controller_member(link.member, seq, issued);
+        }
+        Ok(())
     }
 
     fn record_controller_member(&mut self, member: String, seq: u64, at: i64) {
@@ -886,6 +910,17 @@ impl State {
             .into_iter()
             .find(|m| m.request.member_id() == id)
             .map(|m| m.request.signing.clone())
+    }
+    /// The current homes, the one that orders changes first.
+    pub(crate) fn homes_in_order(&self) -> Vec<String> {
+        let first = self.primary_home();
+        let mut homes: Vec<_> = self
+            .current_homes()
+            .iter()
+            .map(|m| m.request.member_id())
+            .collect();
+        homes.sort_by_key(|id| Some(id) != first.as_ref());
+        homes
     }
     /// The home that orders this library's changes and stamps their receipts.
     pub fn main_home(&self) -> Option<String> {
@@ -3983,15 +4018,8 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
         }
         "member.link" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
-            let (link, proof) = s.check_member_link(fields, e.issued)?;
             charge_rate(&mut n, e, false)?;
-            n.member_links.insert(link.member.clone(), proof);
-            if link.person == s.account {
-                n.local_link_signers
-                    .insert(link.member.clone(), link.controller);
-            } else if n.local_link_signers.remove(&link.member).is_some() {
-                n.record_controller_member(link.member, e.seq, e.issued);
-            }
+            n.link_member(link_proof(fields)?, e.seq, e.issued)?;
         }
         "kind.update" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
@@ -4057,6 +4085,12 @@ fn check_immediate_tail(s: &State, e: &Entry, undecidable: bool) -> Step<()> {
         return Err(Failure::NewerFormat("a signer's key form is unknown".into()).into());
     }
     Ok(())
+}
+
+fn link_proof(mut fields: Obj) -> Result<Value> {
+    let proof = fields.value("proof")?;
+    fields.finish_closed()?;
+    Ok(proof)
 }
 
 fn fields_member(v: &Value) -> Result<String> {

@@ -58,7 +58,7 @@ fn is_member(f: &Fixture, id: &str) -> bool {
     f.account.members().iter().any(|m| m.member.id == id)
 }
 
-fn refused(r: colophon_core::v05::Result<colophon_core::v05::account::PendingAction>) -> String {
+fn refused<T>(r: colophon_core::v05::Result<T>) -> String {
     match r {
         Ok(_) => panic!("the approval was prepared"),
         Err(e) => e.code(),

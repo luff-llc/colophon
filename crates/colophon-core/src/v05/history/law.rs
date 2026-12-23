@@ -8,7 +8,7 @@ use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
 use crate::v05::calls::HOME_PURPOSES;
 use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
-use crate::v05::members::AuthorityHeader;
+use crate::v05::members::{AccessChange, AuthorityHeader};
 use crate::v05::signature::{AuthorityRule, PreparedKeys};
 use crate::v05::terms::Access;
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
@@ -64,8 +64,19 @@ fn make_statement(state: &State, what: model::What, recovery: bool) -> model::St
     let law = state.law_in_force();
     let validator = if recovery { &law.recovery } else { &law.amend };
     let mut pending = validator.accounts();
-    if what == model::What::Act("cancel".into()) {
-        pending.extend(state.law_in_force().veto.accounts());
+    if let model::What::Act(act) = &what {
+        if act == "cancel" {
+            pending.extend(law.veto.accounts());
+        } else {
+            let level = law.level_of(act);
+            pending.extend(law.validator(level).accounts());
+            pending.extend(
+                law.grants
+                    .iter()
+                    .filter(|g| level != Level::Amend && g.covers(level, act))
+                    .flat_map(|g| g.holder.accounts()),
+            );
+        }
     }
     let mut visited = BTreeSet::new();
     while let Some((account, level)) = pending.pop() {
@@ -94,6 +105,9 @@ pub enum Change<'a> {
     ProposeRecovery(&'a Law),
     /// Invalidate pending proposals by advancing the revision.
     Cancel,
+    /// Let members in, or give members more, at the act's own level: the law stays as it is
+    /// but for the grants of who comes in.
+    Admit,
     /// Record a named act under the target's law.
     Act,
 }
@@ -121,8 +135,11 @@ pub struct Carried {
     /// The members the change admits: each its signed request, the terms it is given and the
     /// epoch shares sealed to it.
     pub members: Vec<Value>,
-    /// Wider record access for members already in: each `{"member", "records", "shares"}`.
+    /// More for members already in: each `{"member"}` with wider record access (`"records"`,
+    /// `"shares"`), a later end (`"expires"`), or both.
     pub access: Vec<Value>,
+    /// Proofs a person's own key signed, each saying a member is that person's.
+    pub links: Vec<Value>,
     /// For each member the change ends, what is kept of what it wrote.
     pub removed: Vec<Value>,
     /// For each writing permission lost by a continuing member, its approved digests.
@@ -151,6 +168,7 @@ pub fn signed_body_with(
             json!({"operation":"proposeRecovery", "law":file::law_json(law)})
         }
         Change::Cancel => json!({"operation":"cancel"}),
+        Change::Admit => json!({"operation":"admit"}),
         Change::Act => json!({"operation":"act"}),
     };
     if !carried.accounts.is_empty() {
@@ -164,6 +182,7 @@ pub fn signed_body_with(
     for (name, items) in [
         ("members", &carried.members),
         ("access", &carried.access),
+        ("links", &carried.links),
         ("removed", &carried.removed),
         ("retained", &carried.retained),
     ] {
@@ -265,6 +284,7 @@ pub const MEMBER: &str = "member";
 /// A k-of-n over distinct control units. Keys with the same holder are alternatives.
 pub fn derived_law(keyring: &Keyring) -> Law {
     let mut units: BTreeMap<String, Vec<Validator>> = BTreeMap::new();
+    let mut recover: BTreeMap<String, Vec<Validator>> = BTreeMap::new();
     let mut approvers = Vec::new();
     let mut rekey = Vec::new();
     for (id, c) in &keyring.controllers {
@@ -278,6 +298,12 @@ pub fn derived_law(keyring: &Keyring) -> Law {
         if c.has(&Role::Approve) {
             approvers.push(key.clone());
         }
+        if c.has(&Role::Recover) {
+            recover
+                .entry(keyring.unit_of(c))
+                .or_default()
+                .push(key.clone());
+        }
         if c.has(&Role::Control) || c.has(&Role::Recover) {
             rekey.push(key);
         }
@@ -287,6 +313,12 @@ pub fn derived_law(keyring: &Keyring) -> Law {
     let single = keyring.policy.member_rule() == MemberRule::Single;
     let mut law = Law::single(amend);
     law.default_level = Level::Amend;
+    // The recovery keys change the law too, but only after the library's recovery delay.
+    if !recover.is_empty() {
+        let units = recover.into_values().map(either).collect();
+        law.recovery = Validator::AtLeast(keyring.recover_threshold as usize, units);
+        law.recovery_delay = keyring.policy.recovery_delay();
+    }
     // Every legacy controller may read. Approval and rekey are distinct rules, so the
     // extra single-key rekey authority is a grant confined to that one sensitive act.
     law.use_ = either(keyring.controllers.keys().cloned().map(Validator::Key));
@@ -310,7 +342,15 @@ pub fn derived_law(keyring: &Keyring) -> Law {
     }
     law.levels.insert("read".into(), Level::Use);
     law.levels.insert("rekey".into(), Level::Sensitive);
-    for act in ["grant", "renew", "widen", "revoke", "endSessions"] {
+    for act in [
+        "member.add",
+        "member.access",
+        "grant",
+        "renew",
+        "widen",
+        "revoke",
+        "endSessions",
+    ] {
         law.levels.insert(act.into(), Level::Sensitive);
     }
     law.levels.insert(MEMBER.into(), Level::Use);
@@ -539,6 +579,11 @@ impl State {
         self.controller_ids().contains(id)
     }
 
+    /// Whether the law's recovery rule names this key.
+    pub(crate) fn recovery_key(&self, id: &str) -> bool {
+        self.law_in_force().recovery.keys().iter().any(|key| key == id)
+    }
+
     pub(crate) fn controller_ids(&self) -> BTreeSet<String> {
         if !self.adopted() {
             // The use validator in a derived law lists exactly the keyring's controllers.
@@ -614,8 +659,10 @@ impl State {
                 && (self.permits_at(std::slice::from_ref(&id), purpose, at_ms)
                     // Letting someone in is judged on the history and lands at a home, so a key
                     // that may do it may read and write there. What it wrote is judged as ever.
+                    // So may a recovery key, which has a change of law to hand in.
                     || (HOME_PURPOSES.contains(&purpose)
-                        && self.permits_at(&[id], "grant", at_ms)))
+                        && (self.recovery_key(&id)
+                            || self.permits_at(&[id], "member.add", at_ms))))
         } else {
             crate::v05::calls::controller_allows_call(controller, controller, audience, purpose)
         }
@@ -1249,7 +1296,7 @@ impl State {
         };
         let law = match operation.as_str() {
             "amend" | "propose" | "proposeRecovery" => Some(fields.value("law")?),
-            "cancel" | "act" => None,
+            "cancel" | "act" | "admit" => None,
             _ => return Err(malformed("unreadable law operation").into()),
         };
         let statement = file::parse_statement(&fields.value("statement")?)
@@ -1311,16 +1358,44 @@ impl State {
         )?;
         let keys = model::keys_for(&signed, &statement);
         let founded = self.owned_laws(fields.opt_value("accounts")?, law.is_some())?;
-        let admitted = self.admitted_members(fields.opt_value("members")?, entry, law.is_some())?;
+        let admits = operation == "admit";
+        let admitted = self.admitted_members(
+            fields.opt_value("members")?,
+            entry,
+            law.is_some(),
+            admits,
+        )?;
         let removed = removed_members(fields.opt_value("removed")?, law.is_some())?;
         let retained = fields.opt_value("retained")?;
         require(
             retained.is_none() || law.is_some(),
             "only a change of law retains writing",
         )?;
-        let access = fields.opt_value("access")?;
-        require(access.is_none() || law.is_some(), "only a change of law widens access")?;
+        let access = access_changes(fields.opt_value("access")?, law.is_some() || admits)?;
+        let links = match fields.opt_value("links")? {
+            None => Vec::new(),
+            Some(Value::Array(proofs)) if law.is_some() && !proofs.is_empty() => proofs,
+            _ => return Err(malformed("only a change of law links members, one proof each").into()),
+        };
         fields.finish_closed()?;
+        if admits {
+            require(
+                directory.len() == self.signer_directory().len(),
+                "admitting a member adds no keys",
+            )?;
+            require(
+                model::permits_statement(
+                    &world,
+                    model_time(entry.issued),
+                    evidence::DOMAIN,
+                    &signed,
+                    &statement,
+                ),
+                "the signers may not let members in",
+            )
+            .map_err(|refused| bad_signature(refused.detail()))?;
+            return Ok(self.admit(entry, &statement, &keys, admitted, access)?);
+        }
         if act {
             let model::What::Act(name) = &statement.what else {
                 return Err(malformed("expected an ordinary act statement").into());
@@ -1541,9 +1616,14 @@ impl State {
             let id = m.request.member_id();
             let was = self.law_in_force().grants.iter().any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER));
             let is = next.constitution.law.0.grants.iter().any(|g| g.id == id);
-            if was && !is && m.revoked_seq.is_none() && m.home == super::state::HomeStatus::NotHome {
+            if was && !is && m.revoked_seq.is_none() {
                 m.revoked_seq = Some(entry.seq);
-                ended_members.insert(id);
+                if m.home == super::state::HomeStatus::NotHome {
+                    ended_members.insert(id);
+                } else {
+                    // Nothing recorded before waits any longer for a home that is out.
+                    next.excused.insert(id);
+                }
             }
         }
         require(
@@ -1556,7 +1636,9 @@ impl State {
             next.members[index].writing.push(change);
         }
         // A key the change admits is a member from here on: the law's grant says it belongs,
-        // its request and terms say who it is and what it may read and write.
+        // its request and terms say who it is and what it may read and write. A home also
+        // needs its place in the law.
+        let places = colophon_law::modules::places::homes(next.law_in_force());
         for member in admitted {
             let id = member.request.member_id();
             require(
@@ -1566,30 +1648,37 @@ impl State {
                     .any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER)),
                 "an admitted member needs its grant in the same law",
             )?;
-            for point in [&member.request.signing, &member.request.agreement] {
-                next.points.insert(point.clone());
-                next.points.insert(crate::v05::ids::key_id(point).into_bytes());
-            }
-            next.members.push(member);
+            require(
+                !member.terms.serves_home() || places.contains(&id),
+                "an admitted home needs its place in the same law",
+            )?;
+            next.let_in(member)?;
         }
-        // Wider access for a member already in, as a `widen` gave it.
-        if let Some(access) = access {
-            let Value::Array(items) = access else {
-                return Err(malformed("expected the access changes").into());
-            };
-            require(!items.is_empty(), "an empty access list is left out")?;
-            for item in items {
-                let w = crate::v05::members::Widen::parse(Obj::new(item, "access[]")?)?;
-                require(
-                    next.member_granted_at(&w.member, false, entry.issued),
-                    "access is widened only for a member the law grants",
-                )?;
-                let (index, sealed) = next.widened(entry.issued, &w, false)?;
-                next.members[index].widen(entry.seq, w.records, sealed);
-            }
+        for change in access {
+            // Shares may miss epochs made while the change waited, which the member is owed.
+            next.give_more(entry, change, false, None)?;
+        }
+        for proof in links {
+            next.link_member(proof, entry.seq, entry.issued)?;
         }
         Ok(next)
     }
+}
+
+/// What an entry gives members already in (`access`).
+fn access_changes(value: Option<Value>, allowed: bool) -> Result<Vec<AccessChange>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    require(allowed, "this change does not give members more")?;
+    let Value::Array(items) = value else {
+        return Err(malformed("expected the access changes"));
+    };
+    require(!items.is_empty(), "an empty access list is left out")?;
+    items
+        .into_iter()
+        .map(|item| AccessChange::parse(Obj::new(item, "access[]")?))
+        .collect()
 }
 
 /// The members an entry says it ends (`removed`), each with what is kept of what it wrote:
@@ -1618,19 +1707,153 @@ fn removed_members(value: Option<Value>, changes_law: bool) -> Result<Vec<String
 }
 
 impl State {
-    /// The members an entry admits (`members`): what a `grant` entry carried, inside the change
-    /// of law that grants the membership. Every rule of an admitted member holds (§9.2); the
-    /// shares may miss epochs made while the change waited, which the member is then owed.
+    /// Members let in, or given more, by signers the law lets do that one act without a change
+    /// of law. A signer who may only through a grant gives no more than the grant does.
+    fn admit(
+        &self,
+        entry: &Entry,
+        statement: &model::Statement,
+        signers: &[String],
+        admitted: Vec<MemberRecord>,
+        access: Vec<AccessChange>,
+    ) -> Result<Self> {
+        let model::What::Act(act) = &statement.what else {
+            return Err(malformed("expected the act that lets members in"));
+        };
+        let mut next = self.clone();
+        match act.as_str() {
+            "member.add" => {
+                require(
+                    !admitted.is_empty() && access.is_empty(),
+                    "member.add carries the members it lets in",
+                )?;
+                for mut member in admitted {
+                    member.via =
+                        self.check_admission(act, signers, entry.issued, &member.terms)?;
+                    // The member's grant joins the law when the entry is finished.
+                    next.let_in(member)?;
+                }
+            }
+            "member.access" => {
+                require(
+                    admitted.is_empty() && !access.is_empty(),
+                    "member.access carries what it gives",
+                )?;
+                for change in access {
+                    next.give_more(entry, change, true, Some(signers))?;
+                }
+            }
+            _ => return Err(malformed("only member.add and member.access admit")),
+        }
+        Ok(next)
+    }
+
+    /// A new member, whose keys nobody in the library's history has used.
+    fn let_in(&mut self, member: MemberRecord) -> Result<()> {
+        for point in [&member.request.signing, &member.request.agreement] {
+            require(
+                self.points.insert(point.clone())
+                    && self
+                        .points
+                        .insert(crate::v05::ids::key_id(point).into_bytes()),
+                "an admitted member reuses a principal key",
+            )?;
+        }
+        self.members.push(member);
+        Ok(())
+    }
+
+    /// More for a member already in: a later end, wider record access, or both. `admitting` is
+    /// who signs when no change of law does.
+    fn give_more(
+        &mut self,
+        entry: &Entry,
+        change: AccessChange,
+        complete: bool,
+        admitting: Option<&[String]>,
+    ) -> Result<()> {
+        let AccessChange { member, expires_ms, records, shares } = change;
+        require(
+            self.member_granted_at(&member, false, entry.issued),
+            "access is given only to a member the law grants",
+        )?;
+        let index = self
+            .members
+            .iter()
+            .rposition(|m| m.request.member_id() == member)
+            .ok_or_else(|| malformed("access for an unknown member"))?;
+        let m = &self.members[index];
+        let via = match admitting {
+            Some(signers) => self.check_extension(
+                "member.access",
+                signers,
+                entry.issued,
+                m,
+                expires_ms,
+                &records,
+            )?,
+            // Whoever may change the law takes a member it renews over from its approver.
+            None => m.via.clone().filter(|_| expires_ms.is_none()),
+        };
+        let mut m = m.clone();
+        m.via = via;
+        if let Some(expires) = expires_ms {
+            m.check_later_end(entry.issued, expires)?;
+            m.expires_ms = Some(expires);
+            m.renewals.push((entry.seq, expires));
+        }
+        let mut added: BTreeSet<String> = BTreeSet::new();
+        if !records.is_empty() {
+            require(
+                m.home == state::HomeStatus::NotHome,
+                "a home reads and writes no records",
+            )?;
+            added.extend(
+                m.check_widen(entry.issued, &self.namespaces, &records)?
+                    .into_iter()
+                    .map(str::to_owned),
+            );
+            m.widen(entry.seq, records, BTreeSet::new());
+        }
+        for share in &shares {
+            share.check_share(&member, &m.terms, Some(&self.epochs))?;
+            require(
+                expires_ms.is_some() || added.contains(&share.namespace),
+                "a share outside what the change gives",
+            )?;
+            // One given while the change waited is not a fault of the change.
+            require(
+                m.sealed.insert((share.namespace.clone(), share.epoch)) || !complete,
+                "a share for an epoch the member already has",
+            )?;
+        }
+        require(
+            !complete
+                || added.iter().all(|ns| {
+                    let last = self.epochs.get(ns).copied().unwrap_or(0);
+                    (1..=last).all(|epoch| m.sealed.contains(&(ns.clone(), epoch)))
+                }),
+            "shares miss an epoch of a newly readable namespace",
+        )?;
+        self.members[index] = m;
+        Ok(())
+    }
+
+    /// The members an entry admits (`members`): each its signed request, its terms and the
+    /// epoch shares sealed to it. Every rule of an admitted member holds (§9.2). A home or an
+    /// importer comes in only by a change of law. In a change of law the shares may miss
+    /// epochs made while it waited, which the member is then owed.
     fn admitted_members(
         &self,
         value: Option<Value>,
         entry: &Entry,
         changes_law: bool,
+        admits: bool,
     ) -> Result<Vec<MemberRecord>> {
         let Some(value) = value else {
             return Ok(Vec::new());
         };
-        require(changes_law, "only a change of law admits members")?;
+        require(changes_law || admits, "this operation admits no members")?;
         let Value::Array(items) = value else {
             return Err(malformed("expected the admitted members"));
         };
@@ -1642,20 +1865,20 @@ impl State {
                 issued_ms: entry.issued,
                 namespaces: &self.namespaces,
                 known_keys: &self.points,
-                epochs: None,
+                epochs: admits.then_some(&self.epochs),
             };
             let g = crate::v05::members::Grant::parse(Obj::new(item, "members[]")?, ctx)?;
             g.unknown.check()?;
+            let home = g.terms.serves_home();
             require(
-                !g.terms.serves_home() && !g.terms.import(),
-                "a home or an importer is not admitted by a change of law",
+                changes_law || !(home || g.terms.import()),
+                "a home or an importer is admitted by a change of law",
             )?;
+            if home {
+                crate::v05::members::check_home_terms(&g.terms)?;
+            }
             let id = g.request.member_id();
-            require(
-                out.iter().all(|m| m.request.member_id() != id),
-                "a member is admitted once",
-            )?;
-            let mut member = state::member_record(g.request, g.terms, entry.seq, false);
+            let mut member = state::member_record(g.request, g.terms, entry.seq, home);
             member.provisional = None;
             for share in &g.shares {
                 require(
@@ -1672,6 +1895,7 @@ impl State {
         }
         Ok(out)
     }
+
     /// The laws an entry founds or replaces for accounts this library owns. Each must leave
     /// its amend rule with this library, so nobody else can change it, and none may take the
     /// id of this library or of another library already known here.
