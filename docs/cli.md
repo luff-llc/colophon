@@ -577,9 +577,11 @@ colophon --dir .library-agent mcp --http 8765 --token-file mcp.token
 ```
 
 If forwarding an Origin header, list its exact origin with `--allow-origin`.
-The server catches up with the home when the tools are listed and before each call; a read
-within five seconds of the last catch-up uses this computer's copy, so a run of reads costs
-one round trip. An idle server makes no calls. A catch-up that fails makes that call an error
+The server catches up with the home when it lists tools. Agents, invited apps, servers and
+paired chats catch up before every domain call, even when a helper just read the same book.
+That lets the next read see a removal published at the home. Outside paired chats, an active
+device or controller can reuse a catch-up for five seconds of reads. Writes always catch up
+first. An idle server makes no calls. A catch-up that fails makes that call an error
 with its reason (`rateLimited` with `retryAfter` when the home asked to wait); a write is
 kept on this computer and sent with the next catch-up (`"published": false`).
 

@@ -278,10 +278,10 @@ fn record_key(env: &Env, selector: &str) -> CliResult<MemberDir> {
 }
 
 fn checked_session(env: &mut Env, session: &mut Session, apply: bool) -> CliResult<()> {
-    if apply && crate::mcp::can_select_library(session, env.now()) {
+    if apply && crate::mcp::is_active_device_or_controller(session, env.now()) {
         session.sync_import(env)?;
     }
-    if !crate::mcp::can_select_library(session, env.now()) {
+    if !crate::mcp::is_active_device_or_controller(session, env.now()) {
         return Err(CliError::refused(
             "notAllowed",
             "choose an active device or controller to work with two libraries",

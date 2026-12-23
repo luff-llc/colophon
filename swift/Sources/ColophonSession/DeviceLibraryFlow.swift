@@ -2426,6 +2426,7 @@ import os
         var configuration = SessionConfiguration(memberLabel: request.label, memberKind: request.kind,
             namespaces: member.namespaces, location: .privateContainer(run), privateContainer: run,
             keys: keys, ownerController: NoOwnerHere(), homes: [home], deviceSecrets: MemoryDeviceSecrets(), now: settings.now)
+        configuration.scheduler = originalApp.scheduler
         configuration.rehearsal = true
         let reader = ColophonJoin(configuration: configuration, account: target.account, home: target.home,
                                   seq: member.seq, head: member.head)
