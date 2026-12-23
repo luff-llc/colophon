@@ -42,14 +42,24 @@ pub struct UpgradeCheck {
 }
 
 impl Account {
-    /// The whole library as the records to move, read through `readers`. Needs every namespace
-    /// readable at this replica's head, and signs nothing.
-    pub fn upgrade_plan(&self, readers: &[&Account]) -> Result<CopyPlan> {
+    /// The namespaces no reader here can read whole at this replica's head, except each
+    /// device's own decisions.
+    pub fn unread(&self, readers: &[&Account]) -> Vec<String> {
+        self.d.auth.namespaces().iter()
+            .filter(|ns| ns.as_str() != crate::catalog::DEVICE_DECISIONS.namespace
+                && !readers.iter().any(|reader| self.reads_all(reader, ns)))
+            .cloned()
+            .collect()
+    }
+
+    /// The whole library as the records to move, read through `readers`. Every namespace must be
+    /// readable except those in `without`, which a rehearsal leaves out. Signs nothing.
+    pub fn upgrade_plan(&self, readers: &[&Account], without: &[String]) -> Result<CopyPlan> {
         require(
             self.combined_into().is_none(),
             "this library already names the library that replaced it",
         )?;
-        self.fresh_library_plan(readers)
+        self.fresh_library_plan(readers, without)
     }
 
     /// The policy a new library of the same person starts with: this one's, without the home it
@@ -114,9 +124,10 @@ impl Account {
         readers: &[&Account],
         into: &Account,
         absent: &BTreeSet<(String, String)>,
+        without: &[String],
     ) -> Result<UpgradeCheck> {
         require(into.status().is_clean(), "the new library still has records to verify")?;
-        let (report, operations) = self.combine_operations(readers)?;
+        let (report, operations) = self.combine_operations_without(readers, without)?;
         report.require_clear()?;
         let mut by_space = BTreeMap::<&str, Vec<&VerifiedOperation>>::new();
         for op in &operations {
@@ -124,7 +135,7 @@ impl Account {
         }
         let mut namespaces = BTreeMap::new();
         for ns in self.d.auth.namespaces() {
-            if ns == crate::catalog::DEVICE_DECISIONS.namespace {
+            if ns == crate::catalog::DEVICE_DECISIONS.namespace || without.contains(ns) {
                 continue;
             }
             let reader = readers.iter().copied()

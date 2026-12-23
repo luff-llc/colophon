@@ -1761,7 +1761,7 @@ impl Account {
             self.combined_into().is_none(),
             "the source already has a kept library",
         )?;
-        let mut plan = self.fresh_library_plan(readers)?;
+        let mut plan = self.fresh_library_plan(readers, &[])?;
         if let Some(expiry) = expires {
             expiry.check_time(self.now_ms)?;
             plan.expires_at = Some(crate::v05::write::format_date(expiry.expires_ms() as i64));
@@ -1770,8 +1770,12 @@ impl Account {
     }
 
     /// Every operation of this library, checked against an empty library with its kinds.
-    pub(super) fn fresh_library_plan(&self, readers: &[&Account]) -> TransferResult<CopyPlan> {
-        let (imports, operations) = self.combine_operations(readers)?;
+    pub(super) fn fresh_library_plan(
+        &self,
+        readers: &[&Account],
+        without: &[String],
+    ) -> TransferResult<CopyPlan> {
+        let (imports, operations) = self.combine_operations_without(readers, without)?;
         let counts = self
             .d
             .auth
@@ -1869,12 +1873,32 @@ impl Account {
         &self,
         readers: &[&Account],
     ) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
+        self.combine_operations_without(readers, &[])
+    }
+
+    /// Whether `reader` is at this replica's head and may read all of `namespace`.
+    pub(super) fn reads_all(&self, reader: &Account, namespace: &str) -> bool {
+        reader.head() == self.head()
+            && reader.scope.as_ref().is_none_or(|scope| scope.contains(namespace))
+            && reader.access(namespace).is_none()
+            && reader.d.auth.member(reader.identity().id()).is_none_or(|member| {
+                member.terms.records().is_some_and(|records| {
+                    records.iter().any(|entry| entry.namespace == namespace && entry.kinds.is_none())
+                })
+            })
+    }
+
+    /// The same, leaving out the namespaces in `without`.
+    pub(super) fn combine_operations_without(
+        &self,
+        readers: &[&Account],
+        without: &[String],
+    ) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
         self.refuse_if_stopped()?;
         require(
             readers.iter().all(|reader| reader.id() == self.id()),
             "combine readers must belong to the source library",
         )?;
-        let head = self.head();
         let mut operations = Vec::new();
         let mut report = ImportReport {
             authority_history: self.d.auth.state().history().len(),
@@ -1882,20 +1906,11 @@ impl Account {
         };
         for namespace in self.d.auth.namespaces() {
             // Each library keeps its own device decisions: they are never carried or awaited.
-            if namespace.as_str() == crate::catalog::DEVICE_DECISIONS.namespace {
+            if namespace.as_str() == crate::catalog::DEVICE_DECISIONS.namespace || without.contains(namespace) {
                 continue;
             }
             let rows = readers.iter().copied()
-                .filter(|reader| {
-                    reader.head() == head
-                        && reader.scope.as_ref().is_none_or(|scope| scope.contains(namespace))
-                        && reader.access(namespace).is_none()
-                        && reader.d.auth.member(reader.identity().id()).is_none_or(|member| {
-                            member.terms.records().is_some_and(|records| {
-                                records.iter().any(|entry| &entry.namespace == namespace && entry.kinds.is_none())
-                            })
-                        })
-                })
+                .filter(|reader| self.reads_all(reader, namespace))
                 .find_map(|reader| reader.read_import_operations(false, Some(namespace)).ok()
                     .map(|rows| reader.scan_import(rows, |_| true)))
                 .ok_or_else(|| Failure::Unavailable(format!(

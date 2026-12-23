@@ -1664,18 +1664,36 @@ fn a_rehearsal_can_bring_a_second_library_in() {
     assert_eq!(done.value["with"]["cantBringHere"]["reading.books"]["addBook"], 1);
 
     // Through a key that reads only some of it, the rest is named and never counts as arrived.
-    let asked = rig.owner_ok(&["--as", "reader", "request", "--account", &second, "--home",
-        &format!("{ORIGIN}/v1/libraries/{second}"), "--role", "device", "--label", "Reader", "--read", "notes"]);
-    rig.owner_ok(&["--as", &format!("{second}/owner"), "approve", asked["request"].as_str().unwrap(), "--yes"]);
-    rig.owner_ok(&["--as", "reader", "sync"]);
-    for key in ["owner", "device"] {
-        std::fs::remove_dir_all(rig.owner_root.join(&second).join(key)).unwrap();
-    }
+    let limited = |id: &str| {
+        let key = |name: &str| rig.owner_root.join(id).join(name);
+        let name = format!("reader-{}", &id[..4]);
+        let asked = rig.owner_ok(&["--as", &name, "request", "--account", id, "--home",
+            &format!("{ORIGIN}/v1/libraries/{id}"), "--role", "device", "--label", "Reader", "--read", "notes"]);
+        let kept = rig.agent_root.join(id);
+        std::fs::create_dir_all(&rig.agent_root).unwrap();
+        assert!(std::process::Command::new("cp").arg("-a").args([&key("owner"), &kept]).status().unwrap().success());
+        rig.owner_ok(&["--as", &format!("{id}/owner"), "namespace", "add", "reading.saved"]);
+        rig.owner_ok(&["--as", &format!("{id}/owner"), "approve", asked["request"].as_str().unwrap(), "--yes"]);
+        rig.owner_ok(&["--as", &name, "sync"]);
+        std::fs::remove_dir_all(key("device")).unwrap();
+        // The owner's copy goes back to before the change, so it cannot answer for the library now.
+        std::fs::remove_dir_all(key("owner")).unwrap();
+        std::fs::rename(kept, key("owner")).unwrap();
+    };
+    limited(&second);
     let done = rehearse();
+    assert_eq!(done.value["unread"], json!([]));
     let with = &done.value["with"];
     let unread = with["unread"].to_string();
     assert!(done.exit == 1 && unread.contains("reading.books") && !unread.contains("notes"), "{with:#}");
     assert_eq!(with["operations"]["notes"]["createNotebook"], 2);
+
+    // Parts of the first library that no key here reads: rehearsed without them, never moved so.
+    limited(&first);
+    let part = rig.owner(&["upgrade", "--from", &first, "--rehearse"]).unwrap();
+    assert_eq!((part.exit, &part.value["check"]["same"]), (1, &json!(true)), "{:#}", part.value);
+    assert_eq!(part.value["check"]["namespaces"]["notes"]["operations"], 2);
+    assert!(part.value["unread"].to_string().contains("library.purchases"));
 }
 
 #[test]

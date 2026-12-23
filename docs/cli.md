@@ -365,6 +365,9 @@ colophon --json upgrade --from "$OLD" --rehearse
 Add `--with "$SECOND"` to also rehearse bringing a second library's records in. Its result is
 under `with`: what arrived, what could not (`cantBringHere`), and what both hold.
 
+Parts that no key here can read are listed as `unread`. A rehearsal goes on without them and
+does not exit 0; the move itself refuses until a key here can read them.
+
 Then preview and apply with the returned `review`, as for `combine`:
 
 ```sh

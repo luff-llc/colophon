@@ -14,7 +14,6 @@ use crate::owner::{
 };
 use crate::transport::{HttpRequest, Transport};
 use colophon_core::blobs::BlobRead;
-use colophon_core::catalog::DEVICE_DECISIONS;
 use colophon_core::imports::ImportChild;
 use colophon_core::v05::account::{Account, CopyPlan, UpgradeCheck};
 use colophon_core::v05::encoding::is_lower_hex;
@@ -76,6 +75,13 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     let subject = json!(old.keys.iter().map(snapshot).collect::<Vec<_>>());
     if !reviewed("upgrade", subject, &mut result, opts.review.as_deref())? {
         return Ok(reply(result, 0));
+    }
+    let unread = old.unread();
+    if !unread.is_empty() {
+        return Err(CliError::refused("unavailable", &format!(
+            "no key here reads all of {}: give one read access, sync it, then preview again",
+            unread.join(", "),
+        )));
     }
     let waiting = old.account().unanswered_proposals();
     if waiting != 0 {
@@ -149,7 +155,7 @@ fn rehearse(env: &mut Env, old: &mut Old, with: Option<&str>) -> CliResult<Reply
     let mut new = Session::open(&away, MemberDir::new(&away.root, &library, COMBINE_IMPORTER)?)?;
     let again = new.engine.account().upgrade_batches(&plan)?.len();
     let check = old.compare(new.engine.account(), &absent)?;
-    let mut same = check.same && again == 0;
+    let mut same = check.same && again == 0 && old.unread().is_empty();
     result["check"] = json!(check);
     if let Some(other) = &other {
         let mut added = add(other, &mut new)?;
@@ -164,13 +170,18 @@ fn rehearse(env: &mut Env, old: &mut Old, with: Option<&str>) -> CliResult<Reply
     Ok(reply(result, i32::from(!same)))
 }
 
-/// The second library as the key here that reads most of it holds it.
+/// The second library, through the latest copy here that reads most of it.
 fn other_library(env: &mut Env, id: &str) -> CliResult<Session> {
     let mut dirs = list_members(&env.root)?;
     dirs.retain(|dir| dir.account == id);
     open_sources(env, dirs, true)
         .into_iter()
-        .min_by_key(|s| (unread(s.engine.account()).len(), std::cmp::Reverse(freshness(s))))
+        .max_by_key(|s| {
+            // The latest copy first: an older one reads all of a library that has since grown.
+            let account = s.engine.account();
+            let (head, records) = freshness(s);
+            (head, std::cmp::Reverse(account.unread(&[account]).len()), records)
+        })
         .ok_or_else(|| CliError::Usage("no key of the second library is kept here".into()))
 }
 
@@ -180,16 +191,6 @@ fn freshness(key: &Session) -> (u64, usize) {
     (account.head().0, account.records().len())
 }
 
-/// The parts of a library this key cannot read, except each device's own decisions.
-fn unread(account: &Account) -> Vec<String> {
-    let declared = account.declared_namespaces();
-    declared.as_array().into_iter().flatten()
-        .filter_map(|r| r["namespace"].as_str())
-        .filter(|ns| *ns != DEVICE_DECISIONS.namespace && account.access(ns).is_some())
-        .map(str::to_owned)
-        .collect()
-}
-
 /// Bring the second library's records into the rehearsal's, as `combine --bring-in` does.
 fn add(other: &Session, into: &mut Session) -> CliResult<Value> {
     let from = other.engine.account();
@@ -197,7 +198,7 @@ fn add(other: &Session, into: &mut Session) -> CliResult<Value> {
     let plan = Account::bring_in_plan(from, into.engine.account(), &spaces)?;
     let mut result = json!(plan);
     // What this key cannot read is unknown here, so it can never count as arrived.
-    let unread = unread(from);
+    let unread = from.unread(&[from]);
     result["from"] = json!(from.id().as_str());
     result["unread"] = json!(unread);
     result["ok"] = json!(false);
@@ -272,12 +273,16 @@ impl Old {
         self.keys.iter().map(|s| s.engine.account()).collect()
     }
 
+    fn unread(&self) -> Vec<String> {
+        self.account().unread(&self.readers())
+    }
+
     fn plan(&self) -> CliResult<CopyPlan> {
-        Ok(self.account().upgrade_plan(&self.readers())?)
+        Ok(self.account().upgrade_plan(&self.readers(), &self.unread())?)
     }
 
     fn compare(&self, into: &Account, absent: &BTreeSet<(String, String)>) -> CliResult<UpgradeCheck> {
-        Ok(self.account().upgrade_check(&self.readers(), into, absent)?)
+        Ok(self.account().upgrade_check(&self.readers(), into, absent, &self.unread())?)
     }
 
     /// What would move, and what a new library cannot take over and its people do again.
@@ -290,6 +295,7 @@ impl Old {
             "count": files.len(),
             "bytes": files.iter().map(|(_, f)| f.size).sum::<u64>(),
         });
+        result["unread"] = json!(self.unread());
         result["unansweredSuggestions"] = json!(account.unanswered_proposals());
         let here: BTreeSet<&str> = self.keys.iter().map(Session::id).collect();
         let policy = account.policy();
@@ -475,6 +481,9 @@ fn text(v: &Value) -> String {
     for group in v["operationBlockers"].as_array().into_iter().flatten() {
         out.push_str(&format!("\nCannot move: {group}"));
     }
+    for ns in v["unread"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        out.push_str(&format!("\nNo key here reads all of {ns}, so it is not included."));
+    }
     let waiting = count(&v["unansweredSuggestions"]);
     if waiting != 0 {
         out.push_str(&format!("\n{waiting} suggestions need an answer first (`colophon proposals`)."));
@@ -502,7 +511,7 @@ fn text(v: &Value) -> String {
         }
         out.push_str(match (v["ok"] == true, v["rehearsal"] == true) {
             (true, true) => "\nThe rehearsal's library holds the same. Nothing was sent, and it is deleted.",
-            (false, true) => "\nThe rehearsal's library is NOT the same. Nothing was sent, and it is deleted.",
+            (false, true) => "\nThe rehearsal's library does NOT hold everything. Nothing was sent, and it is deleted.",
             (true, false) => "\nThe new library holds the same. The old one is still open.",
             (false, false) => "\nThe new library is NOT the same yet. The old one is unchanged: keep using it.",
         });
