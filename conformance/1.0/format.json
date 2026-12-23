@@ -5,7 +5,7 @@
     {
       "id": "approvals-on-the-law",
       "waitsFor": "Move approvals onto the law model",
-      "what": "The retiring entry kinds and markers leave the reader, and admitting a member, appointing a home and an approving key's own entry get their law form."
+      "what": "The retiring entry kinds and markers leave the reader, and admitting a member, appointing a home and an approving key's own entry get their law form. A session let in by a signed admission (links) stays beside one named in the law, since it does not move the revision."
     },
     {
       "id": "joint-act-and-leave",
@@ -21,6 +21,11 @@
       "id": "retained-heads",
       "waitsFor": "Write and freeze the 1.0 format",
       "what": "Writing kept from a member that stays (retained) names record chains by their heads, as removed does, so its size does not grow with the records."
+    },
+    {
+      "id": "epoch-key-sharers",
+      "waitsFor": "Write and freeze the 1.0 format",
+      "what": "A signed case for who may make or share an epoch key: a reader that holds the epoch, signing the whole step."
     }
   ],
   "markers": {
