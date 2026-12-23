@@ -360,6 +360,39 @@ fn a_rolled_back_slot_is_recognised_after_a_restart_by_its_witness() {
     let cold = s.engine(&id);
     assert_eq!(cold.account().live_heads().len(), 1);
 }
+/// The host may open from a listing it made a moment earlier, and another app on the device may replace a live record in
+/// between. The open reads the newer bytes at the listed path and shows them; the next listing changes nothing.
+#[test]
+fn a_live_record_replaced_after_the_listing_opens_with_the_newer_value() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    let mut w = s.engine(&id);
+    s.live(&mut w, position("e1", 10.0));
+    let saved = w.save_for_next_open([1; 32]).unwrap();
+    let listing = s.src.listing();
+    let second = s.live(&mut w, position("e1", 20.0));
+    let mut r = Engine::open(
+        s.src.clone(),
+        listing,
+        Identity::Member(id.clone()),
+        EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
+        Some(&saved),
+        NOW,
+    )
+    .unwrap();
+    let steps = r.begin_unlock_epochs();
+    r.unlock_epochs_before_load(s.host.answer_epochs(&id, steps))
+        .unwrap();
+    r.ensure_loaded().unwrap();
+    for _ in 0..2 {
+        assert!(r.is_usable());
+        assert!(r.stale_live().is_empty());
+        assert_eq!(r.account().live_heads().len(), 1);
+        assert_eq!(r.account().live_heads()[0].generation, second_generation(&second));
+        r.refresh(s.src.listing()).unwrap();
+    }
+}
 fn second_generation(w: &colophon_core::v05::engine::live::LiveWritten) -> u64 {
     let (_, bytes) = w.stores.last().unwrap();
     colophon_core::v05::records::OperationHeader::parse(bytes)

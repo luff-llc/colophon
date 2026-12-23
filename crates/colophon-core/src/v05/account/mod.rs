@@ -936,24 +936,25 @@ impl Account {
     /// namespace revisions before, or `None` with nothing changed when it cannot.
     pub(super) fn extend_records(
         &mut self,
-        new: &[HeldRecord],
+        new: &mut [HeldRecord],
         now: i64,
     ) -> Option<BTreeMap<String, u64>> {
         if now != self.now_ms {
             return None;
         }
-        let mut fresh: Vec<&HeldRecord> = Vec::new();
+        let mut fresh: Vec<usize> = Vec::new();
         let mut seen: BTreeSet<(&str, &[u8])> = BTreeSet::new();
-        for r in new {
+        for (i, r) in new.iter().enumerate() {
             let key = (r.path.as_str(), r.bytes.as_slice());
             let held = self
                 .records
                 .binary_search_by(|h| (h.path.as_str(), h.bytes.as_slice()).cmp(&key))
                 .is_ok();
             if !held && seen.insert(key) {
-                fresh.push(r);
+                fresh.push(i);
             }
         }
+        drop(seen);
         let before: BTreeMap<String, u64> = self
             .d
             .folded
@@ -963,15 +964,19 @@ impl Account {
         if fresh.is_empty() {
             return Some(before);
         }
-        fresh.sort_by(|a, b| (&a.path, &a.bytes).cmp(&(&b.path, &b.bytes)));
+        fresh.sort_by(|a, b| {
+            let (a, b) = (&new[*a], &new[*b]);
+            (&a.path, &a.bytes).cmp(&(&b.path, &b.bytes))
+        });
         let placed: Vec<(usize, &HeldRecord)> = fresh
             .iter()
+            .map(|i| &new[*i])
             .enumerate()
             .map(|(i, r)| {
                 let at = self.records.partition_point(|h| {
                     (h.path.as_str(), h.bytes.as_slice()) < (r.path.as_str(), r.bytes.as_slice())
                 });
-                (at + i, *r)
+                (at + i, r)
             })
             .collect();
         // A held byte string at one of these paths that is no record at all would be dropped
@@ -1012,23 +1017,30 @@ impl Account {
         if !ok {
             return None;
         }
+        // The records move in: on a first load they are the whole library, and a copy would hold it twice.
+        let at_new: Vec<usize> = placed.iter().map(|(at, _)| *at).collect();
+        drop(placed);
+        let mut placed = at_new.into_iter().zip(fresh.into_iter().map(|i| HeldRecord {
+            path: std::mem::take(&mut new[i].path),
+            bytes: std::mem::take(&mut new[i].bytes),
+        }));
         if placed.len() <= 16 {
-            for (pos, r) in &placed {
-                self.records.insert(*pos, (*r).clone());
+            for (pos, r) in placed {
+                self.records.insert(pos, r);
             }
         } else {
             let old = std::mem::take(&mut self.records);
             let mut merged: Vec<HeldRecord> = Vec::with_capacity(total);
             let mut old_it = old.into_iter();
             let mut at = 0usize;
-            for (pos, r) in &placed {
-                while at < *pos {
+            for (pos, r) in placed.by_ref() {
+                while at < pos {
                     if let Some(o) = old_it.next() {
                         merged.push(o);
                     }
                     at += 1;
                 }
-                merged.push((*r).clone());
+                merged.push(r);
                 at += 1;
             }
             merged.extend(old_it);
@@ -2333,7 +2345,7 @@ impl Account {
         if only_records {
             // New records after nothing else: the derivation is extended, not rebuilt, and no
             // held record or object is copied.
-            if let Some(before) = self.extend_records(&incoming.records, now) {
+            if let Some(before) = self.extend_records(&mut incoming.records, now) {
                 let mut c = self.changes_since(&before);
                 c.foreign = foreign;
                 self.commit_intake(waiting, &intake);

@@ -1,5 +1,7 @@
 import Foundation
+import Network
 import CryptoKit
+import os
 import Testing
 import ColophonKeys
 import ColophonHosts
@@ -749,6 +751,179 @@ import ColophonHosts
             try await reopened.requestImportAccess(pair)
         }
         #expect(source.combinedInto == nil)
+    }
+
+    // MARK: A choice that waits on this device
+
+    /// A device whose earlier library is its app's own and whose kept library is at a home, with `waiting` left on the
+    /// device by an earlier run: neither library's local copy has a record of it.
+    @MainActor private struct WaitingChoice {
+        let fixture: Fixture, kept: ColophonSession, source: ColophonSession
+        let reader: DeviceApp, prior: ExistingLibrary, pair: LibraryPair, home: SilentHome
+        var file: URL { reader.privateContainer.appendingPathComponent("pair-decisions-unkept.json") }
+        var waits: Bool { FileManager.default.fileExists(atPath: file.path) }
+
+        init(_ waiting: PairDecisions) async throws {
+            fixture = try Fixture()
+            let sim = fixture.home
+            var keptApp = fixture.app("Kept", items: MemoryKeychainItems(), transport: sim)
+            keptApp.namespaces.append(ColophonSession.deviceNamespace)
+            keptApp.deviceNamespaces.append(ColophonSession.deviceNamespace)
+            let endpoint = try #require(URL(string: sim.base + "/"))
+            kept = try await ColophonDevice.create(keptApp, home: HomeConfiguration(endpoint: endpoint, request: { id in
+                sim.setAccount(id)
+                return try sim.memberRequest(account: id, createdMs: sim.now())
+            }, transport: sim), owner: keptApp.keychain.ownerKeys)
+            try await kept.ensureCatalog()
+            try #require(await kept.syncNow())
+            var closing = fixture.app("Closing")
+            closing.namespaces = keptApp.namespaces
+            closing.deviceNamespaces = keptApp.deviceNamespaces
+            let first = fixture.flow(closing, named: "Reader")
+            await first.start()
+            source = try #require(first.session)
+            let link = try #require(URL(string: "https://example.org/reading"))
+            _ = try await source.perform(.saveLink(url: link, title: "Reading"), observed: source.observedRevision)
+            prior = ExistingLibrary(account: try #require(source.libraryID), home: nil, homeLabel: "Earlier",
+                                    oldMemberID: try #require(source.memberID), sourceSession: source) { _, _ in
+                Issue.record("A waiting choice must not adopt the earlier library.")
+            }
+            pair = LibraryPair(source: try #require(source.libraryID), kept: try #require(kept.libraryID))
+            home = SilentHome(answering: sim)
+            var app = closing
+            app.keychain = keptApp.keychain
+            app.homeTransport = home
+            reader = app
+            let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(waiting))
+            let rows: [[String: Any]] = [["pair": pair.source + "\u{1F}" + pair.kept, "decisions": fields]]
+            try JSONSerialization.data(withJSONObject: rows).write(to: file, options: .atomic)
+        }
+
+        func launch() async -> DeviceLibraryFlow {
+            let flow = fixture.flow(reader, named: "Reader")
+            await flow.adopt(prior)
+            return flow
+        }
+
+        func sign(_ record: PairDecisions) async throws {
+            try #require(await kept.keepPairDecisions(record, pair: pair, declaring: true))
+            try #require(await kept.syncNow())
+        }
+
+        func stop() { kept.stopSync(); source.stopSync() }
+    }
+
+    /// A choice that copies nothing opens its library without asking the kept library's home; the home hears it later.
+    @Test(arguments: [PairDecisions.Choice.separate, .notNow])
+    func aWaitingChoiceOpensWithoutItsHomeAndIsSignedLater(choice: PairDecisions.Choice) async throws {
+        let waiting = PairDecisions(choice: choice, working: .earlier)
+        let device = try await WaitingChoice(waiting)
+        defer { device.stop() }
+        let started = ContinuousClock.now
+        var flow = await device.launch()
+        #expect(ContinuousClock.now - started < DeviceLibraryFlow.foundCheckWait)
+        #expect(flow.state == .open(.returning))
+        #expect(flow.session?.libraryID == device.pair.source)
+        #expect(flow.decisions(device.pair) == waiting)
+        // The check is behind the open library, and leaving the app ends it though the home never answers.
+        await device.home.untilWaiting()
+        let leaving = ContinuousClock.now
+        await flow.enteredBackground()
+        #expect(ContinuousClock.now - leaving < .seconds(2))
+        #expect(await device.home.waiting == 0)
+        #expect(device.waits, "a check that ended early keeps the choice")
+
+        await device.home.answer()
+        flow = await device.launch()
+        await flow.choiceCheckFinished()
+        #expect(!device.waits)
+        try #require(await device.kept.syncNow())
+        #expect(await device.kept.pairDecisions(device.pair) == waiting)
+        #expect(flow.session?.libraryID == device.pair.source)
+    }
+
+    /// With no copy of the kept library here, the check fetches it first. Its home takes the connection and never
+    /// answers: neither a new choice nor leaving the app may wait for it (94 s, gate, Dec 16).
+    @Test(arguments: [false, true])
+    func aHungHomeNeverHoldsANewChoiceOrLeavingTheApp(choosing: Bool) async throws {
+        let device = try await WaitingChoice(PairDecisions(choice: .separate, working: .earlier))
+        defer { device.stop() }
+        let hung = try await HungHome()
+        defer { hung.stop() }
+        var app = device.reader
+        app.homeTransport = hung
+        let flow = device.fixture.flow(app, named: "Reader")
+        await flow.adopt(device.prior)
+        #expect(flow.state == .open(.returning))
+        try await hung.untilHeld()
+        let copy = try flow.keptApp(device.pair.kept).records.resolve()
+        #expect(try copy.listing(prefix: "authority/").isEmpty, "the check is still fetching the library")
+        let started = ContinuousClock.now
+        if choosing { await flow.continueWithoutCombining() } else { await flow.enteredBackground() }
+        #expect(ContinuousClock.now - started < .seconds(1))
+        #expect(flow.decisions(device.pair)?.choice == (choosing ? .notNow : .separate))
+    }
+
+    @Test func aLaterChoiceIsNeverReplacedByAWaitingOne() async throws {
+        let device = try await WaitingChoice(PairDecisions(choice: .separate, working: .earlier))
+        defer { device.stop() }
+        let flow = await device.launch()
+        await device.home.untilWaiting()
+        await flow.continueWithoutCombining()
+        let chosen = PairDecisions(choice: .notNow, working: .earlier)
+        #expect(flow.decisions(device.pair) == chosen)
+        await device.home.answer()
+        await flow.choiceCheckFinished()
+        try #require(await device.kept.syncNow())
+        let signed = await device.kept.pairDecisions(device.pair)
+        #expect(signed == nil || signed == chosen)
+        let next = await device.launch()
+        await next.choiceCheckFinished()
+        #expect(next.decisions(device.pair) == chosen)
+    }
+
+    @Test func aSignedChoiceFoundLateTakesEffectAtTheNextLaunch() async throws {
+        let waiting = PairDecisions(choice: .separate, working: .earlier)
+        let signed = PairDecisions(choice: .notNow, working: .earlier)
+        let device = try await WaitingChoice(waiting)
+        defer { device.stop() }
+        try await device.sign(signed)
+        await device.home.answer()
+        var flow = await device.launch()
+        await flow.choiceCheckFinished()
+        #expect(flow.decisions(device.pair) == waiting)
+        #expect(flow.journey?.step == .separate)
+        #expect(device.waits)
+        flow = await device.launch()
+        await flow.choiceCheckFinished()
+        #expect(flow.state == .open(.returning))
+        #expect(flow.decisions(device.pair) == signed)
+        #expect(flow.journey?.step == .notNow)
+        #expect(!device.waits)
+        #expect(await device.kept.pairDecisions(device.pair) == signed)
+    }
+
+    /// The person's stop never reached the signed Bring Them In: no launch may start that copy or ask Found again.
+    @Test(arguments: [false, true])
+    func aSignedBringInFoundLateNeverStartsByItself(bringing: Bool) async throws {
+        let waiting = PairDecisions(choice: .separate, working: .earlier)
+        var signed = PairDecisions(choice: .bringIn, working: .earlier)
+        signed.bringing = bringing
+        let device = try await WaitingChoice(waiting)
+        defer { device.stop() }
+        try await device.sign(signed)
+        await device.home.answer()
+        for launch in 0..<3 {
+            let flow = await device.launch()
+            await flow.choiceCheckFinished()
+            await flow.journeyRefreshFinished()
+            await flow.refreshJourney()
+            #expect(flow.state == .open(.returning))
+            #expect(flow.session?.libraryID == device.pair.source)
+            #expect(flow.combineState == .idle)
+            #expect(flow.decisions(device.pair)?.choice == (launch == 0 ? .separate : nil))
+            #expect(device.waits)
+        }
     }
 
     @Test(arguments: [false, true])
@@ -2307,6 +2482,111 @@ import ColophonHosts
         #expect(lockedList.rows.isEmpty)
     }
 
+    /// Taupe 1.3 (73) showed Couldn't Open Your Library for good once iCloud offloaded a file of its library. A launch
+    /// waits for the files, says how many are left, and opens the same library by itself. With nothing arriving it
+    /// stops and says why. It never makes a new library or offers to set records aside because files are missing.
+    @Test func aLaunchWaitsForFilesICloudHolds() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", folder: true)
+        var settings = LibraryFlowSettings(appName: "First", defaultHomeBase: fixture.homeBase,
+                                           defaultHomeLabel: "Home", relyingParty: "example.org")
+        let first = DeviceLibraryFlow(app: app, settings: settings)
+        await first.start()
+        let session = try #require(first.session)
+        let id = try #require(session.libraryID)
+        _ = try await session.perform(try .saveLink(url: #require(URL(string: "https://example.org")), title: "Kept"),
+                                      observed: session.observedRevision)
+        await session.lock()
+
+        guard case .folder(let folder) = app.records else { Issue.record("Expected a folder"); return }
+        let files = try app.records.resolve().listing().map { folder.appendingPathComponent($0.path) }
+        try #require(files.count > 1)
+        let away = files.map { file in
+            (file, file.deletingLastPathComponent().appendingPathComponent("." + file.lastPathComponent + ".icloud"))
+        }
+        for (file, placeholder) in away { try FileManager.default.moveItem(at: file, to: placeholder) }
+
+        settings.downloadPatience = .milliseconds(500)
+        let stalled = DeviceLibraryFlow(app: app, settings: settings)
+        stalled.recordsArrived = { Issue.record("Nothing arrived") }
+        await stalled.start()
+        #expect(stalled.state == .cannotOpen(.other))
+        #expect(stalled.notice?.cause == .iCloudStopped)
+        #expect(stalled.downloading == nil)
+        #expect(stalled.session == nil)
+        // Coming back to the app asks iCloud again, without Try Again.
+        await app.scheduler.setMode(.backgroundIdle)
+        await app.scheduler.setMode(.foreground)
+        for _ in 0..<100 where stalled.downloading == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stalled.downloading == away.count)
+        for _ in 0..<200 where stalled.downloading != nil || stalled.isWorking { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stalled.notice?.cause == .iCloudStopped)
+        #expect(stalled.session == nil)
+
+        settings.downloadPatience = .seconds(60)
+        // A widget or Siri is told at once that the library isn't open, and nothing in the folder changes.
+        func contents() throws -> [String: Data] {
+            var found: [String: Data] = [:]
+            for path in try FileManager.default.subpathsOfDirectory(atPath: folder.path) where !path.contains("colophon.nosync") {
+                found[path] = FileManager.default.contents(atPath: folder.appendingPathComponent(path).path) ?? Data()
+            }
+            return found
+        }
+        let before = try contents()
+        let library = Library(app: app, settings: settings)
+        let flow = library.flow
+        var arrivals = 0
+        flow.recordsArrived = { arrivals += 1 }
+        await #expect(throws: LibraryUnavailable.self) { try await library.ready(.background) }
+        #expect(flow.session == nil)
+        #expect(try contents() == before)
+        let opening = Task { _ = try? await library.ready(.screen) }
+        func waits(for count: Int) async throws {
+            for _ in 0..<200 where flow.downloading != count { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(flow.downloading == count)
+            #expect(flow.state == .starting)
+        }
+        try await waits(for: away.count)
+        try FileManager.default.moveItem(at: away[0].1, to: away[0].0)
+        try await waits(for: away.count - 1)
+        for (file, placeholder) in away.dropFirst() { try FileManager.default.moveItem(at: placeholder, to: file) }
+        await opening.value
+        #expect(flow.downloading == nil)
+        #expect(flow.state == .open(.returning))
+        let opened = try #require(flow.session)
+        #expect(opened.libraryID == id)
+        #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Kept".utf8)) != nil)
+        await opened.lock()
+        #expect(arrivals == 1 && flow.opensStartingRecords)
+
+        let whole = DeviceLibraryFlow(app: app, settings: settings)
+        whole.recordsArrived = { Issue.record("No file was missing") }
+        await whole.start()
+        #expect(whole.state == .open(.returning))
+        await whole.session?.lock()
+    }
+
+    /// iOS suspends the app when the person leaves it: that time is not iCloud's.
+    @Test func timeAwayFromTheAppIsNotCountedAgainstICloud() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let held = root.appendingPathComponent(".head.json.icloud")
+        try Data().write(to: held)
+        let rechecks = OSAllocatedUnfairLock(initialState: 0)
+        try await RecordsDownload.wait(for: .folder(root), patience: .milliseconds(100), recheck: .milliseconds(50), sleep: { _ in
+            let count = rechecks.withLock { $0 += 1; return $0 }
+            if count == 1 { try await Task.sleep(for: .milliseconds(400)) } else { try FileManager.default.removeItem(at: held) }
+        }, left: { #expect($0 == 1) })
+        #expect(rechecks.withLock { $0 } == 2)
+
+        try Data().write(to: held)
+        await #expect(throws: StorageError.downloading(1)) {
+            try await RecordsDownload.wait(for: .folder(root), patience: .milliseconds(100), recheck: .milliseconds(50),
+                                           sleep: { _ in }, left: { _ in })
+        }
+    }
+
     @Test func nudgesPersistAndLeavingKeepsLocalRecordsAndTheLastOwner() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First", folder: true)
@@ -2695,7 +2975,12 @@ import ColophonHosts
             let working = try #require(flow.session)
             #expect(working.libraryID == earlier)
             let url = try #require(URL(string: "https://example.org/\(path)"))
-            _ = try await working.perform(.saveLink(url: url, title: title), observed: working.observedRevision)
+            // The device's own journey record can land in the earlier library just before: a person's save looks again
+            // and goes on, as the app's outbox does.
+            do { _ = try await working.perform(.saveLink(url: url, title: title), observed: working.observedRevision) }
+            catch SessionError.staleRevision {
+                _ = try await working.perform(.saveLink(url: url, title: title), observed: working.observedRevision)
+            }
         }
         try await save("Saved while waiting", at: "during")
         await flow.session?.lock()
@@ -4114,6 +4399,44 @@ import ColophonHosts
 
     /// Accepts every request and never answers (the request ends only when its task is cancelled), until `answer()`:
     /// then it passes requests to the home behind it.
+    /// A home behind a real socket: it takes the connection and the request, and never answers. The app's own transport
+    /// sends there.
+    private final class HungHome: HomeTransport, @unchecked Sendable {
+        private let listener: NWListener
+        private let lock = NSLock()
+        private var held: [NWConnection] = []
+        private let inner = URLSessionHomeTransport(allowingLoopbackHTTP: true)
+
+        init() async throws {
+            let parameters = NWParameters.tcp
+            parameters.requiredInterfaceType = .loopback
+            listener = try NWListener(using: parameters)
+            listener.newConnectionHandler = { [weak self] connection in
+                connection.start(queue: .global())
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
+                    guard data != nil, let self else { return }
+                    self.lock.withLock { self.held.append(connection) }
+                }
+            }
+            listener.start(queue: .global())
+            for _ in 0..<250 where (listener.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            try #require((listener.port?.rawValue ?? 0) != 0)
+        }
+
+        func untilHeld() async throws {
+            for _ in 0..<250 where lock.withLock({ held.isEmpty }) { try await Task.sleep(for: .milliseconds(20)) }
+            try #require(!lock.withLock { held.isEmpty }, "the request reached the home")
+        }
+        func stop() { listener.cancel(); lock.withLock { held.forEach { $0.cancel() } } }
+
+        func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            var parts = try #require(URLComponents(string: request.url))
+            parts.scheme = "http"; parts.host = "127.0.0.1"; parts.port = Int(try #require(listener.port).rawValue)
+            return try await inner.send(HttpRequest(ticket: request.ticket, home: request.home, method: request.method, url: try #require(parts.string),
+                                                    headers: request.headers, body: request.body))
+        }
+    }
+
     private actor SilentHome: HomeTransport {
         let home: any HomeTransport
         private(set) var requests = 0

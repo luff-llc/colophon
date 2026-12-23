@@ -4,7 +4,7 @@ Run `scripts/test-cli.sh` at the repository root. Edition also runs it as part o
 `scripts/release-check.sh`. It needs Bun, OpenSSL, Rust with the wasm32-unknown-unknown
 target, and Concordance with interaction chains and declared refusal codes.
 Concordance 0.3 lacks the runner. The reviewed source revision is
-`dbd64736c05c4cdcbbc0abd8bd1a45b3114bad22`. Select a local build with
+`704d030240d230a49a9c85a7dd30b94c62093b7b`. Select a local build with
 `CONCORDANCE_BIN=/absolute/path/to/concordance`.
 
 The command runs every Rust CLI test, including the real relay cases, and then
