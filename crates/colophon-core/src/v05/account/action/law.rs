@@ -7,6 +7,7 @@
 //! usual [`PendingAction`] for [`Account::finish`]. An enact has no evidence: its proposal's
 //! signers are checked again, and the home records it.
 use super::{Account, PendingAction};
+use crate::v05::descriptor::Controller;
 use crate::v05::history::law as authority;
 use crate::v05::records::{operation_path, HeldRecord, Level, OperationHeader, Outcome};
 use crate::v05::write::authority::prepare_law;
@@ -82,6 +83,21 @@ pub struct LawEvidence {
     carried: authority::Carried,
     approved: bool,
     copies: Vec<HeldRecord>,
+    library: String,
+    /// Whether the library asks a key the change brings in to prove it is held.
+    prove: bool,
+}
+
+/// A key a change brings in that has yet to prove it is held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnprovenKey {
+    /// The key's id.
+    pub id: String,
+    /// Its label, to name it to a person.
+    pub label: String,
+    /// The bytes it signs: a raw key directly, a passkey or security key under the challenge
+    /// that is their SHA-256. Presence is enough.
+    pub statement: Vec<u8>,
 }
 
 impl LawEvidence {
@@ -111,6 +127,42 @@ impl LawEvidence {
         Ok(self)
     }
 
+    /// The keys the change brings in that must still prove they are held: those that do not sign
+    /// the change and whose descriptor came without a `proof`.
+    pub fn unproven_keys(&self) -> Result<Vec<UnprovenKey>> {
+        let mut out = Vec::new();
+        for value in self.keys.iter().filter(|_| self.prove) {
+            let c = Controller::parse(value.clone(), "keys[]")?;
+            let id = c.id();
+            if !self.signers.contains(&id) && !self.carried.proofs.contains_key(&id) {
+                out.push(UnprovenKey {
+                    label: value["label"].as_str().unwrap_or(&id).to_owned(),
+                    statement: authority::key_statement(&self.library, value)?,
+                    id,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Add one new key's own signature over its [`UnprovenKey::statement`].
+    pub fn prove_key(mut self, id: &str, signature: &SignatureResult) -> Result<Self> {
+        let mut found = None;
+        for value in &self.keys {
+            let c = Controller::parse(value.clone(), "keys[]")?;
+            if c.id() == id {
+                found = Some((c, value));
+            }
+        }
+        let (c, value) = found.ok_or_else(|| malformed("the change does not bring in that key"))?;
+        let proof = signature_proof(signature);
+        authority::check_key_proof(&self.library, value, &c, &proof, None)?;
+        if self.prove && !self.signers.contains(&c.id()) {
+            self.carried.proofs.insert(c.id(), proof);
+        }
+        Ok(self)
+    }
+
     /// The exact bytes every signer signs, in [`Self::signers`] order: a raw key directly
     /// (`r ‖ s`), a passkey or security key as an assertion whose challenge is
     /// [`Self::challenge`], with user verification.
@@ -135,9 +187,48 @@ impl LawEvidence {
     }
 }
 
+fn signature_proof(signature: &SignatureResult) -> Value {
+    authority::proof_json(
+        &signature.signature,
+        signature.assertion.as_ref().map(|(a, c)| (a.as_slice(), c.as_slice())),
+    )
+}
+
+/// The bytes a new key signs to prove it is held before `library` lets it in, and the descriptor
+/// with that proof: what a device or passkey hands over to be added in one step.
+/// `descriptor` is the key as the change will carry it (label, roles and key).
+pub fn new_key_statement(library: &str, descriptor: &Value) -> Result<Vec<u8>> {
+    Controller::parse(descriptor.clone(), "key")?;
+    authority::key_statement(library, descriptor)
+}
+
+/// `descriptor` with its own signature over [`new_key_statement`] as `proof`, checked. The acts
+/// and laws that bring in a key take it in this form.
+pub fn proven_key(library: &str, descriptor: &Value, signature: &SignatureResult) -> Result<Value> {
+    let c = Controller::parse(descriptor.clone(), "key")?;
+    let proof = signature_proof(signature);
+    authority::check_key_proof(library, descriptor, &c, &proof, None)?;
+    let mut offered = descriptor.clone();
+    offered["proof"] = proof;
+    Ok(offered)
+}
+
+/// The descriptor and the proof of a key offered as [`proven_key`] makes it, the proof checked.
+pub fn read_offered_key(library: &str, offered: &Value) -> Result<(Value, Option<Value>)> {
+    let mut descriptor = offered.clone();
+    let proof = descriptor.as_object_mut().and_then(|key| key.remove("proof"));
+    let c = Controller::parse(descriptor.clone(), "key")?;
+    if let Some(proof) = &proof {
+        authority::check_key_proof(library, &descriptor, &c, proof, None)?;
+    }
+    Ok((descriptor, proof))
+}
+
 impl Account {
     /// Start a law entry: the statement `signers` sign as evidence. `keys` are descriptors for
-    /// keys the new law names that the account does not hold yet (each may also sign).
+    /// keys the new law names that the account does not hold yet (each may also sign), each with
+    /// its `proof` as [`proven_key`] makes it. A proof still missing is named by
+    /// [`LawEvidence::unproven_keys`].
     pub fn begin_law_evidence(
         &self,
         change: LawChange,
@@ -161,6 +252,17 @@ impl Account {
         unique.dedup();
         require(unique.len() == signers.len(), "each signer signs once")?;
         let st = self.d.auth.state();
+        let library = st.account().as_str();
+        let prove = st.proves_new_keys();
+        let mut descriptors = Vec::new();
+        for offered in &keys {
+            let (descriptor, proof) = read_offered_key(library, offered)?;
+            let id = Controller::parse(descriptor.clone(), "keys[]")?.id();
+            if let Some(proof) = proof.filter(|_| prove && !signers.contains(&id)) {
+                carried.proofs.insert(id, proof);
+            }
+            descriptors.push(descriptor);
+        }
         let statement = match &change {
             LawChange::Amend(law) | LawChange::Propose(law) => authority::statement(st, law),
             LawChange::ProposeRecovery(law) => authority::recovery_statement(st, law),
@@ -188,8 +290,10 @@ impl Account {
         Ok(LawEvidence {
             change,
             statement,
-            keys,
+            keys: descriptors,
             signers: signers.to_vec(),
+            library: library.to_owned(),
+            prove,
             issued_ms,
             revision: st.law_revision(),
             approved: carried.retained.is_empty(),
@@ -531,7 +635,9 @@ impl Account {
             "device.add" | "passkey.add" | "securityKey.add" | "approver.add"
                 if args["key"].is_object() =>
             {
-                let c = crate::v05::descriptor::Controller::parse(args["key"].clone(), "key")?;
+                let (descriptor, _) =
+                    read_offered_key(self.d.auth.state().account().as_str(), &args["key"])?;
+                let c = Controller::parse(descriptor, "key")?;
                 let mut module = args.clone();
                 module["key"] = json!(c.id());
                 carried_keys.push(args["key"].clone());
@@ -639,9 +745,15 @@ impl Account {
             signatures.len() == evidence_for.signers.len(),
             "one evidence signature per signer",
         )?;
+        if let Some(key) = evidence_for.unproven_keys()?.first() {
+            return Err(crate::v05::bad_signature(format!(
+                "the new key \"{}\" has not proved it is held: it must sign its own statement",
+                key.label
+            )));
+        }
         let mut added = BTreeMap::new();
         for value in &evidence_for.keys {
-            let c = crate::v05::descriptor::Controller::parse(value.clone(), "keys[]")?;
+            let c = Controller::parse(value.clone(), "keys[]")?;
             added.insert(c.id(), c);
         }
         let statement_bytes = evidence_for.statement_bytes();
@@ -668,11 +780,7 @@ impl Account {
             if !matches!(checked, Ok(crate::v05::signature::Checked::Verified)) {
                 return Err(crate::v05::bad_signature("invalid law statement signature"));
             }
-            let proof = authority::proof_json(
-                &sig.signature,
-                sig.assertion.as_ref().map(|(a, c)| (a.as_slice(), c.as_slice())),
-            );
-            proofs.insert(id.clone(), proof);
+            proofs.insert(id.clone(), signature_proof(&sig));
         }
         let change = match &evidence_for.change {
             LawChange::Amend(law) => authority::Change::Amend(law),

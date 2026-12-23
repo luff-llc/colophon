@@ -902,6 +902,7 @@ fn run_identical_activation(dir: &Path) -> Outcome {
         receipts: list("receipts"),
     };
     let header = Header {
+        protocol: v["protocol"].as_str().unwrap().into(),
         seq: v["seq"].as_u64().unwrap(),
         previous: v["previous"].as_str().map(str::to_string),
         issued: v["issued"].as_str().unwrap().to_string(),

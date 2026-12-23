@@ -37,15 +37,38 @@ fn sign_body(body: &[u8], keys: &[&Key]) -> Vec<u8> {
     envelope(body, signatures.first(), &signatures[1..], &[]).unwrap()
 }
 
+/// What the change carries for the keys it brings in: each one's own signature, unless it signs
+/// the entry. The tests' keys are found by their number.
+fn proven(st: &State, descriptors: &[Value], signers: &[&Key]) -> authority::Carried {
+    let mut carried = authority::Carried::default();
+    for d in descriptors {
+        let id = colophon_core::v05::descriptor::Controller::parse(d.clone(), "key").unwrap().id();
+        let Some(k) = (1..=64).map(key).find(|k| k.id == id) else { panic!("whose key is {id}?") };
+        if signers.iter().any(|s| s.id == id) {
+            continue;
+        }
+        let statement = authority::key_statement(st.account().as_str(), d).unwrap();
+        let proof = if d["key"]["form"] == "raw" {
+            authority::proof_json(&k.sign_raw(&statement), None)
+        } else {
+            let (signature, (auth, client)) = assertion_over(&k, &statement, d["verification"] == true);
+            authority::proof_json(&signature, Some((&auth, &client)))
+        };
+        carried.proofs.insert(id, proof);
+    }
+    carried
+}
+
 fn entry(st: &State, law: &Law, descriptors: &[Value], keys: &[&Key]) -> Vec<u8> {
     let statement = authority::statement(st, law);
     let proofs: BTreeMap<String, String> = keys
         .iter()
         .map(|k| (k.id.clone(), evidence::sign(&k.sk, &statement)))
         .collect();
-    let body = authority::signed_body(
+    let body = authority::signed_body_with(
         st,
         authority::Change::Amend(law),
+        &proven(st, descriptors, keys),
         &statement,
         descriptors,
         &proofs,
@@ -490,9 +513,10 @@ fn vote_at(
     issued: i64,
 ) -> Vec<u8> {
     let proofs = BTreeMap::from([(key.id.clone(), evidence::sign(&key.sk, st))]);
-    let body = authority::signed_body(
+    let body = authority::signed_body_with(
         state,
         change,
+        &proven(state, descriptors, &[key]),
         st,
         descriptors,
         &proofs,

@@ -11,7 +11,9 @@
 use super::{Account, Changes, Incoming};
 
 mod law;
-pub use law::{LawChange, LawEvidence};
+pub use law::{
+    new_key_statement, proven_key, read_offered_key, LawChange, LawEvidence, UnprovenKey,
+};
 #[cfg(feature = "v5-writers")]
 mod v5;
 #[cfg(feature = "v5-writers")]

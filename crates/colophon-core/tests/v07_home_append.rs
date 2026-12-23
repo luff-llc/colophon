@@ -62,6 +62,7 @@ fn the_home_serializes_the_same_checkpoint_as_a_full_fold() {
             member: member.clone(),
         }
         .body(&Header {
+            protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: verdict.branch.len() as u64 + 1,
             previous: verdict.branch.last().cloned(),
             issued: format_date(now),
@@ -125,6 +126,7 @@ fn home_append_matches_a_reopened_home_and_an_act_needs_its_receipt() {
     let (seq, previous) = f.account.head();
     let body = Kind::EndSessions { member }
         .body(&Header {
+            protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: seq + 1,
             previous: Some(previous),
             issued: date.clone(),

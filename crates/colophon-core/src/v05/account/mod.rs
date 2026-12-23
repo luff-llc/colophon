@@ -156,8 +156,9 @@ pub use intake::WaitingLimits;
 
 #[cfg(feature = "v5-writers")]
 pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
-pub use action::{LawChange, LawEvidence, 
-    ActionInfo, CallTarget, Finished, HomeCall, PendingAction, SignerChoice,
+pub use action::{
+    new_key_statement, proven_key, read_offered_key, ActionInfo, CallTarget, Finished, HomeCall,
+    LawChange, LawEvidence, PendingAction, SignerChoice, UnprovenKey,
 };
 pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry};
 pub use read::Standing;

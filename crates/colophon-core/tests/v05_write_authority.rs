@@ -1347,7 +1347,7 @@ fn entries_evidence_from_fabricated_entries_convicts_nobody() {
         now_ms: chain.now,
     };
     let mk = |previous: &str, member: &str| {
-        let b = canonical(&json!({"protocol": "colophon/authority/5", "seq": 2,
+        let b = canonical(&json!({"protocol": colophon_core::v05::write::AUTHORITY_PROTOCOL, "seq": 2,
             "previous": previous, "issued": "2026-11-11T09:00:00Z", "by": f.a.id,
             "kind": "endSessions", "member": member}))
         .unwrap();
@@ -1378,6 +1378,7 @@ fn entries_evidence_from_fabricated_entries_convicts_nobody() {
 fn activate_on(seq: u64, previous: &str, transition: &[u8], issued_ms: i64, by: &str) -> Vec<u8> {
     use colophon_core::v05::write::{envelope, Header, Kind};
     let header = Header {
+        protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
         seq,
         previous: Some(previous.to_string()),
         issued: format_date(issued_ms),
@@ -2562,6 +2563,7 @@ fn veto_evidence_convicts_only_a_home_that_receipted_in_time_and_witnessed_the_f
     hv["signature"] = json!(b64(&[0u8; 64]));
     let fake_head = canonical(&hv).unwrap();
     let header = Header {
+        protocol: fin_body["protocol"].as_str().unwrap().into(),
         seq: fin_body["seq"].as_u64().unwrap(),
         previous: fin_body["previous"].as_str().map(str::to_string),
         issued: fin_body["issued"].as_str().unwrap().to_string(),
@@ -2777,6 +2779,7 @@ fn prepare_refuses_what_only_finish_would_refuse() {
         shares: vec![],
     };
     let header = Header {
+        protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
         seq: 2,
         previous: Some("0".repeat(64)),
         issued: "2026-11-11T08:00:00Z".into(),
@@ -3142,6 +3145,7 @@ fn kind_body_round_trips_the_candidate_vectors_field_names_and_encoding() {
             continue;
         }
         let header = Header {
+            protocol: bv["protocol"].as_str().unwrap().into(),
             seq: bv["seq"].as_u64().unwrap(),
             previous: bv["previous"].as_str().map(str::to_string),
             issued: bv["issued"].as_str().unwrap().to_string(),
@@ -3242,7 +3246,7 @@ fn kind_body_round_trips_the_candidate_vectors_field_names_and_encoding() {
 
 #[test]
 fn the_account_vector_rebuilds_through_prepare_and_finish() {
-    // Genesis, grant and the determined `activate` of the identity account, built from the
+    // The grant and the determined `activate` of the identity account, built from the
     // vector's inputs and the published keys, and verified: the same bytes at every step.
     let dir = repo().join("conformance/0.5/account/records/authority");
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
@@ -3255,19 +3259,8 @@ fn the_account_vector_rebuilds_through_prepare_and_finish() {
     host.add(&key_from_scalar(&scalars[&by]));
     let now = parse_date("2026-11-11T09:01:00Z").unwrap();
     let mut chain = Chain::new(now);
-    let batch = prepare_genesis(
-        &GenesisParams {
-            label: g_body["label"].as_str().unwrap().into(),
-            namespaces: vec![],
-            keyring: g_body["keyring"].clone(),
-            issued_ms: parse_date(g_body["issued"].as_str().unwrap()).unwrap(),
-            signers: vec![by.clone()],
-        },
-        now,
-    )
-    .unwrap();
-    let r = chain.run(&host, batch);
-    assert_eq!(r.entries[0].1, read("00000001.json"), "genesis bytes");
+    // A new library is founded with the 1.0 marker, so the vector's own genesis is where this starts.
+    chain.objects.entries.push(read("00000001.json"));
 
     let grant: Value = serde_json::from_slice(
         &STANDARD
@@ -3383,7 +3376,8 @@ fn replay_vector(
             hold(&mut objects);
             continue;
         }
-        if bv["protocol"] != "colophon/authority/5" {
+        // A builder founds a library with the 1.0 marker, never this one.
+        if bv["protocol"] != "colophon/authority/5" || kind_name == "genesis" {
             cell[3] += 1;
             hold(&mut objects);
             continue;
@@ -3406,16 +3400,6 @@ fn replay_vector(
         let prepared = (|| -> Option<Result<PendingBatch, Failure>> {
             let bytes = |f: &str| dec(bv[f].as_str()?);
             Some(match kind_name.as_str() {
-                "genesis" => prepare_genesis(
-                    &GenesisParams {
-                        label: bv["label"].as_str()?.into(),
-                        namespaces: strs(&bv["namespaces"])?,
-                        keyring: bv["keyring"].clone(),
-                        issued_ms: issued,
-                        signers: signers.clone(),
-                    },
-                    now,
-                ),
                 "activate" => {
                     let t = bytes("transition")?;
                     held.pending.push(t.clone());
@@ -3581,7 +3565,7 @@ fn state_aware_builders_reproduce_vector_entries_from_held_objects() {
         "bytes differ from the vectors: {different:#?}"
     );
     for kind in [
-        "genesis", "grant", "activate", "keyring", "rekey", "revoke", "vault", "suspend", "vetoed",
+        "grant", "activate", "keyring", "rekey", "revoke", "vault", "suspend", "vetoed",
         "final",
     ] {
         assert!(
@@ -3907,6 +3891,7 @@ fn activate_with(
 ) -> Vec<u8> {
     use colophon_core::v05::write::{envelope, Header, Kind};
     let header = Header {
+        protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
         seq,
         previous: Some(previous.to_string()),
         issued: format_date(issued_ms),
