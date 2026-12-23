@@ -125,6 +125,67 @@ With namespace flags, approval caps access per namespace. With neither flag it
 allows the requested records at up to read or write. `members` shows the SDK’s
 aggregate record access.
 
+An agent's or a server's access ends after 30 days unless `approve` names another time
+(`--expires 7d`) or `--expires never`, which the preview points out. Devices and apps have no
+end unless given one.
+
+## Let a lead agent give access, and only so much
+
+A key can be allowed to let others in to one service and no further. On its computer:
+
+```sh
+line=$(colophon --dir .lead keys request "$address" --label 'Lead agent' --approver)
+```
+
+The library's keeper says how far it may go:
+
+```sh
+colophon --dir .owner keys add "$line" --service https://deploy.example/staging --purposes deploy \
+  --expires 30d --longest 24h
+```
+
+The lead then runs `approve` like an owner. Every copy of the library, and every home, checks what
+it signs against its grant: another service or purpose, an end past its own, no end at all, or more
+than `--longest` at a time is refused. Without `--expires` it gives the most it may, up to 30
+days. It opens none of the library, so it can't give anyone the library's records. `colophon keys`
+shows its limits. `colophon keys remove 'Lead agent'` ends it and everyone it let in; adding it
+again with other limits does the same. `--unlimited` gives a key the right to let anyone in to anything.
+
+## Check a call before acting on it
+
+A deploy script, or any service, asks the library whether a signed call may act:
+
+```sh
+call=$(colophon --dir .agent sign --audience https://deploy.example/staging --purpose deploy)
+colophon --dir .gate check "$call" --audience https://deploy.example/staging --purpose deploy
+```
+
+`check` exits 0 only when the library lets that key do that there now. It catches up with the home
+first, so access ended a moment ago is refused, and it accepts each call once (per `--dir`).
+Give the production script its own audience: a staging call is refused there.
+
+An agent let in with `request --sessions` can hand a helper less than it has, for a while:
+
+```sh
+colophon --dir .agent session start --service https://deploy.example/staging --purposes deploy \
+  --for 1h --out helper.json
+colophon sign --session helper.json --audience https://deploy.example/staging --purpose deploy
+colophon --dir .agent session end      # ends every session this key started
+```
+
+The file holds the session's secret (mode 0600) and is all the helper needs.
+
+## A second owner on another computer
+
+```sh
+colophon keys request "$address" --label 'Second owner'      # on the second computer; prints a line
+colophon keys add "$line"                                    # where the library was made
+colophon status                                              # on the second: it takes up the key
+```
+
+The second computer then holds the library's key and a device of its own, as the first does, and
+every owner command works from both. Neither is above the other: each can remove the other's key.
+
 ## Make a phone a key of your library
 
 A phone or tablet that was let in can open the library but not change its keys. To make it a key

@@ -384,7 +384,7 @@ impl Account {
             }
             // A key the law does not know yet comes as its descriptor: the entry carries it,
             // and the module is told its id.
-            "device.add" | "passkey.add" | "securityKey.add" if args["key"].is_object() => {
+            "device.add" | "passkey.add" | "securityKey.add" | "approver.add" if args["key"].is_object() => {
                 let c = crate::v05::descriptor::Controller::parse(args["key"].clone(), "key")?;
                 let mut module = args.clone();
                 module["key"] = json!(c.id());

@@ -857,6 +857,26 @@ impl Account {
         options
     }
 
+    /// The services a member was let in to: each audience and its purposes (`*` is any), as its
+    /// signed terms list them.
+    pub fn member_services(&self, id: &str) -> Vec<(String, Vec<String>)> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+            .and_then(|m| m.terms.services())
+            .unwrap_or_default()
+            .iter()
+            .map(|s| {
+                let purposes = s.purposes.clone().unwrap_or_else(|| vec!["*".into()]);
+                (s.audience.clone(), purposes)
+            })
+            .collect()
+    }
+
     /// A member's signed record terms: each namespace and the most it was given there (0 read,
     /// 1 propose, 2 write), before any law holds it to less.
     pub fn member_terms(&self, id: &str) -> Vec<(String, u8)> {
@@ -1579,7 +1599,8 @@ impl Account {
             .iter()
             .map(|m| (m.request.member_id(), m.request.label.clone()))
             .collect();
-        for (id, c) in &st.keyring().controllers {
+        // Approvers too, which are keys of the law and not of the keyring.
+        for (id, c) in st.signer_directory() {
             out.insert(id.clone(), c.label().to_string());
         }
         out

@@ -8,6 +8,9 @@
 - **Letting devices in.** A home keeps join requests and a meeting place for short codes, so a device waiting to join is listed on the library's devices and hears Don't Allow. `colophon requests` lists and declines them.
 - **Narrowing access keeps the history already accepted**: the owner signs a final sync first. Reads and writes are shown per collection, and an approval is bound to the request that was reviewed.
 - **Removed helpers stop reading at once.** `colophon mcp` catches up with the home before every read by an agent, invited app, server or paired chat; the five-second reuse is kept for the library's own devices.
+- **A key that lets others in can be held to limits** (`approver.add`, `approver.remove`). What it hands out must be inside its own grant: the same services and records, an end no later than its own, and no longer at a time than `longest`. Homes and every copy of the library judge it. Removing the approver, or changing its grant, ends whoever it let in. `keys add` asks for limits, or `--unlimited`, for a key that asked only to let others in.
+- **An agent's or a server's access ends after 30 days unless `approve` says otherwise** (`--expires never` for no end). Existing access keeps the end it has.
+- **Sessions, a call check and a second owner in the CLI:** `session start|end`, `sign --session`, `check`, and `keys request` for another computer to become an owner or an approver. `members` says which services each may sign for.
 - **CLI:** `changes`, `conflicts`, `purchases`, `address`, `homes main`, `homes remove`, key removal, and `access` that narrows as well as widens. `COLOPHON_LOOPBACK_ROOT_PEM` trusts a test home's own certificate authority, for this machine's homes only.
 - **Web and Android** have the same library, waiting and approval screens in the same words.
 - **The command line is checked end to end** by Concordance chains over the CLI and MCP (`scripts/test-cli.sh`), as part of the release check.

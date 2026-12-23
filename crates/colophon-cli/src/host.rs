@@ -258,7 +258,12 @@ impl Session {
         };
         let mut engine = Engine::open_owned(replica.clone(), listing, me, options, saved, now)?;
         if member.controller {
-            unlock_own_slot(&mut engine, &identity)?;
+            // A limited approver lets others in and opens nothing itself.
+            if crate::second_key::approver_grant(engine.account(), &member.member).is_some() {
+                engine.load()?;
+            } else {
+                unlock_own_slot(&mut engine, &identity)?;
+            }
         } else if unlock_member_epochs(&mut engine, &identity)?.is_none() {
             engine.load()?;
         }
@@ -988,7 +993,7 @@ fn unlock_own_slot(engine: &mut Engine<Replica>, identity: &SoftwareIdentity) ->
         .slots()?
         .into_iter()
         .find(|o| o.controllers.len() == 1 && o.controllers[0].0 == me)
-        .ok_or_else(|| CliError::local("this key doesn't open the library: none of its locked copies is sealed to it"))?;
+        .ok_or_else(|| CliError::local("this key doesn't open the library: none of its locked copies is sealed to it. If it was just added, run the same `colophon keys add` again where it was added"))?;
     let secrets = engine
         .begin_unlock_slot(slot.index)?
         .iter()

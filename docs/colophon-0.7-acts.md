@@ -53,6 +53,7 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 
 | Code name | What the law change is | Undo | Words |
 | --- | --- | --- | --- |
+| `approver.add` | Gives a key the grant `approver:<key>`: it may let others in, only to the scope and services listed, only until the grant's own end, and for at most `longest` seconds at a time. It changes no law and opens nothing. Running it again replaces the grant, which ends whoever it let in | yes, by `approver.remove`, which also ends whoever it let in | "Let this agent give others access to staging" |
 | `device.add` | Adds the device's key to the library's validators, and to the law of each app account on that device | yes, by `device.remove`; what it read stays read | "Let this device in" |
 | `member.add` | Admits a key that asked to join: one entry carries the grant that says the key belongs, its signed request, the terms it is given and the existing epochs sealed to it. `colophon approve` does this | yes, by `device.remove`; what it read stays read | "Let this app or agent in" |
 | `member.access` | Gives a member already in more to read, suggest or write: the entry carries its new record terms and the existing epochs of what it newly reads, and a hold (`member.limit`) lets up for what it gives. `colophon access` does this | yes, by `member.limit` | "Let this app read your notes too" |

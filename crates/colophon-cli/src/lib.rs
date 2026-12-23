@@ -27,6 +27,8 @@ pub mod owner;
 mod purchases;
 pub mod relay;
 pub mod saved;
+pub mod second_key;
+pub mod sessions;
 pub mod state;
 pub mod transport;
 pub mod words;

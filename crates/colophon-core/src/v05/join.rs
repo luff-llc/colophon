@@ -519,6 +519,37 @@ pub fn verify_with_passkey(
     })
 }
 
+/// Accept a history read with a library key's own `colophon.history.read` calls (signed by
+/// `signing`, not a passkey): the checks of [`verify_with_passkey`], and then the signer: a key
+/// the history names, in force at the tip, that may sign calls. A limited approver counts, so
+/// the caller asks the opened account what the key may do. A history that does not name the key
+/// yet is [`AtHead::NotAdmitted`].
+#[allow(clippy::too_many_arguments)]
+pub fn verify_with_key(
+    account: &AccountId,
+    seq: u64,
+    head: &str,
+    signing: &[u8],
+    base: &str,
+    signed_head: &[u8],
+    entries: Vec<Vec<u8>>,
+    now_ms: i64,
+) -> Result<AtHead> {
+    use crate::v05::history::{Claim, NotCurrent, Principal};
+    require(seq >= 1, "the given seq is at least 1")?;
+    require(is_digest(head), "the given head is 64 lowercase hex")?;
+    let accepted = accept_at_head(account, seq, head, base, signed_head, entries, now_ms, false)?;
+    let id = crate::v05::ids::key_id(signing);
+    let claim = Claim::CallSigner { suspended_ok: false };
+    match accepted.state()?.current_principal(&id, claim, now_ms) {
+        Ok(Principal::Controller(c)) if c.key().signing() == signing => {}
+        Err(NotCurrent::Absent | NotCurrent::Provisional) => return Ok(AtHead::NotAdmitted),
+        Err(NotCurrent::Expired) => return Err(Failure::Refused(Reason::Expired)),
+        _ => return Err(Failure::Refused(Reason::Revoked)),
+    }
+    accepted.files().map(AtHead::Admitted)
+}
+
 /// Every current WebAuthn controller of `state` at `now_ms`, by ID.
 fn current_passkeys(state: &crate::v05::history::State, now_ms: i64) -> Vec<PasskeyController> {
     use crate::v05::descriptor::Role;
