@@ -28,8 +28,12 @@ for (const run of report) {
 if (required.size) throw Error("Missing required journey: " + [...required].join(", "));
 if (directory) {
   const check = Bun.YAML.parse(await Bun.file(recordFile).text());
-  if (!/^interaction-chains\.[0-9]+$/.test(check.id) || check.claim !== "interaction-chains")
-    throw Error("Expected a Concordance interaction check");
+  // One transport of a catalog that has two is a partial run, and the record says so.
+  if (!/^interaction-chains\.[0-9]+$/.test(check.id) || check.claim !== "interaction-chains.partial")
+    throw Error("Expected a Concordance interaction check of one transport");
+  if (check.chain_run.via !== transport) throw Error("Concordance recorded another transport");
+  if (transport === "cli" && check.chain_run.omitted.length)
+    throw Error("Not run: " + check.chain_run.omitted.join(", "));
   if (check.units.length !== report.length) throw Error("Concordance journey counts differ");
   const root = join(directory, check.id);
   mkdirSync(join(root, "checks"), { recursive: true, mode: 0o700 });
