@@ -362,6 +362,9 @@ temporary folder, compares the two and deletes it. It contacts no home and chang
 colophon --json upgrade --from "$OLD" --rehearse
 ```
 
+Add `--with "$SECOND"` to also rehearse bringing a second library's records in. Its result is
+under `with`: what arrived, what could not (`cantBringHere`), and what both hold.
+
 Then preview and apply with the returned `review`, as for `combine`:
 
 ```sh

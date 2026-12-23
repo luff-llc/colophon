@@ -14,6 +14,8 @@ use crate::owner::{
 };
 use crate::transport::{HttpRequest, Transport};
 use colophon_core::blobs::BlobRead;
+use colophon_core::catalog::DEVICE_DECISIONS;
+use colophon_core::imports::ImportChild;
 use colophon_core::v05::account::{Account, CopyPlan, UpgradeCheck};
 use colophon_core::v05::encoding::is_lower_hex;
 use colophon_core::v05::engine::exchange::Response;
@@ -26,18 +28,21 @@ const MARK: &str = "upgrade";
 struct Options {
     from: String,
     rehearse: bool,
+    /// A second library whose records the rehearsal brings in after the move.
+    with: Option<String>,
     review: Option<String>,
 }
 
 fn options(rest: &[String]) -> CliResult<Options> {
     let usage = || {
-        CliError::Usage("upgrade --from <library-id> [--rehearse | --yes --review <review>]".into())
+        CliError::Usage("upgrade --from <library-id> [--rehearse [--with <library-id>] | --yes --review <review>]".into())
     };
-    let (mut from, mut rehearse, mut yes, mut review) = (None, false, false, None);
+    let (mut from, mut with, mut rehearse, mut yes, mut review) = (None, None, false, false, None);
     let mut args = rest.iter();
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--from" if from.is_none() => from = args.next().cloned(),
+            "--with" if with.is_none() => with = Some(args.next().ok_or_else(usage)?.clone()),
             "--review" if review.is_none() => review = Some(args.next().ok_or_else(usage)?.clone()),
             "--rehearse" if !rehearse => rehearse = true,
             "--yes" if !yes => yes = true,
@@ -48,7 +53,10 @@ fn options(rest: &[String]) -> CliResult<Options> {
     if yes != review.is_some() || (yes && rehearse) {
         return Err(usage());
     }
-    Ok(Options { from, rehearse, review })
+    if with.as_ref().is_some_and(|id| !rehearse || !is_lower_hex(id, 64) || *id == from) {
+        return Err(usage());
+    }
+    Ok(Options { from, rehearse, with, review })
 }
 
 pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -59,7 +67,7 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     // A preview syncs first, so what it shows and binds is the library as its home has it.
     let mut old = Old::open(env, &opts.from, opts.rehearse)?;
     if opts.rehearse {
-        return rehearse(env, &mut old);
+        return rehearse(env, &mut old, opts.with.as_deref());
     }
     let earlier = Mark::find(env, &opts.from)?;
     let mut plan = old.plan()?;
@@ -106,7 +114,8 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
 }
 
 /// Build the new library in a temporary folder, with a transport that refuses every request.
-fn rehearse(env: &mut Env, old: &mut Old) -> CliResult<Reply> {
+fn rehearse(env: &mut Env, old: &mut Old, with: Option<&str>) -> CliResult<Reply> {
+    let other = with.map(|id| other_library(env, id)).transpose()?;
     let folder = Folder::new()?;
     let now = env.now();
     let mut away = Env {
@@ -137,13 +146,101 @@ fn rehearse(env: &mut Env, old: &mut Old) -> CliResult<Reply> {
     let library = old.found(&mut away, true)?;
     old.fill(&mut away, &library, &mut plan)?;
     // Opened again from disk, so the comparison reads what was stored.
-    let new = Session::open(&away, MemberDir::new(&away.root, &library, COMBINE_IMPORTER)?)?;
+    let mut new = Session::open(&away, MemberDir::new(&away.root, &library, COMBINE_IMPORTER)?)?;
     let again = new.engine.account().upgrade_batches(&plan)?.len();
     let check = old.compare(new.engine.account(), &absent)?;
-    let same = check.same && again == 0;
+    let mut same = check.same && again == 0;
     result["check"] = json!(check);
+    if let Some(other) = &other {
+        let mut added = add(other, &mut new)?;
+        // Everything of the first library is still there beside the second one's records.
+        let kept = old.compare(new.engine.account(), &absent)?;
+        added["missingAfter"] = json!(kept.namespaces.values().map(|c| c.missing).sum::<usize>());
+        added["ok"] = json!(added["ok"] == true && added["missingAfter"] == 0);
+        same &= added["ok"] == true;
+        result["with"] = added;
+    }
     result["ok"] = json!(same);
     Ok(reply(result, i32::from(!same)))
+}
+
+/// The second library as the key here that reads most of it holds it.
+fn other_library(env: &mut Env, id: &str) -> CliResult<Session> {
+    let mut dirs = list_members(&env.root)?;
+    dirs.retain(|dir| dir.account == id);
+    open_sources(env, dirs, true)
+        .into_iter()
+        .min_by_key(|s| (unread(s.engine.account()).len(), std::cmp::Reverse(freshness(s))))
+        .ok_or_else(|| CliError::Usage("no key of the second library is kept here".into()))
+}
+
+/// How much of its library a key's local copy holds. A key with access may never have synced.
+fn freshness(key: &Session) -> (u64, usize) {
+    let account = key.engine.account();
+    (account.head().0, account.records().len())
+}
+
+/// The parts of a library this key cannot read, except each device's own decisions.
+fn unread(account: &Account) -> Vec<String> {
+    let declared = account.declared_namespaces();
+    declared.as_array().into_iter().flatten()
+        .filter_map(|r| r["namespace"].as_str())
+        .filter(|ns| *ns != DEVICE_DECISIONS.namespace && account.access(ns).is_some())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Bring the second library's records into the rehearsal's, as `combine --bring-in` does.
+fn add(other: &Session, into: &mut Session) -> CliResult<Value> {
+    let from = other.engine.account();
+    let spaces = into.member.namespaces.clone();
+    let plan = Account::bring_in_plan(from, into.engine.account(), &spaces)?;
+    let mut result = json!(plan);
+    // What this key cannot read is unknown here, so it can never count as arrived.
+    let unread = unread(from);
+    result["from"] = json!(from.id().as_str());
+    result["unread"] = json!(unread);
+    result["ok"] = json!(false);
+    if plan.imports.require_clear().is_err() || !plan.blockers.is_empty() {
+        return Ok(result);
+    }
+    let mut files = std::collections::BTreeMap::new();
+    let mut absent = BTreeSet::new();
+    let mut here = Vec::new();
+    for (ns, batch) in Account::bring_in_batches(from, into.engine.account(), &spaces)? {
+        if let Some(digest) = batch.children.iter().find_map(file_digest) {
+            if !files.contains_key(digest) {
+                match other.engine.read_blob(&ns, digest)? {
+                    BlobRead::Available(bytes) => { files.insert(digest.to_owned(), bytes); }
+                    _ => { absent.insert(digest.to_owned()); }
+                }
+            }
+            if absent.contains(digest) {
+                continue;
+            }
+        }
+        here.push((ns, batch));
+    }
+    into.publish_imports(here, |_, digest| {
+        files.get(digest).cloned().ok_or_else(|| CliError::local("a file is not on this computer"))
+    })?;
+    let left = Account::bring_in_batches(from, into.engine.account(), &spaces)?
+        .iter()
+        .filter(|(_, b)| !b.children.iter().filter_map(file_digest).any(|d| absent.contains(d)))
+        .count();
+    result["filesNotHere"] = json!(absent.len());
+    result["left"] = json!(left);
+    result["ok"] = json!(left == 0 && unread.is_empty() && plan.cant_bring_here.is_empty());
+    Ok(result)
+}
+
+/// The file an import's child publishes or refers to.
+fn file_digest(child: &ImportChild) -> Option<&str> {
+    match child.kind.as_str() {
+        "colophon.blobPublish" => child.payload["manifest"]["descriptor"]["digest"].as_str(),
+        "colophon.blobReference" => child.payload["digest"].as_str(),
+        _ => None,
+    }
 }
 
 /// The old library, through every key of it kept here.
@@ -159,8 +256,8 @@ impl Old {
             return Err(CliError::Usage("no key of that library is kept here: `colophon status` lists them".into()));
         }
         let mut keys = open_sources(env, dirs, read_only);
-        // The most recent copy answers for the library; the others lend their reading access.
-        keys.sort_by_key(|s| std::cmp::Reverse((s.engine.account().head().0, s.member.controller)));
+        // The fullest copy answers for the library; the others lend their reading access.
+        keys.sort_by_key(|s| std::cmp::Reverse((freshness(s), s.member.controller)));
         if !keys.iter().any(|s| s.member.controller) {
             return Err(CliError::refused("notAllowed", "only the computer that holds the library's key can upgrade it"));
         }
@@ -411,6 +508,22 @@ fn text(v: &Value) -> String {
         });
     } else if let Some(review) = v["review"].as_str() {
         out.push_str(&format!("\nNothing changed yet. To go on: --yes --review {review}"));
+    }
+    let with = &v["with"];
+    if with.is_object() {
+        let sum = |v: &Value| v.as_object().into_iter().flatten()
+            .flat_map(|(_, kinds)| kinds.as_object().into_iter().flatten())
+            .map(|(_, n)| count(n))
+            .sum::<u64>();
+        out.push_str(&format!(
+            "\nSecond library: {} records brought in, {} could not be, {} things in both, {} files not on this computer.",
+            sum(&with["operations"]), sum(&with["cantBringHere"]), count(&with["itemsPresentInBoth"]),
+            count(&with["filesNotHere"]),
+        ));
+        for ns in with["unread"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            out.push_str(&format!(" No key here reads its {ns}."));
+        }
+        out.push_str(if with["ok"] == true { " Both are whole." } else { " NOT everything arrived." });
     }
     if let Some(id) = v["into"].as_str() {
         out.push_str(&format!("\nNew library: {id}"));

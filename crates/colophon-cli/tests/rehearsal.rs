@@ -1633,6 +1633,52 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
 
 /// The comparison is what stands between a person and a quiet loss, so it must say no.
 #[test]
+fn a_rehearsal_can_bring_a_second_library_in() {
+    let rig = Rig::new();
+    let library = |root: &Path, spaces: &str, notes: &[&str]| {
+        let made = rig.ok(root, &["create", "--home", ORIGIN, "--namespaces", spaces]);
+        let id = made["account"].as_str().unwrap().to_owned();
+        for note in notes {
+            rig.ok(root, &["--as", &format!("{id}/device"), "write", "notes", "createNotebook",
+                &json!({"id": note, "title": note}).to_string()]);
+        }
+        id
+    };
+    let first = library(&rig.owner_root, "notes", &["one", "both"]);
+    let second = library(&rig.agent_root, "notes,reading.books", &["two", "both"]);
+    std::fs::rename(rig.agent_root.join(&second), rig.owner_root.join(&second)).unwrap();
+    let rehearse = || rig.owner(&["upgrade", "--from", &first, "--rehearse", "--with", &second]).unwrap();
+    let (before, sent) = (tree(&rig.owner_root), rig.home_ops());
+    let done = rehearse();
+    let with = &done.value["with"];
+    assert_eq!((done.exit, &with["ok"]), (0, &json!(true)), "{:#}", done.value);
+    assert_eq!(with["operations"]["notes"]["createNotebook"], 2, "{with:#}");
+    assert_eq!((&with["left"], &with["missingAfter"]), (&json!(0), &json!(0)));
+    assert!(before == tree(&rig.owner_root) && sent == rig.home_ops(), "a rehearsal changed something");
+
+    // Records the first library has no place for are named, and the answer is not "the same".
+    rig.owner_ok(&["--as", &format!("{second}/device"), "write", "reading.books", "addBook",
+        r#"{"id":"b","title":"Dune","creator":"Frank Herbert"}"#]);
+    let done = rehearse();
+    assert_eq!((done.exit, &done.value["with"]["ok"]), (1, &json!(false)));
+    assert_eq!(done.value["with"]["cantBringHere"]["reading.books"]["addBook"], 1);
+
+    // Through a key that reads only some of it, the rest is named and never counts as arrived.
+    let asked = rig.owner_ok(&["--as", "reader", "request", "--account", &second, "--home",
+        &format!("{ORIGIN}/v1/libraries/{second}"), "--role", "device", "--label", "Reader", "--read", "notes"]);
+    rig.owner_ok(&["--as", &format!("{second}/owner"), "approve", asked["request"].as_str().unwrap(), "--yes"]);
+    rig.owner_ok(&["--as", "reader", "sync"]);
+    for key in ["owner", "device"] {
+        std::fs::remove_dir_all(rig.owner_root.join(&second).join(key)).unwrap();
+    }
+    let done = rehearse();
+    let with = &done.value["with"];
+    let unread = with["unread"].to_string();
+    assert!(done.exit == 1 && unread.contains("reading.books") && !unread.contains("notes"), "{with:#}");
+    assert_eq!(with["operations"]["notes"]["createNotebook"], 2);
+}
+
+#[test]
 fn upgrade_does_not_call_a_different_library_the_same() {
     let rig = Rig::new();
     let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);

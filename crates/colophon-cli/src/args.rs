@@ -119,9 +119,10 @@ keeping a library (in its own --dir):
                       set up an empty library with a separate importer, without moving records
                       expiry requires the staging home or a loopback home
   Each combine step previews by default. Repeat with --yes --review <review> to apply it.
-  upgrade --from <library-id> --rehearse
+  upgrade --from <library-id> --rehearse [--with <library-id>]
                       move this library's records into a new one kept only in a temporary
-                      folder, compare the two, and delete it. Nothing is sent or changed
+                      folder, compare the two, and delete it. Nothing is sent or changed.
+                      --with then brings a second library's records in and checks both
   upgrade --from <library-id> [--yes --review <review>]
                       make a new library at the same home, move every record into it with its
                       original writer and date, and compare the two. The old library stays open.
