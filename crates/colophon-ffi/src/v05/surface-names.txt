@@ -134,6 +134,7 @@ AccountEngine.record_due
 AccountEngine.record_verdict
 AccountEngine.refresh
 AccountEngine.rejudged
+AccountEngine.removable_blob_chunks
 AccountEngine.removal_follow_up
 AccountEngine.renewal_scope_json
 AccountEngine.required_blob_fetches
