@@ -97,9 +97,7 @@ fn world(host: &mut Host) -> (MemSource, String, String, String) {
     .unwrap();
     let step = req.step().unwrap();
     let info = req.finish(host.sign_one(&step.body, &m, false)).unwrap();
-    let a = ctl
-        .begin_approve(info.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &info.raw, T0 + 3 * HOUR), host.fresh(32))
-        .unwrap();
+    let a = approve(&ctl, host, &info.raw, &terms, &d, T0 + 3 * HOUR).unwrap();
     let w = ctl
         .finish(a.clone(), host.sign(&a.steps().unwrap()))
         .unwrap();
@@ -435,28 +433,12 @@ fn identity_kinds_verdicts_status_and_controllers_are_typed() {
     // A typed controller to add: a passkey is not a base64 JSON document the SDK writes.
     let d2 = host.identity(11);
     let mut spec = host.raw_controller(&d2, "Laptop", &["approve"]);
-    let a = e
-        .begin_add_controller(
-            spec.clone_spec(),
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
-    assert_eq!(a.kind().unwrap(), ActionKind::AddController);
+    let (key, _) = new_key(&host, &account, spec.clone_spec(), &d2);
+    let a = act(&e, &mut host, "device.add", json!({"key": key, "standing": "approve"}), &[&d]).unwrap();
+    assert_eq!(a.kind().unwrap(), ActionKind::Law);
     // A role this surface does not create is refused before the core is asked.
     spec.roles = vec![ControllerRole::Unknown];
-    assert!(matches!(
-        e.begin_add_controller(
-            spec,
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![]
-        ),
-        Err(AccountError::Malformed { .. })
-    ));
+    assert!(matches!(account_controller_json(spec), Err(AccountError::Malformed { .. })));
 }
 
 trait CloneSpec {

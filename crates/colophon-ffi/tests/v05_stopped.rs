@@ -4,14 +4,17 @@
 //! it names; reads go on; every write is `NewerFormat` and every call, link and exchange pass
 //! `Unavailable`, before a signature is asked for; the stop survives a reopen from saved state.
 //!
-//! **The raising transition is built by a test-only helper below the 0.5 builders**
-//! ([`raise`] in this file): the exports, like the core's write side, build no `layout`
-//! component (§20). The helper takes the body of a policy transition `begin_transition` made,
-//! replaces its `change` with `{"layout":3}` and signs it with the device key; the account's own
-//! `record_due` then records the `activate`, final at once in an account with no home.
+//! Only a library from before 1.0 can be raised so, and the exports found none: the core's
+//! test-only writers found this one, and the raise ([`raise`] in this file) is a policy
+//! transition of theirs with its `change` replaced by `{"layout":3}`, signed with the device key;
+//! the account's own `record_due` then records the `activate`, final at once in an account with
+//! no home.
 #![allow(clippy::unwrap_used)]
 mod v05_support;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use colophon_core::v05::account::{self as old, Account};
+use colophon_core::v05::encoding::{canonical, digest};
+use colophon_core::v05::write::SignatureResult;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use v05_support::*;
@@ -48,30 +51,62 @@ fn unlock(engine: &AccountEngine, host: &Host) {
         .unwrap();
 }
 
-/// **Test-only, below the builders**: a `layout` raise signed by `d` (see the module comment).
-fn raise(engine: &AccountEngine, host: &Host, d: &str) -> (String, Vec<u8>) {
-    let action = engine
+/// A library from before 1.0 with one device key, as the core's test-only writers found it.
+fn found(host: &mut Host, d: &str) -> Account {
+    let key = account_controller_json(host.raw_controller(d, "Mac", &["approve", "control"])).unwrap();
+    let mut seed = || <[u8; 32]>::try_from(host.fresh(32)).unwrap();
+    let params = old::CreateParams {
+        label: "Stopped".into(),
+        namespaces: vec!["notes".into()],
+        controllers: vec![serde_json::from_str(&key).unwrap()],
+        slots: vec![colophon_core::v05::slots::SlotPlan {
+            controllers: vec![d.into()],
+            label: "Mac".into(),
+        }],
+        threshold: None,
+        recover_threshold: None,
+        add_threshold: None,
+        count_by_holders: false,
+        policy: None,
+        signers: vec![d.into()],
+        rekey_signers: vec![d.into()],
+        vault_seed: seed(),
+        entropy: seed(),
+        epoch_seed: seed(),
+    };
+    let me = old::Identity::Controller(d.into());
+    let mut creation = old::Creation::begin_before_v1(params, me, T0, Default::default()).unwrap();
+    loop {
+        let signed = creation
+            .steps()
+            .iter()
+            .map(|step| SignatureResult {
+                signature: host.keys[step.signer()].sign(step.body()).to_vec(),
+                assertion: None,
+            })
+            .collect();
+        match creation.provide_signatures(signed).unwrap() {
+            old::CreateProgress::Continue(next) => creation = *next,
+            old::CreateProgress::Done(account) => return *account,
+        }
+    }
+}
+
+/// A `layout` raise signed by `d` (see the module comment): its path and envelope.
+fn raise(account: &Account, host: &Host, d: &str) -> (String, Vec<u8>) {
+    let action = account
         .begin_transition(
-            json!({"policy": {"callWindow": 120}}).to_string(),
-            vec![d.to_string()],
-            RuleKind::Control,
-            vec![],
+            &old::Change::policy(json!({"callWindow": 120})),
+            &[d.to_string()],
+            colophon_core::v05::write::authority::TransitionRule::Control,
         )
         .unwrap();
-    let body = action.steps().unwrap().remove(0).body;
-    let mut v: Value = serde_json::from_slice(&body).unwrap();
+    let mut v: Value = serde_json::from_slice(action.steps()[0].body()).unwrap();
     v["change"] = json!({"layout": 3});
-    let bytes = colophon_core::v05::encoding::canonical(&v).unwrap();
+    let bytes = canonical(&v).unwrap();
     let sig = host.sign_one(&bytes, d, false).signature;
-    let env = colophon_core::v05::encoding::canonical(
-        &json!({"body": STANDARD.encode(&bytes), "signature": STANDARD.encode(sig)}),
-    )
-    .unwrap();
-    let path = format!(
-        "transitions/{}.json",
-        colophon_core::v05::encoding::digest(&bytes)
-    );
-    (path, env)
+    let env = json!({"body": STANDARD.encode(&bytes), "signature": STANDARD.encode(sig)});
+    (format!("transitions/{}.json", digest(&bytes)), canonical(&env).unwrap())
 }
 
 fn kind(e: &AccountError) -> &'static str {
@@ -86,34 +121,12 @@ fn kind(e: &AccountError) -> &'static str {
 fn the_status_reports_the_stop_reads_go_on_and_nothing_is_built() {
     let mut host = Host::new();
     let d = host.identity(10);
-    let params = CreateParams {
-        label: "Stopped".into(),
-        namespaces: vec!["notes".into()],
-        controllers: vec![host.raw_controller(&d, "Mac", &["approve", "control"])],
-        slots: vec![SlotPlan {
-            controllers: vec![d.clone()],
-            label: "Mac".into(),
-        }],
-        threshold: None,
-        recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
-        policy_json: String::new(),
-        signers: vec![d.clone()],
-        rekey_signers: vec![d.clone()],
-        expires: None,
-    };
-    let creation =
-        AccountCreation::begin(params, ident(&format!("controller:{d}")), T0, host.fresh(96))
-            .unwrap();
-    while creation.stage().unwrap() != CreateStage::Done {
-        let steps = creation.steps().unwrap();
-        creation.provide_signatures(host.sign(&steps)).unwrap();
-    }
-    let created = creation.take_result().unwrap();
-    let account = created.account.clone();
+    let founded = found(&mut host, &d);
+    let account = founded.id().to_string();
     let src = MemSource::new();
-    src.store(&created.stores);
+    for entry in &founded.objects().entries {
+        src.put(&format!("authority/{:08}.json", entry_seq(entry)), entry.clone());
+    }
     let me = format!("controller:{d}");
     let e = open(&src, &me, &account, empty());
     unlock(&e, &host);
@@ -121,7 +134,7 @@ fn the_status_reports_the_stop_reads_go_on_and_nothing_is_built() {
 
     // The raise, held, then recorded: final at once (no home).
     let head = e.head_seq().unwrap();
-    let (path, env) = raise(&e, &host, &d);
+    let (path, env) = raise(&founded, &host, &d);
     src.put(&path, env);
     e.refresh(src.listing()).unwrap();
     assert!(e.status().unwrap().stopped.is_none(), "a held raise stops nothing");
@@ -140,10 +153,8 @@ fn the_status_reports_the_stop_reads_go_on_and_nothing_is_built() {
     assert_eq!(e.controllers().unwrap().len(), 1);
 
     // Writes are `NewerFormat`; calls, links and exchange passes `Unavailable`.
-    let err = e
-        .begin_keyring(vec![], vec![], json!({"callWindow": 120}).to_string(), vec![d.clone()], vec![])
-        .err()
-        .unwrap();
+    let cancel = json!({"operation": "cancel"}).to_string();
+    let err = e.law_statement(cancel, vec![], vec![d.clone()]).err().unwrap();
     assert_eq!(kind(&err), "newerFormat", "{err:?}");
     let key = host.keys[&d].public().signing;
     let err = e

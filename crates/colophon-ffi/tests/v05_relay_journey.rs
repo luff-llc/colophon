@@ -311,7 +311,7 @@ fn journey(history: &str, homes: u8) {
     assert!(owner.is_unlocked().unwrap(), "the creation leaves its session unlocked");
     assert!(creation.open_engine(Box::new(mac.clone()), mac.listing(), vec![], 0, DEVICE_KEY.to_vec(), NOW).is_err(), "one shot");
 
-    // --- The homes: started for this account, appointed in one transition recorded at once.
+    // --- The homes: started for this account, all let in by one change of law.
     // Each home knows where the others are (it forwards transitions, receipts and its heads).
     let mut relays = Vec::new();
     let bases: Vec<String> = (0..homes).map(base).collect();
@@ -328,19 +328,15 @@ fn journey(history: &str, homes: u8) {
     for (n, key) in home_keys.iter().enumerate() {
         let id = colophon_core::v05::ids::key_id(&key.point);
         let r = request(&host, &account, &id, "Home", AccountMemberKind::Server, json!({"serves": ["home"]}), vec![format!("{}/", base(n as u8))]);
-        appoint.push(json!({"request": colophon_core::v05::encoding::encode_base64(&r.raw), "terms": {"serves": ["home"]}}));
+        appoint.push(("home.add", json!({"request": colophon_core::v05::encoding::encode_base64(&r.raw), "terms": {"serves": ["home"]}})));
         home_ids.push(id);
     }
-    let change = json!({"homes": {"appoint": appoint}});
-    let a = owner.begin_transition(change.to_string(), vec![d.clone(), k.clone()], RuleKind::Control, vec![]).unwrap();
+    let a = acts(&owner, &mut host, &appoint, &[&d]).unwrap();
     mac.store(&finish(&owner, &host, a).stores);
-    for due in owner.record_due().unwrap() {
-        mac.store(&due.stores);
-    }
     assert_eq!(owner.homes().unwrap().len(), usize::from(homes));
     let terms = json!({"records": [{"namespace": NS, "access": "write"}]});
     let r1 = request(&host, &account, &m1, "Mac", AccountMemberKind::Device, terms.clone(), vec![]);
-    let a = owner.begin_approve(r1.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&owner, &r1.raw, NOW), host.fresh(32)).unwrap();
+    let a = approve(&owner, &mut host, &r1.raw, &terms, &d, NOW).unwrap();
     mac.store(&finish(&owner, &host, a).stores);
     let mut w = World { host, relays, account: account.clone(), homes: home_ids, now: NOW, unbuilt: Vec::new(), refused: Vec::new(), converging: false };
 
@@ -390,7 +386,7 @@ fn journey(history: &str, homes: u8) {
     assert!(!is_member(&dev2));
     let r2 = request(&w.host, &account, &m2, "Phone", AccountMemberKind::Device, terms.clone(), vec![]);
     owner.refresh(mac.listing()).unwrap();
-    let a = owner.begin_approve(r2.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&owner, &r2.raw, NOW), w.host.fresh(32)).unwrap();
+    let a = approve(&owner, &mut w.host, &r2.raw, &terms, &d, NOW).unwrap();
     mac.store(&finish(&owner, &w.host, a).stores);
     clean(sync(&mut w, &dev1, &mac, &m1), "the approval reaches the home");
     let f = sync(&mut w, &dev2, &phone, &m2);
@@ -417,7 +413,7 @@ fn journey(history: &str, homes: u8) {
     dev3.load().unwrap();
     let r3 = request(&w.host, &account, &m3, "Tablet", AccountMemberKind::Device, terms.clone(), vec![]);
     owner.refresh(mac.listing()).unwrap();
-    let a = owner.begin_approve(r3.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&owner, &r3.raw, NOW), w.host.fresh(32)).unwrap();
+    let a = approve(&owner, &mut w.host, &r3.raw, &terms, &d, NOW).unwrap();
     mac.store(&finish(&owner, &w.host, a).stores);
     clean(sync(&mut w, &dev1, &mac, &m1), "");
     clean(sync(&mut w, &dev3, &tablet, &m3), "");
@@ -426,11 +422,13 @@ fn journey(history: &str, homes: u8) {
     clean(sync(&mut w, &dev3, &tablet, &m3), "");
     assert_eq!(notes(&dev3), 4);
     owner.refresh(mac.listing()).unwrap();
-    let keep = RevokeKeep { mode: KeepMode::Everything, kept: vec![], heads: vec![] };
-    let a = owner.begin_revoke(m3.clone(), keep, vec![d.clone()], w.host.fresh(32)).unwrap();
+    let a = act(&owner, &mut w.host, "device.remove", json!({"key": m3}), &[&d]).unwrap();
     mac.store(&finish(&owner, &w.host, a).stores);
+    while let Some(a) = owner.begin_upkeep(vec![d.clone()], w.host.fresh(32)).unwrap() {
+        mac.store(&finish(&owner, &w.host, a).stores);
+    }
     dev1.refresh(mac.listing()).unwrap();
-    // The revocation made new epochs: the Mac opens its shares of them.
+    // The upkeep after it made new epochs: the Mac opens its shares of them.
     let agreements = dev1.begin_unlock_epochs().unwrap();
     assert!(!agreements.is_empty(), "the revocation sealed new epochs to the Mac");
     dev1.finish_unlock_epochs(w.host.answer_epochs(&m1, &agreements)).unwrap();
@@ -464,40 +462,40 @@ fn journey(history: &str, homes: u8) {
         "the revoked device reads nothing new: {v}"
     );
 
-    // --- A pending key change proposed on the Mac is shown on the phone and vetoed there.
-    let tablet_owner = w.host.identity(41);
-    let change = json!({"keyring": {"add": [raw_controller_json(&w.host, &tablet_owner)]}});
-    owner.refresh(mac.listing()).unwrap();
-    // The Mac's own control key alone proposes (the rule needs one unit here), so the phone's one
-    // control key can veto it (a veto has at least the transition's units, §8.7).
-    let a = owner.begin_transition(change.to_string(), vec![d.clone()], RuleKind::Control, vec![]).unwrap();
-    let wt = finish(&owner, &w.host, a);
-    mac.store(&wt.stores);
-    clean(sync(&mut w, &dev1, &mac, &m1), "the transition is submitted and receipted");
-    let digest = owner.pending().unwrap().first().unwrap().digest.clone();
+    // --- With a delay on changes of law, a key the Mac lets in waits; the phone sees it and
+    // cancels it.
     let phone_owner = open(&phone, &format!("controller:{d2}"), &account, w.now);
     let slot = phone_owner.slots().unwrap().into_iter().find(|s| s.controllers.len() == 1 && s.controllers[0].id == d2).unwrap();
     let inputs = phone_owner.begin_unlock_slot(slot.index).unwrap();
     phone_owner.finish_unlock_slot(slot.index, w.host.answer_slot(&inputs)).unwrap();
+    owner.refresh(mac.listing()).unwrap();
+    let delay = json!({"seconds": 3600, "veto": {"key": d2}});
+    let a = act(&owner, &mut w.host, "delay.set", delay, &[&d]).unwrap();
+    mac.store(&finish(&owner, &w.host, a).stores);
+    let tablet_owner = w.host.identity(41);
+    let spec = w.host.raw_controller(&tablet_owner, "Tablet", &["approve", "control"]);
+    let (key, _) = new_key(&w.host, &account, spec, &tablet_owner);
+    let a = act(&owner, &mut w.host, "device.add", json!({"key": key, "standing": "owner"}), &[&d]).unwrap();
+    mac.store(&finish(&owner, &w.host, a).stores);
+    let waiting = |e: &AccountEngine| -> Vec<Value> {
+        let v: Value = serde_json::from_str(&e.law_waiting_json().unwrap()).unwrap();
+        v.as_array().unwrap().clone()
+    };
+    clean(sync(&mut w, &dev1, &mac, &m1), "the waiting change reaches the homes");
     clean(sync(&mut w, &phone_owner, &phone, &d2), "");
-    let shown = phone_owner.pending().unwrap();
-    let p = shown.iter().find(|p| p.digest == digest).expect("the phone shows the pending change");
-    assert!(p.vetoable, "the phone's control key may veto it");
-    let a = phone_owner.begin_veto(digest.clone(), vec![d2.clone()], vec![]).unwrap();
+    let shown = waiting(&phone_owner);
+    assert_eq!(shown.len(), 1, "the phone shows the waiting change");
+    assert_eq!(shown[0]["adds_keys"][0][0], json!(tablet_owner), "{}", shown[0]);
+    let signers = vec![d2.clone()];
+    let cancel = json!({"operation": "cancel"}).to_string();
+    let statement = phone_owner.law_statement(cancel.clone(), vec![], signers.clone()).unwrap();
+    let evidence = votes(&w.host, &statement, &[&d2]);
+    let a = phone_owner.begin_law(cancel, vec![], signers, evidence, vec![]).unwrap();
     phone.store(&finish(&phone_owner, &w.host, a).stores);
-    let before_veto = w.relays[0].head_seq("/head");
-    clean(sync(&mut w, &phone_owner, &phone, &d2), "the veto is submitted");
-    // The home records `vetoed` in a scheduler pass (the test runs it); the Mac sees the change is
-    // no longer pending.
-    assert!(dev1.pending().unwrap().iter().any(|p| p.digest == digest), "pending before the home records the veto");
-    let now = w.tick();
-    for r in &w.relays {
-        r.set_clock(now);
-    }
-    // At quorum two the veto may reach this home by forwarding from the other: wait for that I/O.
-    forwarded("the veto is recorded at the home", &w.relays, || w.relays[0].head_seq("/head") > before_veto);
-    clean(sync(&mut w, &dev1, &mac, &m1), "the veto reaches the Mac");
-    assert!(!dev1.pending().unwrap().iter().any(|p| p.digest == digest), "the veto is recorded at the home and reaches the Mac");
+    clean(sync(&mut w, &phone_owner, &phone, &d2), "the cancellation is submitted");
+    clean(sync(&mut w, &dev1, &mac, &m1), "it reaches the Mac");
+    assert!(waiting(&dev1).is_empty(), "nothing waits any more");
+    assert!(!dev1.controllers().unwrap().iter().any(|c| c.id == tablet_owner));
 }
 
 fn clean(f: Vec<ExchangeFault>, what: &str) {
@@ -509,13 +507,6 @@ fn show(f: &[ExchangeFault]) -> String {
         .map(|f| format!("{:?} {} {:?} {:?} {:?} {:?} {:?}", f.kind, f.home, f.status, f.code, f.what, f.why, f.path))
         .collect::<Vec<_>>()
         .join("; ")
-}
-
-fn raw_controller_json(host: &Host, id: &str) -> Value {
-    let p = host.keys[id].public();
-    json!({"key": {"form": "raw", "signing": colophon_core::v05::encoding::encode_base64(&p.signing),
-           "agreement": colophon_core::v05::encoding::encode_base64(&p.agreement)},
-           "label": "Tablet", "roles": ["approve"]})
 }
 
 #[test]

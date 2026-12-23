@@ -665,10 +665,8 @@ fn two_members_pass_and_outage(
     let m2 = host.identity(32);
     let terms = json!({"records": [{"namespace": "notes", "access": "write"}]});
     let r2 = request(host, account, &m2, "Tablet", AccountMemberKind::Device, terms.clone(), vec![]);
-    let approve = ctl
-        .begin_approve(r2.raw.clone(), terms.to_string(), vec![d.to_string()], scanned(ctl, &r2.raw, NOW), host.fresh(32))
-        .unwrap();
-    auth.store(&finish(ctl, host, approve).stores);
+    let a = approve(ctl, host, &r2.raw, &terms, d, NOW).unwrap();
+    auth.store(&finish(ctl, host, a).stores);
     assert!(sync_pass(ctl, auth, home, sim, host, NOW).is_empty());
     assert!(sync_pass(ea, sa, home, sim, host, NOW).is_empty());
     let s2 = auth.copy_of();
@@ -840,15 +838,9 @@ fn bump(
     let before = ea.head_seq().unwrap();
     assert!(sync_pass(ctl, auth, home, sim, host, NOW).is_empty());
     let other = host.identity(seed);
-    let a = ctl
-        .begin_add_controller(
-            host.raw_controller(&other, "Another", &["approve"]),
-            AddMode::Immediate,
-            vec![d.to_string()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
+    let spec = host.raw_controller(&other, "Another", &["approve"]);
+    let (key, _) = new_key(host, &ctl.id().unwrap(), spec, &other);
+    let a = act(ctl, host, "device.add", json!({"key": key, "standing": "approve"}), &[d]).unwrap();
     auth.store(&finish(ctl, host, a).stores);
     assert!(sync_pass(ctl, auth, home, sim, host, NOW).is_empty());
     assert!(sync_pass(ea, sa, home, sim, host, NOW).is_empty());
@@ -939,36 +931,23 @@ fn a_control_owner_publishes_a_slot_from_the_passkeys_possession_assertion() {
     let owner = open_engine(&src, &format!("controller:{owner_id}"), &created.account);
     unlock_slot(&owner, &host, &owner_id);
     let passkey = host.passkey_controller("Passkey", &["control", "recover"]);
-    let transition = owner
-        .begin_add_controller(
-            passkey,
-            AddMode::Transition,
-            signers.clone(),
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
-    let steps = transition.steps().unwrap();
-    assert_eq!(steps[1].role, StepRole::Possession);
-    assert_eq!(steps[1].signer, passkey_id);
     let salt = host.fresh(32);
-    let challenge = URL_SAFE_NO_PAD
-        .decode(steps[1].challenge.as_ref().unwrap())
-        .unwrap();
-    let signatures = host.sign(&steps);
+    let (key, proof) = new_key(&host, &created.account, passkey, &passkey_id);
+    // The assertion that proves the passkey also opens its slot: one touch.
+    let challenge = {
+        let client: Value = serde_json::from_slice(proof.client_data.as_ref().unwrap()).unwrap();
+        URL_SAFE_NO_PAD.decode(client["challenge"].as_str().unwrap()).unwrap()
+    };
     let answer = PrfAnswer {
-        authenticator_data: signatures[1].authenticator_data.clone().unwrap(),
-        client_data: signatures[1].client_data.clone().unwrap(),
-        signature: signatures[1].signature.clone(),
+        authenticator_data: proof.authenticator_data.clone().unwrap(),
+        client_data: proof.client_data.clone().unwrap(),
+        signature: proof.signature.clone(),
         output: host.prf(&salt),
     };
-    let written = owner.finish(transition, signatures).unwrap();
+    let a = act(&owner, &mut host, "passkey.add", json!({"key": key}), &[&owner_id]).unwrap();
+    let written = finish(&owner, &host, a);
     src.store(&written.stores);
     stores.extend(written.stores);
-    let due = owner.record_due().unwrap();
-    assert_eq!(due.len(), 1);
-    src.store(&due[0].stores);
-    stores.extend(due.into_iter().flat_map(|written| written.stores));
 
     let plan = SlotPlan {
         controllers: vec![passkey_id.clone()],
@@ -1062,19 +1041,9 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         json!({"serves": ["home"]}),
         vec!["https://home.example/".into()],
     );
-    let change = json!({"homes": {"appoint": [{"request": colophon_core::v05::encoding::encode_base64(&home_req.raw), "terms": {"serves": ["home"]}}]}});
-    let a = ctl
-        .begin_transition(
-            change.to_string(),
-            vec![d.clone(), k.clone()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
+    let args = json!({"request": colophon_core::v05::encoding::encode_base64(&home_req.raw), "terms": {"serves": ["home"]}});
+    let a = act(&ctl, &mut host, "home.add", args, &[&d]).unwrap();
     auth.store(&finish(&ctl, &host, a).stores);
-    let due = ctl.record_due().unwrap();
-    assert_eq!(due.len(), 1, "the activation is recorded");
-    auth.store(&due[0].stores);
     assert_eq!(ctl.homes().unwrap().len(), 1);
     assert_eq!(ctl.controllers().unwrap().len(), 3);
     let terms = json!({"records": [{"namespace": "notes", "access": "write"}]});
@@ -1088,11 +1057,9 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         vec![],
     );
     assert_eq!(r1.kind, AccountMemberKind::Device);
-    let approve = ctl
-        .begin_approve(r1.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &r1.raw, NOW), host.fresh(32))
-        .unwrap();
-    assert_eq!(approve.kind().unwrap(), ActionKind::Approve);
-    let w = finish(&ctl, &host, approve);
+    let a = approve(&ctl, &mut host, &r1.raw, &terms, &d, NOW).unwrap();
+    assert_eq!(a.kind().unwrap(), ActionKind::Approve);
+    let w = finish(&ctl, &host, a);
     assert!(!w.stores.is_empty() && w.changes.members_added.len() == 1);
     auth.store(&w.stores);
     assert!(ctl
@@ -1101,16 +1068,9 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         .iter()
         .any(|m| m.label == "Phone" && !m.provisional));
     assert_eq!(ctl.me().unwrap().kind, StandingKind::Controller);
-    let laptop = host.raw_controller(&d2, "Laptop", &["approve"]);
-    let a = ctl
-        .begin_add_controller(
-            laptop,
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
+    let laptop = host.raw_controller(&d2, "Laptop", &["approve", "control"]);
+    let (key, _) = new_key(&host, &account, laptop, &d2);
+    let a = act(&ctl, &mut host, "device.add", json!({"key": key, "standing": "owner"}), &[&d]).unwrap();
     auth.store(&finish(&ctl, &host, a).stores);
 
     // --- The second device: the pairing ceremony, then the seed travels sealed to it.
@@ -1401,21 +1361,14 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
         terms.clone(),
         vec![],
     );
-    let begin = |e: &Arc<AccountEngine>, host: &mut Host, raw: &Vec<u8>| {
-        e.begin_approve(
-            raw.clone(),
-            terms.to_string(),
-            vec![d.clone()],
-            scanned(e, raw, NOW),
-            host.fresh(32),
-        )
-    };
+    let begin = |e: &Arc<AccountEngine>, host: &mut Host, raw: &Vec<u8>| approve(e, host, raw, &terms, &d, NOW);
     // Wrong entropy length is a typed bound error, before anything is built.
     assert!(matches!(
         engine.begin_approve(
             r.raw.clone(),
             terms.to_string(),
             vec![d.clone()],
+            vec![],
             scanned(&engine, &r.raw, NOW),
             vec![1; 31]
         ),
@@ -1453,7 +1406,7 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
     assert!(!done.stores.is_empty());
     // Hostile arguments are typed errors, never panics.
     assert!(matches!(
-        engine.begin_approve(vec![1, 2], "not json".into(), vec![], scanned(&engine, &r.raw, NOW), host.fresh(32)),
+        engine.begin_approve(vec![1, 2], "not json".into(), vec![], vec![], scanned(&engine, &r.raw, NOW), host.fresh(32)),
         Err(AccountError::Malformed { .. }) | Err(AccountError::Unavailable { .. })
     ));
     assert!(engine
@@ -1461,6 +1414,7 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
             vec![1, 2],
             terms.to_string(),
             vec![d.clone()],
+            vec![],
             scanned(&engine, &r.raw, NOW),
             host.fresh(32)
         )
@@ -1761,9 +1715,7 @@ fn a_record_changed_under_the_engine_is_a_typed_integrity_failure() {
         terms.clone(),
         vec![],
     );
-    let a = ctl
-        .begin_approve(r.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &r.raw, NOW), host.fresh(32))
-        .unwrap();
+    let a = approve(&ctl, &mut host, &r.raw, &terms, &d, NOW).unwrap();
     src.store(&finish(&ctl, &host, a).stores);
     let me = open_engine(&src, &format!("member:{m}"), &created.account);
     unlock_member(&me, &host, &m);

@@ -2,9 +2,9 @@
 //! a code. Moving the seed to the paired device is `AccountEngine.transfer_seed` and
 //! `accept_seed_transfer`.
 //!
-//! Approving a member spends a confirmed pairing (§9.1): `AccountEngine.begin_approve` and
-//! `begin_grant_transition` take the pairing object, which must be in the `Confirmed` stage on
-//! the approving device, and leave it `Spent`. Exactly two pairings approve: the six-digit code
+//! Approving a member spends a confirmed pairing (§9.1): `AccountEngine.begin_approve`
+//! takes the pairing object, which must be in the `Confirmed` stage on the approving device,
+//! and leaves it `Spent`. Exactly two pairings approve: the six-digit code
 //! confirmed on the approving device (`confirm`), and the canonical request envelope scanned from
 //! the joining device (`scan_request`), the scan path's one payload (§9.1). The pairing QR
 //! (`existing_scan_qr`) moves the seed and does not approve.

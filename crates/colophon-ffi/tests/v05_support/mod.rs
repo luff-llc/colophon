@@ -466,3 +466,64 @@ pub fn scanned(engine: &AccountEngine, raw: &[u8], now_ms: i64) -> Arc<AccountPa
     )
     .unwrap()
 }
+
+/// What each signer gives a change of law: its signature over the statement it is asked about.
+pub fn votes(host: &Host, statement: &[u8], signers: &[&str]) -> Vec<Signature> {
+    signers
+        .iter()
+        .map(|id| host.sign_one(statement, id, !host.keys.contains_key(*id)))
+        .collect()
+}
+
+/// Letting in the key that signed the request `raw`, voted for by `signer` and paired by a scan.
+pub fn approve(
+    engine: &AccountEngine,
+    host: &mut Host,
+    raw: &[u8],
+    terms: &Value,
+    signer: &str,
+    now_ms: i64,
+) -> Result<Arc<AccountAction>, AccountError> {
+    let signers = vec![signer.to_string()];
+    let statement = engine.approve_statement(raw.to_vec(), terms.to_string(), signers.clone())?;
+    let evidence = votes(host, &statement, &[signer]);
+    let pairing = scanned(engine, raw, now_ms);
+    engine.begin_approve(raw.to_vec(), terms.to_string(), signers, evidence, pairing, host.fresh(32))
+}
+
+/// Named acts of the law that stand or fall together, voted for by `signers`.
+pub fn acts(
+    engine: &AccountEngine,
+    host: &mut Host,
+    acts: &[(&str, Value)],
+    signers: &[&str],
+) -> Result<Arc<AccountAction>, AccountError> {
+    let acts: Vec<Value> = acts
+        .iter()
+        .map(|(act, args)| json!({"act": act, "args": args}))
+        .collect();
+    let change = json!({"operation": "do", "acts": acts}).to_string();
+    let ids: Vec<String> = signers.iter().map(|id| (*id).to_string()).collect();
+    let statement = engine.law_statement(change.clone(), vec![], ids.clone())?;
+    engine.begin_law(change, vec![], ids, votes(host, &statement, signers), host.fresh(32))
+}
+
+/// One named act of the law, voted for by `signers`.
+pub fn act(
+    engine: &AccountEngine,
+    host: &mut Host,
+    name: &str,
+    args: Value,
+    signers: &[&str],
+) -> Result<Arc<AccountAction>, AccountError> {
+    acts(engine, host, &[(name, args)], signers)
+}
+
+/// A new key as an act takes it, with its own proof, and the signature that proves it.
+pub fn new_key(host: &Host, account: &str, key: ControllerSpec, id: &str) -> (Value, Signature) {
+    let key = account_controller_json(key).unwrap();
+    let statement = account_new_key_statement(account.into(), key.clone()).unwrap();
+    let prove = || host.sign_one(&statement, id, !host.keys.contains_key(id));
+    let proven = account_proven_key_json(account.into(), key, prove()).unwrap();
+    (serde_json::from_str(&proven).unwrap(), prove())
+}

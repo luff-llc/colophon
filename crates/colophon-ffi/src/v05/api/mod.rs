@@ -45,7 +45,7 @@ mod verify;
 mod websocket;
 
 pub use action::AccountAction;
-pub use create::{account_check_library_expiry, account_default_policy, AccountCreation};
+pub use create::{account_check_library_expiry, account_controller_json, account_default_policy, account_new_key_statement, account_proven_key_json, AccountCreation};
 pub use device::{device_decisions, device_home_refusal, device_pair_write, device_reason_info, device_step};
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 pub use fault::{AccountError, REFUSAL_REASONS};

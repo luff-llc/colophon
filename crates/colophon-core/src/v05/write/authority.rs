@@ -179,6 +179,9 @@ fn verify_appended(
     if final_raise.is_none() || final_raise != verdict.stopped {
         stop_to_error(&verdict.stop)?;
     }
+    if let Some(refused) = verdict.set_aside.get(&digest(env)) {
+        return Err(refused.clone());
+    }
     let want = digest(body);
     require(
         verdict.branch.len() as u64 == seq && verdict.branch.last() == Some(&want),

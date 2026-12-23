@@ -14,10 +14,7 @@ use super::{guard, Cell, HostFault, HostSource, Source, Versions};
 use colophon_core::v05::pairing::ConfirmedPairing;
 use colophon_core::blobs::{BlobRead, BlobWriter};
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::RevokeKeep as CoreKeep;
-use colophon_core::v05::account::{
-    Account, AddController, AddMode as CoreAdd, Change, KeyringEdit,
-};
+use colophon_core::v05::account::Account;
 use colophon_core::v05::engine::blobs::BlobAvailability as CoreAvail;
 use colophon_core::v05::engine::exchange::{Fault, Method, Report as CoreReport, Response, Step};
 use colophon_core::v05::engine::live::PendingLive;
@@ -83,13 +80,6 @@ pub(crate) fn seeds32(entropy: &[u8], n: usize) -> R<Seeds> {
         out.0.push(fixed::<32>(c, "entropy")?);
     }
     Ok(out)
-}
-/// A list of typed controllers as protocol JSON (at most 64: §6.2).
-fn controller_values(v: &[ControllerSpec]) -> R<Vec<Value>> {
-    if v.len() > 64 {
-        return Err(AccountError::bound("a keyring has at most 64 controllers"));
-    }
-    v.iter().map(cv::controller_value).collect()
 }
 fn no_entropy(entropy: &[u8]) -> R<()> {
     if entropy.is_empty() {
@@ -277,8 +267,10 @@ fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
     }
 }
 /// The statement to sign for a law entry. Besides `law_change`'s shapes, `change_json` may be
-/// one named act with its arguments, `{"operation": "do", "act": name, "args": {…}}`: the core
-/// builds the change the act makes to the law in force.
+/// one named act with its arguments, `{"operation": "do", "act": name, "args": {…}}`, several
+/// that stand or fall together, `{"operation": "do", "acts": [{"act", "args"}, …]}`, or acts the
+/// recovery keys do, `{"operation": "recover", "acts": […]}`: the core builds the change they
+/// make to the law in force.
 fn law_evidence(
     engine: &Engine<Source>,
     change_json: &str,
@@ -288,11 +280,27 @@ fn law_evidence(
 ) -> R<colophon_core::v05::account::LawEvidence> {
     let v = auth_json(change_json, "the law change")?;
     let account = engine.account();
-    let evidence = if v["operation"].as_str() == Some("do") {
-        let act = v["act"].as_str().ok_or_else(|| AccountError::bad("a named act names its act"))?;
-        account.begin_act(act, &v["args"], keys, signers, seed)?
-    } else {
-        account.begin_law_evidence(law_change(change_json)?, keys, signers)?
+    let act = |v: &Value| -> R<(String, Value)> {
+        let name = v["act"].as_str().ok_or_else(|| AccountError::bad("a named act names its act"))?;
+        Ok((name.to_owned(), v["args"].clone()))
+    };
+    let acts = || -> R<Vec<(String, Value)>> {
+        match &v["acts"] {
+            Value::Null => Ok(vec![act(&v)?]),
+            Value::Array(list) if list.len() <= MAX_NAMES => list.iter().map(act).collect(),
+            _ => Err(AccountError::bad("the acts are a list")),
+        }
+    };
+    let evidence = match v["operation"].as_str() {
+        Some("do") => match acts()?.as_slice() {
+            // Letting someone in is also open to a key that may do only that.
+            [(name, args)] if keys.is_empty() && matches!(name.as_str(), "member.add" | "member.access") => {
+                account.begin_admit(name, args, signers, seed)?
+            }
+            acts => account.begin_acts(acts, keys, signers, seed)?,
+        },
+        Some("recover") => account.begin_recovery_acts(&acts()?, keys, signers, seed)?,
+        _ => account.begin_law_evidence(law_change(change_json)?, keys, signers)?,
     };
     // The statement and the entry both pass through here. Never ask a key to
     // sign a loss that the host did not confirm before the final exchange.
@@ -790,6 +798,7 @@ impl AccountEngine {
         request: Vec<u8>,
         terms_json: String,
         signers: Vec<String>,
+        evidence: Vec<Signature>,
         pairing: &AccountPairing,
         entropy: Vec<u8>,
     ) -> R<AccountAction> {
@@ -797,123 +806,84 @@ impl AccountEngine {
             let sd = seeds32(s, 1)?;
             let terms = auth_json(&terms_json, "terms")?;
             let signers = names(signers, "signers")?;
-            done(e.account().begin_approve(&request, terms, &signers, sd[0], token))
+            let evidence = cv::signatures(evidence)?;
+            let made = e.account().begin_approve(&request, terms, &signers, sd[0], token)?;
+            done(e.account().begin_law(made, evidence))
         })
     }
-    fn grant_transition_inner(
-        &self,
-        change_json: String,
-        signers: Vec<String>,
-        rule: RuleKind,
-        pairing: &AccountPairing,
-        entropy: Vec<u8>,
-    ) -> R<AccountAction> {
-        self.paired(ActionKind::Transition, pairing, entropy, |e, s, token| {
-            no_entropy(s)?;
-            let c = auth_json(&change_json, "the change")?;
-            let Value::Object(map) = c else {
-                return Err(AccountError::bad("the change is an object"));
-            };
+    fn upkeep_inner(&self, signers: Vec<String>, mut entropy: Vec<u8>) -> R<Option<AccountAction>> {
+        let r = self.ensure_live().and_then(|()| {
+            let seed = seeds32(&entropy, 1)?[0];
             let signers = names(signers, "signers")?;
-            done(e.account().begin_grant_transition(&Change(map), &signers, cv::rule(rule), token))
-        })
+            self.run(|e| Ok(e.account().begin_upkeep(&signers, seed)?))
+        });
+        wipe(&mut entropy);
+        Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::Upkeep)))
     }
 }
 #[cfg(feature = "native05")]
 #[uniffi::export]
 impl AccountEngine {
-    /// Approve a request (a `grant`), spending `pairing`: confirmed on this device, for this
-    /// account and exactly the request's `member.signing` (§9.1). Another account or key, or a
-    /// pairing confirmed on the joining device, is `refused:outOfScope`; an expired one
-    /// `refused:expired`; one that is not confirmed (or already spent) is refused and left as
-    /// it was. A confirmed pairing is spent whatever the answer. 32 bytes of entropy.
+    /// Let in the key that signed `request`, with `terms_json`, spending `pairing`: confirmed on
+    /// this device, for this account and exactly the request's `member.signing` (§9.1). Another
+    /// account or key, or a pairing confirmed on the joining device, is `refused:outOfScope`; an
+    /// expired one `refused:expired`; one that is not confirmed (or already spent) is refused
+    /// and left as it was. A confirmed pairing is spent whatever the answer. `evidence` is each
+    /// signer's signature over `approve_statement`, as for `begin_law`. Under a law with a delay
+    /// the change waits. 32 bytes of entropy.
     pub fn begin_approve(
         &self,
         request: Vec<u8>,
         terms_json: String,
         signers: Vec<String>,
+        evidence: Vec<Signature>,
         pairing: Arc<AccountPairing>,
         entropy: Vec<u8>,
     ) -> Result<Arc<AccountAction>, AccountError> {
-        self.approve_inner(request, terms_json, signers, &pairing, entropy)
+        self.approve_inner(request, terms_json, signers, evidence, &pairing, entropy)
             .map(Arc::new)
     }
-    /// A pending transition whose `change_json` carries a `grant` component (an import grant,
-    /// §9.3), spending `pairing` as `begin_approve` does. `begin_transition` refuses a change
-    /// with a `grant`. No entropy.
-    pub fn begin_grant_transition(
-        &self,
-        change_json: String,
-        signers: Vec<String>,
-        rule: RuleKind,
-        pairing: Arc<AccountPairing>,
-        entropy: Vec<u8>,
-    ) -> Result<Arc<AccountAction>, AccountError> {
-        self.grant_transition_inner(change_json, signers, rule, &pairing, entropy)
-            .map(Arc::new)
+    /// The next thing a library's own key should do unasked, or none: a new epoch where someone
+    /// who may no longer read still holds the latest, or the epochs a member is owed. Call it
+    /// after each sync as an owner until there is none. 32 bytes of entropy.
+    pub fn begin_upkeep(&self, signers: Vec<String>, entropy: Vec<u8>) -> Result<Option<Arc<AccountAction>>, AccountError> {
+        Ok(self.upkeep_inner(signers, entropy)?.map(Arc::new))
     }
 }
 #[cfg(feature = "web05")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 impl AccountEngine {
-    /// Approve a request (a `grant`), spending `pairing` (§9.1). 32 bytes of entropy.
+    /// Let in the key that signed `request`, with `terms_json`, spending `pairing`: confirmed on
+    /// this device, for this account and exactly the request's `member.signing` (§9.1). Another
+    /// account or key, or a pairing confirmed on the joining device, is `refused:outOfScope`; an
+    /// expired one `refused:expired`; one that is not confirmed (or already spent) is refused
+    /// and left as it was. A confirmed pairing is spent whatever the answer. `evidence` is each
+    /// signer's signature over `approve_statement`, as for `begin_law`. Under a law with a delay
+    /// the change waits. 32 bytes of entropy.
     pub fn begin_approve(
         &self,
         request: Vec<u8>,
         terms_json: String,
         signers: Vec<String>,
+        evidence: Vec<Signature>,
         pairing: &AccountPairing,
         entropy: Vec<u8>,
     ) -> Result<AccountAction, AccountError> {
-        self.approve_inner(request, terms_json, signers, pairing, entropy)
+        self.approve_inner(request, terms_json, signers, evidence, pairing, entropy)
     }
-    /// A pending transition with a `grant` component, spending `pairing` (§9.1). No entropy.
-    pub fn begin_grant_transition(
-        &self,
-        change_json: String,
-        signers: Vec<String>,
-        rule: RuleKind,
-        pairing: &AccountPairing,
-        entropy: Vec<u8>,
-    ) -> Result<AccountAction, AccountError> {
-        self.grant_transition_inner(change_json, signers, rule, pairing, entropy)
+    /// The next thing a library's own key should do unasked, or none: a new epoch where someone
+    /// who may no longer read still holds the latest, or the epochs a member is owed. Call it
+    /// after each sync as an owner until there is none. 32 bytes of entropy.
+    pub fn begin_upkeep(&self, signers: Vec<String>, entropy: Vec<u8>) -> Result<Option<AccountAction>, AccountError> {
+        self.upkeep_inner(signers, entropy)
     }
 }
 
 begin_methods! {
-    /// Renew a member's expiry. 32 bytes of entropy.
-    fn begin_renew(member: String, expires_ms: i64, signers: Vec<String>) Renew |e, s| {
-        let sd = seeds32(s, 1)?;
-        done(e.account().begin_renew(&member, expires_ms, &names(signers, "signers")?, sd[0]))
-    }
     /// Seal the shares a member is owed (§9.4). 32 bytes of entropy.
     fn begin_renew_shares(member: String, signers: Vec<String>) RenewShares |e, s| {
         let sd = seeds32(s, 1)?;
         done(e.account().begin_renew_shares(&member, &names(signers, "signers")?, sd[0]))
-    }
-    /// Give a current member access to more of the library (`widen`): `records_json` is an array
-    /// of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
-    /// raising access in one; never lowering. Seals every epoch of each newly readable namespace
-    /// to the member. Same signers as a grant. 32 bytes of entropy.
-    fn begin_widen(member: String, records_json: String, signers: Vec<String>) Widen |e, s| {
-        let sd = seeds32(s, 1)?;
-        let Value::Array(records) = auth_json(&records_json, "the records")? else {
-            return Err(AccountError::bad("the records are an array"));
-        };
-        done(e.account().begin_widen(&member, &records, &names(signers, "signers")?, sd[0]))
-    }
-    /// Revoke a member, keeping what `keep` says (§9.5). 32 bytes of entropy.
-    fn begin_revoke(member: String, keep: RevokeKeep, signers: Vec<String>) Revoke |e, s| {
-        let sd = seeds32(s, 1)?;
-        let k = match keep.mode {
-            KeepMode::Everything => CoreKeep::Everything,
-            KeepMode::Nothing => CoreKeep::Nothing,
-            KeepMode::Explicit => CoreKeep::Explicit {
-                kept: names(keep.kept, "kept")?,
-                heads: keep.heads.into_iter().map(|h| (h.namespace, h.digest)).collect(),
-            },
-        };
-        done(e.account().begin_revoke(&member, &k, &names(signers, "signers")?, sd[0]))
     }
     /// End a member's sessions. No entropy.
     fn begin_end_sessions(member: String, signers: Vec<String>) EndSessions |e, s| {
@@ -948,7 +918,7 @@ begin_methods! {
     /// signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
     /// passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
     /// for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-    /// `member.add`.
+    /// acts that let a member or a home in or give one more.
     fn begin_law(change_json: String, keys_json: Vec<String>, signers: Vec<String>, evidence: Vec<Signature>) Law |e, s| {
         // 32 bytes of entropy seal the epoch shares of a member the change admits (`member.add`).
         let seed = if s.is_empty() { None } else { Some(seeds32(s, 1)?[0]) };
@@ -966,40 +936,16 @@ begin_methods! {
         }
         done(e.account().begin_law_enact(&proposal))
     }
+    /// Enact a held change exactly as it was signed, without anything a member it removes wrote
+    /// since: such a member cannot hold off its removal by writing. No entropy.
+    fn begin_law_enact_as_signed(proposal: String) Law |e, s| {
+        no_entropy(s)?;
+        done(e.account().begin_law_enact_as_signed(&proposal))
+    }
     /// Prepare this person's controller signature on a project member-link proof. No entropy.
     fn begin_member_link_proof(project: String, member: String, home: String) MemberLinkProof |e, s| {
         no_entropy(s)?;
         done(e.account().begin_member_link_proof(&project, &member, &home))
-    }
-    /// Store a member-link proof in the project under its control rule. No entropy.
-    fn begin_link_member(proof_json: String, signers: Vec<String>) LinkMember |e, s| {
-        no_entropy(s)?;
-        done(e.account().begin_link_member(auth_json(&proof_json, "the member-link proof")?, &names(signers, "signers")?))
-    }
-    /// An immediate additive `keyring` entry: controllers (typed), already-built slots (JSON
-    /// each, at most 1 MiB in all) and policy fields (JSON, or empty). No entropy.
-    fn begin_keyring(add_controllers: Vec<ControllerSpec>, add_slots_json: Vec<String>, policy_json: String, signers: Vec<String>) Keyring |e, s| {
-        no_entropy(s)?;
-        let edit = KeyringEdit {
-            add_controllers: controller_values(&add_controllers)?,
-            add_slots: json_list(&add_slots_json, MAX_AUTH_JSON, MAX_NAMES, "a slot")?,
-            policy: if policy_json.is_empty() { None } else { Some(auth_json(&policy_json, "policy")?) },
-        };
-        done(e.account().begin_keyring(&edit, &names(signers, "signers")?))
-    }
-    /// Add a controller (typed): at once for `approve`/`sign` roles, or as a pending
-    /// transition under `rule` for `control`/`recover`. No entropy.
-    fn begin_add_controller(controller: ControllerSpec, mode: AddMode, signers: Vec<String>, rule: RuleKind) AddController |e, s| {
-        no_entropy(s)?;
-        let signers = names(signers, "signers")?;
-        let m = match mode {
-            AddMode::Immediate => CoreAdd::Immediate { signers },
-            AddMode::Transition => CoreAdd::Transition { signers, rule: cv::rule(rule) },
-        };
-        done(e.account().begin_add_controller(&AddController {
-            controller: cv::controller_value(&controller)?,
-            mode: m,
-        }))
     }
     /// A self-slot (§8.4). 32 bytes of entropy.
     fn begin_add_slot(signer: String, plan: SlotPlan) AddSlot |e, s| {
@@ -1030,37 +976,10 @@ begin_methods! {
         } else { None };
         done(e.account().begin_rotate_vault(&signer, sd[0], plans, sd[1]))
     }
-    /// Remove controllers, keeping some a removed key planted; with `rotate`, 64 bytes of
-    /// entropy (new seed, seal entropy), else none.
-    fn begin_remove_controller(remove: Vec<String>, keep: Vec<String>, signers: Vec<String>, rule: RuleKind, rotate: bool) RemoveController |e, s| {
-        let rotation = if rotate {
-            let sd = seeds32(s, 2)?;
-            Some((sd[0], sd[1]))
-        } else {
-            no_entropy(s)?;
-            None
-        };
-        done(e.account().begin_remove_controller(
-            &names(remove, "remove")?, &names(keep, "keep")?, &names(signers, "signers")?, cv::rule(rule), rotation))
-    }
-    /// A pending transition; `change_json` is the §8.7 `change` object. A change with a `grant`
-    /// component is `refused:outOfScope` here: it spends a confirmed pairing through
-    /// `begin_grant_transition` (§9.1). No entropy.
-    fn begin_transition(change_json: String, signers: Vec<String>, rule: RuleKind) Transition |e, s| {
-        no_entropy(s)?;
-        let c = auth_json(&change_json, "the change")?;
-        let Value::Object(map) = c else { return Err(AccountError::bad("the change is an object")) };
-        done(e.account().begin_transition(&Change(map), &names(signers, "signers")?, cv::rule(rule)))
-    }
     /// A veto of a pending transition. No entropy.
     fn begin_veto(transition: String, signers: Vec<String>) Veto |e, s| {
         no_entropy(s)?;
         done(e.account().begin_veto(&transition, &names(signers, "signers")?))
-    }
-    /// Suspend a controller while a transition is pending. No entropy.
-    fn begin_suspend(key: String, transition: String, signer: String) Suspend |e, s| {
-        no_entropy(s)?;
-        done(e.account().begin_suspend(&key, &transition, &signer))
     }
     /// Resolve a fork: the anchor and the kept candidate, each `(seq, digest)`. No entropy.
     fn begin_resolve(anchor_seq: u64, anchor_digest: String, kept_seq: u64, kept_digest: String, signers: Vec<String>, rule: RuleKind) Resolve |e, s| {
@@ -1628,6 +1547,18 @@ impl AccountEngine {
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
         self.run(|e| Ok(law_evidence(e, &change_json, keys, &signers, None)?.statement_bytes()))
+    }
+    /// The bytes each signer of `begin_approve` signs first.
+    pub fn approve_statement(&self, request: Vec<u8>, terms_json: String, signers: Vec<String>) -> Result<Vec<u8>, AccountError> {
+        let terms = auth_json(&terms_json, "terms")?;
+        let signers = names(signers, "signers")?;
+        self.run(|e| Ok(e.account().approve_statement(&request, terms, &signers)?.statement_bytes()))
+    }
+    /// The changes of law still waiting out their delay (JSON array): each one's `id` for
+    /// `begin_law_enact`, who signed it, `due_ms`, and whom, which keys and whether homes it
+    /// touches.
+    pub fn law_waiting_json(&self) -> Result<String, AccountError> {
+        self.acct(|a| write_json!(a.law_waiting()))
     }
     /// The law in force: `{"law", "text"}`, the rules as data and in words.
     pub fn law_show_json(&self) -> Result<String, AccountError> {
