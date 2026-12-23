@@ -98,6 +98,8 @@ struct StatusView: View {
                     Button("Sync now") { Task { await model.sync() } }.accessibilityIdentifier("syncNow")
                 }
                 Section("This device") {
+                    Button(model.writingWhileLocked ? "Lock the phone now" : "Write a note while the phone is locked") { Task { await model.writeWhileLocked() } }
+                        .disabled(model.writingWhileLocked || model.session?.hasUsableContent != true).accessibilityIdentifier("writeWhileLocked")
                     Button("Lock") { Task { await model.lock() } }.accessibilityIdentifier("lock")
                     Button("Unlock") { Task { await model.unlock() } }
                     Button("Sign out (wipe local state)", role: .destructive) { confirmSignOut = true }.accessibilityIdentifier("signOut")

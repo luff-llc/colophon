@@ -6,7 +6,8 @@ An internal test tool for the Colophon 0.5 Swift SDK: create or join an account,
 prove who made it, or that the home and the account are theirs (a signed invite is planned for 0.6). Approving a device
 is safe against a relay: the owner device scans the new device's request from its screen, and the SDK approves only the
 key that scan paired (spec §7.3, §9.1); no request that arrives any other way can be approved.
-see exactly what the session says. Not a product. Bundle ID `works.luff.colophon.testapp` (the Android app uses the same).
+see exactly what the session says. Its keys are in a Keychain group of its own, so Reset and Sign out never touch the
+keys other apps on the device share. Not a product. Bundle ID `works.luff.colophon.testapp` (the Android app uses the same).
 
 ## Build and run
 
@@ -68,6 +69,8 @@ is the same door. Requests carry
   the last sync's outcome (`complete` only with no fault or issue left), session error, home faults and issues in full,
   pending changes with their deadlines and Veto, the homes, Lock and Unlock, Sign out, Reset. Devices lists the members
   with Revoke for an owner. The log keeps the last 200 events.
+* **Write a note while the phone is locked** (Status): tap it and lock the phone at once. The note is written 25 seconds
+  later and says whether the phone was locked when the key signed it.
 * **Lock** happens when the app goes to the background and unlocks on return. **Sign out** wipes this device's records,
   session state and Keychain items (member, owner and device keys); the home settings stay. **Reset this device** also
   forgets the settings and the log.

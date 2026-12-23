@@ -35,6 +35,8 @@ struct SyncOutcome: Sendable {
     private(set) var heldAndRefused = (held: 0, refused: 0)
     private(set) var lastSync: SyncOutcome?
     private(set) var busy: String?
+    /// A note is to be written while the phone is locked (`writeWhileLocked`).
+    private(set) var writingWhileLocked = false
     /// The last action's error, in full.
     var actionError: String?
     /// The last pairing payload this device showed (an invite or its request).
@@ -445,6 +447,27 @@ struct SyncOutcome: Sendable {
             session.requestSync()
         }
         return saved
+    }
+
+    /// Writes one note 25 seconds from now, which is after a phone locked at once has put its protected files and keys away
+    /// (about 10 seconds). The note says whether the phone was locked when the key signed it.
+    func writeWhileLocked() async {
+        guard !writingWhileLocked else { return }
+        writingWhileLocked = true
+        defer {
+            writingWhileLocked = false
+            if UIApplication.shared.applicationState == .background { Task { await lock() } }
+        }
+        record("lock the phone now: a note will be written in 25 seconds")
+        let task = UIApplication.shared.beginBackgroundTask(withName: "write-while-locked")
+        defer { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
+        do { try await Task.sleep(for: .seconds(25)) } catch { return }
+        guard let session else { record("no session to write to"); return }
+        let locked = !UIApplication.shared.isProtectedDataAvailable
+        let time = Date.now.formatted(date: .omitted, time: .standard)
+        let saved = await saveNote(id: nil, text: locked ? "Written while locked, \(time)" : "Written while unlocked, \(time): try again and lock at once",
+                                   photo: nil, keepPhoto: nil, observed: session.observedRevision)
+        record("write while \(locked ? "locked" : "unlocked"): \(saved ? "saved" : "failed")")
     }
 
     func deleteNote(_ note: Note) async {
