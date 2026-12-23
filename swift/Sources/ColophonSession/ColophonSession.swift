@@ -726,6 +726,7 @@ import Observation
         let observed = namespaceRevisions[namespace, default: 0]
         do {
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+            if let afterQueryForTests { await afterQueryForTests() }
             guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
@@ -771,6 +772,8 @@ import Observation
     }
     /// Tests only: runs between the worker's answer to `view` and the fence.
     @ObservationIgnored var afterViewForTests: (@MainActor () async -> Void)?
+    /// The same for `query`.
+    @ObservationIgnored var afterQueryForTests: (@MainActor () async -> Void)?
     /// The exact authority head this session's verifier has accepted, including while this member waits
     /// for approval. The read waits for initial restoration and does not refresh the record store.
     /// Throws if this verifier is stopped, has seen an authority reorganization, or cannot vouch

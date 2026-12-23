@@ -472,7 +472,8 @@ actor SessionWorker {
             try loadJournal()
             // A sibling's history joins the records before they are listed: with news in it, the listing is out of date.
             if let listing, !journal.left, !locked, try !importDeviceAuthority(into: storage()) {
-                return try await reconcile(listing: listing)
+                // Marked as read, so the look afterwards rebuilds nothing when the folder is still the same.
+                return try await reconcileMarked(listing)
             }
             return try await reconcile()
         }
@@ -3332,9 +3333,9 @@ actor SessionWorker {
         // saved fold fits, then the full query loads the records first.
         // A saved fold answers only when the listing names exactly the operations it folded; otherwise it declines
         // (`unavailable`) and the full query answers.
-        if loadDeferred, let early = try? engine.querySavedEarly(namespace: namespace, name: name, argsJson: args),
+        if loadDeferred, let early = try? await OpenTiming.measure("query.saved", { try engine.querySavedEarly(namespace: namespace, name: name, argsJson: args) }),
            early != "null" {
-            return Self.queryResult(early)
+            return await OpenTiming.measure("query.result") { Self.queryResult(early) }
         }
         let text = try await engine.run { try $0.queryJson(namespace: namespace, name: name, argsJson: args) }
         return Self.queryResult(text)
@@ -3344,7 +3345,15 @@ actor SessionWorker {
         return Data(try await engine.run { try $0.toolsJson() }.utf8)
     }
     /// The engine's `{"ok":true,"value":X}` outcome as the bytes `DomainQueryResult` decodes.
+    ///
+    /// The engine writes a success as `ok` then `value` and nothing else (`colophon_core::model::Outcome`), so the value is
+    /// what stands between the two ends: a whole library is 28 MB at 40,000 episodes, and parsing it only to write it again
+    /// held the first rows. Any other text is parsed.
     static func queryResult(_ text: String) -> Data {
+        let bytes = text.utf8, start = "{\"ok\":true,\"value\":".utf8
+        if bytes.count > start.count + 1, bytes.starts(with: start), bytes.last == UInt8(ascii: "}") {
+            return Data(bytes.dropFirst(start.count).dropLast())
+        }
         guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return Data(text.utf8) }
         if object["ok"] as? Bool == true, let value = object["value"],
            let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]) { return data }

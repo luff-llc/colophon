@@ -400,7 +400,7 @@ import ColophonHosts
         await complete.start()
         defer { complete.session?.stopSync() }
         #expect(complete.importedLibraries == nil)
-        #expect(complete.session?.libraryID == left)
+        #expect(complete.session?.libraryID == left, "\(complete.state) \(String(describing: complete.notice)) \(complete.lastFailure ?? "no failure")")
         #expect(complete.combineState == .idle)
         let full = try await complete.previewCombineAside(pair)
         #expect(full.canBringIn)
@@ -724,7 +724,7 @@ import ColophonHosts
         let reopened = fixture.flow(reader, named: "Reader")
         await reopened.adopt(prior)
         defer { reopened.session?.stopSync() }
-        #expect(reopened.session?.libraryID == pair.kept)
+        #expect(reopened.session?.libraryID == pair.kept, "\(reopened.state) \(String(describing: reopened.notice)) \(reopened.lastFailure ?? "no failure")")
         #expect(reopened.importedLibraries == pair)
         let resumed = try await reopened.previewCombineAside(pair)
         try #require(resumed.canBringIn)

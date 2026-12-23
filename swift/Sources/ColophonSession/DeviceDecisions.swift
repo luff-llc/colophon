@@ -138,12 +138,19 @@ extension ColophonSession {
     /// One record in the core's `{id, author, fields}` shape, read only when this device signed its latest change.
     private func deviceRecord(kind: String, id: String) async -> [String: Any]? {
         guard let arguments = try? JSONSerialization.data(withJSONObject: ["kind": kind, "id": id]) else { return nil }
-        let data: Data
-        do { data = try await query(namespace: Self.deviceNamespace, name: "get", arguments: arguments) }
-        catch {
-            DeviceLibraryFlow.trace("device record \(id) unread in \(libraryID ?? "-"): \(DeviceLibraryFlow.kind(of: error))")
-            return nil
+        // A refresh that lands during the read refuses it (`staleRevision`), and an open is followed by one. That is no
+        // answer: taken for "nothing recorded", the person would be asked again what they already decided.
+        var read: Data?
+        for attempt in 1...4 where read == nil {
+            do { read = try await query(namespace: Self.deviceNamespace, name: "get", arguments: arguments) }
+            catch SessionError.staleRevision where attempt < 4 {
+                DeviceLibraryFlow.trace("device record \(id): the library moved during the read, reading again")
+            } catch {
+                DeviceLibraryFlow.trace("device record \(id) unread in \(libraryID ?? "-"): \(DeviceLibraryFlow.kind(of: error))")
+                return nil
+            }
         }
+        guard let data = read else { return nil }
         guard let found = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let value = found["value"] as? [String: Any],
               let author = (found["updated"] as? [String: Any])?["author"] as? String else {
