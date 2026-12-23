@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 
 /// The file-backed record medium: a folder in the app's private container, an App Group or iCloud.
 ///
@@ -8,7 +9,7 @@ import Foundation
 /// folder (`.colophon.nosync/`, which iCloud does not sync):
 ///
 /// 1. under an exclusive lock (`flock` on `.colophon.nosync/lock`, inside `NSFileCoordinator` when coordinated),
-///    any batch an earlier process left behind is completed or discarded, and every conflict is checked;
+///    any batch an earlier process left behind is completed or set aside, and every conflict is checked;
 /// 2. every file of the batch is written (0600) and synchronised in a staging directory `.colophon.nosync/<id>/`;
 /// 3. a batch record naming each path, its staged file, digest and size is written, synchronised and renamed to
 ///    `<id>.record`, and the journal directory is synchronised: this is the commit point;
@@ -17,7 +18,7 @@ import Foundation
 /// 5. the record is removed, then the staging directory.
 ///
 /// On every later open (the first listing, read or write of any process), a record whose staged files are all
-/// present and match their digests is completed; a record that does not is discarded with its staged files;
+/// present and match their digests is completed; a damaged one is set aside with its staged files (`<id>.aside`), never deleted;
 /// staging directories without a record (a batch that failed or died before its commit point) are removed.
 /// A failure before the commit point removes the staged files and throws; if that removal fails too, the error
 /// says so and the next open removes them. A failure after the commit point throws `unavailable` and leaves the
@@ -69,6 +70,8 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     /// Whether a pack of this folder is running in this process.
     public var isPacking: Bool { Self.packing.isHeld(folder.path) }
     static let packsName = "packs"
+    private static let asideSuffix = ".aside"
+    private static let log = Logger(subsystem: "works.luff.colophon", category: "storage")
 
     public init(folder: URL) {
         self.folder = Self.canonical(folder); coordinated = true
@@ -287,7 +290,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
             let clean = try !hasLeftovers(journal)
             if clean { return try withExtendedLifetime(shared) { try body(root) } }
         }
-        // A batch was left behind: complete or discard it under the exclusive lock, then read under that lock.
+        // A batch was left behind: complete it or set it aside under the exclusive lock, then read under that lock.
         // Completing it changes the folder, and this medium's own presenter is not told: wake the observers.
         defer { signal() }
         return try coordinate { () -> T in
@@ -624,7 +627,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         try? journal.removeDirectory(id)
     }
 
-    /// Completes or discards every batch an earlier process left, and removes staging that never reached a record.
+    /// Completes or sets aside every batch an earlier process left, and removes staging that never reached a record.
     private func recover(_ root: DirectoryHandle, _ journal: DirectoryHandle) throws {
         let entries = try journal.entries()
         for entry in entries where entry.name.hasSuffix(".record") && entry.isRegular {
@@ -635,9 +638,11 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 do { try complete(id, record, root: root, journal: journal) }
                 catch StorageError.conflict { continue } // discarded by `complete`: another writer's bytes are there
             } else {
-                try journal.removeDirectory(id)
-                try journal.remove(entry.name)
+                // A committed batch that can't be completed as recorded. Its other files may be the only copy of what
+                // was written, so they are kept out of the library's way and never deleted.
+                guard renameat(journal.fd, entry.name, journal.fd, id + Self.asideSuffix) == 0 else { throw FolderFiles.failure(errno, "batch record") }
                 try journal.sync()
+                Self.log.fault("a recorded batch is damaged and was set aside: \(id, privacy: .public)")
             }
         }
         for entry in try journal.entries() {
@@ -647,7 +652,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     }
 
     private func journalHasRecord(_ journal: DirectoryHandle, _ id: String) throws -> Bool {
-        try journal.info(id + ".record") != nil
+        try journal.info(id + ".record") != nil || journal.info(id + Self.asideSuffix) != nil
     }
 
     // Missing or corrupt bytes invalidate the batch. An I/O error leaves its validity unknown.
@@ -661,9 +666,12 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         return true
     }
 
-    /// Anything in the journal besides its lock: a record, a staging directory, a temporary record.
+    /// Anything in the journal to finish or remove: a record, a staging directory, a temporary record. Not its lock, nor a
+    /// batch set aside.
     private func hasLeftovers(_ journal: DirectoryHandle) throws -> Bool {
-        try journal.entries().contains { $0.name != "lock" }
+        let names = try journal.entries().map(\.name)
+        let aside = Set(names.filter { $0.hasSuffix(Self.asideSuffix) }.flatMap { [$0, String($0.dropLast(Self.asideSuffix.count))] })
+        return names.contains { $0 != "lock" && !aside.contains($0) }
     }
 
     private func openJournal(_ root: DirectoryHandle) throws -> DirectoryHandle {

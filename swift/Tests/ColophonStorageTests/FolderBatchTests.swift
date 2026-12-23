@@ -170,6 +170,27 @@ import Testing
         #expect(try journalLeftovers(root).isEmpty)
     }
 
+    /// A recorded batch with a damaged file is not half applied and not deleted: it is set aside, and the library opens.
+    @Test func aDamagedRecordedBatchIsSetAsideAndKept() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        try medium.write(before)
+        struct Injected: Error {}
+        medium.batchHook = { step in if step == .recorded { throw Injected() } }
+        #expect(throws: Injected.self) { try medium.write(batch.map { MediumWrite(path: $0.0, bytes: Data($0.1.utf8)) }) }
+        let id = try #require(try journalLeftovers(root).first { $0.hasSuffix(".record") }).dropLast(".record".count)
+        let staging = root.appendingPathComponent(".colophon.nosync/\(id)")
+        try Data("damaged".utf8).write(to: staging.appendingPathComponent("0"))
+        let other = FolderMedium(folder: root, coordinated: false)
+        for _ in 0..<2 {
+            #expect(Set(try other.listing().map(\.path)) == Set(before.map(\.path)), "nothing of it is in the library")
+            #expect(try Data(contentsOf: staging.appendingPathComponent("1")) == Data(batch[1].1.utf8), "its other files are kept")
+        }
+        try other.write([MediumWrite(path: "ops/after.json", bytes: Data([1]))])
+        #expect(try other.read("ops/after.json") == Data([1]))
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(".colophon.nosync/\(id).aside").path))
+    }
+
     /// A parent directory that is a symbolic link is refused for writes and reads, and nothing lands where it points.
     @Test func aSymlinkedParentIsNeverWrittenThrough() throws {
         let root = try folder(), outside = try folder()

@@ -295,7 +295,8 @@ extension DeviceLibraryFlow {
             let grant = asking.ends.map {
                 RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
             }
-            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
+            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing,
+                                      services: ServiceGrant(services: approval.asking.services), grant: grant)
             waitingRequests.removeAll { $0.id == asking.id }
             if session.hasConfiguredHomes {
                 await session.syncNow()
