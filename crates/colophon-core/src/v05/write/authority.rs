@@ -360,6 +360,8 @@ fn is_self_slot(old: &Keyring, new: &Value, signer: &str) -> bool {
 
 /// Inputs of [`prepare_genesis`].
 pub struct GenesisParams {
+    /// The marker every entry of the library carries: [`super::AUTHORITY_PROTOCOL`].
+    pub protocol: String,
     /// 1–200 bytes.
     pub label: String,
     /// Declared namespaces: sorted, distinct.
@@ -400,7 +402,7 @@ pub fn prepare_genesis(p: &GenesisParams, now_ms: i64) -> Result<PendingBatch> {
         keyring: p.keyring.clone(),
     }
     .body(&Header {
-        protocol: super::AUTHORITY_PROTOCOL.into(),
+        protocol: p.protocol.clone(),
         seq: 1,
         previous: None,
         issued: format_date(p.issued_ms),

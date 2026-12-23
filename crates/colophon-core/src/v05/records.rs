@@ -645,9 +645,6 @@ pub struct OwedShare {
     pub epoch: u64,
     /// The member is provisional (its activation is not final yet).
     pub provisional: bool,
-    /// The member has no expiry, so only the shares-only `renew` (§9.4, no `expires`) can carry
-    /// the share.
-    pub shares_only: bool,
 }
 /// What an ECDH needs to open an epoch seal: the peer point to agree with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -753,8 +750,28 @@ impl RecordAuthority {
         let mut sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>> = BTreeMap::new();
         let mut revokes = BTreeMap::new();
         let mut member_links: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-        for (seq, v) in &by_seq {
+        // What a change of law carries counts from the entry that puts it in force. A change
+        // that waits, or was cancelled, gives nobody anything.
+        let mut waiting: BTreeMap<String, &Value> = BTreeMap::new();
+        for (seq, entry) in &by_seq {
+            let mut v = entry;
             let kind = v.get("kind").and_then(Value::as_str);
+            if kind == Some("law") {
+                match v.get("operation").and_then(Value::as_str) {
+                    Some("propose" | "proposeRecovery") => {
+                        waiting.insert(verdict.branch[(*seq - 1) as usize].clone(), v);
+                        continue;
+                    }
+                    Some("enact") => {
+                        let proposal = v.get("proposal").and_then(Value::as_str);
+                        let Some(change) = proposal.and_then(|id| waiting.get(id)) else {
+                            continue;
+                        };
+                        v = change;
+                    }
+                    _ => {}
+                }
+            }
             if kind == Some("member.link") {
                 if let Some(link) = v.get("proof").and_then(|proof| {
                     super::member_link::MemberLink::parse(proof).ok()
@@ -1005,15 +1022,18 @@ impl RecordAuthority {
     /// for example an epoch made while it was expired or provisional (§9.4: a `renew` carries
     /// the shares; a member that was provisional when an epoch was made gets its shares by a
     /// `renew` once its activation is final). Sorted by member, namespace, epoch.
-    pub fn owed_shares(&self) -> Vec<OwedShare> {
+    /// A member whose own end has passed at `at_ms` is owed nothing until it is given a later one.
+    pub fn owed_shares(&self, at_ms: i64) -> Vec<OwedShare> {
         let mut out = Vec::new();
+        let now = at_ms.max(self.state.last_issued_ms());
         for m in self.state.members() {
-            if m.revoked_seq.is_some() || !self.state.member_granted(&m.request.member_id(), false)
+            if m.revoked_seq.is_some()
+                || m.expires_ms.is_some_and(|end| now > end)
+                || !self.state.member_granted_at(&m.request.member_id(), false, now)
             {
                 continue;
             }
             let id = m.request.member_id();
-            let now = self.state.last_issued_ms();
             for entry in m.terms.records().unwrap_or_default() {
                 // A key the law keeps out of a namespace is owed nothing there.
                 if !self
@@ -1029,7 +1049,6 @@ impl RecordAuthority {
                             namespace: entry.namespace.clone(),
                             epoch: e,
                             provisional: m.provisional.is_some(),
-                            shares_only: m.expires_ms.is_none(),
                         });
                     }
                 }
@@ -1039,6 +1058,25 @@ impl RecordAuthority {
             (&a.member, &a.namespace, a.epoch).cmp(&(&b.member, &b.namespace, b.epoch))
         });
         out
+    }
+    /// The namespaces whose latest epoch is sealed to someone who may no longer read them: a
+    /// member that ended, expired, left or was held to less, or a vault since replaced. Each
+    /// needs a new epoch before more is written, however the reader was lost.
+    pub fn stale_epochs(&self, at_ms: i64) -> Vec<String> {
+        if self.vault_retiring() {
+            return Vec::new();
+        }
+        let now = at_ms.max(self.state.last_issued_ms());
+        self.namespaces
+            .iter()
+            .filter(|ns| {
+                let readers = self.recipients(ns, now, None);
+                self.sealed_to(ns, self.latest_epoch(ns))
+                    .iter()
+                    .any(|id| readers.iter().all(|r| &r.id != id))
+            })
+            .cloned()
+            .collect()
     }
     /// The latest epoch of `namespace` in the verified history (0: none yet).
     pub fn latest_epoch(&self, namespace: &str) -> u64 {

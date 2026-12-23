@@ -1,9 +1,9 @@
 // A second reader of a library's law history, written from the rules and sharing no code with
 // the Rust core. It reads a genesis, law entries, receipts and heads.
 //
-// Not read here: vault slots, epochs and shares (`access` and `retained` in a law entry), forks,
-// and every entry kind that leaves with the old approvals, except the one way a home is
-// appointed today. A history that needs any of these throws `NotRead`: it is never guessed at.
+// Not read here: vault slots, epochs and shares (`access` and `retained` in a law entry), links,
+// forks, a key that lets others in under a grant of its own, and every other entry kind. A
+// history that needs any of these throws `NotRead`: it is never guessed at.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
   Refused, accountsOf, byCodePoint, canonical, closed, install, keysOf, levelOf, need, permits, readLaw,
@@ -162,7 +162,7 @@ function foundingLaw(ring, controllers) {
   const having = (...roles) =>
     controllers.filter((c) => roles.some((r) => c.value.roles.includes(r))).map((c) => ({ key: c.id }));
   const levels = { read: "use", member: "use" };
-  for (const act of ["rekey", "grant", "renew", "widen", "revoke", "endSessions"]) levels[act] = "sensitive";
+  for (const act of ["rekey", "renew", "endSessions", "member.add", "member.access"]) levels[act] = "sensitive";
   return readLaw({
     use: any(controllers.map((c) => ({ key: c.id }))),
     sensitive: any(having("approve")),
@@ -198,8 +198,11 @@ function take(points, point) {
 }
 
 const worldOf = (s, libraries) => ({ ...libraries, ...s.owned, [s.library]: s.law });
-/** The ordering home. The cases have one home at most. */
-const homeOf = (s) => [...s.members.values()].find((m) => m.home);
+const place = (law, id, act) => law.grants.some((g) => g.id === `home:${id}` && g.acts.includes(act));
+const carries = (law, id) => place(law, id, "home.carry");
+/** The home that orders the library's entries. */
+const homeOf = (s) =>
+  [...s.members.values()].find((m) => m.home && carries(s.law, m.id) && place(s.law, m.id, "home.order"));
 
 export function memberGranted(s, world, id, ms) {
   return s.law.grants.some((g) => g.id === id && g.acts.includes("member") && levelOf(s.law, "member") !== "amend" &&
@@ -243,10 +246,10 @@ function recordedAt(s, home, entry, branch, evidence) {
 
 const VOTE = ["keys", "evidence", "statement"];
 const CHANGE = ["law", ...VOTE];
-const CARRIED = ["accounts", "members", "access", "removed", "retained", "proofs"];
+const CARRIED = ["accounts", "members", "access", "links", "removed", "retained", "proofs"];
 const OPERATIONS = {
   amend: [CHANGE, CARRIED], propose: [CHANGE, CARRIED], proposeRecovery: [CHANGE, CARRIED],
-  cancel: [VOTE, ["proofs"]], act: [VOTE, []], enact: [["proposal"], []],
+  admit: [VOTE, ["members", "access"]], cancel: [VOTE, ["proofs"]], act: [VOTE, []], enact: [["proposal"], []],
 };
 
 function readOperation(e) {
@@ -329,7 +332,10 @@ function readMembers(s, items) {
     if (item.shares.length > 0 || item.terms.records) throw new NotRead("a member with record access");
     closed(item, ["request", "terms", "shares"], Object.keys(item));
     need(Object.keys(item).length === 3, "unknown field", "newerFormat");
-    return { id: keyId(signing), point: signing, points: [signing, agreement], home: false };
+    const home = item.terms.serves !== undefined;
+    if (home) need(same(item.terms, { serves: ["home"] }), "a home's terms");
+    if (item.terms.import !== undefined) throw new NotRead("an importer");
+    return { id: keyId(signing), point: signing, points: [signing, agreement], home, item };
   });
   need(new Set(admitted.map((m) => m.id)).size === admitted.length, "a member is admitted once");
   return admitted;
@@ -363,6 +369,7 @@ function applyLaw(s, e, evidence, now) {
   if (!act)
     need(seenHolds(world, statement.seen) && statement.seen.some((p) => p.account === s.library), "seen");
   if (b.access !== undefined || b.retained !== undefined) throw new NotRead("record access");
+  if (b.links !== undefined) throw new NotRead("a link");
 
   const keys = new Map(s.keys);
   const points = new Set(s.points);
@@ -387,6 +394,15 @@ function applyLaw(s, e, evidence, now) {
     need(seenHolds(world, statement.seen, everyday) && permits(seen, signers, s.library, statement.act, seconds(at)),
       "not permitted", "badSignature");
     return s;
+  }
+  if (operation === "admit") {
+    need(b.keys.length === 0, "letting a member in brings no keys");
+    need(statement.act === "member.add" && admitted.length > 0, "the act that lets members in");
+    need(admitted.every((m) => !m.home), "a home comes in by a change of law");
+    need(permits(seen, signers, s.library, statement.act, seconds(e.issued)), "not permitted", "badSignature");
+    if (!speaks(seen, signers, s.law[levelOf(s.law, statement.act)])) throw new NotRead("a key that approves by a grant");
+    const law = { ...s.law, grants: [...s.law.grants, ...admitted.map(memberGrant)] };
+    return change(s, law, { keys, points, owned, admitted, removed });
   }
   if (operation === "cancel") {
     need(statement.act === "cancel", "a cancellation");
@@ -416,6 +432,11 @@ function applyLaw(s, e, evidence, now) {
   return change(s, b.law, { keys, points, owned, admitted, removed });
 }
 
+/** The grant that says a key belongs to the library. */
+const memberGrant = ({ id, item }) => ({
+  id, holder: { key: id }, acts: ["member"], passOn: (item.terms.depth ?? 0) > 0, reach: "sensitive", since: 0,
+});
+
 /** Put a law in force, with the accounts and members it brings and ends. */
 function change(s, law, { keys, points, owned, admitted, removed }) {
   const next = { ...s, law: install(s.law, law), keys, points, proposals: new Map(), owned: { ...s.owned } };
@@ -433,47 +454,23 @@ function change(s, law, { keys, points, owned, admitted, removed }) {
 
   const granted = (l, id) => l.grants.some((g) => g.id === id && g.acts.includes("member"));
   next.members = new Map(s.members);
-  const gone = [...s.members.values()].filter((m) => !m.home && granted(s.law, m.id) && !granted(next.law, m.id));
-  gone.forEach((m) => next.members.delete(m.id));
-  need(removed.every((id) => gone.some((m) => m.id === id)), "removed names a member this does not end");
+  const out = [...s.members.values()].filter((m) => granted(s.law, m.id) && !granted(next.law, m.id));
+  out.forEach((m) => next.members.delete(m.id));
+  const gone = out.filter((m) => !m.home).map((m) => m.id);
+  need(same(gone.sort(), [...removed].sort()), "removed says what is kept of exactly the members this ends");
   for (const m of admitted) {
     need(granted(next.law, m.id), "a member without its grant");
+    need(!m.home || carries(next.law, m.id), "a home without its place");
     m.points.forEach((p) => take(points, p));
     next.members.set(m.id, m);
   }
   return next;
 }
 
-/** The one way a home is appointed today: a transition with nothing else in it, due at once. */
-function appointHome(s, e) {
-  closed(e.body, [...HEADER, "transition", "receipts"]);
-  const t = readEnvelope(embedded(e.body.transition));
-  const item = t.body.change?.homes?.appoint?.[0];
-  if (s.members.size > 0 || !same(t.body.change, { homes: { appoint: [item] } }))
-    throw new NotRead("any other transition");
-  need(e.votes.length === 0 && e.body.by === t.body.by && e.body.receipts.length === 0, "activate");
-  need(t.body.account === s.library && t.body.anchor.digest === s.branch.at(-1), "anchor");
-  t.votes.forEach((v) => {
-    need(s.keys.has(v.signer), "unknown signer", "badSignature");
-    checkSignature(s.keys.get(v.signer), t.raw, v.signature, v.assertion);
-  });
-  need(speaks({ [s.library]: s.law }, t.votes.map((v) => v.signer), s.law.amend), "transition", "badSignature");
-  const r = readSigned(embedded(item.request));
-  const point = bytes(r.body.member.signing);
-  need(r.body.account === s.library && signed(point, r.raw, r.signature, "ieee-p1363"), "request", "badSignature");
-  const points = new Set(s.points);
-  [point, bytes(r.body.member.agreement)].forEach((p) => take(points, p));
-  const id = keyId(point);
-  const grant = { id, holder: { key: id }, acts: ["member"], passOn: false, reach: "sensitive", since: 0 };
-  const law = install(s.law, { ...s.law, grants: [...s.law.grants, grant] });
-  return { ...s, law, points, members: new Map([[id, { id, point, home: true }]]) };
-}
-
 function apply(s, e, evidence, now) {
   need(e.issued >= s.issued, "issued before the entry it follows");
   let next;
   if (e.body.kind === "law") next = applyLaw(s, e, evidence, now);
-  else if (e.body.kind === "activate") next = appointHome(s, e);
   else throw new NotRead(`entry kind ${e.body.kind}`);
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
   return { ...next, branch: [...s.branch, e.digest], issued: e.issued };

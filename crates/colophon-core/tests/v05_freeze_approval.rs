@@ -203,6 +203,7 @@ fn a_grant_component_without_a_pairing_is_refused() {
 
 #[test]
 fn a_grant_transition_spends_a_pairing_for_exactly_its_request() {
+    support::before_v1();
     let (mut f, m, req) = with_request();
     let now = f.account.now_ms();
     let acct = f.account.id().clone();

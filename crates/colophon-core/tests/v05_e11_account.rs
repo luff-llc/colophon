@@ -139,6 +139,7 @@ fn an_engine_over_a_created_account_refuses_another_source() {
 /// controller addition's signers, nobody for the genesis and for a home a recording entry added.
 #[test]
 fn members_and_controllers_say_who_signed_their_admission() {
+    support::before_v1();
     let mut f = create(&["notes"]);
     let home = appoint_home(&mut f);
     let m = f.host.identity(31);
@@ -165,6 +166,7 @@ fn members_and_controllers_say_who_signed_their_admission() {
 /// anchor (its proposal) are listed; what it admitted before, and what another key admitted, is not.
 #[test]
 fn a_removal_lists_what_the_removed_key_admitted_since_the_anchor() {
+    support::before_v1();
     let mut f = create(&["notes"]);
     let early = f.host.identity(30);
     admit(&mut f, &early, "Old phone", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));

@@ -970,7 +970,7 @@ impl Account {
     pub fn owed_shares(&self) -> Vec<OwedInfo> {
         self.d
             .auth
-            .owed_shares()
+            .owed_shares(self.now_ms)
             .into_iter()
             .map(|o: OwedShare| OwedInfo {
                 member: o.member,
@@ -979,6 +979,13 @@ impl Account {
                 provisional: o.provisional,
             })
             .collect()
+    }
+
+    /// The namespaces that need a new epoch ([`Account::begin_rekey`]) before more is written,
+    /// because the latest one is still open to someone who may no longer read: whoever ended,
+    /// expired, left or was held to less.
+    pub fn namespaces_to_rekey(&self) -> Vec<String> {
+        self.d.auth.stale_epochs(self.now_ms)
     }
 
     /// The pending transitions, each as §17.5 requires it to be shown: signers with labels and

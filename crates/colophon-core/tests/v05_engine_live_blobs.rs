@@ -205,6 +205,7 @@ fn only_a_passive_position_may_be_live_and_a_caveated_writer_may_not() {
 
 #[test]
 fn a_revoked_writers_live_slot_supplies_no_current_state_but_its_kept_records_stay() {
+    support::before_v1();
     let mut s = shared(&[LISTEN]);
     let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
     let ctl_id = s.f.d.clone();
@@ -629,6 +630,7 @@ fn a_missing_chunk_is_missing_not_empty_and_availability_says_how_much() {
 
 #[test]
 fn a_revoked_member_reads_no_blob_and_an_unknown_one_is_unavailable() {
+    support::before_v1();
     let mut s = shared(&[NOTES]);
     let id = s.admit(31, terms_for(&[(NOTES, "write")]));
     let reader = s.admit(35, terms_for(&[(NOTES, "read")]));
@@ -915,6 +917,7 @@ fn home_head(f: &Fixture, home: &str, at: i64) -> Vec<u8> {
 /// member then publishes a `colophon.importBatch` that folds once.
 #[test]
 fn combine_import_with_a_granted_member_folds_once_across_reopen() {
+    support::before_v1();
     use colophon_core::v05::account::{Change, Incoming};
     use colophon_core::v05::history::Objects;
     use colophon_core::v05::write::authority::TransitionRule;
@@ -1134,6 +1137,7 @@ fn mark_test_copy(copy: &mut Fixture) {
 
 #[test]
 fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
+    support::before_v1();
     let mut source = create_v(&[LISTEN, NOTES], 1);
     let writer = source.host.identity(40);
     let reader = source.host.identity(41);

@@ -31,7 +31,7 @@ fn take(home: HomeState, keys: &HomeKeys, object: &[u8], now: i64) -> HomeState 
 // The same later-kind construction as the core's f2-unknown-kind-control-rule vector:
 // an ordinary authority header and unknown content, signed by a current control key.
 fn unknown_entry(f: &support::Fixture, seq: u64, previous: &str) -> Vec<u8> {
-    let bytes = canonical(&json!({"protocol":colophon_core::v05::write::AUTHORITY_PROTOCOL, "seq":seq,
+    let bytes = canonical(&json!({"protocol":f.account.objects().entries.first().map(|e| body(e)["protocol"].clone()), "seq":seq,
         "previous":previous, "issued":format_date(NOW), "by":f.d,
         "kind":"later", "value":1}))
     .unwrap();
@@ -42,6 +42,7 @@ fn unknown_entry(f: &support::Fixture, seq: u64, previous: &str) -> Vec<u8> {
 
 #[test]
 fn authenticated_unknown_entry_is_set_aside_and_never_stops_the_home() {
+    support::before_v1();
     let keys = HomeKeys::new(0x77);
     let mut f = fixture("public", &[(&keys, BASE_A)]);
     let home = HomeState::new(keys.id.clone(), f.account.objects(), vec![], NOW).unwrap();
@@ -219,6 +220,7 @@ fn setup_with_competing_entry(competing: bool) -> Stopped {
 
 #[test]
 fn a_competing_final_recording_is_retained_when_it_stops_the_home() {
+    support::before_v1();
     let s = setup_with_competing_entry(true);
     let (_, v) = s.home.verified_history(DUE).unwrap();
     let state = v.state.unwrap();
@@ -236,6 +238,7 @@ fn a_competing_final_recording_is_retained_when_it_stops_the_home() {
 
 #[test]
 fn a_stopped_home_keeps_its_verified_prefix_and_pending_objects_across_restart() {
+    support::before_v1();
     let s = setup();
     let p = s.home.persisted().unwrap();
     let v = verify_history(&Objects::default(), &p, DUE);
@@ -272,6 +275,7 @@ fn a_stopped_home_keeps_its_verified_prefix_and_pending_objects_across_restart()
 
 #[test]
 fn no_head_or_entry_or_unrelated_pending_object_is_admitted_after_stop() {
+    support::before_v1();
     let s = setup();
     let p = s.home.persisted().unwrap();
     let v = verify_history(&Objects::default(), &p, DUE);
@@ -320,6 +324,7 @@ fn no_head_or_entry_or_unrelated_pending_object_is_admitted_after_stop() {
 
 #[test]
 fn stopped_home_receipts_vetoes_and_removals_at_or_before_n_and_only_in_window() {
+    support::before_v1();
     let mut s = setup();
     let v = veto(&s.f, &s.target, &s.f.k, DUE);
     s.home = take(s.home, &s.keys, &v, DUE);
@@ -356,6 +361,7 @@ fn stopped_home_receipts_vetoes_and_removals_at_or_before_n_and_only_in_window()
 
 #[test]
 fn a_provisional_raise_is_receipted_and_a_vetoed_displaces_it_without_stopping() {
+    support::before_v1();
     use colophon_core::v05::write::authority::prepare_vetoed;
     let keys = HomeKeys::new(0x77);
     let f = fixture("public", &[(&keys, BASE_A)]);

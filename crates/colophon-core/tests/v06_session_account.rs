@@ -218,6 +218,7 @@ fn the_session_view_follows_a_verified_history() {
     let mut chain = Chain { objects: Objects::default(), now: T0 + 3_600 * SEC };
     let batch = prepare_genesis(
         &GenesisParams {
+            protocol: "colophon/authority/5".into(),
             label: "Library".into(),
             namespaces: vec!["listening.podcasts".into()],
             keyring: kr,

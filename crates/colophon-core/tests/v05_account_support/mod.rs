@@ -191,6 +191,20 @@ impl Host {
     }
 }
 
+thread_local! {
+    static OLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From here on, this test's libraries are founded and written as they were before 1.0: a member
+/// comes in by a grant and a home by a transition. The reader still opens such histories.
+pub(super) fn before_v1() {
+    OLD.with(|old| old.set(true));
+}
+
+pub(super) fn old() -> bool {
+    OLD.with(std::cell::Cell::get)
+}
+
 /// What a host signs: an action, or a change of law that needs its statement signed first.
 pub(super) trait Signed {
     fn action(self, a: &Account, host: &Host) -> PendingAction;
@@ -289,8 +303,8 @@ pub(super) fn create_with_modules(namespaces: &[&str], v: u8, modules: ModuleReg
     let k = host.kit(20 + v);
     let p = host.passkey();
     let params = params(&mut host, &d, &p, &k, namespaces);
-    let mut creation =
-        Creation::begin_with_modules(params, Identity::Controller(d.clone()), T0, modules).unwrap();
+    let begin = if old() { Creation::begin_before_v1 } else { Creation::begin_with_modules };
+    let mut creation = begin(params, Identity::Controller(d.clone()), T0, modules).unwrap();
     assert_eq!(
         creation.prf_requests().len(),
         2,
@@ -369,6 +383,14 @@ pub(super) fn admit(
         FailureLimiter::new().permit(f.account.now_ms()).unwrap(),
     )
     .unwrap();
+    if old() {
+        let action = f
+            .account
+            .begin_grant(&req.raw, granted, &[f.d.clone()], seed, pairing)
+            .unwrap();
+        run(&mut f.account, &f.host, action);
+        return;
+    }
     let action = f
         .account
         .begin_approve(&req.raw, granted, &[f.d.clone()], seed, pairing)

@@ -66,6 +66,7 @@ fn approve(f: &mut Fixture, n: u8, at: i64) -> Vec<u8> {
 
 #[test]
 fn a_non_primary_home_takes_an_upload_a_primary_head_covers_after_being_offline() {
+    support::before_v1();
     let (mut f, b, ka) = setup();
     let account = f.account.id().as_str().to_string();
     let t = f.account.now_ms() + 60_000;
@@ -98,6 +99,7 @@ fn a_non_primary_home_takes_an_upload_a_primary_head_covers_after_being_offline(
 
 #[test]
 fn fork_evidence_heads_are_kept_but_at_most_four_per_home() {
+    support::before_v1();
     let (mut f, b, ka) = setup();
     let account = f.account.id().as_str().to_string();
     let t = f.account.now_ms() + 60_000;
@@ -178,6 +180,7 @@ fn receipted_with(f: &mut Fixture, a: HomeState, ka: &HomeKeys, t: i64, window: 
 /// receipts still find room: one home cannot use another's share. And the buffer's items expire.
 #[test]
 fn a_late_veto_with_its_receipt_is_stored_however_full_the_unmatched_buffer() {
+    support::before_v1();
     let (mut f, a, [ka, kb, kc]) = three_homes();
     let account = f.account.id().as_str().to_string();
     let t = f.account.now_ms() + 60_000;
@@ -240,6 +243,7 @@ fn a_late_veto_with_its_receipt_is_stored_however_full_the_unmatched_buffer() {
 /// are still stored. Seven days after the settled transition's due time, the home drops them.
 #[test]
 fn settled_objects_do_not_count_toward_the_cap_and_are_dropped_after_seven_days() {
+    support::before_v1();
     let (mut f, a, [ka, kb, _kc]) = three_homes();
     let account = f.account.id().as_str().to_string();
     let t = f.account.now_ms() + 60_000;
@@ -292,6 +296,7 @@ fn settled_objects_do_not_count_toward_the_cap_and_are_dropped_after_seven_days(
 /// is when it extends A's branch, and A still lists T and B's receipt of it.
 #[test]
 fn a_late_activate_is_refused_when_it_arrives_as_a_candidate() {
+    support::before_v1();
     use colophon_core::v05::account::{Account, Identity};
     let (mut f, a, [_ka, kb, _kc]) = three_homes();
     let account = f.account.id().as_str().to_string();
@@ -356,11 +361,13 @@ fn a_late_activate_is_refused_when_it_arrives_as_a_candidate() {
 /// too, it is.
 #[test]
 fn a_candidate_another_homes_head_covers_is_kept_as_evidence_one_per_home() {
+    support::before_v1();
     candidate_evidence_slots(false);
 }
 
 #[test]
 fn legacy_unattributable_candidate_does_not_consume_an_honest_homes_slot() {
+    support::before_v1();
     candidate_evidence_slots(true);
 }
 
@@ -521,6 +528,7 @@ fn candidate_evidence_slots(legacy: bool) {
 /// even as evidence.
 #[test]
 fn an_old_full_set_candidate_is_refused_late_not_kept_as_evidence() {
+    support::before_v1();
     use colophon_core::v05::account::{Account, Identity};
     let (mut f, a, [ka, kb, _kc]) = three_homes();
     let account = f.account.id().as_str().to_string();
@@ -549,7 +557,7 @@ fn an_old_full_set_candidate_is_refused_late_not_kept_as_evidence() {
     let req = request_for(&f, &f.host, &id, "Phone", "device", terms_for(&[(NS, "write")]), t + 200);
     let seed = f.host.fresh();
     let pairing = paired(&f, &req);
-    let action = f.account.begin_approve(&req.raw, terms_for(&[(NS, "write")]), &[f.d.clone()], seed, pairing).unwrap();
+    let action = f.account.begin_grant(&req.raw, terms_for(&[(NS, "write")]), &[f.d.clone()], seed, pairing).unwrap();
     let x = run(&mut f.account, &f.host, action).entries[0].1.clone();
     let (n, dx) = (entry_seq(&x), body_digest(&x));
     let a = admit(&a, &x, &format_date(t + 200)).state;
@@ -583,6 +591,7 @@ fn an_old_full_set_candidate_is_refused_late_not_kept_as_evidence() {
 /// accumulate. One displaced winner covered by B remains durable evidence throughout.
 #[test]
 fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence() {
+    support::before_v1();
     use colophon_core::v05::account::{Account, Identity};
     let (mut f, a, [ka, kb, kc]) = three_homes();
     let account = f.account.id().as_str().to_string();

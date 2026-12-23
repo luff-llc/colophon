@@ -654,6 +654,7 @@ fn a_different_body_at_an_immutable_path_on_the_home_is_a_conflict_never_overwri
 
 #[test]
 fn a_transition_is_submitted_to_the_home_and_who_has_receipted_it_is_tracked() {
+    support::before_v1();
     let mut w = world();
     let ctl_src = device_source(&w.s);
     let d = w.s.f.d.clone();
@@ -746,6 +747,7 @@ impl Wire for Silent {
 /// new home and works with it.
 #[test]
 fn a_full_set_drops_a_silent_only_home_and_the_account_appoints_another() {
+    support::before_v1();
     let (mut s, _) = setup(LISTEN, &[]);
     let mut host = std::mem::replace(&mut s.f.host, Host::new());
     let (d, p, k) = (s.f.d.clone(), s.f.p.clone(), s.f.k.clone());
@@ -820,6 +822,7 @@ fn a_full_set_drops_a_silent_only_home_and_the_account_appoints_another() {
 
 #[test]
 fn an_older_home_gets_only_records_independent_of_the_refused_authority() {
+    support::before_v1();
     use colophon_core::v05::write::records::NamespaceDeclaration;
 
     let (Setup { mut f, home, mut sim, authority: src }, writers) =
@@ -938,6 +941,7 @@ fn an_older_home_gets_only_records_independent_of_the_refused_authority() {
 
 #[test]
 fn display_names_sync_as_records_and_leave_verified_permissions_alone() {
+    support::before_v1();
     use colophon_core::model::Outcome;
     use colophon_core::v05::{names, records::Level, write::records::NamespaceDeclaration, Failure};
 

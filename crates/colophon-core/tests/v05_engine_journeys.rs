@@ -265,6 +265,7 @@ fn journey_listening_two_devices_a_live_position_a_transcript_and_an_offline_dev
 
 #[test]
 fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() {
+    support::before_v1();
     let (mut s, ids) = setup(
         SAVED,
         &[

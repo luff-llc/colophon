@@ -72,7 +72,7 @@ fn fixture() -> Fixture {
         entropy: host.fresh(),
         epoch_seed: host.fresh(),
     };
-    let creation = Creation::begin_with_modules(
+    let creation = support::found(
         params,
         Identity::Controller(d.clone()),
         T0,
@@ -328,6 +328,7 @@ fn unreadable_entry_never_widens() {
 
 #[test]
 fn owner_signed_namespace_add_v2_preserves_existing_member_writes() {
+    support::before_v1();
     use colophon_core::v05::write::records::NamespaceDeclaration;
 
     let mut f = fixture();
@@ -368,6 +369,7 @@ fn owner_signed_namespace_add_v2_preserves_existing_member_writes() {
 
 #[test]
 fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
+    support::before_v1();
     let mut f = fixture();
     let before = f.account.head();
     let recorded = stop(&mut f);
@@ -428,6 +430,7 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
 
 #[test]
 fn the_engine_runs_no_exchange_pass_when_stopped() {
+    support::before_v1();
     // The engine over a stopped account: no pass starts and no call is prepared.
     let mut f = fixture();
     stop(&mut f);
@@ -554,6 +557,7 @@ fn only_a_final_raise_stops_an_account_and_it_names_its_layout() {
 /// and dropped. Covers an authority transition, a record, a link, a call and a home call.
 #[test]
 fn work_prepared_before_the_stop_is_refused_at_its_next_step() {
+    support::before_v1();
     let mut f = fixture();
     let mut m = member_session(&f, None);
     let d = f.d.clone();
@@ -635,6 +639,7 @@ fn work_prepared_before_the_stop_is_refused_at_its_next_step() {
 /// the stop: the fold as it stood when the stop was verified is what stays readable.
 #[test]
 fn records_that_arrive_after_the_stop_are_not_admitted() {
+    support::before_v1();
     let mut f = fixture();
     // Two notes written by the member and not yet delivered to the controller.
     let mut m = member_session(&f, None);
@@ -695,6 +700,7 @@ fn records_that_arrive_after_the_stop_are_not_admitted() {
 /// The persisted floor: a stop once verified survives evidence that goes missing.
 #[test]
 fn a_verified_stop_is_persisted_as_a_floor() {
+    support::before_v1();
     let mut f = fixture();
     let before: Objects = f.account.objects().clone();
     stop(&mut f);
@@ -849,6 +855,7 @@ fn home_world() -> HomeWorld {
 /// the pass ends there, with `unavailable`, and no further request is made.
 #[test]
 fn a_stop_that_arrives_from_a_home_in_the_middle_of_a_pass_ends_the_pass() {
+    support::before_v1();
     use colophon_core::v05::engine::exchange::Step;
     let mut w = home_world();
     let home = w.s.home.clone();
@@ -889,6 +896,7 @@ fn a_stop_that_arrives_from_a_home_in_the_middle_of_a_pass_ends_the_pass() {
 /// call is not attached; a blob is not queued; abort still works.
 #[test]
 fn an_exchange_ticket_from_before_the_stop_is_discarded() {
+    support::before_v1();
     use colophon_core::v05::engine::exchange::Step;
     let mut w = home_world();
     let home = w.s.home.clone();
@@ -976,6 +984,7 @@ fn an_unsigned_request_refused_by_name_is_not_retried_with_a_call() {
 /// (while the app was closed) is not admitted.
 #[test]
 fn a_reopened_stopped_engine_reads_what_it_held_and_nothing_added_later() {
+    support::before_v1();
     let mut f = fixture();
     // A note the controller has not seen yet.
     let mut m = member_session(&f, None);

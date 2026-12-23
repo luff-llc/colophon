@@ -848,6 +848,7 @@ impl Shared {
 /// admitted, though the owner asked to keep everything.
 #[test]
 fn check_keep_everything_revocation_loses_retained_live_copies() {
+    support::before_v1();
     let mut s = shared(&[LISTEN]);
     let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
     let ctl_id = s.f.d.clone();
@@ -902,6 +903,7 @@ fn check_keep_everything_revocation_loses_retained_live_copies() {
 /// it. Revoking with exactly that item as a head keeps nothing of it; listing it in `kept` keeps it.
 #[test]
 fn a_live_copy_named_as_a_revoke_head_is_kept_only_by_kept() {
+    support::before_v1();
     for by_kept in [false, true] {
         let mut s = shared(&[LISTEN]);
         let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
@@ -1023,6 +1025,7 @@ fn check_a_member_cannot_set_another_members_slot() {
 /// then the authority arrives. The engine must end where a cold open over the same files does.
 #[test]
 fn check_records_before_their_grant_and_revocation_equal_a_cold_open() {
+    support::before_v1();
     let mut w = notes(6);
     // A second member, granted later, writes; then the first is revoked keeping nothing.
     let second = w.f.host.identity(41);

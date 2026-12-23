@@ -206,6 +206,34 @@ impl Host {
     }
 }
 
+thread_local! {
+    static OLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From here on, this test's libraries are founded and written as they were before 1.0: a member
+/// comes in by a grant and a home by a transition. The reader still opens such histories.
+pub fn before_v1() {
+    OLD.with(|old| old.set(true));
+}
+
+pub fn old() -> bool {
+    OLD.with(std::cell::Cell::get)
+}
+
+/// Start a library, as before 1.0 when the test asks for that.
+pub fn found(
+    params: CreateParams,
+    me: Identity,
+    now_ms: i64,
+    modules: colophon_core::domain::ModuleRegistry,
+) -> colophon_core::v05::Result<Creation> {
+    if old() {
+        Creation::begin_before_v1(params, me, now_ms, modules)
+    } else {
+        Creation::begin_with_modules(params, me, now_ms, modules)
+    }
+}
+
 /// What a host signs: an action, or a change of law that needs its statement signed first.
 pub trait Signed {
     fn action(self, a: &Account, host: &Host) -> PendingAction;
@@ -308,7 +336,7 @@ pub fn create_with_owner_label(namespaces: &[&str], v: u8, owner_label: &str) ->
     let p = host.passkey();
     let mut params = params(&mut host, &d, &p, &k, namespaces);
     params.controllers[0]["label"] = json!(owner_label);
-    let mut creation = Creation::begin_with_modules(
+    let mut creation = found(
         params,
         Identity::Controller(d.clone()),
         T0,
@@ -386,6 +414,14 @@ pub fn admit(f: &mut Fixture, member: &str, label: &str, kind: &str, asked: Valu
     let req = request_for(f, host, member, label, kind, asked, f.account.now_ms());
     let seed = f.host.fresh();
     let pairing = paired(f, &req);
+    if old() {
+        let action = f
+            .account
+            .begin_grant(&req.raw, granted, &[f.d.clone()], seed, pairing)
+            .unwrap();
+        run(&mut f.account, &f.host, action);
+        return;
+    }
     let action = f
         .account
         .begin_approve(&req.raw, granted, &[f.d.clone()], seed, pairing)
@@ -1187,6 +1223,18 @@ pub fn appoint_home(f: &mut Fixture) -> String {
         assertion: None,
     };
     let req = finish_request(&prepared, &sig).unwrap();
+    if old() {
+        let change = Change::homes(
+            json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}),
+        );
+        let action = f
+            .account
+            .begin_transition(&change, &[f.d.clone(), f.k.clone()], TransitionRule::Control)
+            .unwrap();
+        run(&mut f.account, &f.host, action);
+        assert_eq!(f.account.record_due().unwrap().len(), 1);
+        return h;
+    }
     act(
         f,
         "home.add",

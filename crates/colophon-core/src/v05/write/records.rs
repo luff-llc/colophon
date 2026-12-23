@@ -222,7 +222,9 @@ pub fn prepare_add_namespaces(
     let mut namespaces = Vec::new();
     let mut epochs = Vec::new();
     let mut keys = EpochKeys::new();
+    // Before 1.0 the newer forms had an entry kind of their own.
     let mut v2 = false;
+    let before_v1 = !auth.state().is_v1();
     for d in &declarations {
         let mut bytes = entropy.take::<32>().map_err(entropy_error)?;
         let key = EpochKey::from_secret(auth.account(), &d.namespace, 1, bytes);
@@ -232,9 +234,8 @@ pub fn prepare_add_namespaces(
         // Documents go in by name, as the verifier requires.
         let mut kinds = d.kinds.clone();
         kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        v2 |= kinds
-            .iter()
-            .any(|kind| kind["version"].as_u64().is_some_and(|v| v >= 2));
+        v2 |= before_v1
+            && kinds.iter().any(|kind| kind["version"].as_u64().is_some_and(|v| v >= 2));
         let mut declaration = json!({"namespace": d.namespace, "kinds": kinds});
         let mut seals = serde_json::Map::new();
         seals.insert(vault.id(), seal);

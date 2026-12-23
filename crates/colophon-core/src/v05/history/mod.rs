@@ -728,6 +728,11 @@ impl Entry {
         self.protocol() == law::PROTOCOL && self.kind == "law"
     }
 
+    /// Whether the entry carries the 1.0 marker.
+    pub(crate) fn is_v1(&self) -> bool {
+        self.protocol() == law::PROTOCOL
+    }
+
     /// The marker the entry carries, one [`entry_from_envelope`] knows.
     pub(crate) fn protocol(&self) -> &str {
         self.env.value["protocol"].as_str().unwrap_or_default()
@@ -1133,7 +1138,9 @@ impl Folder<'_> {
                             if frozen
                                 || e.is_law()
                                 || e.kind == CombinedLibrary::KIND
-                                || st.as_ref().is_some_and(|s| s.protocol() != e.protocol()) =>
+                                || st.as_ref().is_some_and(|s| {
+                                    s.protocol() != e.protocol() || state::retired_in_v1(s, e)
+                                }) =>
                         {
                             verdict
                                 .set_aside

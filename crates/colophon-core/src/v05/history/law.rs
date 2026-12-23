@@ -5,7 +5,7 @@
 use super::state::{self, HeadSet, Outcome, Pending, RECEIPT_WINDOW};
 use super::{keyring::Keyring, Entry, MemberRecord, Objects, Persisted, State};
 use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
-use crate::v05::calls::HOME_PURPOSES;
+use crate::v05::calls::{HISTORY_READ, HOME_PURPOSES, HOME_WRITE};
 use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::{AccessChange, AuthorityHeader};
@@ -328,7 +328,7 @@ fn parse_proof(value: &Value) -> Result<Proof> {
 pub const MEMBER: &str = "member";
 
 /// A k-of-n over distinct control units. Keys with the same holder are alternatives.
-pub fn derived_law(keyring: &Keyring) -> Law {
+pub fn derived_law(keyring: &Keyring, v1: bool) -> Law {
     let mut units: BTreeMap<String, Vec<Validator>> = BTreeMap::new();
     let mut recover: BTreeMap<String, Vec<Validator>> = BTreeMap::new();
     let mut approvers = Vec::new();
@@ -388,16 +388,11 @@ pub fn derived_law(keyring: &Keyring) -> Law {
     }
     law.levels.insert("read".into(), Level::Use);
     law.levels.insert("rekey".into(), Level::Sensitive);
-    for act in [
-        "member.add",
-        "member.access",
-        "grant",
-        "renew",
-        "widen",
-        "revoke",
-        "endSessions",
-    ] {
-        law.levels.insert(act.into(), Level::Sensitive);
+    // The acts a 1.0 library has, and the entry kinds only an earlier one does.
+    let acts = ["member.add", "member.access", "renew", "endSessions"];
+    let before_v1 = ["grant", "widen", "revoke"];
+    for act in acts.iter().chain(before_v1.iter().filter(|_| !v1)) {
+        law.levels.insert((*act).into(), Level::Sensitive);
     }
     law.levels.insert(MEMBER.into(), Level::Use);
     law
@@ -451,9 +446,9 @@ pub(super) struct RecordingHome {
 }
 
 impl Constitution {
-    pub(super) fn derive(k: &Keyring) -> Self {
+    pub(super) fn derive(k: &Keyring, v1: bool) -> Self {
         Self {
-            law: LawFile(derived_law(k)),
+            law: LawFile(derived_law(k, v1)),
             proposals: BTreeMap::new(),
             proposal_homes: BTreeMap::new(),
             directory: None,
@@ -705,10 +700,11 @@ impl State {
                 && (self.permits_at(std::slice::from_ref(&id), purpose, at_ms)
                     // Letting someone in is judged on the history and lands at a home, so a key
                     // that may do it may read and write there. What it wrote is judged as ever.
-                    // So may a recovery key, which has a change of law to hand in.
                     || (HOME_PURPOSES.contains(&purpose)
-                        && (self.recovery_key(&id)
-                            || self.permits_at(&[id], "member.add", at_ms))))
+                        && self.permits_at(std::slice::from_ref(&id), "member.add", at_ms))
+                    // A recovery key reads the history and hands in its change of law, and
+                    // nothing more: the records stay closed to it.
+                    || ([HISTORY_READ, HOME_WRITE].contains(&purpose) && self.recovery_key(&id)))
         } else {
             crate::v05::calls::controller_allows_call(controller, controller, audience, purpose)
         }
@@ -890,34 +886,30 @@ impl State {
 
     /// The members whose membership ends if `law` is installed: each had its grant and the
     /// law no longer carries it, as when its key is removed or the app it ran is.
-    pub fn members_ended(&self, law: &Law) -> Vec<String> {
-        let named = named_accounts(law);
-        let orphaned = self.orphaned(&self.law_in_force().install(law));
-        let gone: BTreeSet<String> = self
-            .constitution
-            .owned
-            .iter()
-            .filter(|(id, _)| !named.contains(*id))
-            .flat_map(|(_, law)| law.0.use_.keys())
-            .collect();
-        let still: BTreeSet<String> = self
-            .constitution
-            .owned
-            .iter()
-            .filter(|(id, _)| named.contains(*id))
-            .flat_map(|(_, law)| law.0.use_.keys())
-            .collect();
+    pub fn members_ended(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Vec<String> {
+        let next = self.preview_law(law, founded);
         self.members
             .iter()
             .filter(|m| m.revoked_seq.is_none() && m.home == super::state::HomeStatus::NotHome)
             .map(|m| m.request.member_id())
             .filter(|id| {
                 self.law_in_force().grants.iter().any(|g| &g.id == id && g.acts.iter().any(|a| a == MEMBER))
-                    && (!law.grants.iter().any(|g| &g.id == id)
-                        || orphaned.contains(id)
-                        || (gone.contains(id) && !still.contains(id)))
+                    && !next.law_in_force().grants.iter().any(|g| &g.id == id)
             })
             .collect()
+    }
+
+    /// `removed` says what is kept of the writing of each member a change ends. One it left out
+    /// would lose everything it wrote. A library from before 1.0 may hold such an entry.
+    fn check_removed(&self, removed: &[String], ended: &[String]) -> Result<()> {
+        require(
+            removed.iter().all(|id| ended.contains(id)),
+            "removed names a member the change does not end",
+        )?;
+        require(
+            !self.is_v1() || ended.iter().all(|id| removed.contains(id)),
+            "removed must say what is kept of each member the change ends",
+        )
     }
 
     /// Keep descriptors for signature verification and the keyring's thresholds. The law
@@ -1129,7 +1121,7 @@ impl State {
         let mut law = if self.adopted() {
             self.law_in_force().clone()
         } else {
-            let mut law = derived_law(&self.keyring);
+            let mut law = derived_law(&self.keyring, self.is_v1());
             law.revision = old.revision;
             for grant in &mut law.grants {
                 if let Some(previous) = old.grants.iter().find(|g| g.id == grant.id) {
@@ -1191,7 +1183,12 @@ impl State {
             None => Vec::new(),
             _ => return Err(malformed("invalid writing snapshot in proposal")),
         };
-        Ok((law, Carried { accounts, retained, ..Carried::default() }))
+        let removed = match fields.opt_value("removed")? {
+            Some(Value::Array(rows)) => rows,
+            None => Vec::new(),
+            _ => return Err(malformed("invalid removal in proposal")),
+        };
+        Ok((law, Carried { accounts, retained, removed, ..Carried::default() }))
     }
 
     /// Every signed change of law still waiting out the law's delay: its ID, who signed it,
@@ -1409,8 +1406,11 @@ impl State {
         let keys = model::keys_for(&signed, &statement);
         let founded = self.owned_laws(fields.opt_value("accounts")?, law.is_some())?;
         let admits = operation == "admit";
+        let members = fields.opt_value("members")?;
+        let given = fields.opt_value("access")?;
+        let shares = shares_in(&members) || shares_in(&given);
         let admitted = self.admitted_members(
-            fields.opt_value("members")?,
+            members,
             entry,
             law.is_some(),
             admits,
@@ -1421,7 +1421,7 @@ impl State {
             retained.is_none() || law.is_some(),
             "only a change of law retains writing",
         )?;
-        let access = access_changes(fields.opt_value("access")?, law.is_some() || admits)?;
+        let access = access_changes(given, law.is_some() || admits)?;
         let links = match fields.opt_value("links")? {
             None => Vec::new(),
             Some(Value::Array(proofs)) if law.is_some() && !proofs.is_empty() => proofs,
@@ -1531,6 +1531,14 @@ impl State {
                 if proposal.needs_law_recording() && !enact {
                     let preview = self.preview_law(&law, &founded);
                     self.check_writing(&preview, proposal.issued, entry.seq, retained)?;
+                    if self.is_v1() {
+                        self.check_removed(&removed, &self.members_ended(&law, &founded))?;
+                        // Whoever holds the entry could open them before it is in force.
+                        require(
+                            !shares,
+                            "a change that waits carries no shares: they are owed once it is in force",
+                        )?;
+                    }
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut next = self.clone();
                     next.prepared = prepared;
@@ -1676,10 +1684,8 @@ impl State {
                 }
             }
         }
-        require(
-            removed.iter().all(|id| ended_members.contains(id)),
-            "removed names a member the change does not end",
-        )?;
+        let ended: Vec<String> = ended_members.into_iter().collect();
+        self.check_removed(&removed, &ended)?;
         // The voters signed the proposal's snapshot. Its boundary is the installation,
         // so a waiting or cancelled proposal never changes record admission.
         for (index, change) in self.check_writing(&next, proposal.issued, entry.seq, retained)? {
@@ -1713,6 +1719,13 @@ impl State {
         }
         Ok(next)
     }
+}
+
+/// Whether any of an entry's `members` or `access` carries an epoch share.
+fn shares_in(items: &Option<Value>) -> bool {
+    items.iter().filter_map(Value::as_array).flatten().any(|item| {
+        item["shares"].as_array().is_some_and(|shares| !shares.is_empty())
+    })
 }
 
 /// What an entry gives members already in (`access`).

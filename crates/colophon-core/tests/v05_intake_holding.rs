@@ -189,6 +189,7 @@ fn unknown_records_and_orphan_receipts_do_not_survive_intake_or_reload() {
 
 #[test]
 fn a_waiting_record_keeps_feed_progress_until_its_grant_arrives() {
+    support::before_v1();
     let ns = "notes";
     let now = T0 + 3 * HOUR;
     let (mut s, members) = setup(ns, &[("Reader", 31, "write")]);
@@ -403,6 +404,7 @@ fn evicted_records_converge_after_a_relist() {
 
 #[test]
 fn an_early_receipt_is_stored_when_its_transition_arrives() {
+    support::before_v1();
     let (mut s, members) = setup("notes", &[("Reader", 31, "write")]);
     let now = T0 + 3 * HOUR;
     let src = device_source(&s);

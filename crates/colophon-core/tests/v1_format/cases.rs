@@ -29,6 +29,10 @@ fn law(amend: Value) -> Value {
 fn grant(id: &str, holder: Value, acts: &[&str]) -> Value {
     json!({"id": id, "holder": holder, "acts": acts, "passOn": false, "reach": "use", "since": 0})
 }
+/// The grant that says a key is a member.
+fn member_grant(k: &Key) -> Value {
+    with(&grant(&k.id, key(k), &["member"]), json!({"reach": "sensitive"}))
+}
 fn with(v: &Value, fields: Value) -> Value {
     let mut v = v.clone();
     for (k, x) in fields.as_object().unwrap() {
@@ -57,7 +61,7 @@ fn install(old: &Value, next: &Value) -> Value {
 fn derived_law(owner: &Key) -> Value {
     let k = key(owner);
     let mut levels = Map::new();
-    for act in ["rekey", "grant", "renew", "widen", "revoke", "endSessions"] {
+    for act in ["rekey", "renew", "endSessions", "member.add", "member.access"] {
         levels.insert(act.into(), json!("sensitive"));
     }
     levels.insert("read".into(), json!("use"));
@@ -288,26 +292,22 @@ impl Case {
         self.answers.push(json!({"keys": keys.iter().map(|k| k.id()).collect::<Vec<_>>(),
                                  "act": act, "at": ts(at), "allowed": allowed}));
     }
-    /// A home that orders the library's entries, appointed the way today's reader accepts.
+    /// A home that orders the library's entries: a member with its place in the law.
     fn home(&mut self, owner: &Key, at: i64) -> Key {
         let (home, agree) = (derived("v1/home"), derived("v1/home/agreement"));
         let request = request(
             &self.id(), &home, &agree, "server", json!({"serves": ["home"]}), "Home",
             Some(json!({"endpoints": [format!("https://home.example/v1/accounts/{}", self.id())]})),
         );
-        let body = json!({"protocol": "colophon/transition/5", "account": self.id(),
-            "anchor": {"seq": self.chain.envs.len(), "digest": sha(&self.chain.last())},
-            "issued": ts(at), "by": owner.id, "signers": [owner.id],
-            "change": {"homes": {"appoint": [{"request": request, "terms": {"serves": ["home"]}}]}}});
-        let transition = envelope(&body, owner);
-        let body = json!({"protocol": "colophon/authority/6", "kind": "activate",
-            "seq": self.chain.envs.len() + 1, "previous": sha(&self.chain.last()),
-            "issued": ts(at), "by": owner.id, "transition": emb(&transition), "receipts": []});
-        self.accept(json!({"body": b64(&canonical(&body))}));
-        let mut next = self.law.clone();
-        next["grants"].as_array_mut().unwrap().push(json!({"id": home.id, "holder": key(&home),
-            "acts": ["member"], "passOn": false, "reach": "sensitive", "since": 0}));
-        self.law = install(&self.law, &next);
+        let mut law = self.law.clone();
+        let grants = law["grants"].as_array_mut().unwrap();
+        grants.push(grant(&format!("home:{}", home.id), key(&home), &["home.carry", "home.order"]));
+        grants.push(member_grant(&home));
+        let mut e = self.change("amend", &law, &[owner], at);
+        e.fields["members"] =
+            json!([{"request": request, "terms": {"serves": ["home"]}, "shares": []}]);
+        let env = self.sign(&e);
+        self.installed(env, &law);
         self.members.push(home.id.clone());
         home
     }
@@ -1248,26 +1248,29 @@ fn owned_accounts(out: &mut Out) {
     gone.write(out, "owned-account-removed");
 }
 
+/// An agent as an entry lets it in: its request to `library`, its terms and no shares.
+fn agent_item(library: &str, signed_by: &Key) -> Value {
+    let terms = json!({"services": [{"audience": AUD, "purposes": ["task.read"]}]});
+    let body = json!({"protocol": "colophon/request/5", "account": library,
+        "member": {"agreement": b64(&AGENT_A.point), "signing": b64(&AGENT_K.point)},
+        "label": "Agent", "kind": "agent", "terms": terms, "created": T0});
+    json!({"request": emb(&envelope(&body, signed_by)),
+           "terms": with(&terms, json!({"expires": "2026-11-18T08:00:00Z"})), "shares": []})
+}
+
 fn members(out: &mut Out) {
-    let (a, agent, agree) = (A.clone(), AGENT_K.clone(), AGENT_A.clone());
+    let (a, agent) = (A.clone(), AGENT_K.clone());
     let mut c = Case::new(
         "A change of law lets a member in",
         "members carries the key's own signed request, the terms it is given and its shares. The same law must grant it the act member.",
         &a,
     );
-    let terms = json!({"services": [{"audience": AUD, "purposes": ["task.read"]}]});
-    let item = |library: &str, signed_by: &Key| {
-        let body = json!({"protocol": "colophon/request/5", "account": library,
-            "member": {"agreement": b64(&agree.point), "signing": b64(&agent.point)},
-            "label": "Agent", "kind": "agent", "terms": terms, "created": T0});
-        json!({"request": emb(&envelope(&body, signed_by)),
-               "terms": with(&terms, json!({"expires": "2026-11-18T08:00:00Z"})), "shares": []})
-    };
+    let item = agent_item;
     let good = item(&c.id(), &agent);
     let bare = law(key(&a));
     let l = with(
         &bare,
-        json!({"grants": [with(&grant(&agent.id, key(&agent), &["member"]), json!({"reach": "sensitive"}))]}),
+        json!({"grants": [member_grant(&agent)]}),
     );
     let carry = |c: &Case, l: &Value, field: &str, items: Value, at| {
         let mut e = c.change("amend", l, sg![A], at);
@@ -1294,6 +1297,8 @@ fn members(out: &mut Out) {
     gone.refuse(carry(&gone, &bare, "removed", json!([]), 120), "malformed");
     gone.refuse(carry(&gone, &bare, "removed", json!([removed, removed]), 120), "malformed");
     gone.refuse(carry(&gone, &bare, "removed", json!([with(&removed, json!({"epochs": []}))]), 120), "malformed");
+    // Left out, everything the member wrote would go with it.
+    gone.refuse(gone.sign(&gone.change("amend", &bare, sg![A], 120)), "malformed");
     let env = carry(&gone, &bare, "removed", json!([removed]), 120);
     gone.installed(env, &bare);
     gone.write(out, "member-removed");
@@ -1340,6 +1345,11 @@ fn fields(out: &mut Out, format: &Value) {
             let signers = &[signer];
             let mut e = match operation.as_str() {
                 "cancel" | "act" => c.act(operation, if operation == "act" { "note" } else { "cancel" }, signers, 120),
+                "admit" => {
+                    let mut e = c.act(operation, "member.add", signers, 120);
+                    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+                    e
+                }
                 _ => c.change(operation, &wanted, signers, 120),
             };
             e.edit = edit;
@@ -1381,6 +1391,12 @@ fn fields(out: &mut Out, format: &Value) {
             "act" => {
                 c.receipts.push(c.receipt(&home, &env, 130));
                 c.accept(env);
+            }
+            "admit" => {
+                let mut law = c.law.clone();
+                law["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K));
+                c.installed(env, &law);
+                c.members.push(AGENT_K.id.clone());
             }
             _ => {
                 c.waiting.push(sha(&body_of(&env)));

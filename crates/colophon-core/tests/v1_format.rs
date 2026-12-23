@@ -121,7 +121,9 @@ fn reads_kind(genesis: &Chain, kind: &str) -> bool {
         ..Objects::default()
     };
     let verdict = verify_history(&objects, &Persisted::default(), parse_date(&ts(120)).unwrap());
-    !matches!(verdict.stop, Some(Stop::Failed { failure: Failure::NewerFormat(_), .. }))
+    // A kind only an earlier library may hold is refused by name.
+    let left = verdict.set_aside.values().any(|why| why.detail().contains("a 1.0 library does this"));
+    !left && !matches!(verdict.stop, Some(Stop::Failed { failure: Failure::NewerFormat(_), .. }))
 }
 
 #[test]

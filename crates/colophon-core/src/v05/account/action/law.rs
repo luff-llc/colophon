@@ -286,6 +286,15 @@ impl Account {
             if !scopes.is_empty() {
                 (carried.retained, copies) = self.final_writes(scopes)?;
             }
+            // A member the change ends keeps what this device holds of its writing.
+            carried.removed = self.kept_of(&st.members_ended(law, &carried.accounts))?;
+            if !matches!(change, LawChange::Amend(_)) {
+                // Anyone who holds the entry could open them before it is in force. The member
+                // is owed them from then on.
+                for item in carried.members.iter_mut().chain(&mut carried.access) {
+                    item["shares"] = json!([]);
+                }
+            }
         }
         Ok(LawEvidence {
             change,
@@ -300,6 +309,21 @@ impl Account {
             copies,
             carried,
         })
+    }
+
+    /// For each member, what is kept of its writing when it ends: all this device holds of it.
+    fn kept_of(&self, members: &[String]) -> Result<Vec<Value>> {
+        members
+            .iter()
+            .map(|member| {
+                crate::v05::write::records::removed_member(
+                    &self.writable_objects(),
+                    &self.records,
+                    self.now_ms,
+                    member,
+                )
+            })
+            .collect()
     }
 
     /// Take only records admitted by the verified local fold after the final
@@ -448,15 +472,6 @@ impl Account {
         let mut built = self.build_acts(acts, seed)?;
         if acts.iter().any(|(act, _)| matches!(act.as_str(), "device.remove" | "key.remove")) {
             st.check_key_removal(&built.law, self.now_ms)?;
-        }
-        // A member the acts end keeps what this device holds of its writing.
-        for member in st.members_ended(&built.law) {
-            built.carried.removed.push(crate::v05::write::records::removed_member(
-                &self.writable_objects(),
-                &self.records,
-                self.now_ms,
-                &member,
-            )?);
         }
         built.keys.splice(0..0, keys);
         let change = if recovery {
@@ -709,7 +724,7 @@ impl Account {
         let (law, effects) = self.d.auth.state().proposed_law(id)?;
         Ok((
             self.ended_readers(&law, &effects.accounts),
-            !effects.retained.is_empty(),
+            !effects.retained.is_empty() || !effects.removed.is_empty(),
         ))
     }
 
@@ -810,10 +825,22 @@ impl Account {
     }
 
     /// Enact a held change whose delay has passed: a body the home records, with no signature.
+    /// It is refused when someone who loses access wrote during the delay, because the change
+    /// says what is kept and leaves that out: cancel it and propose again, or lose it with
+    /// [`Account::begin_law_enact_as_signed`].
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
-        self.require_writable()?;
         let st = self.d.auth.state();
-        let rows = st.proposed_law(proposal)?.1.retained;
+        let effects = st.proposed_law(proposal)?.1;
+        let ended: Vec<String> = effects
+            .removed
+            .iter()
+            .filter_map(|row| row["member"].as_str().map(str::to_owned))
+            .collect();
+        require(
+            self.kept_of(&ended)? == effects.removed,
+            "a member this removes wrote during the delay: cancel and propose again to keep that",
+        )?;
+        let rows = effects.retained;
         if !rows.is_empty() {
             let scopes = rows
                 .iter()
@@ -833,6 +860,15 @@ impl Account {
                 "writing changed during the delay: cancel and propose again",
             )?;
         }
+        self.begin_law_enact_as_signed(proposal)
+    }
+
+    /// [`Account::begin_law_enact`], losing what was written since the change was signed by
+    /// whoever it takes access from. Otherwise someone being removed could put it off for ever
+    /// by writing.
+    pub fn begin_law_enact_as_signed(&self, proposal: &str) -> Result<PendingAction> {
+        self.require_writable()?;
+        let st = self.d.auth.state();
         let body = authority::enact_body(st, proposal, self.now_ms.max(st.last_issued_ms()))?;
         let batch = prepare_law(&self.writable_objects(), self.now_ms, body, &[])?;
         Ok(self.batch_action("law.enact", batch))

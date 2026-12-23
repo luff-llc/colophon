@@ -49,7 +49,7 @@ fn admit_fixture() -> (Fixture, String, State) {
 fn sign(f: &Fixture, before: &State, signer: &str, kind: &Kind) -> Entry {
     let body = kind
         .body(&Header {
-                protocol: crate::v05::write::AUTHORITY_PROTOCOL.into(),
+                protocol: before.protocol().into(),
             seq: before.seq() + 1,
             previous: before.history().last().cloned(),
             issued: format_date(ISSUED),
@@ -103,6 +103,7 @@ fn assert_held(before: &State, entry: &Entry) {
 
 #[test]
 fn preinstalled_member_grants_give_the_same_verdict() {
+    support::before_v1();
     let (_, member, before, grant) = fixture();
     let after = parity(&before, &grant, T0).unwrap();
     let mut law = before.law_in_force().clone();
@@ -132,6 +133,7 @@ fn preinstalled_member_grants_give_the_same_verdict() {
 
 #[test]
 fn renew_widen_end_sessions_and_rekey_match_for_success_and_refusal() {
+    support::before_v1();
     let (f, member, before) = admit_fixture();
     let renew = Kind::Renew {
         member: member.clone(),
@@ -178,6 +180,7 @@ fn renew_widen_end_sessions_and_rekey_match_for_success_and_refusal() {
 
 #[test]
 fn revoke_preserves_the_grant_only_when_the_law_is_guarded() {
+    support::before_v1();
     let (mut f, member, before) = admit_fixture();
     f.account.advance(ISSUED).unwrap();
     let action = f
@@ -207,6 +210,7 @@ fn revoke_preserves_the_grant_only_when_the_law_is_guarded() {
 
 #[test]
 fn the_fallback_updates_suspensions_and_finality_only_on_success() {
+    support::before_v1();
     let (f, member, before) = admit_fixture();
     let entry = sign(&f, &before, &f.d, &Kind::EndSessions { member });
     let mut suspended = before.clone();
@@ -242,6 +246,7 @@ fn the_fallback_updates_suspensions_and_finality_only_on_success() {
 
 #[test]
 fn an_invalid_envelope_does_not_replace_the_candidate_state() {
+    support::before_v1();
     let (f, member, before) = admit_fixture();
     let entry = sign(&f, &before, &f.d, &Kind::EndSessions { member });
     let good = entry.raw.clone();
@@ -270,6 +275,7 @@ fn an_invalid_envelope_does_not_replace_the_candidate_state() {
 
 #[test]
 fn revoking_the_last_grant_in_a_combining_library_snapshots_its_readers() {
+    support::before_v1();
     let (mut f, member, before) = admit_fixture();
     f.account.advance(ISSUED).unwrap();
     let action = f

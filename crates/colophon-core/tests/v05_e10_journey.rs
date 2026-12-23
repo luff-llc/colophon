@@ -1149,6 +1149,7 @@ fn env_or(name: &str, d: u64) -> u64 {
 /// independent check ran), `E10_ONLY=k E10_SEEDS=n E10_FROM=s E10_STEPS=t` picks one.
 #[test]
 fn e10_journeys_equal_cold_and_resumed_opens() {
+    support::before_v1();
     let long = env_or("E10_LONG", 0) == 1;
     let scale = if long { 8 } else { 1 };
     // Seeds that once failed, run in the long mode as well: 3007 (a garbage twin kept by a
