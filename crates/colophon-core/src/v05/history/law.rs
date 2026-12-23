@@ -617,7 +617,9 @@ impl State {
                     || (HOME_PURPOSES.contains(&purpose)
                         && (self.permits_at(std::slice::from_ref(&id), "grant", at_ms)
                             // An owner who decides with others still syncs alone.
-                            || self.controller_in_law(&id))))
+                            // What it may read there is still the law's to say.
+                            || (self.controller_in_law(&id)
+                                && self.permits_at(&[id], "read", at_ms)))))
         } else {
             crate::v05::calls::controller_allows_call(controller, controller, audience, purpose)
         }

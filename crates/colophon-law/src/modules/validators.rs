@@ -4,11 +4,12 @@
 //! account stays the same account with the same state. Removing a key protects what comes
 //! after; it cannot take back what was already read.
 
-use super::{grant, names, or, put_grant, refuse, without, Refused};
+use super::approvers::HANDING;
+use super::{names, or, put_grant, refuse, without, Refused};
 use crate::model::{Grant, Law, Level, Validator};
 
-/// The grant that leaves housekeeping to each owner of a shared library alone.
-pub const UPKEEP: &str = "owners.upkeep";
+/// What the id of the grant that leaves housekeeping to one owner alone starts with.
+pub const UPKEEP: &str = "owners.upkeep:";
 
 /// What each owner may still do alone when the owners decide together: seal what the law
 /// already lets someone read, change the lock after a key left, give a key of the law its own
@@ -133,7 +134,7 @@ pub fn key_beside(law: &Law, id: &str, who: &str, levels: &[Level]) -> Result<La
     }
     if levels.contains(&Level::Amend) {
         next.veto = stand_in(&next.veto, &who, &k);
-        if let Some(g) = next.grants.iter_mut().find(|g| g.id == UPKEEP) {
+        for g in next.grants.iter_mut().filter(|g| upkeep(g)) {
             g.holder = stand_in(&g.holder, &who, &k);
         }
     }
@@ -148,8 +149,22 @@ pub fn owner_add(law: &Law, id: &str) -> Result<Law, Refused> {
     if law.amend.closed() {
         return refuse("nobody can change this law, so no owner can join");
     }
-    if [&law.sensitive, &law.amend].into_iter().any(|v| names(v, &k)) {
-        return refuse("that key is an owner already");
+    // One key on two sides would be every owner by itself.
+    if crate::model::law_keys(law).iter().any(|named| named == id) {
+        return refuse(
+            "that key has a place in this library already: another owner needs a key of their own",
+        );
+    }
+    let owners: Vec<Validator> = law.amend.keys().into_iter().map(Validator::Key).collect();
+    // An older grant would let one owner go on letting people in alone.
+    if let Some(g) = law.grants.iter().find(|g| {
+        g.acts.iter().any(|a| HANDING.contains(&a.as_str()))
+            && owners.iter().any(|o| names(&g.holder, o))
+    }) {
+        return refuse(format!(
+            "the grant {} lets one owner let others in alone: remove it first",
+            g.id
+        ));
     }
     let mut next = law.clone();
     next.use_ = or(&law.use_, k.clone());
@@ -158,9 +173,11 @@ pub fn owner_add(law: &Law, id: &str) -> Result<Law, Refused> {
         v => Validator::both(v.clone(), k.clone()),
     };
     next.amend = Validator::both(law.amend.clone(), k.clone());
-    if law.veto != Validator::Nobody {
-        next.veto = or(&law.veto, k.clone());
-    }
+    // Any owner calls off a change that waits, so no recovery key replaces the owners unseen.
+    next.veto = owners
+        .iter()
+        .cloned()
+        .fold(or(&law.veto, k.clone()), |all, one| or(&all, one));
     // An act the law does not name is an amendment, which no grant reaches. One somebody
     // keeps for its amenders on purpose stays theirs.
     if next.default_level != Level::Use {
@@ -168,14 +185,29 @@ pub fn owner_add(law: &Law, id: &str) -> Result<Law, Refused> {
             next.levels.entry(act.to_owned()).or_insert(Level::Sensitive);
         }
     }
-    let holder = match grant(law, UPKEEP) {
-        Some(g) => or(&g.holder, k),
-        None => law.amend.keys().into_iter().map(Validator::Key).fold(k, |all, one| or(&all, one)),
-    };
+    // A grant for each owner, so one who gives theirs up takes nothing from another.
+    if !law.grants.iter().any(|g| upkeep(g)) {
+        let all = owners
+            .iter()
+            .cloned()
+            .fold(Validator::Nobody, |all, one| or(&all, one));
+        if let Some(first) = law.amend.keys().first() {
+            put_upkeep(&mut next, first, all);
+        }
+    }
+    put_upkeep(&mut next, id, k);
+    Ok(next)
+}
+
+fn upkeep(g: &Grant) -> bool {
+    g.id.starts_with(UPKEEP)
+}
+
+fn put_upkeep(law: &mut Law, id: &str, holder: Validator) {
     put_grant(
-        &mut next,
+        law,
         Grant {
-            id: UPKEEP.to_owned(),
+            id: format!("{UPKEEP}{id}"),
             holder,
             acts: UPKEEP_ACTS.iter().map(|a| (*a).to_owned()).collect(),
             pass_on: false,
@@ -186,7 +218,6 @@ pub fn owner_add(law: &Law, id: &str) -> Result<Law, Refused> {
             budget: None,
         },
     );
-    Ok(next)
 }
 
 /// `v` without one owner's voice: whoever decided with them decides without them.
@@ -209,6 +240,7 @@ pub fn owner_remove(law: &Law, id: &str) -> Result<Law, Refused> {
         return refuse("that key is not an owner");
     }
     let mut kept = law.clone();
+    kept.use_ = quiet(&law.use_, &k);
     kept.sensitive = quiet(&law.sensitive, &k);
     kept.amend = quiet(&law.amend, &k);
     if kept.amend.closed() {
@@ -278,6 +310,34 @@ mod tests {
             assert!(!can(&two, &["a"], v) && !can(&two, &["b"], v));
         }
         assert!(can(&two, &["b"], &two.use_));
+        // Either calls off a waiting change, and each keeps house by a grant of their own.
+        assert!(can(&two, &["a"], &two.veto) && can(&two, &["b"], &two.veto));
+        assert_eq!(
+            two.grants
+                .iter()
+                .filter(|g| upkeep(g) && !g.pass_on)
+                .count(),
+            2
+        );
+        // Nobody sits on two sides, not even a key that so far only recovers the library.
+        let mut spare = one.clone();
+        spare.recovery = Validator::Key("r".into());
+        assert!(owner_add(&spare, "r").is_err() && owner_add(&two, "b").is_err());
+        assert!(key_beside(&two, "b", "a", &Level::ALL).is_err());
+        // An old grant that lets one owner let others in alone has to go first.
+        let mut old = one.clone();
+        old.grants.push(Grant {
+            id: "old".into(),
+            holder: Validator::Key("a".into()),
+            acts: vec!["grant".into()],
+            pass_on: true,
+            expires: None,
+            reach: Level::Sensitive,
+            since: 0,
+            cap: None,
+            budget: None,
+        });
+        assert!(owner_add(&old, "b").is_err());
         // A plain new key would decide alone, so it is refused; beside "b" it is b's.
         assert!(device_add(&two, "c", Standing::Owner).is_err());
         assert!(passkey_add(&two, "c").is_err());

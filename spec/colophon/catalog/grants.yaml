@@ -368,7 +368,7 @@
   control:
     inputs:
       - {name: request, label: Request, type: string}
-    argv: [--json, --dir, owner, approve, {input: request}, --yes]
+    argv: [--json, --dir, owner, approve, {input: request}, --service, https://deploy.example/staging, --purposes, deploy, --yes]
   states: [ready, completed, refused]
   settings: []
   data: {reads: [membership], writes: [law]}

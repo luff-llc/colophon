@@ -4239,12 +4239,19 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     }
 
     let shared = crate::cosign::together(s.engine.account());
+    let (lib, world) = s.engine.account().law_world();
+    let recovers = world
+        .accounts
+        .get(&lib)
+        .is_some_and(|law| !law.recovery.closed());
     env.say(&match (together, shared) {
         (true, _) => format!(
             "\"{label}\" asks to be an owner of library {account} beside you.\n  Its key: {id}\nFrom then on the \
              owners decide together: letting anyone in, giving more access and changing the rules need each \
              owner's signature. Each still reads and writes, and can end an agent's or a device's access, alone. \
-             An owner whose only key is lost can't sign: give each owner a second key."
+             If an owner loses their only key, nobody can ever change these things again{}: give each \
+             owner a second key.",
+            if recovers { ", unless the library is recovered" } else { "" }
         ),
         (false, true) => format!(
             "\"{label}\" asks to become a key of library {account}, able to {}.\n  Its key: {id}\nIt will speak \

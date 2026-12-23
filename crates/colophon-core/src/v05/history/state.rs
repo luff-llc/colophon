@@ -3814,6 +3814,20 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 }
             }
             let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued);
+            if act == "rekey" {
+                crate::v05::require(
+                    s.permits_at(&signers, "read", e.issued)
+                        && r.shares.iter().all(|share| {
+                            s.law_allows_records_at(
+                                &r.member,
+                                &share.namespace,
+                                Access::Read,
+                                e.issued,
+                            )
+                        }),
+                    "renew: an owner alone seals only what both may read",
+                )?;
+            }
             let via = s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[])?;
             (ImmediateChange::Renew(r, via), check_rate(s, e, true)?)
         }
