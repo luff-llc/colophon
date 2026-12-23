@@ -256,7 +256,7 @@ impl Session {
         } else {
             Identity::Member(member.member.clone())
         };
-        let mut engine = Engine::open(replica.clone(), listing, me, options, saved.as_ref(), now)?;
+        let mut engine = Engine::open_owned(replica.clone(), listing, me, options, saved, now)?;
         if member.controller {
             unlock_own_slot(&mut engine, &identity)?;
         } else if unlock_member_epochs(&mut engine, &identity)?.is_none() {
