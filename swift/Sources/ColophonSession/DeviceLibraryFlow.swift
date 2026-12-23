@@ -136,6 +136,7 @@ import os
                 reviewedAside = nil
                 confirmedRemoval = nil
                 importedReview = nil
+                choiceCheck?.cancel()
                 dropAsideReaders()
             }
         }
@@ -177,6 +178,9 @@ import os
     /// An arrival's check of what Found would bring, while it reads on behind Found (`askOnlyWithSomethingToBring`).
     @ObservationIgnored private var foundCheck: (pair: LibraryPair, task: Task<CombinePlan?, Never>)?
 
+    /// The kept library read from its home for a choice that waits on this device, behind the open library.
+    @ObservationIgnored private var choiceCheck: Task<Void, Never>?
+
     private func dropAsideReaders() {
         let readers = asideReaders.values
         asideReaders = [:]
@@ -194,6 +198,7 @@ import os
     package func enteredBackground() async {
         journeyRefresh?.cancel()
         journeyRefresh = nil
+        await endChoiceCheck()
         for reader in asideReaders.values { await reader.lock() }
         await session?.worker.dropCombineReader()
     }
@@ -643,10 +648,22 @@ import os
     }
 
     private func openAsideKeptAnew(_ id: String, localOnly: Bool) async throws -> ColophonSession {
-        let kept = try keptApp(id)
         // Local only means this device's copy: never made, fetched or caught up here. A kept library this device has no
         // copy of yet is read once it opens for real.
-        if localOnly, !FileManager.default.fileExists(atPath: kept.privateContainer.path) { throw SessionError.notReady }
+        // An interrupted fetch can leave its empty folder behind, so the history is what counts, not the folder.
+        if localOnly {
+            let kept = try keptApp(id)
+            guard FileManager.default.fileExists(atPath: kept.privateContainer.path),
+                  try !kept.records.resolve().listing(prefix: "authority/").isEmpty else { throw SessionError.notReady }
+        }
+        let library = try await openKeptReader(id)
+        if !localOnly { try await Self.syncForCombine(library) }
+        return library
+    }
+
+    /// A reader of the kept library, not caught up yet. Its records come from its home only when this device has none.
+    private func openKeptReader(_ id: String) async throws -> ColophonSession {
+        let kept = try keptApp(id)
         var owner: any AsyncKeyProvider
         if let descriptor = try kept.keychain.account()?.ownerPasskey {
             owner = PasskeyProvider(descriptor: try KeyDescriptor(stored: descriptor), ceremonies: ceremonies)
@@ -670,7 +687,6 @@ import os
             library = reopened
         }
         library.stopSync()
-        if !localOnly { try await Self.syncForCombine(library) }
         return library
     }
 
@@ -1744,6 +1760,9 @@ import os
                                recordedIn destination: ColophonSession? = nil) async {
         Self.trace("pair decisions held: \(Self.describe(decided))")
         heldDecisions[Self.pairKey(pair)] = decided
+        // A replay of an earlier choice ends before this one is written, so it can't land after it.
+        await endChoiceCheck()
+        guard decisions(pair) == decided else { return }
         var libraries: [ColophonSession] = []
         if let session, session.libraryID == pair.kept {
             // After the switch the kept library is the one record: never the earlier one through its aside reader.
@@ -1789,25 +1808,80 @@ import os
         Self.trace("pair decisions wait on this device: no library of the pair here keeps device records now")
         keepUnkeptDecisions(decided, for: pair)
         guard openedKept == nil, !libraries.contains(where: { $0.libraryID == pair.kept }) else { return }
-        Task { [weak self] in await self?.keepDecisionsFromHome(decided, for: pair) }
+        checkChoice(decided, for: pair, replaying: false)
     }
+
+    private func checkChoice(_ decided: PairDecisions, for pair: LibraryPair, replaying: Bool) {
+        choiceCheck?.cancel()
+        choiceCheck = Task(priority: .utility) { [weak self] in
+            // One background activity for the whole read, as the journey's read holds.
+            let activity = LockActivity.hold("Colophon waiting choice")
+            defer { activity.release() }
+            await self?.keepDecisionsFromHome(decided, for: pair, replaying: replaying)
+        }
+    }
+
+    private func endChoiceCheck() async {
+        guard let check = choiceCheck else { return }
+        check.cancel()
+        await check.value
+        if choiceCheck == check { choiceCheck = nil }
+    }
+
+    /// Waits for the check of a waiting choice behind the open library, for tests.
+    func choiceCheckFinished() async { await choiceCheck?.value }
 
     /// Writes a waiting choice into the kept library read from its home, then lets that reader go. The choice stays on
     /// this device (`pair-decisions-unkept.json`) until a write lands; a later one wins over it.
-    private func keepDecisionsFromHome(_ decided: PairDecisions, for pair: LibraryPair) async {
-        Self.trace("pair decisions: no local copy of the kept library; opening it from its home")
-        guard let kept = try? await openAsideKeptAnew(pair.kept, localOnly: false) else {
+    ///
+    /// `replaying`: a choice from an earlier run. It is signed only where the kept library still has no record. A record
+    /// found there changes nothing in this run: the reader left it in this device's copy, which the next launch reads
+    /// first (`arrive`), so the open library never switches under the person.
+    private func keepDecisionsFromHome(_ decided: PairDecisions, for pair: LibraryPair, replaying: Bool) async {
+        func current() -> Bool {
+            !Task.isCancelled && decisions(pair) == decided && unkeptDecisions(pair) == decided && asideLibraries == pair
+        }
+        /// Whether it wrote the choice.
+        @discardableResult func write(into kept: ColophonSession) async -> Bool {
+            guard current() else { return false }
+            var missing: ObservedRevision?
+            if replaying {
+                if let signed = await kept.pairDecisions(pair) {
+                    Self.trace("pair decisions: the kept library already has a record (\(Self.describe(signed)))")
+                    if signed == decided, current() { forgetUnkeptDecisions(pair) }
+                    return false
+                }
+                guard let empty = await kept.missingPairRevision(pair) else { return false }
+                missing = empty
+            }
+            guard current() else { return false }
+            let written = await kept.keepPairDecisions(decided, pair: pair, declaring: false, missingAt: missing)
+            // Only the choice that was written is forgotten: one the person made meanwhile waits for its own write.
+            if written, current() { forgetUnkeptDecisions(pair) }
+            return written
+        }
+        guard current() else { return }
+        if let session, session.libraryID == pair.kept {
+            // The kept library is the open one: read as its last pass left it, never through a second reader.
+            await write(into: session)
+            return
+        }
+        Self.trace("pair decisions: opening the kept library behind the open one")
+        guard let kept = try? await openKeptReader(pair.kept) else {
             Self.trace("pair decisions: the kept library could not be opened")
             return
         }
-        guard decisions(pair) == decided, unkeptDecisions(pair) == decided, asideLibraries == pair else {
-            await letGo(kept)
-            return
+        // A pass waiting on a silent home ends when its reader locks, not when this task is cancelled.
+        await withTaskCancellationHandler {
+            // A reader's own exchange is stopped, so a write is sent here.
+            if current(), (try? await Self.syncForCombine(kept)) != nil, await write(into: kept), !Task.isCancelled {
+                _ = await kept.syncNow()
+            }
+            kept.stopSync()
+            await kept.lock()
+        } onCancel: {
+            Task { @MainActor in kept.stopSync(); await kept.lock() }
         }
-        let written = await kept.keepPairDecisions(decided, pair: pair, declaring: false)
-        await letGo(kept)
-        // Only the choice that was written is forgotten: one the person made meanwhile waits for its own write.
-        if written, unkeptDecisions(pair) == decided { forgetUnkeptDecisions(pair) }
     }
 
     private func letGo(_ reader: ColophonSession) async {
@@ -2078,6 +2152,18 @@ import os
         forgetUnkeptDecisions(pair)
     }
 
+    /// A waiting choice that can open its library before the kept library's home is asked.
+    private nonisolated static func opensAtOnce(_ waiting: PairDecisions) -> Bool {
+        (waiting.choice == .separate || waiting.choice == .notNow) && !waiting.bringing && !waiting.broughtIn
+    }
+
+    /// Signs a choice from an earlier run into the kept library, once the library it opened is open.
+    private func replayWaitingChoice(_ pair: LibraryPair) {
+        guard asideLibraries == pair, let waiting = unkeptDecisions(pair), Self.opensAtOnce(waiting),
+              decisions(pair) == waiting else { return }
+        checkChoice(waiting, for: pair, replaying: true)
+    }
+
     private func arrive(at pair: LibraryPair, records: LibraryRecords) async throws {
         // An adoption arrives while it holds `isWorking`: the quiet check below runs inside that step, not after it.
         let insideWork = isWorking
@@ -2085,11 +2171,18 @@ import os
         // What this device decided is in the libraries: first the earlier one's local copy, the device's own records,
         // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
         // After a switch the decisions are only in the kept library: read this device's copy of it, when it has one.
+        let waiting = unkeptDecisions(pair)
+        var stopped = false
         if let kept = await keptCopyDecisions(pair) {
             // The two histories have no shared revision order. If a recorded copy conflicts
             // with a signed stop, ask again without writing either side. A completed switch
             // still follows the kept library.
-            if kept.bringing, kept.choice == .bringIn, !kept.broughtIn,
+            if kept.choice == .bringIn, !kept.broughtIn, let waiting, Self.opensAtOnce(waiting) {
+                // The person's stop here never reached that record. A recorded Bring Them In can start copying by
+                // itself, so nothing is chosen until they choose again, and the stop stays on this device until then.
+                stopped = true
+                heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
+            } else if kept.bringing, kept.choice == .bringIn, !kept.broughtIn,
                let source = try? await openAsideSource(pair.source, localOnly: true),
                let earlier = await source.pairDecisions(pair),
                !earlier.bringing, !earlier.broughtIn, earlier.choice == .notNow || earlier.choice == .separate {
@@ -2101,9 +2194,12 @@ import os
         if decisions(pair) == nil {
             await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
         }
-        if let waiting = unkeptDecisions(pair) {
+        if let waiting, !stopped {
             if decisions(pair) != nil { forgetUnkeptDecisions(pair) }
-            else {
+            else if Self.opensAtOnce(waiting) {
+                // Neither side copies anything, so the library the person chose opens now; its home is asked after.
+                heldDecisions[Self.pairKey(pair)] = waiting
+            } else {
                 await restoreWaitingChoice(waiting, for: pair)
                 // Offline, a pause or separation can open its chosen side. A transfer needs confirmation.
                 if decisions(pair) == nil, asideLibraries == pair, unkeptDecisions(pair) == waiting,
@@ -2113,7 +2209,11 @@ import os
             }
         }
         if try await reopenKept(pair) { return }
-        if try await resumeJourney(pair) { return }
+        if try await resumeJourney(pair) {
+            // With the kept library open, its own first finished pass replays the choice (`noteSynced`).
+            if session?.libraryID == pair.source { replayWaitingChoice(pair) }
+            return
+        }
         setJourney(pair, working: .earlier, step: .found)
         state = .otherLibrary(OtherLibrary(unsentItems: records.unsentItems, unsentItemsKnown: records.unsentItemsKnown))
         await askOnlyWithSomethingToBring(pair, insideWork: insideWork)
@@ -2932,6 +3032,7 @@ import os
               let account = session.libraryID, let last = session.lastSynced else { return }
         let at = settings.now().addingTimeInterval(min(0, last.timeIntervalSinceNow))
         try? AtomicFile.write(JSONEncoder().encode(SyncedRecord(account: account, at: at)), to: syncedFile)
+        if let pair = asideLibraries, pair.kept == account { replayWaitingChoice(pair) }
     }
 
     /// After a bring-in the next launch waits for the home again: what the device holds just changed.

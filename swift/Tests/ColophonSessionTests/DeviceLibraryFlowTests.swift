@@ -752,6 +752,157 @@ import ColophonHosts
         #expect(source.combinedInto == nil)
     }
 
+    // MARK: A choice that waits on this device
+
+    /// A device whose earlier library is its app's own and whose kept library is at a home, with `waiting` left on the
+    /// device by an earlier run: neither library's local copy has a record of it.
+    @MainActor private struct WaitingChoice {
+        let fixture: Fixture, kept: ColophonSession, source: ColophonSession
+        let reader: DeviceApp, prior: ExistingLibrary, pair: LibraryPair, home: SilentHome
+        var file: URL { reader.privateContainer.appendingPathComponent("pair-decisions-unkept.json") }
+        var waits: Bool { FileManager.default.fileExists(atPath: file.path) }
+
+        init(_ waiting: PairDecisions) async throws {
+            fixture = try Fixture()
+            let sim = fixture.home
+            var keptApp = fixture.app("Kept", items: MemoryKeychainItems(), transport: sim)
+            keptApp.namespaces.append(ColophonSession.deviceNamespace)
+            keptApp.deviceNamespaces.append(ColophonSession.deviceNamespace)
+            let endpoint = try #require(URL(string: sim.base + "/"))
+            kept = try await ColophonDevice.create(keptApp, home: HomeConfiguration(endpoint: endpoint, request: { id in
+                sim.setAccount(id)
+                return try sim.memberRequest(account: id, createdMs: sim.now())
+            }, transport: sim), owner: keptApp.keychain.ownerKeys)
+            try await kept.ensureCatalog()
+            try #require(await kept.syncNow())
+            var closing = fixture.app("Closing")
+            closing.namespaces = keptApp.namespaces
+            closing.deviceNamespaces = keptApp.deviceNamespaces
+            let first = fixture.flow(closing, named: "Reader")
+            await first.start()
+            source = try #require(first.session)
+            let link = try #require(URL(string: "https://example.org/reading"))
+            _ = try await source.perform(.saveLink(url: link, title: "Reading"), observed: source.observedRevision)
+            prior = ExistingLibrary(account: try #require(source.libraryID), home: nil, homeLabel: "Earlier",
+                                    oldMemberID: try #require(source.memberID), sourceSession: source) { _, _ in
+                Issue.record("A waiting choice must not adopt the earlier library.")
+            }
+            pair = LibraryPair(source: try #require(source.libraryID), kept: try #require(kept.libraryID))
+            home = SilentHome(answering: sim)
+            var app = closing
+            app.keychain = keptApp.keychain
+            app.homeTransport = home
+            reader = app
+            let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(waiting))
+            let rows: [[String: Any]] = [["pair": pair.source + "\u{1F}" + pair.kept, "decisions": fields]]
+            try JSONSerialization.data(withJSONObject: rows).write(to: file, options: .atomic)
+        }
+
+        func launch() async -> DeviceLibraryFlow {
+            let flow = fixture.flow(reader, named: "Reader")
+            await flow.adopt(prior)
+            return flow
+        }
+
+        func sign(_ record: PairDecisions) async throws {
+            try #require(await kept.keepPairDecisions(record, pair: pair, declaring: true))
+            try #require(await kept.syncNow())
+        }
+
+        func stop() { kept.stopSync(); source.stopSync() }
+    }
+
+    /// A choice that copies nothing opens its library without asking the kept library's home; the home hears it later.
+    @Test(arguments: [PairDecisions.Choice.separate, .notNow])
+    func aWaitingChoiceOpensWithoutItsHomeAndIsSignedLater(choice: PairDecisions.Choice) async throws {
+        let waiting = PairDecisions(choice: choice, working: .earlier)
+        let device = try await WaitingChoice(waiting)
+        defer { device.stop() }
+        let started = ContinuousClock.now
+        var flow = await device.launch()
+        #expect(ContinuousClock.now - started < DeviceLibraryFlow.foundCheckWait)
+        #expect(flow.state == .open(.returning))
+        #expect(flow.session?.libraryID == device.pair.source)
+        #expect(flow.decisions(device.pair) == waiting)
+        // The check is behind the open library, and leaving the app ends it though the home never answers.
+        await device.home.untilWaiting()
+        let leaving = ContinuousClock.now
+        await flow.enteredBackground()
+        #expect(ContinuousClock.now - leaving < .seconds(2))
+        #expect(await device.home.waiting == 0)
+        #expect(device.waits, "a check that ended early keeps the choice")
+
+        await device.home.answer()
+        flow = await device.launch()
+        await flow.choiceCheckFinished()
+        #expect(!device.waits)
+        try #require(await device.kept.syncNow())
+        #expect(await device.kept.pairDecisions(device.pair) == waiting)
+        #expect(flow.session?.libraryID == device.pair.source)
+    }
+
+    @Test func aLaterChoiceIsNeverReplacedByAWaitingOne() async throws {
+        let device = try await WaitingChoice(PairDecisions(choice: .separate, working: .earlier))
+        defer { device.stop() }
+        let flow = await device.launch()
+        await device.home.untilWaiting()
+        await flow.continueWithoutCombining()
+        let chosen = PairDecisions(choice: .notNow, working: .earlier)
+        #expect(flow.decisions(device.pair) == chosen)
+        await device.home.answer()
+        await flow.choiceCheckFinished()
+        try #require(await device.kept.syncNow())
+        let signed = await device.kept.pairDecisions(device.pair)
+        #expect(signed == nil || signed == chosen)
+        let next = await device.launch()
+        await next.choiceCheckFinished()
+        #expect(next.decisions(device.pair) == chosen)
+    }
+
+    @Test func aSignedChoiceFoundLateTakesEffectAtTheNextLaunch() async throws {
+        let waiting = PairDecisions(choice: .separate, working: .earlier)
+        let signed = PairDecisions(choice: .notNow, working: .earlier)
+        let device = try await WaitingChoice(waiting)
+        defer { device.stop() }
+        try await device.sign(signed)
+        await device.home.answer()
+        var flow = await device.launch()
+        await flow.choiceCheckFinished()
+        #expect(flow.decisions(device.pair) == waiting)
+        #expect(flow.journey?.step == .separate)
+        #expect(device.waits)
+        flow = await device.launch()
+        await flow.choiceCheckFinished()
+        #expect(flow.state == .open(.returning))
+        #expect(flow.decisions(device.pair) == signed)
+        #expect(flow.journey?.step == .notNow)
+        #expect(!device.waits)
+        #expect(await device.kept.pairDecisions(device.pair) == signed)
+    }
+
+    /// The person's stop never reached the signed Bring Them In: no launch may start that copy or ask Found again.
+    @Test(arguments: [false, true])
+    func aSignedBringInFoundLateNeverStartsByItself(bringing: Bool) async throws {
+        let waiting = PairDecisions(choice: .separate, working: .earlier)
+        var signed = PairDecisions(choice: .bringIn, working: .earlier)
+        signed.bringing = bringing
+        let device = try await WaitingChoice(waiting)
+        defer { device.stop() }
+        try await device.sign(signed)
+        await device.home.answer()
+        for launch in 0..<3 {
+            let flow = await device.launch()
+            await flow.choiceCheckFinished()
+            await flow.journeyRefreshFinished()
+            await flow.refreshJourney()
+            #expect(flow.state == .open(.returning))
+            #expect(flow.session?.libraryID == device.pair.source)
+            #expect(flow.combineState == .idle)
+            #expect(flow.decisions(device.pair)?.choice == (launch == 0 ? .separate : nil))
+            #expect(device.waits)
+        }
+    }
+
     @Test(arguments: [false, true])
     func keepSeparateLeavesTheDeviceOnItsLibrary(hosted: Bool) async throws {
         let fixture = try Fixture()
