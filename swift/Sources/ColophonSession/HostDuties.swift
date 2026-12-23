@@ -13,6 +13,20 @@ public struct DeliveryRoute: Equatable, Hashable, Sendable {
     public init(kind: Kind, address: String, reaches: String) { self.kind = kind; self.address = address; self.reaches = reaches }
 }
 
+/// One change signed and waiting to take effect (`ColophonSession.waitingChanges`).
+public struct WaitingChange: Equatable, Hashable, Sendable {
+    public enum Kind: String, Equatable, Hashable, Sendable {
+        /// The library's keys or homes.
+        case keys
+        /// Who can use the library and what they can do, or its rules.
+        case access
+    }
+    public let id: String
+    public let kind: Kind
+    /// When it takes effect; nil while its homes have not all recorded it.
+    public let due: Date?
+}
+
 /// Whether a home holds this host's delivery routes, as a value the UI shows.
 public struct RouteState: Equatable, Sendable {
     public let home: String

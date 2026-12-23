@@ -4,6 +4,7 @@ import Foundation
 import Network
 import Observation
 import os
+import UserNotifications
 #if canImport(UIKit) && !os(watchOS)
 import UIKit
 #endif
@@ -50,6 +51,7 @@ public final class Library: Sendable {
     private let app: DeviceApp
     private let opener = Opener()
     private let host: Host
+    private let told: WaitingChangesTold
 
     private static let current = OSAllocatedUnfairLock<Library?>(initialState: nil)
     private static let log = Logger(subsystem: "works.luff.colophon", category: "library-flow")
@@ -66,6 +68,7 @@ public final class Library: Sendable {
         self.app = app
         self.scheduler = scheduler
         outbox = LibraryOutbox(folder: app.privateContainer, secrets: app.keychain.secrets)
+        told = WaitingChangesTold(file: app.privateContainer.appendingPathComponent("waiting-changes-told.json"))
         flow = DeviceLibraryFlow(app: app, settings: settings, ceremonies: ceremonies)
         host = Host(flow: flow, scheduler: scheduler, outbox: outbox)
         host.start()
@@ -172,7 +175,54 @@ public final class Library: Sendable {
     public func backgroundRefresh() async -> Bool {
         guard let handle = try? await ready(.background) else { return false }
         await host.drainOutbox()
-        return await handle.session.syncNow()
+        let synced = await handle.session.syncNow()
+        await tellWaitingChanges(handle)
+        do {
+            let removed = try await handle.session.collectBlobGarbage()
+            if removed.removedChunks > 0 { Self.log.notice("unused files removed: \(removed.removedBytes, privacy: .public) bytes") }
+        } catch {
+            Self.log.error("unused files not removed: \(String(describing: error), privacy: .public)")
+        }
+        return synced
+    }
+
+    // MARK: Changes waiting to take effect
+
+    /// Asks the library's homes to push to this app when a change to its keys or access is waiting. Call it with every
+    /// token `didRegisterForRemoteNotificationsWithDeviceToken` gives. `topic` is the app's bundle identifier;
+    /// `development` says which push service the app is signed for. Returns whether a home can send to it. Until one can,
+    /// `backgroundRefresh()` tells the person with a notification of its own.
+    @discardableResult
+    public func registerPush(token: Data, topic: String, development: Bool, reaches: String) async throws -> Bool {
+        let handle = try await ready(.background)
+        let able = try await handle.session.registerPush(token: token, topic: topic, development: development, reaches: reaches)
+        try told.setPushed(able, library: handle.libraryID)
+        return able
+    }
+
+    /// Shows one notification for each waiting change this device has not told of, unless a home pushes to it. Without
+    /// the person's permission for notifications nothing is shown or marked as told.
+    private func tellWaitingChanges(_ handle: LibraryHandle) async {
+        #if os(iOS) || os(macOS) || os(visionOS)
+        // The notification center exists only for an app, not for a test runner or a command line tool.
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let fresh = told.untold(await handle.session.waitingChanges(), library: handle.libraryID)
+        guard !fresh.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        guard [.authorized, .provisional].contains(await center.notificationSettings().authorizationStatus) else { return }
+        for change in fresh {
+            let content = UNMutableNotificationContent()
+            content.title = change.title
+            content.body = change.message
+            content.sound = .default
+            do {
+                try await center.add(UNNotificationRequest(identifier: "colophon.waiting." + change.id, content: content, trigger: nil))
+                try told.mark(change, library: handle.libraryID)
+            } catch {
+                Self.log.error("waiting change not shown: \(String(describing: error), privacy: .public)")
+            }
+        }
+        #endif
     }
 
     /// A projection of `kind` in the app's shared folder, for its extensions (`LibraryProjection`).

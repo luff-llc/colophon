@@ -15,6 +15,7 @@ use crate::blobs::{BlobManifest, BlobRead, BlobVerifier, BlobWriter};
 use crate::model::{Denial, Outcome};
 use crate::v05::{malformed, require, Result};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 /// How much of a blob this device holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,8 +263,56 @@ impl<S: RecordSource> Engine<S> {
         })
     }
 
+    /// The chunk paths this device holds that nothing in `namespace` uses any more: every reference
+    /// to their blob was released, and a home listed the chunk in an exchange of this session, so a
+    /// copy exists elsewhere (0.3 §7.2). The host removes them from its storage after a grace period;
+    /// a blob that is referenced again is fetched again. Homes keep their copies.
+    pub fn removable_blob_chunks(&self, namespace: &str) -> Result<Vec<String>> {
+        self.check_ready()?;
+        let (mut unused, mut used) = (BTreeSet::new(), BTreeSet::new());
+        let mut after = String::new();
+        while let Outcome::Success { value, .. } =
+            self.query(namespace, "blobs", json!({"limit": 1000, "after": after}))?
+        {
+            let page = value.get("value").cloned().unwrap_or(value);
+            let rows = page["blobs"].as_array().cloned().unwrap_or_default();
+            for row in &rows {
+                let Some(digest) = row["digest"].as_str() else {
+                    continue;
+                };
+                if let Outcome::Success { value: m, .. } = self.blob_manifest(namespace, digest)? {
+                    let set = if row["references"].as_u64() == Some(0) {
+                        &mut unused
+                    } else {
+                        &mut used
+                    };
+                    set.extend(m.chunks.iter().map(|c| c.path.clone()));
+                }
+            }
+            match page["next"].as_str() {
+                Some(n) if !rows.is_empty() => after = n.to_string(),
+                _ => break,
+            }
+        }
+        let mut out = Vec::new();
+        for path in unused.difference(&used) {
+            if self.home_lists(path)
+                && matches!(
+                    self.source
+                        .read_blob(path)
+                        .map_err(|e| crate::v05::Failure::Unavailable(e.0))?,
+                    BlobRead::Available(_)
+                )
+            {
+                out.push(path.clone());
+            }
+        }
+        Ok(out)
+    }
+
     /// The chunk paths of every blob marked `required` that this device does not hold: what a
-    /// device should fetch from a home once the manifest is admitted (0.3 §7.2).
+    /// device should fetch from a home once the manifest is admitted (0.3 §7.2). A blob whose every
+    /// reference was released is not fetched.
     pub fn required_blob_fetches(&self, namespace: &str) -> Result<Vec<String>> {
         self.check_ready()?;
         let mut missing = Vec::new();
@@ -282,6 +331,9 @@ impl<S: RecordSource> Engine<S> {
                 let Some(d) = it["digest"].as_str() else {
                     continue;
                 };
+                if it["references"].as_u64() == Some(0) {
+                    continue;
+                }
                 if let Outcome::Success { value: m, .. } = self.blob_manifest(namespace, d)? {
                     for c in &m.chunks {
                         if !matches!(

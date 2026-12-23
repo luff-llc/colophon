@@ -11,6 +11,7 @@ import { webcrypto } from 'node:crypto';
 import path from 'node:path';
 import { ProvisionTable, TABLE_FILE, checkPrivateListen, clientAddressConfig, parsePrivateListen, provisionConfig } from './provision.js';
 import { corsOrigins, newToken, startRelay } from './relay.js';
+import { pushConfig } from './push.js';
 import { streamOptions } from './stream.js';
 
 /** A test hook: wait at `point` the first time it is reached, until `file` exists. */
@@ -81,6 +82,15 @@ function loadConfig(argv, env) {
   provisionConfig(config.provision);
   clientAddressConfig(config.clientAddress);
   streamOptions(config.stream);
+  // Push notices of a change waiting on a library's keys: `push.apns` in the config file, with the
+  // signing key in the file `keyFile` names (never in the config itself).
+  let push;
+  if (config.push !== undefined) {
+    const { keyFile, ...apns } = config.push?.apns ?? {};
+    if (typeof keyFile !== 'string' || apns.key !== undefined) throw new Error('push.apns needs keyFile, the path of the .p8 signing key');
+    push = { ...config.push, apns: { ...apns, key: readFileSync(keyFile, 'utf8') } };
+    pushConfig(push);
+  }
   // The private listener: provisioning and the operator API, on an address only the operator's
   // own network reaches (COLOPHON_PRIVATE_LISTEN=host:port, or privateListen in the config file).
   // A Unix socket (unix:/path) is preferred; a host must be loopback or private unless
@@ -96,6 +106,7 @@ function loadConfig(argv, env) {
     provision: config.provision,
     clientAddress: config.clientAddress,
     stream: config.stream,
+    push,
     metrics: env.COLOPHON_METRICS_TOKEN_SHA256 ? { tokenSha256: env.COLOPHON_METRICS_TOKEN_SHA256.trim().toLowerCase() } : config.metrics,
     // Test hooks with the trace: the relay kills itself at the named point, or waits there (the
     // first time it is reached) until the file COLOPHON_RELAY_RESUME_FILE exists.

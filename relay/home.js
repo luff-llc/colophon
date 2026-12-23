@@ -20,6 +20,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
 import { isPublicPeerAddress, kindsAdmit } from './provision.js';
+import { PushQueue } from './push.js';
 import { HomeStream } from './stream.js';
 
 // A Buffer is encoded as it is; anything else is viewed as bytes first (no copy of a Buffer).
@@ -394,6 +395,10 @@ export class HomeSlot {
     this.noticeCommit = await this.readOptionalJson(NOTICE_COMMIT);
     await this.flushNotices();
     this.noticeSeq = await this.lastNoticeSeq();
+    if (this.sender) {
+      this.push = new PushQueue(this, this.sender);
+      await this.push.open((after) => this.queuedNotices(after));
+    }
     // Any entry of that name is a suspension: a damaged one never reopens the slot to writes.
     const suspension = await fsp.lstat(this.file(SUSPENSION_FILE)).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
     if (suspension && !suspension.isFile()) throw new Error(`Home slot ${this.slot.name}: ${this.file(SUSPENSION_FILE)} is not a regular file`);
@@ -595,8 +600,31 @@ export class HomeSlot {
     this.noticeCommit = null;
   }
 
+  /** The queued notices numbered after `after`. */
+  async queuedNotices(after) {
+    let text;
+    try { text = await fsp.readFile(this.file('notices.jsonl'), 'utf8'); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    return text.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((notice) => notice.seq > after);
+  }
+
+  /** Forget a push route whose device no longer has that address, unless it was replaced meanwhile. */
+  async dropRoute(id, { token }) {
+    await this.lock(async () => {
+      if (!this.routes.get(id)?.address.endsWith(`:${token}`)) return;
+      const routes = new Map(this.routes);
+      routes.delete(id);
+      await this.saveRoutes(routes);
+      this.routes = routes;
+      this.stream.route(id, 'delete');
+    });
+  }
+
   publishNotices(notices) {
     for (const notice of notices ?? []) this.stream.notice(notice);
+    if (this.push && notices?.length) {
+      this.push.take(notices);
+      this.push.run(); // never waited for: the answer to the writer doesn't depend on a push service
+    }
   }
 
   /** A WebSocket upgrade of `GET {base}/stream?ticket=…[&after=<cursor>]` (0.6 draft). */
@@ -1439,6 +1467,7 @@ export class HomeSlot {
   trace(what) { if (this.tracing) writeSync(2, `trace ${what}\n`); }
 
   async tickOnce() {
+    this.push?.run();
     await this.lock(async () => {
       await this.keepLease();
       await this.settle();
@@ -1573,6 +1602,7 @@ export class HomeSlot {
   async quiesce() {
     this.stop();
     await this.forwarding;
+    await this.push?.running;
     await Promise.allSettled([...(this.passes?.values() ?? [])]);
     await this.saving;
     await this.lock(async () => {});

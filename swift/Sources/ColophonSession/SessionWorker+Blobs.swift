@@ -113,6 +113,18 @@ extension SessionWorker {
     func requiredBlobFetches(namespace: String) async throws -> [String] {
         try await requireEngine().run { try $0.requiredBlobFetches(namespace: namespace) }
     }
+    func removeUnusedBlobs(storedBefore date: Date) async throws -> BlobCollection {
+        let engine = try requireEngine()
+        var result = BlobCollection()
+        for namespace in configuration.namespaces {
+            let unused = try await engine.run { try $0.removableBlobChunks(namespace: namespace) }
+            let removed = try medium.removeBlobs(unused, storedBefore: date)
+            result.removedChunks += removed.chunks
+            result.removedBytes += removed.bytes
+            result.keptChunks += unused.count - removed.chunks
+        }
+        return result
+    }
     func homeIDs() async throws -> [String] { try await requireEngine().run { try $0.exchangeHomes() }.map(\.id) }
     func wantBlob(home: String, namespace: String, digest: String) async throws {
         _ = try await requireEngine().run { try $0.exchangeWantBlob(home: home, namespace: namespace, digest: digest) }

@@ -275,11 +275,11 @@ fn unmatched_expiry(received_ms: i64, st: &State) -> i64 {
 pub struct Notice {
     /// Digest of the object's canonical body.
     pub object: String,
-    /// Transition, veto or suspend.
+    /// Transition, veto, suspend or proposal (a change of law that waits).
     pub kind: &'static str,
     /// The object's signed issue time.
     pub issued: String,
-    /// The corresponding transition or veto deadline.
+    /// The corresponding transition or veto deadline, or when a proposal takes effect.
     pub deadline: String,
 }
 
@@ -2009,10 +2009,22 @@ fn admit_entry(
         next.facts.retain(|key, _| !key.starts_with(AUTHORITY_FACT));
     }
     next.set_checkpoint(checkpoint);
-    Ok(suspend_notice(&entry, st).into_iter().collect())
+    Ok(entry_notice(&entry, st).into_iter().collect())
 }
 
-fn suspend_notice(entry: &super::Entry, before: &State) -> Option<Notice> {
+/// The notice an authority entry warrants: a suspend, or a change of law that waits out the law's delay
+/// (how a key is added or removed once the library has its own law). An entry in effect at once has none.
+fn entry_notice(entry: &super::Entry, before: &State) -> Option<Notice> {
+    if entry.is_law() {
+        let law = before.law_in_force();
+        let delay = match entry.env.value["operation"].as_str() {
+            Some("propose") => law.amend_delay,
+            Some("proposeRecovery") => law.recovery_delay,
+            _ => return None,
+        };
+        let due = super::law::due_ms(entry.issued, delay);
+        return (delay > 0).then(|| Notice::new(&entry.env, "proposal", entry.issued, due));
+    }
     if entry.kind != "suspend" {
         return None;
     }
@@ -2332,17 +2344,17 @@ fn admit_candidate(
             p = rebuilt;
             // A replacement can also bring previously held descendants onto the branch.
             let common = old_branch.iter().zip(&verdict.branch).take_while(|(a, b)| a == b).count();
-            let suspends: BTreeMap<_, _> = held.iter().chain(std::iter::once(entry))
-                .filter(|e| e.kind == "suspend")
+            let noticed: BTreeMap<_, _> = held.iter().chain(std::iter::once(entry))
+                .filter(|e| e.kind == "suspend" || e.is_law())
                 .map(|e| (e.env.digest.as_str(), e))
                 .collect();
             for digest in &verdict.branch[common..] {
-                let Some(suspend) = suspends.get(digest.as_str()) else { continue };
-                if suspend.env.digest == entry.env.digest {
-                    notices.extend(suspend_notice(suspend, &before));
-                } else if let Some(parent) = &suspend.previous {
-                    let parent_state = branch_state(&p, parent, now_ms.max(suspend.issued))?;
-                    notices.extend(suspend_notice(suspend, &parent_state));
+                let Some(found) = noticed.get(digest.as_str()) else { continue };
+                if found.env.digest == entry.env.digest {
+                    notices.extend(entry_notice(found, &before));
+                } else if let Some(parent) = &found.previous {
+                    let parent_state = branch_state(&p, parent, now_ms.max(found.issued))?;
+                    notices.extend(entry_notice(found, &parent_state));
                 }
             }
         }

@@ -1540,7 +1540,7 @@ impl Account {
                     id,
                     by,
                     issued_ms,
-                    due_ms: issued_ms.saturating_add(i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX)),
+                    due_ms: crate::v05::history::law::due_ms(issued_ms, delay),
                     recovery,
                     admits,
                     removes: ids("removed"),

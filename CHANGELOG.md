@@ -8,6 +8,9 @@
 - **Letting devices in.** A home keeps join requests and a meeting place for short codes, so a device waiting to join is listed on the library's devices and hears Don't Allow. `colophon requests` lists and declines them.
 - **Narrowing access keeps the history already accepted**: the owner signs a final sync first. Reads and writes are shown per collection, and an approval is bound to the request that was reviewed.
 - **Removed helpers stop reading at once.** `colophon mcp` catches up with the home before every read by an agent, invited app, server or paired chat; the five-second reuse is kept for the library's own devices.
+- **A locked phone keeps writing.** The device's member key works from the first unlock after a restart; the owner's key still needs the phone unlocked. A device made before this keeps its old key until it joins again.
+- **A waiting change to keys or access reaches every device.** A home with an Apple push key pushes a notice to registered apps (`Library.registerPush`); without one, a background refresh shows a local notification. `session.waitingChanges()` lists both kinds of change.
+- **Unused files leave the device** (Swift) a day after nothing uses them, once a home holds a copy.
 - **CLI:** `changes`, `conflicts`, `purchases`, `address`, `homes main`, `homes remove`, key removal, and `access` that narrows as well as widens. `COLOPHON_LOOPBACK_ROOT_PEM` trusts a test home's own certificate authority, for this machine's homes only.
 - **Web and Android** have the same library, waiting and approval screens in the same words.
 - **The command line is checked end to end** by Concordance chains over the CLI and MCP (`scripts/test-cli.sh`), as part of the release check.

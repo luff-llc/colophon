@@ -52,6 +52,49 @@ import ColophonSession
         "phase \(device.session.phase) error \(device.session.lastError ?? "-") issues \(device.session.homeIssues) faults \(device.session.homeFaults.map { "\($0.fault.kind) \($0.fault.status.map(String.init) ?? "")" })"
     }
 
+    /// A home that sends pushes takes this device's address for its own app, and says no for another app's.
+    @Test func aDeviceRegistersForPushWithAHomeThatSendsToItsApp() async throws {
+        let relay = RelayHome(base: Self.base(0))
+        defer { relay.stop() }
+        let home = HomeConfiguration(endpoint: URL(string: relay.base + "/")!, request: { account in
+            try relay.start(account: account, push: "org.example.app")
+            return try relay.memberRequest(account: account)
+        }, transport: relay.transport())
+        let device = Device(homes: [home], createWithoutHome: false)
+        await device.session.create()
+        device.session.stopSync()
+        #expect(await settle(device), "\(describe(device))")
+        let token = Data(repeating: 0xab, count: 32)
+        #expect(try await device.session.registerPush(token: token, topic: "org.example.app", development: true, reaches: "iPhone"))
+        #expect(try await device.session.registerPush(token: token, topic: "org.example.app", development: true, reaches: "iPhone"), "again")
+        #expect(try await !device.session.registerPush(token: token, topic: "org.example.other", development: true, reaches: "iPhone"))
+        #expect(await device.session.waitingChanges().isEmpty)
+    }
+
+    /// A file leaves the device only when nothing uses it, a home has it and the grace period is over; used again, it is
+    /// downloaded again.
+    @Test func anUnusedFileLeavesTheDeviceOnceAHomeHasIt() async throws {
+        let (relays, configs, transport) = homes(1)
+        defer { transport.release.finish(); relays.forEach { $0.stop() } }
+        let device = Device(homes: configs, createWithoutHome: false)
+        await device.session.create()
+        device.session.stopSync()
+        let content = Data((0..<90_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let blob = try await device.session.putBlob(content, namespace: "reading.saved", mediaType: "text/plain", reference: "a", required: true)
+        #expect(await settle(device), "\(describe(device))")
+        #expect(try await device.session.collectBlobGarbage(gracePeriod: 0) == BlobCollection(), "in use")
+        _ = try await device.session.setBlobReference(blob, reference: "a", retain: false)
+        #expect(await settle(device), "\(describe(device))")
+        #expect(try await device.session.collectBlobGarbage().keptChunks == 2, "within the grace period")
+        #expect(try await device.session.collectBlobGarbage(gracePeriod: -1).removedChunks == 2)
+        #expect(!device.medium.snapshot().keys.contains { $0.hasPrefix("blobs/") })
+        #expect(await settle(device), "\(describe(device))")
+        #expect(!device.medium.snapshot().keys.contains { $0.hasPrefix("blobs/") }, "not fetched back while unused")
+        _ = try await device.session.setBlobReference(blob, reference: "b", retain: true)
+        #expect(await settle(device), "\(describe(device))")
+        #expect(try await device.session.blobData(namespace: "reading.saved", digest: blob.digest) == content)
+    }
+
     private func journey(history: HistoryAccess, homeCount: Int) async throws {
         let (relays, configs, transport) = homes(homeCount)
         defer { transport.release.finish(); relays.forEach { $0.stop() } }

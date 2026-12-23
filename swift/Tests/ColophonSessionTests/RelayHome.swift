@@ -79,14 +79,19 @@ final class RelayHome: @unchecked Sendable {
     }
 
     /// Start the relay for `account`; `peers` are the other homes of the account (forwarding). `provision` is the
-    /// config file's `provision` object (the door), as JSON.
-    func start(account: String, peers: [RelayHome] = [], provision: String? = nil) throws {
+    /// config file's `provision` object (the door), as JSON; `push` its bundle ID to send pushes to, with a key made here.
+    func start(account: String, peers: [RelayHome] = [], provision: String? = nil, push: String? = nil) throws {
         let bun = try Self.bun(), module = try Self.module()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try String(clockSource?() ?? Self.nowMs()).write(to: clock, atomically: true, encoding: .utf8)
         let config = dir.appendingPathComponent("config.json")
         var settings: [String: Any] = [:]
         if let provision { settings["provision"] = try JSONSerialization.jsonObject(with: Data(provision.utf8)) }
+        if let push {
+            let signing = dir.appendingPathComponent("push.p8")
+            try P256.Signing.PrivateKey().pemRepresentation.write(to: signing, atomically: true, encoding: .utf8)
+            settings["push"] = ["apns": ["keyFile": signing.path, "keyId": "ABCDEFGHIJ", "teamId": "ABCDEFGHIJ", "topics": [push]]]
+        }
         try JSONSerialization.data(withJSONObject: settings).write(to: config)
         let p = Process()
         p.executableURL = bun

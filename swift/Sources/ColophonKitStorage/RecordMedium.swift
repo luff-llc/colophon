@@ -60,6 +60,9 @@ public protocol RecordMedium: Sendable {
     /// what it replaced. Exact duplicates are idempotent; different bytes at an existing path are
     /// `conflict` except at a replaceable path (`state/`, `heads/`).
     func write(_ writes: [MediumWrite]) throws
+    /// Removes the chunks at `paths` (`blobs/…`) stored before `date`, and answers how many went and their bytes. Only
+    /// for chunks the engine says nothing uses (`removableBlobChunks`). A medium that keeps everything removes none.
+    func removeBlobs(_ paths: [String], storedBefore date: Date) throws -> (chunks: Int, bytes: Int)
     /// Wake-up hints when something changes (including this process's own writes). A hint carries
     /// nothing: the consumer lists again.
     func changes() -> AsyncStream<Void>
@@ -70,6 +73,7 @@ public protocol RecordMedium: Sendable {
 
 public extension RecordMedium {
     var isPacking: Bool { false }
+    func removeBlobs(_ paths: [String], storedBefore date: Date) throws -> (chunks: Int, bytes: Int) { (0, 0) }
     func listing(prefix: String) throws -> [MediumEntry] {
         try listing().filter { $0.path.hasPrefix(prefix) }
     }

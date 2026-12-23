@@ -165,6 +165,7 @@ home holds no account secret: no controller or member key, no PRF output, no see
 | TLS | `COLOPHON_RELAY_TLS_CERT`, `COLOPHON_RELAY_TLS_KEY`, or `"tls":{…}` | off |
 | CORS origins | `COLOPHON_RELAY_CORS_ORIGINS="https://app.example,…"` or `cors.origins`: each exactly `scheme://host[:port]`, lower case, compared whole; `*`, `null`, a path or a default port refuse start-up | none: no CORS header |
 | Provisioning | config `provision` (below) | off |
+| Push notices | config `push: {"apns": {"keyFile", "keyId", "teamId", "topics"}}`: an Apple push key (`.p8`), its two IDs and the bundle IDs of the apps to send to. See “Notices” | off |
 | Private listener | `COLOPHON_PRIVATE_LISTEN=unix:/path/to.sock` (preferred) or `host:port`, or config `privateListen: {"path"}` / `{"host","port"}`: serves `/v1/provision` and `/v1/operator/*` only, and the public listener answers 404 for them (below) | none: the public listener serves both |
 | Client address | config `clientAddress`: `{"header": "CF-Connecting-IP", "trustedPeers": ["127.0.0.1", "::1", "172.16.0.0/12"]}` (addresses or CIDR ranges; a `/0` or a range with host bits set refuses start-up) | the socket address |
 
@@ -734,19 +735,26 @@ name, with no IP literal, port, user information or local-only name. It also req
 acknowledging a change. Routes of a principal that is no longer one are dropped on the next
 authority commit.
 
-**Delivery senders** (none is built in) MUST, for a webhook, resolve the host at delivery time
+**Push to an app.** With `push.apns` set, `GET {base}` names the apps this home sends to, and each
+notice goes to the `push` routes whose address is `apns:<production|development>:<bundle
+ID>:<token in hex>`. The words are fixed and name no library, key or change. What waits to be sent
+is kept in `<dataDir>/<slot>/push.json`, retried until the notice's deadline and resumed after a
+restart. An address Apple calls dead loses its route.
+
+**A webhook sender** (none is built in) MUST resolve the host at delivery time
 and refuse loopback, private, link-local, unique-local, CGNAT, multicast and other non-global
-addresses. They MUST pin the checked address for the request, verify TLS for the host name,
+addresses. It MUST pin the checked address for the request, verify TLS for the host name,
 and follow no redirect. See
 [docs/colophon-0.6-stream.md §6](../docs/colophon-0.6-stream.md#6-notices-and-routes).
 
-When the home admits a suspend or agrees to receipt a new transition or veto, it fsyncs
+When the home admits a suspend or agrees to receipt a new transition, veto or change of law that
+waits (`proposal`), it fsyncs
 `notices.jsonl` before responding. It writes **one line per notice**:
 `{"seq","account","object","kind","issued","deadline","routes":[…]}`. `seq` is the notice's
 number (increasing, never reused, possibly skipping after a failed commit). `routes` holds the
 IDs of the routes registered when the notice was queued, so a delivery sender keeps a cursor per
 route. Retrying an already-held object does not duplicate notices. The queue survives restarts.
-Delivery providers and signed notice payloads are outside this implementation.
+Webhook and email providers and signed notice payloads are outside this implementation.
 
 ## Stream
 

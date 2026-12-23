@@ -211,11 +211,14 @@ extension ColophonSession {
         }
     }
 
-    /// 0.5 core does not collect blob garbage (spec 0.3 §7.2: a client removes a chunk only under confirmed
-    /// custody, and the core leaves that to a later package). This removes nothing and says so.
+    /// Removes this device's copy of every file nothing in the library uses any more: each reference to it was released,
+    /// a home holds a copy, and it has been here longer than `gracePeriod`. A file used again is downloaded again. The
+    /// homes' copies stay. `keptChunks` counts the unused chunks still within the grace period.
     @discardableResult
-    public func collectBlobGarbage(gracePeriod: TimeInterval = 24 * 60 * 60, evictReplicated: Bool = false, discardSoleCopy: Bool = false) async throws -> BlobCollection {
-        BlobCollection()
+    public func collectBlobGarbage(gracePeriod: TimeInterval = 24 * 60 * 60) async throws -> BlobCollection {
+        await restore()
+        guard phase == .ready || phase == .refreshing else { throw SessionError.notReady }
+        return try await worker.removeUnusedBlobs(storedBefore: Date().addingTimeInterval(-gracePeriod))
     }
 
     private func fetch(namespace: String, digest: String) async throws {

@@ -566,6 +566,9 @@ fn check_recorded_law_delay(recovery: bool) {
     let proposed = home::admit(&home, &proposal, &format_date(received));
     assert!(proposed.result.is_ok(), "{:?}", proposed.result);
     assert_eq!(proposed.receipts.len(), 1);
+    // Every device with a route hears of it once, with the time it takes effect.
+    let told: Vec<_> = proposed.notices.iter().map(|n| n.kind).collect();
+    assert_eq!(told, ["proposal"], "{:?}", proposed.notices);
     chain.objects.entries.push(proposal);
     let waiting = chain.state();
     assert_eq!(waiting.law_in_force(), current.law_in_force());

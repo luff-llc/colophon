@@ -112,22 +112,46 @@ public final class SoftwareKeys: AsyncKeyProvider, Sendable {
 }
 
 /// Hardware-backed keys. Software fallback must be explicitly requested at construction.
+///
+/// `Use` fixes when the enclave answers, for the life of the key: it is part of the key's access control and can't be
+/// changed later, so a key made for `whileUnlocked` stays that way until it is replaced.
 public final class SecureEnclaveKeys: AsyncKeyProvider, Sendable {
     public enum Fallback: Sendable { case never, software }
+    /// When the key can sign and open.
+    public enum Use: Sendable, Equatable {
+        /// Only while the device is unlocked: a key that changes who holds the library.
+        case whileUnlocked
+        /// From the first unlock after a restart, the screen locked or not: a device's own key, which records everyday
+        /// changes such as listening while the phone is in a pocket.
+        case afterFirstUnlock
+
+        var accessibility: CFString {
+            switch self {
+            case .whileUnlocked: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            case .afterFirstUnlock: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            }
+        }
+    }
     private enum Storage: Sendable {
         case enclave(SecureEnclave.P256.Signing.PrivateKey, SecureEnclave.P256.KeyAgreement.PrivateKey)
         case software(SoftwareKeys)
     }
     private let storage: Storage
 
-    public init(fallback: Fallback = .never) throws {
+    public init(use: Use = .whileUnlocked, fallback: Fallback = .never) throws {
         guard SecureEnclave.isAvailable else {
             guard fallback == .software else { throw KeyError.secureEnclaveUnavailable }
             storage = .software(SoftwareKeys())
             return
         }
         // A hardware creation error is propagated; fallback is only for unavailable hardware.
-        storage = .enclave(try SecureEnclave.P256.Signing.PrivateKey(), try SecureEnclave.P256.KeyAgreement.PrivateKey())
+        // CryptoKit's own default is `WhenUnlocked`, so the class is always named here.
+        var error: Unmanaged<CFError>?
+        guard let access = SecAccessControlCreateWithFlags(nil, use.accessibility, .privateKeyUsage, &error) else {
+            throw error?.takeRetainedValue() ?? KeyError.secureEnclaveUnavailable
+        }
+        storage = .enclave(try SecureEnclave.P256.Signing.PrivateKey(accessControl: access),
+                           try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access))
     }
 
     /// Restore opaque, device-bound CryptoKit key references from host-protected storage.

@@ -2015,15 +2015,17 @@ actor SessionWorker {
     }
     /// When the first change of law signed and waiting out its delay takes effect; nil when none waits. A key a device
     /// asked to become comes in by such a change (the law names keys by role, so the change doesn't list it apart).
-    func lawWaitingDue() async throws -> Date? {
+    func lawWaitingDue() async throws -> Date? { try await lawWaiting().map(\.due).min() }
+
+    /// Every change of law signed and waiting out its delay.
+    func lawWaiting() async throws -> [(id: String, due: Date)] {
         guard let engine else { throw SessionError.notReady }
         struct Shown: Decodable {
-            struct Waiting: Decodable { let dueMs: Int64 }
+            struct Waiting: Decodable { let id: String; let dueMs: Int64 }
             let waiting: [Waiting]?
         }
         let shown = try JSONDecoder().decode(Shown.self, from: Data(try await engine.run { try $0.lawShowJson() }.utf8))
-        return shown.waiting?.map(\.dueMs).min()
-            .map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        return (shown.waiting ?? []).map { ($0.id, Date(timeIntervalSince1970: Double($0.dueMs) / 1000)) }
     }
 
     /// How long the law in force makes a change wait between its proposal and its effect (`amendDelay`), in seconds.
@@ -3007,6 +3009,7 @@ actor SessionWorker {
         }
     }
 
+    private static let pushLog = Logger(subsystem: "works.luff.colophon", category: "push")
     private static let toolsLog = Logger(subsystem: "works.luff.colophon", category: "chat")
     private static let storageLog = Logger(subsystem: "works.luff.colophon", category: "library-flow")
 
@@ -3947,27 +3950,69 @@ actor SessionWorker {
     func inboxCall(method: String, path: String) async throws -> (call: Data, home: URL) {
         try await gated {
             if engine == nil { _ = try await reconcile() }
-            guard let engine, let custody = memberCustody, let id = memberID, let home = homeConfigurations.first else {
-                throw SessionError.notReady
-            }
+            guard let engine, let home = homeConfigurations.first else { throw SessionError.notReady }
             guard path == "/requests" || path.hasPrefix("/requests/") else { throw SessionError.invalidCommand }
-            let audience = Self.base(home.endpoint.absoluteString)
-            let signing = try await custody.provider(for: id).publicKeys().signing
-            try await advance(engine, to: nowMs)
-            // The SHA-256 of the empty body, as the home binds the call (`home_call_args`).
-            let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-            guard let args = Self.canonicalJSON(["method": method, "path": path, "body": empty]) else { throw SessionError.invalidCommand }
-            let target = CallTarget(audiences: [audience], callOrigins: [], controllerPurposes: [], homeEndpoints: [audience])
-            let written = try await engine.execute(custody: custody) { engine in
-                try withEntropy(32) {
-                    try engine.beginCall(key: signing, links: [], audience: audience, purpose: "colophon.home.read", argsJson: args,
-                                         target: target, entropy: $0)
+            return (try await homeCall(engine, home, method: method, path: path, purpose: "colophon.home.read"), home.endpoint)
+        }
+    }
+
+    /// Registers this app's push address with every current home of the library (`POST {base}/routes`), replacing the
+    /// one this device registered before for the same address. Returns how many of the homes can send to it.
+    func registerPush(address: String, topic: String, reaches: String) async throws -> Int {
+        try await gated {
+            if engine == nil { _ = try await reconcile() }
+            guard let engine else { throw SessionError.notReady }
+            guard let text = Self.canonicalJSON(["address": address, "kind": "push", "reaches": reaches]) else { throw SessionError.invalidCommand }
+            let body = Data(text.utf8)
+            var able = 0
+            for home in try await engine.run({ try $0.homes() }) {
+                guard let configured = transport(for: home) else { continue }
+                let base = Self.base(configured.endpoint.absoluteString)
+                let sender = configured.transport ?? URLSessionHomeTransport(allowingLoopbackHTTP: configured.allowsLoopbackHTTP)
+                do {
+                    // The home says which apps it can send to. One that can't is left alone.
+                    let read = try await homeCall(engine, configured, method: "GET", path: "", purpose: "colophon.home.read")
+                    let about = try await sender.send(HttpRequest(ticket: 0, home: "", method: .get, url: base, headers: [
+                        Header(name: "Authorization", value: "Colophon " + Self.base64url(read)),
+                    ], body: Data()))
+                    struct About: Decodable { struct Push: Decodable { let apns: [String] }; let push: Push? }
+                    guard about.status == 200, let push = try? JSONDecoder().decode(About.self, from: about.body).push,
+                          push.apns.contains(topic) else { continue }
+                    let call = try await homeCall(engine, configured, method: "POST", path: "/routes", body: body, purpose: "colophon.home.write")
+                    let answer = try await sender.send(HttpRequest(ticket: 0, home: "", method: .post, url: base + "/routes", headers: [
+                        Header(name: "Content-Type", value: "application/json"),
+                        Header(name: "Authorization", value: "Colophon " + Self.base64url(call)),
+                    ], body: body))
+                    if answer.status == 200 || answer.status == 201 { able += 1 }
+                } catch let error as HomeTransportError {
+                    // One home that can't be reached doesn't keep the others from sending.
+                    Self.pushLog.notice("push address not registered: \(String(describing: error), privacy: .public)")
                 }
             }
-            observeAuthorityChanges(written.changes, from: engine)
-            guard let artifact = written.artifact else { throw ColophonError.internalFailure(code: "internal", detail: "a call returned no envelope") }
-            return (artifact, home.endpoint)
+            return able
         }
+    }
+
+    /// A fresh call by this device's member key for one request to `home`, bound to its body.
+    private func homeCall(_ engine: AccountEngine, _ home: HomeConfiguration, method: String, path: String, body: Data = Data(),
+                          purpose: String) async throws -> Data {
+        guard let custody = memberCustody, let id = memberID else { throw SessionError.notReady }
+        let audience = Self.base(home.endpoint.absoluteString)
+        let signing = try await custody.provider(for: id).publicKeys().signing
+        try await advance(engine, to: nowMs)
+        // The body's SHA-256, as the home binds the call (`home_call_args`).
+        let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        guard let args = Self.canonicalJSON(["method": method, "path": path, "body": digest]) else { throw SessionError.invalidCommand }
+        let target = CallTarget(audiences: [audience], callOrigins: [], controllerPurposes: [], homeEndpoints: [audience])
+        let written = try await engine.execute(custody: custody) { engine in
+            try withEntropy(32) {
+                try engine.beginCall(key: signing, links: [], audience: audience, purpose: purpose, argsJson: args,
+                                     target: target, entropy: $0)
+            }
+        }
+        observeAuthorityChanges(written.changes, from: engine)
+        guard let artifact = written.artifact else { throw ColophonError.internalFailure(code: "internal", detail: "a call returned no envelope") }
+        return artifact
     }
     static func base64url(_ data: Data) -> String {
         data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")

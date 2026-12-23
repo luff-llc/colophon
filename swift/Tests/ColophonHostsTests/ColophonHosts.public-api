@@ -165,6 +165,7 @@ swift.method Library.backgroundRefresh(): @discardableResult func backgroundRefr
 swift.method Library.projection(_:format:of:in:): func projection<Value>(_ kind: String, format: Int, of _: Value.Type, in folder: URL) -> LibraryProjection<Value> where Value : Decodable, Value : Encodable, Value : Sendable
 swift.method Library.publish(_:to:): func publish<Value>(_ value: Value, to projection: LibraryProjection<Value>) async throws where Value : Decodable, Value : Encodable, Value : Sendable
 swift.method Library.ready(_:): func ready(_ entry: LibraryEntry = .background) async throws -> LibraryHandle
+swift.method Library.registerPush(token:topic:development:reaches:): @discardableResult func registerPush(token: Data, topic: String, development: Bool, reaches: String) async throws -> Bool
 swift.method Library.setPlaying(_:): func setPlaying(_ playing: Bool)
 swift.method Library.settled(_:within:): func settled(_ ticket: OutboxTicket, within limit: Duration) async -> OutboxFate
 swift.method Library.write(_:to:observed:coalescing:): @discardableResult func write(_ command: DomainCommand, to destination: String? = nil, observed: ObservedRevision? = nil, coalescing key: String? = nil) async -> OutboxTicket

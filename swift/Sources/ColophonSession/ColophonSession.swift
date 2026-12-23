@@ -452,6 +452,24 @@ import Observation
         return ("Colophon " + SessionWorker.base64url(signed.call), signed.home)
     }
 
+    /// Asks every home of the library to send this app a push when a change to its keys or access is waiting: `token` is
+    /// what `UIApplication` gave for remote notifications. Returns whether a home can send to it. Registering again
+    /// replaces the same address, so call it with every token the system gives.
+    public func registerPush(token: Data, topic: String, development: Bool, reaches: String) async throws -> Bool {
+        await restore()
+        let address = "apns:\(development ? "development" : "production"):\(topic):" + token.map { String(format: "%02x", $0) }.joined()
+        return try await worker.registerPush(address: address, topic: topic, reaches: String(reaches.prefix(40))) > 0
+    }
+
+    /// The changes to the library's keys and access that are signed and waiting to take effect, soonest first: what a
+    /// device tells its person about while there is still time to stop one.
+    public func waitingChanges() async -> [WaitingChange] {
+        await restore()
+        let keys = notices.pending.map { WaitingChange(id: $0.digest, kind: .keys, due: $0.dueMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }) }
+        let access = ((try? await worker.lawWaiting()) ?? []).map { WaitingChange(id: $0.id, kind: .access, due: $0.due) }
+        return (keys + access).sorted { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }
+    }
+
     /// Provisions a slot at a home's door by this member's grant (the reference home's gate `"grant"`, relay/README.md):
     /// signs a fresh call for `audience` with purpose `home.provision` and args exactly the body
     /// `{"account","base","slot"}`, POSTs the body to `door` with `Content-Type: application/json`, its `Content-Length`

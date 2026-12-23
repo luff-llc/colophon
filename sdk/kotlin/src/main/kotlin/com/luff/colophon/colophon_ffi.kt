@@ -1121,6 +1121,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_rejudged(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_removable_blob_chunks(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json(
@@ -1793,6 +1795,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_refresh(`ptr`: Long,`listing`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_rejudged(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_removable_blob_chunks(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_removal_follow_up(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2910,6 +2914,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_rejudged() and 0xFFFF) != 45353) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_removable_blob_chunks() and 0xFFFF) != 10234) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() and 0xFFFF) != 53938) {
@@ -5634,6 +5641,12 @@ public interface AccountEngineInterface {
     fun `rejudged`(): List<kotlin.String>
     
     /**
+     * Chunk paths this device holds that no blob in use names and a home listed: the host may
+     * remove them from its storage.
+     */
+    fun `removableBlobChunks`(`namespace`: kotlin.String): List<kotlin.String>
+    
+    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -7991,6 +8004,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_rejudged(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Chunk paths this device holds that no blob in use names and a home listed: the host may
+     * remove them from its storage.
+     */
+    @Throws(AccountException::class)override fun `removableBlobChunks`(`namespace`: kotlin.String): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_removable_blob_chunks(
+        it,
+        
+        FfiConverterString.lower(`namespace`),_status)
 }
     }
     )
