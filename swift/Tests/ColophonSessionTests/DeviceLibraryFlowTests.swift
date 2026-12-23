@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import os
 import Testing
 import ColophonKeys
 import ColophonHosts
@@ -2338,10 +2339,31 @@ import ColophonHosts
         #expect(stalled.notice?.cause == .iCloudStopped)
         #expect(stalled.downloading == nil)
         #expect(stalled.session == nil)
+        // Coming back to the app asks iCloud again, without Try Again.
+        await app.scheduler.setMode(.backgroundIdle)
+        await app.scheduler.setMode(.foreground)
+        for _ in 0..<100 where stalled.downloading == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stalled.downloading == away.count)
+        for _ in 0..<200 where stalled.downloading != nil || stalled.isWorking { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stalled.notice?.cause == .iCloudStopped)
+        #expect(stalled.session == nil)
 
         settings.downloadPatience = .seconds(60)
-        let flow = DeviceLibraryFlow(app: app, settings: settings)
-        let opening = Task { await flow.start() }
+        // A widget or Siri is told at once that the library isn't open, and nothing in the folder changes.
+        func contents() throws -> [String: Data] {
+            var found: [String: Data] = [:]
+            for path in try FileManager.default.subpathsOfDirectory(atPath: folder.path) where !path.contains("colophon.nosync") {
+                found[path] = FileManager.default.contents(atPath: folder.appendingPathComponent(path).path) ?? Data()
+            }
+            return found
+        }
+        let before = try contents()
+        let library = Library(app: app, settings: settings)
+        let flow = library.flow
+        await #expect(throws: LibraryUnavailable.self) { try await library.ready(.background) }
+        #expect(flow.session == nil)
+        #expect(try contents() == before)
+        let opening = Task { _ = try? await library.ready(.screen) }
         func waits(for count: Int) async throws {
             for _ in 0..<200 where flow.downloading != count { try await Task.sleep(for: .milliseconds(50)) }
             #expect(flow.downloading == count)
@@ -2358,6 +2380,27 @@ import ColophonHosts
         #expect(opened.libraryID == id)
         #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Kept".utf8)) != nil)
         await opened.lock()
+    }
+
+    /// iOS suspends the app when the person leaves it: that time is not iCloud's.
+    @Test func timeAwayFromTheAppIsNotCountedAgainstICloud() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let held = root.appendingPathComponent(".head.json.icloud")
+        try Data().write(to: held)
+        let rechecks = OSAllocatedUnfairLock(initialState: 0)
+        try await RecordsDownload.wait(for: .folder(root), patience: .milliseconds(100), recheck: .milliseconds(50), sleep: { _ in
+            let count = rechecks.withLock { $0 += 1; return $0 }
+            if count == 1 { try await Task.sleep(for: .milliseconds(400)) } else { try FileManager.default.removeItem(at: held) }
+        }, left: { #expect($0 == 1) })
+        #expect(rechecks.withLock { $0 } == 2)
+
+        try Data().write(to: held)
+        await #expect(throws: StorageError.downloading(1)) {
+            try await RecordsDownload.wait(for: .folder(root), patience: .milliseconds(100), recheck: .milliseconds(50),
+                                           sleep: { _ in }, left: { _ in })
+        }
     }
 
     @Test func nudgesPersistAndLeavingKeepsLocalRecordsAndTheLastOwner() async throws {

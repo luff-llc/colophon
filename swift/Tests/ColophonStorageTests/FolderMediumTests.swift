@@ -175,6 +175,28 @@ struct FolderMediumTests {
         #expect(try medium.listing().map(\.path) == ["authority/00000001.json", "ops/a/n/1.json"])
     }
 
+    @Test func aFolderICloudCallsNotDownloadedStillCountsItsFiles() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        try medium.write([MediumWrite(path: "ops/a/n/1.json", bytes: Data([1]))])
+        let held = root.appendingPathComponent("ops/a/n/.2.json.icloud")
+        let second = root.appendingPathComponent("ops/a/n/.3.json.icloud")
+        for url in [held, second] { try Data().write(to: url) }
+        for status in [URLUbiquitousItemDownloadingStatus.notDownloaded, .downloaded, .current] {
+            medium.folderStatus = { status }
+            #expect(throws: StorageError.downloading(2)) { try medium.listing() }
+        }
+        try FileManager.default.removeItem(at: held)
+        medium.folderStatus = { .notDownloaded }
+        #expect(throws: StorageError.downloading(1)) { try medium.listing() }
+        try FileManager.default.removeItem(at: second)
+        #expect(throws: StorageError.downloading(1)) { try medium.listing() }
+        #expect(throws: StorageError.downloading(1)) { try medium.read("ops/a/n/1.json") }
+        medium.folderStatus = { .downloaded }
+        #expect(try medium.listing().map(\.path) == ["ops/a/n/1.json"])
+        #expect(try medium.read("ops/a/n/1.json") == Data([1]))
+    }
+
     @Test func anICloudPlaceholderIsUnavailableNeverAbsent() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let library = root.appendingPathComponent("library")

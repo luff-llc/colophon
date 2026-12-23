@@ -316,7 +316,12 @@ import os
     /// The machine's wake (a timer or the network) or a return to the app: the machine decides whether that tries
     /// again, and from where.
     private func launchPass(_ trigger: JobTrigger) async -> JobNext {
-        guard allowsDeviceLibraryActions, !isWorking else { return .idle }
+        guard allowsDeviceLibraryActions, !isWorking, downloading == nil else { return .idle }
+        // iCloud had stopped sending the library's files: coming back to the app asks again, as Try Again does.
+        if trigger == .foreground, iCloudStopped {
+            await performLaunch(quietPasskey: false)
+            return .idle
+        }
         // Another library's records are the journey's (`arrive`), not the launch machine's: the machine still stands
         // where the launch handed them over, so a return to the front would show the opening screen over Found and
         // never finish it (gate, Dec 16: Found withdrawn to Taupe's opening screen 10 s after the return).
@@ -406,6 +411,8 @@ import os
         }
     }
     @ObservationIgnored private var quietPasskeyTried = false
+    /// The last launch ended because iCloud stopped sending files.
+    @ObservationIgnored private var iCloudStopped = false
 
     // The launch in progress, for the core's device machine (`drive`).
     @ObservationIgnored var machine = DeviceMachine()
@@ -2460,6 +2467,7 @@ import os
         let previous = state
         isWorking = true
         notice = nil
+        iCloudStopped = false
         defer { isWorking = false }
         await removalLock?.value
         removalLock = nil
@@ -2481,7 +2489,10 @@ import os
             await drive(.failed(DeviceMachine.fault(for: error)))
             if case .starting = state, resting { state = previous }
             // The machine only knows that storage didn't answer; the person can do something about iCloud.
-            if case StorageError.downloading = error { notice = failed(error) }
+            if case StorageError.downloading = error {
+                notice = failed(error)
+                iCloudStopped = true
+            }
         }
     }
 
@@ -2493,6 +2504,21 @@ import os
     public func downloadRecords() async throws {
         defer { downloading = nil }
         try await RecordsDownload.wait(for: app.records, patience: settings.downloadPatience) { [weak self] in self?.downloading = $0 }
+    }
+
+    /// True once `opening` ends, false as soon as it waits for iCloud's files: for an entry point that can't wait minutes.
+    public func finishes(_ opening: Task<Void, Never>) async -> Bool {
+        let (first, answer) = AsyncStream<Bool>.makeStream()
+        Task { await opening.value; answer.yield(true); answer.finish() }
+        let watch = Task {
+            while downloading == nil {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            }
+            answer.yield(false); answer.finish()
+        }
+        defer { watch.cancel() }
+        for await finished in first { return finished }
+        return false
     }
 
     /// The app's records, once all of them are here. Everything a launch or adoption decides follows from this read, so
