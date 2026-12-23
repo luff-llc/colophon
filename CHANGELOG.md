@@ -2,6 +2,8 @@
 
 ## 0.8.0 (unreleased)
 
+- **An agent can follow along.** `colophon follow` keeps a live connection to the home, and `colophon now` says what the person is doing at this moment: the episode that plays and where it is, what was just said in it, their latest notes and what else changed. It reads only the parts its key was let into, and removing the key ends it. `examples/openclaw-follow` tells an OpenClaw agent before each reply; `docs/cli.md` has the hook for Claude Code.
+
 ## 0.7.0 (10 December 2026)
 
 - **Much faster.** These are Register medians on one Mac mini against 0.7.0-dev at 67f9af08; the records are in `register/records/` and the method is in the perf doc.

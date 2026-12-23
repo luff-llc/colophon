@@ -1,0 +1,12 @@
+{
+  "name": "colophon-follow",
+  "version": "0.1.0",
+  "description": "OpenClaw knows what you are doing in your library: what plays, what was just said, your latest notes",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "openclaw": {
+    "extensions": ["./index.js"]
+  }
+}

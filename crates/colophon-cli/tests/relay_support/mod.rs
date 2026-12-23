@@ -29,6 +29,12 @@ impl Drop for Relay {
 }
 
 pub fn start(dir: &Path) -> Relay {
+    start_at(dir, 0)
+}
+
+/// The relay over the data in `dir`, at `port` (0: any). Started again at the port it had, it is
+/// the same home after a restart.
+pub fn start_at(dir: &Path, port: u16) -> Relay {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let wasm = std::env::var("COLOPHON_HOME_WASM")
         .expect("COLOPHON_HOME_WASM names the home module's wasm build");
@@ -54,7 +60,7 @@ pub fn start(dir: &Path) -> Relay {
         .arg(root.join("relay/server.js"))
         .arg("--config")
         .arg(&config)
-        .env("COLOPHON_RELAY_PORT", "0")
+        .env("COLOPHON_RELAY_PORT", port.to_string())
         .env("COLOPHON_RELAY_DATA", dir.join("data"))
         .env_remove("COLOPHON_RELAY_HOME_SLOTS")
         .env("COLOPHON_HOME_KEY", jwk.to_string())

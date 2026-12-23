@@ -1,0 +1,904 @@
+//! `colophon follow`: keep up with what the person does in their library, as it happens.
+//!
+//! It holds one connection to the library's home (`colophon_core::v05::engine::stream`), so a
+//! change is read within a moment of reaching the home, and joins the podcasts' now-playing cell
+//! (`spec/colophon-0.6-sessions.md` §S12) as a listener, so it hears an episode start, pause and
+//! move without waiting for a saved position. It never takes the cell's role and writes no
+//! record. What it knows goes to one private file, which `colophon now` reads.
+//!
+//! What it may see is what its key was let in to read, no more. When that access ends, it empties
+//! the file and stops.
+use crate::commands::Reply;
+use crate::dir::{select_member, Dir};
+use crate::error::{CliError, CliResult};
+use crate::host::{fresh, Env, Session};
+use crate::relay::Socket;
+use crate::now::{one_line, Note, Playing, Recent, Snapshot, HEARD_MS, REFRESH_MS};
+use crate::transport::HttpRequest;
+use colophon_core::model::{OperationView, Outcome};
+use colophon_core::v05::account::Standing;
+use colophon_core::v05::encoding::parse_date;
+use colophon_core::v05::engine::exchange::Response;
+use colophon_core::v05::engine::stream::{HomeStream, StreamConfig, StreamEvent, StreamStatus, StreamStep};
+use colophon_core::v06::session::codec::CellId;
+use colophon_core::v06::session::endpoint::{Clock, Effect, Endpoint, Step};
+use colophon_core::v06::session::{Command, Event, Persisted, Policy};
+use colophon_listening::now_playing::{self, Anchor, ClockOffset};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+const PODCASTS: &str = now_playing::NAMESPACE;
+/// The greatest claim heard in the cell, kept across restarts (sessions §S6).
+const CLAIM: &str = "now-playing.json";
+/// With a live stream, how often to catch up anyway. The home allows each key a number of calls.
+const SAFETY_MS: i64 = 5 * 60_000;
+/// Without one, how often to look.
+const POLL_MS: i64 = 2 * 60_000;
+/// How often the player's clock is measured again.
+const PING_MS: u64 = 30_000;
+/// A session key is delegated for a day; it is replaced an hour before.
+const DELEGATION_MS: i64 = 86_400_000;
+const RENEW_MS: i64 = DELEGATION_MS - 3_600_000;
+/// The longest wait for a frame, so a due timer is never far off.
+const WAIT_MS: i64 = 1_000;
+/// Opening the socket, and each read of its handshake.
+const CONNECT: Duration = Duration::from_secs(10);
+/// How many of a part's latest changes are looked at, how many are shown, and how many notes.
+const TAIL: usize = 200;
+const RECENT: usize = 6;
+const NOTES: usize = 3;
+/// How long ago a change is still recent.
+const RECENT_MS: i64 = 24 * 3_600_000;
+/// Records the apps write by themselves around what a person does.
+const NOT_ACTS: [&str; 5] = ["position", "episode", "saveTranscript", "setSegments", "setChapters"];
+/// The largest transcript opened, and how much of it past the position is kept ready.
+const MAX_TRANSCRIPT: u64 = 16 << 20;
+const AHEAD_MS: i64 = 10 * 60_000;
+
+/// Both clocks at one instant. The monotonic one starts with the process.
+struct Clocks {
+    start: Instant,
+}
+impl Clocks {
+    fn mono(&self) -> i64 {
+        i64::try_from(self.start.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+    fn both(&self, env: &Env) -> Clock {
+        Clock { mono_ms: self.mono().unsigned_abs(), wall_ms: env.now() }
+    }
+}
+
+/// This key's seat in the now-playing cell.
+struct Seat {
+    endpoint: Endpoint,
+    /// The library's authority the endpoint was made at: a new one gets a new endpoint.
+    head: (u64, String),
+    made_wall: i64,
+    holder: Option<String>,
+    pinged: Option<u64>,
+    /// The player's anchor, and when it was heard on this clock.
+    anchor: Option<(Anchor, u64)>,
+    /// Each member's clock against ours, with its error and when it was measured.
+    offsets: BTreeMap<String, (i64, u64, u64)>,
+}
+
+/// The transcript of the episode shown, opened once.
+#[derive(Default)]
+struct Transcript {
+    episode: String,
+    digest: String,
+    words: Vec<(i64, String)>,
+}
+
+/// Everything `follow` holds while it runs.
+struct Follow {
+    session: Session,
+    dir: Dir,
+    /// The parts this key may read, as of the last exchange.
+    parts: Vec<String>,
+    clocks: Clocks,
+    stream: HomeStream,
+    socket: Option<Socket>,
+    seat: Option<Seat>,
+    subscribed: bool,
+    transcript: Transcript,
+    /// The episode whose transcript was looked for since the library last changed.
+    looked: Option<String>,
+    shown: Snapshot,
+    /// What plays as the cell last told it, kept when the player goes quiet.
+    live: Option<Playing>,
+    /// The latest saved position of any episode.
+    saved: Option<Playing>,
+    recent: Vec<Recent>,
+    polled: i64,
+    /// Wall clock less monotonic: it jumps when the computer slept.
+    drift: i64,
+}
+
+/// Run until stopped, or until this key's access ends.
+pub(crate) fn run(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
+    let member = select_member(&env.root, wanted)?;
+    let mut session = crate::join::open(env, member)?;
+    let dir = session.dir.open(false)?;
+    // A home that can't be reached yet is tried again below; what this computer has is shown.
+    if let Err(e) = session.sync(env) {
+        match e {
+            CliError::Transport { .. } | CliError::HeadAhead => env.say(&format!("colophon follow: {}", e.detail())),
+            e => {
+                end(&dir, env.now(), &e)?;
+                return Err(e);
+            }
+        }
+    }
+    let home = session
+        .engine
+        .exchange_homes()
+        .into_iter()
+        .find(|h| !h.endpoints.is_empty())
+        .ok_or_else(|| CliError::refused("unavailable", "This library has no home yet, so there is nothing to follow."))?
+        .id;
+    let seed = fresh()?;
+    let config = StreamConfig {
+        seed: seed.iter().take(8).fold(0, |a, b| a << 8 | u64::from(*b)),
+        safety_poll_ms: SAFETY_MS,
+        ..Default::default()
+    };
+    let stream = session.engine.stream_client(&home, config, None)?;
+    let clocks = Clocks { start: Instant::now() };
+    let drift = env.now() - clocks.mono();
+    let mut f = Follow {
+        session, dir, clocks, stream, drift, parts: Vec::new(),
+        socket: None, seat: None, subscribed: false,
+        transcript: Transcript::default(), looked: None, shown: Snapshot::default(),
+        live: None, saved: None, recent: Vec::new(), polled: 0,
+    };
+    let Err(e) = f.follow(env);
+    end(&f.dir, env.now(), &e)?;
+    Err(e)
+}
+
+/// Whatever ended it, nothing of the library stays behind in the file.
+fn end(dir: &Dir, now: i64, why: &CliError) -> CliResult<()> {
+    Snapshot { written_ms: now, ended: Some(why.detail().to_string()), ..Default::default() }.write(dir)
+}
+
+impl Follow {
+    fn follow(&mut self, env: &mut Env) -> CliResult<std::convert::Infallible> {
+        self.check_access(env)?;
+        self.read_library(env);
+        self.sit(env)?;
+        loop {
+            self.awake(env)?;
+            self.drive(env)?;
+            self.listen(env)?;
+            self.tick(env)?;
+            self.show(env)?;
+            // After what plays is shown: a transcript can take a while to fetch.
+            self.open_transcript(env);
+        }
+    }
+
+    /// Whether this key may still read `namespace`.
+    fn may_read(&self, env: &Env, namespace: &str) -> bool {
+        let now = env.now();
+        self.session.engine.account().session_account(now).access(self.session.id(), namespace, now).is_some()
+    }
+
+    /// The parts this key may read and a person would call activity (not the library's own
+    /// settings, purchases and device notes).
+    fn parts_now(&self, env: &Env) -> Vec<String> {
+        self.session
+            .member
+            .namespaces
+            .iter()
+            .filter(|n| *n != "connections" && *n != "library" && !n.starts_with("library."))
+            .filter(|n| self.may_read(env, n))
+            .cloned()
+            .collect()
+    }
+
+    /// Stop once the person removed this key or its time ran out.
+    fn check_access(&mut self, env: &Env) -> CliResult<()> {
+        self.parts = self.parts_now(env);
+        let now = env.now();
+        let account = self.session.engine.account();
+        let ended = match account.me() {
+            Standing::Member(m) if m.expires_ms.is_some_and(|e| now > e) => Some("expired"),
+            // Whatever ended it (a removal, a law that limits it), the history no longer calls it current.
+            _ if account.session_account(now).member(self.session.id()).is_none() => Some("revoked"),
+            _ if self.parts.is_empty() => Some("notGranted"),
+            _ => None,
+        };
+        match ended {
+            Some(code) => Err(over(code)),
+            None => Ok(()),
+        }
+    }
+
+    /// After the computer slept, the connection is dead and other members' clocks have moved on
+    /// against ours: start both again.
+    fn awake(&mut self, env: &mut Env) -> CliResult<()> {
+        let drift = env.now() - self.clocks.mono();
+        if (drift - self.drift).abs() < 3_000 {
+            return Ok(());
+        }
+        self.drift = drift;
+        if self.socket.is_some() {
+            self.closed(env, None)?;
+        }
+        self.stream.retry_now();
+        self.sit(env)
+    }
+
+    // --- The home ---------------------------------------------------------------------------
+
+    /// Do what the stream client asks until it waits.
+    fn drive(&mut self, env: &mut Env) -> CliResult<()> {
+        loop {
+            match self.stream.next(self.clocks.mono()) {
+                StreamStep::Wake => self.catch_up(env)?,
+                StreamStep::NeedTicketCall => self.ticket(env)?,
+                StreamStep::Connect { url } => self.connect(env, &url)?,
+                StreamStep::Send { text } => self.send(env, text)?,
+                StreamStep::Close { code } => {
+                    if let Some(mut s) = self.socket.take() {
+                        use tungstenite::protocol::CloseFrame;
+                        let _ = s.close(Some(CloseFrame { code: code.into(), reason: "".into() }));
+                        let _ = s.flush();
+                    }
+                    self.closed(env, Some(code))?;
+                }
+                StreamStep::Waiting | StreamStep::Sleep { .. } => break,
+            }
+        }
+        if self.stream.status() != StreamStatus::Live && self.clocks.mono() - self.polled >= POLL_MS {
+            self.catch_up(env)?;
+        }
+        Ok(())
+    }
+
+    /// Exchange with the home and read again what changed.
+    fn catch_up(&mut self, env: &mut Env) -> CliResult<()> {
+        self.polled = self.clocks.mono();
+        let before = self.session.engine.account().head();
+        let synced = match self.session.sync(env) {
+            // The first refusal can be about a part taken away in the same moment; the exchange
+            // that follows asks only for what is left.
+            Err(CliError::Standing { .. }) => self.session.sync(env),
+            r => r,
+        };
+        let changed = match synced {
+            Ok(s) => {
+                if let Some(why) = s.stopped {
+                    return Err(CliError::refused("newerFormat", &why));
+                }
+                !s.changed.is_empty()
+            }
+            // A home doesn't tell a removed key more than that it isn't let in.
+            Err(CliError::Standing { reason, .. }) if reason == "notGranted" => return Err(over("revoked")),
+            Err(e @ CliError::Standing { .. }) => return Err(e),
+            Err(e) => {
+                env.say(&format!("colophon follow: {}", e.detail()));
+                // Part of it may have arrived before it failed.
+                true
+            }
+        };
+        let head = self.session.engine.account().head();
+        self.stream.on_history(head.0);
+        self.check_access(env)?;
+        if changed || head != before {
+            self.read_library(env);
+        }
+        if head != before {
+            self.sit(env)?;
+        }
+        Ok(())
+    }
+
+    fn ticket(&mut self, env: &mut Env) -> CliResult<()> {
+        let key = self.session.signing_key();
+        let home = self.stream.home().to_string();
+        let call = self
+            .session
+            .engine
+            .stream_begin_call(&home, &key, fresh()?)
+            .map_err(CliError::from)
+            .and_then(|a| self.session.sign_artifact(a));
+        let request = match call {
+            Ok(c) => self.stream.ticket_request(&c, self.clocks.mono())?,
+            Err(e) => {
+                env.say(&format!("colophon follow: couldn't ask for a live connection: {}", e.detail()));
+                let events = self.stream.ticket_call_failed(self.clocks.mono());
+                return self.heard(env, events);
+            }
+        };
+        let answer = env.send(&HttpRequest {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            body: request.body,
+        });
+        let events = self.stream.on_ticket(answer.ok().as_ref(), self.clocks.mono());
+        self.heard(env, events)
+    }
+
+    /// Open the socket. The URL carries the ticket, so no message repeats it.
+    fn connect(&mut self, env: &mut Env, url: &str) -> CliResult<()> {
+        use tungstenite::{Error, HandshakeError};
+        let opened = env.transport.stream_url(url).map_err(|e| io_error(&e)).and_then(|url| {
+            let tcp = dial(&url)?;
+            tungstenite::client_tls(url.as_str(), tcp).map_err(|e| match e {
+                HandshakeError::Failure(e) => e,
+                HandshakeError::Interrupted(_) => io_error("the home took too long to answer"),
+            })
+        });
+        let now = self.clocks.mono();
+        let events = match opened {
+            Ok((socket, _)) => {
+                self.socket = Some(socket);
+                self.stream.on_open(now);
+                return Ok(());
+            }
+            Err(Error::Http(r)) => {
+                let headers = r
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
+                    .collect();
+                let status = r.status().as_u16();
+                let body = r.into_body().unwrap_or_default();
+                self.stream.on_refused(&Response { status, headers, body }, now)
+            }
+            Err(_) => {
+                env.say("colophon follow: couldn't open a live connection to the home; trying again.");
+                self.stream.on_closed(None, now)
+            }
+        };
+        self.heard(env, events)
+    }
+
+    fn send(&mut self, env: &mut Env, text: String) -> CliResult<()> {
+        let Some(s) = self.socket.as_mut() else { return Ok(()) };
+        match s.send(tungstenite::Message::text(text)) {
+            Ok(()) => Ok(()),
+            Err(_) => self.closed(env, None),
+        }
+    }
+
+    fn closed(&mut self, env: &mut Env, code: Option<u16>) -> CliResult<()> {
+        self.socket = None;
+        let events = self.stream.on_closed(code, self.clocks.mono());
+        self.unlink(env)?;
+        self.heard(env, events)
+    }
+
+    /// Wait for the home until the next thing is due, and take everything it sent.
+    fn listen(&mut self, env: &mut Env) -> CliResult<()> {
+        let now = self.clocks.mono();
+        let cell = self.seat.as_ref().and_then(|s| s.endpoint.next_deadline()).map(|d| i64::try_from(d).unwrap_or(i64::MAX));
+        let due = [self.stream.wake_at(), cell].into_iter().flatten().min().unwrap_or(i64::MAX);
+        let mut wait = due.saturating_sub(now).clamp(5, WAIT_MS).unsigned_abs();
+        if self.socket.is_none() {
+            (env.sleep)(wait);
+            return Ok(());
+        }
+        // Bounded, so a busy home can't keep the timers from running.
+        for _ in 0..256 {
+            use tungstenite::{Error, Message};
+            let Some(s) = self.socket.as_mut() else { break };
+            crate::relay::set_timeout(s, wait);
+            let code = match s.read() {
+                Ok(Message::Text(t)) => {
+                    let events = self.stream.on_frame(&t, self.clocks.mono());
+                    self.heard(env, events)?;
+                    wait = 1;
+                    continue;
+                }
+                Ok(Message::Close(f)) => Some(f.map_or(1005, |f| u16::from(f.code))),
+                Ok(_) => continue,
+                Err(Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
+                Err(_) => None,
+            };
+            self.closed(env, code)?;
+        }
+        Ok(())
+    }
+
+    fn heard(&mut self, env: &mut Env, events: Vec<StreamEvent>) -> CliResult<()> {
+        for event in events {
+            match event {
+                StreamEvent::Connected { .. } if self.seat.is_some() => {
+                    let text = self.stream.subscribe(PODCASTS, now_playing::CELL, None)?;
+                    self.send(env, text)?;
+                }
+                StreamEvent::Ack(v) if v["type"] == "subscribed" && v["cell"] == now_playing::CELL => {
+                    self.subscribed = true;
+                    self.link(env)?;
+                }
+                StreamEvent::Session(text) => {
+                    if let Some(frame) = frame_of(&text) {
+                        self.cell(env, |e, c, k| e.receive(frame.as_bytes(), c, k))?;
+                    }
+                }
+                // The home ended this key's stream: the exchange says why, and stops us if its
+                // access is over.
+                StreamEvent::Blocked(_) => self.catch_up(env)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    // --- The now-playing cell ---------------------------------------------------------------
+
+    /// Take a seat in the cell: at the start, and again whenever the library's authority moves, a
+    /// day passes or the clocks jump. A listener has nothing to hand over, so a new seat is simpler
+    /// than mending the old one; the player answers it within a round trip.
+    fn sit(&mut self, env: &mut Env) -> CliResult<()> {
+        self.seat = None;
+        if !self.may_read(env, PODCASTS) {
+            self.live = None;
+            self.saved = None;
+            return Ok(());
+        }
+        let clock = self.clocks.both(env);
+        let account = self.session.engine.account();
+        let head = account.head();
+        let view = account.session_account(clock.wall_ms);
+        let persisted: Option<Persisted> =
+            self.dir.read(CLAIM, 4_096)?.and_then(|b| serde_json::from_slice(&b).ok());
+        let [mut key, seed] = [fresh()?, fresh()?];
+        let mut fresh_seed = [0u8; 16];
+        fresh_seed.copy_from_slice(&seed[..16]);
+        let refused = |why: String| CliError::local(format!("the live playback session couldn't start: {why}"));
+        let mut endpoint = Endpoint::new(
+            CellId::new(&self.session.member.account, PODCASTS, now_playing::CELL),
+            self.session.id(), Policy::default(), persisted, view, &mut key, fresh_seed, clock,
+        )
+        .map_err(|e| refused(format!("{e:?}")))?;
+        let from = clock.wall_ms - 60_000;
+        let body = endpoint.begin_delegation(from, from + DELEGATION_MS).map_err(|e| refused(e.to_string()))?;
+        let signature = self.session.sign_raw(&body);
+        endpoint.finish_delegation(&body, &signature, clock).map_err(refused)?;
+        self.seat = Some(Seat {
+            endpoint, head, made_wall: clock.wall_ms,
+            holder: None, pinged: None, anchor: None, offsets: BTreeMap::new(),
+        });
+        self.cell(env, |e, c, k| e.command(Command::Join { state: None }, c, k))?;
+        if self.subscribed {
+            self.link(env)?;
+        } else if self.stream.status() == StreamStatus::Live {
+            let text = self.stream.subscribe(PODCASTS, now_playing::CELL, None)?;
+            self.send(env, text)?;
+        }
+        Ok(())
+    }
+
+    fn link(&mut self, env: &mut Env) -> CliResult<()> {
+        self.cell(env, |e, c, k| e.link_up(c, k))
+    }
+
+    fn unlink(&mut self, env: &mut Env) -> CliResult<()> {
+        if std::mem::take(&mut self.subscribed) {
+            self.cell(env, |e, c, k| e.link_down(c, k))?;
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self, env: &mut Env) -> CliResult<()> {
+        let clock = self.clocks.both(env);
+        let Some(seat) = &self.seat else { return Ok(()) };
+        if clock.wall_ms - seat.made_wall >= RENEW_MS || seat.head != self.session.engine.account().head() {
+            return self.sit(env);
+        }
+        if seat.endpoint.next_deadline().is_some_and(|d| clock.mono_ms >= d) {
+            self.cell(env, |e, c, k| e.tick(c, k))?;
+        }
+        self.ping(env)
+    }
+
+    /// Measure the player's clock, now and then: its anchors are stamped on it.
+    fn ping(&mut self, env: &mut Env) -> CliResult<()> {
+        let now = self.clocks.mono().unsigned_abs();
+        let subscribed = self.subscribed;
+        let Some(seat) = self.seat.as_mut() else { return Ok(()) };
+        if !subscribed || seat.pinged.is_some_and(|p| now - p < PING_MS) {
+            return Ok(());
+        }
+        let Some(to) = seat.holder.clone() else { return Ok(()) };
+        seat.pinged = Some(now);
+        self.cell(env, |e, c, k| e.command(Command::Ping { to }, c, k))
+    }
+
+    /// Give the endpoint one input and carry out what it answers, in order.
+    fn cell(
+        &mut self,
+        env: &mut Env,
+        input: impl FnOnce(&mut Endpoint, Clock, &dyn colophon_core::v06::session::codec::EpochKeys) -> Step,
+    ) -> CliResult<()> {
+        let clock = self.clocks.both(env);
+        let epochs = self.session.engine.account().session_epochs(PODCASTS);
+        let Some(seat) = self.seat.as_mut() else { return Ok(()) };
+        let step = input(&mut seat.endpoint, clock, &epochs);
+        for effect in step.effects {
+            match effect {
+                Effect::Persist { claim, released } => {
+                    let kept = serde_json::to_vec(&Persisted { claim, released })
+                        .map_err(|e| CliError::local(e.to_string()))?;
+                    self.dir.write_atomic(CLAIM, &kept)?;
+                }
+                Effect::Send { bytes, .. } => {
+                    // Not live: to the session that is loss, which its own rules mend.
+                    let text = std::str::from_utf8(&bytes).ok().and_then(|f| self.stream.session_frame(f, None).ok());
+                    if let Some(text) = text.filter(|_| self.subscribed) {
+                        self.send(env, text)?;
+                    }
+                }
+                Effect::Event(e) => self.told(env, e, clock)?,
+                Effect::Unsent { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn told(&mut self, env: &mut Env, event: Event, clock: Clock) -> CliResult<()> {
+        let Some(seat) = self.seat.as_mut() else { return Ok(()) };
+        match event {
+            Event::HolderChanged { claim } => {
+                let holder = claim.map(|c| c.holder);
+                if holder == seat.holder {
+                    return Ok(());
+                }
+                seat.pinged = None;
+                seat.holder = holder;
+                if seat.holder.is_none() {
+                    self.quiet(env);
+                }
+                self.ping(env)
+            }
+            // Its player stopped answering: it may have lost its network, or the app was closed.
+            Event::HolderLapsed { .. } => {
+                self.quiet(env);
+                Ok(())
+            }
+            Event::Snapshot { claim, snapshot: value, .. } | Event::Message { claim, payload: value, .. } => {
+                if let Ok(anchor) = Anchor::decode(&value.0) {
+                    seat.holder = Some(claim.holder);
+                    seat.anchor = Some((anchor, clock.mono_ms));
+                    self.place(clock);
+                }
+                self.ping(env)
+            }
+            Event::OffsetChanged { peer, offset, error } => {
+                let current = seat.holder.as_deref() == Some(peer.as_str());
+                seat.offsets.insert(peer, (offset, error, clock.mono_ms));
+                if current {
+                    self.place(clock);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Work out where the player's anchor puts playback now, on this computer's clock.
+    fn place(&mut self, clock: Clock) {
+        let Some(seat) = &self.seat else { return };
+        let Some((anchor, heard)) = &seat.anchor else { return };
+        let signed = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        let offset = seat.holder.as_ref().and_then(|h| seat.offsets.get(h));
+        // Until its clock is measured (one round trip), it was true when it arrived.
+        let (now, against) = match offset {
+            Some((offset, error, at)) => (
+                clock.mono_ms,
+                ClockOffset {
+                    offset_ms: *offset,
+                    error_ms: signed(*error),
+                    sample_age_ms: signed(clock.mono_ms - at),
+                },
+            ),
+            None => (anchor.at() + (clock.mono_ms - heard), ClockOffset::LOCAL),
+        };
+        // The holder is heard from every few seconds, or it lapses: the anchor holds until then.
+        let p = anchor.projected(signed(now), against, i64::MAX);
+        let same = self.live.as_ref().is_some_and(|l| l.episode == anchor.episode());
+        let was = self.live.take().filter(|_| same).unwrap_or_default();
+        self.live = Some(Playing {
+            episode: anchor.episode().to_string(),
+            live: true,
+            playing: anchor.playing(),
+            rate_permille: signed(anchor.rate_permille()),
+            position_ms: signed(p.position_ms),
+            at_ms: clock.wall_ms,
+            ..was
+        });
+        if !same {
+            self.describe();
+        }
+    }
+
+    /// The player is gone: playback stands where it last was.
+    fn quiet(&mut self, env: &Env) {
+        if let Some(seat) = self.seat.as_mut() {
+            seat.anchor = None;
+        }
+        if let Some(l) = self.live.as_mut().filter(|l| l.live) {
+            l.position_ms = l.position_at(env.now());
+            l.at_ms = env.now();
+            l.live = false;
+            l.playing = false;
+        }
+    }
+
+    // --- The library ------------------------------------------------------------------------
+
+    fn query(&self, namespace: &str, name: &str, args: Value) -> Option<Value> {
+        match self.session.engine.query(namespace, name, args) {
+            Ok(Outcome::Success { mut value, .. }) => Some(match value.get_mut("value") {
+                Some(v) => v.take(),
+                None => value,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Read what changed lately and the last saved position, from each part's latest records.
+    fn read_library(&mut self, env: &mut Env) {
+        let now = env.now();
+        let me = self.session.id().to_string();
+        let mut recent = Vec::new();
+        self.saved = None;
+        for part in self.parts.clone() {
+            let Ok(Outcome::Success { value: view, .. }) = self.session.engine.view(&part) else { continue };
+            let from = view.admitted.len().saturating_sub(TAIL);
+            let tail = &view.admitted[from..];
+            if part == PODCASTS {
+                self.saved = tail.iter().filter_map(saved_position).max_by_key(|p| p.at_ms);
+            }
+            recent.extend(tail.iter().filter(|o| o.author != me).filter_map(|o| self.change(&part, o, now)));
+        }
+        recent.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+        recent.dedup_by(|a, b| a.what == b.what && a.about == b.about && a.part == b.part);
+        recent.truncate(RECENT);
+        self.recent = recent;
+        self.describe();
+        // It may have come with this exchange.
+        self.looked = None;
+    }
+
+    /// One record as a change a person made, or none for the steady stream of positions and the
+    /// library's own bookkeeping.
+    fn change(&self, part: &str, o: &OperationView, now: i64) -> Option<Recent> {
+        let at_ms = parse_date(&o.created).filter(|at| now - at < RECENT_MS)?;
+        if NOT_ACTS.contains(&o.kind.as_str()) || o.kind.starts_with("colophon.") {
+            return None;
+        }
+        let p = &o.payload;
+        if p["id"].as_str().is_some_and(|i| part == "notes" && i.starts_with("message-")) {
+            return None;
+        }
+        let about = ["title", "text", "quote", "name"]
+            .iter()
+            .find_map(|f| p[*f].as_str())
+            .map(|t| one_line(t, 200))
+            .filter(|t| !t.is_empty());
+        let what = match (part, o.kind.as_str()) {
+            (_, "addNote") => "wrote a note",
+            (_, k) => crate::modules().module(part).and_then(|m| m.write_phrase(k)).unwrap_or("made a change"),
+        };
+        Some(Recent { at_ms, part: crate::words::part(part), by: by(o), what: what.to_string(), about })
+    }
+
+    /// Fill in what the library knows of the episode that plays: its names and notes.
+    fn describe(&mut self) {
+        for live in [true, false] {
+            let slot = if live { self.live.take() } else { self.saved.take() };
+            let filled = slot.map(|p| self.filled(p));
+            *(if live { &mut self.live } else { &mut self.saved }) = filled;
+        }
+    }
+
+    fn filled(&self, mut p: Playing) -> Playing {
+        let id = p.episode.clone();
+        let context = self.query(PODCASTS, "playbackContext", json!({"episode": id})).unwrap_or_default();
+        let e = &context["episode"];
+        let text = |f: &str| e[f].as_str().map(|t| one_line(t, 200)).filter(|t| !t.is_empty());
+        p.title = text("title").or(p.title.take());
+        p.show = text("showTitle").or(p.show.take());
+        p.duration_ms = e["duration"].as_f64().map(millis).or(p.duration_ms);
+        let mut notes: Vec<(String, Note)> = self
+            .query(PODCASTS, "notes", json!({"episode": id, "limit": 100}))
+            .and_then(|v| v["rows"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|n| {
+                let text = n["textPreview"].as_str().filter(|t| !t.trim().is_empty()).or(n["quotePreview"].as_str())?;
+                Some((
+                    n["created"].as_str().unwrap_or_default().to_string(),
+                    Note {
+                        position_ms: millis(n["seconds"].as_f64().unwrap_or_default()),
+                        text: one_line(text, 300),
+                        by: one_line(n["authorLabel"].as_str().unwrap_or("someone"), 60),
+                    },
+                ))
+            })
+            .collect();
+        notes.sort_by(|a, b| b.0.cmp(&a.0));
+        p.notes = notes.into_iter().take(NOTES).map(|(_, n)| n).collect();
+        p
+    }
+
+    /// Open the chosen transcript of the episode shown, if it is timed. Without one there is just
+    /// less to say, so a failure is only noted.
+    fn open_transcript(&mut self, env: &mut Env) {
+        let Some(episode) = self.shown.playing.as_ref().map(|p| p.episode.clone()) else { return };
+        if self.looked.as_ref() == Some(&episode) {
+            return;
+        }
+        self.looked = Some(episode.clone());
+        let row = self
+            .query(PODCASTS, "transcripts", json!({"episode": episode, "limit": 100}))
+            .and_then(|v| v["rows"].as_array()?.iter().find(|r| r["selected"] == true && r["timed"] == true).cloned())
+            .unwrap_or_default();
+        let digest = row["blob"]["digest"].as_str().unwrap_or_default().to_string();
+        if episode == self.transcript.episode && digest == self.transcript.digest {
+            return;
+        }
+        self.transcript = Transcript { episode, digest: digest.clone(), words: Vec::new() };
+        if digest.is_empty() || row["blob"]["size"].as_u64().is_none_or(|s| s > MAX_TRANSCRIPT) {
+            return;
+        }
+        match self.session.import_blob(env, PODCASTS, &digest) {
+            Ok(bytes) => {
+                self.transcript.words = words(&bytes);
+                self.shown.written_ms = 0;
+            }
+            Err(e) => env.say(&format!("colophon follow: couldn't open the transcript: {}", e.detail())),
+        }
+    }
+
+    // --- The file ---------------------------------------------------------------------------
+
+    /// Write what is known now, when it changed or the last writing is getting old, and say what
+    /// changed on standard output.
+    fn show(&mut self, env: &mut Env) -> CliResult<()> {
+        let now = env.now();
+        // The player's word wins while it lasts; after that, whichever is later.
+        let playing = match (&self.live, &self.saved) {
+            (Some(l), _) if l.live => Some(l),
+            (Some(l), Some(s)) => Some(if s.at_ms > l.at_ms { s } else { l }),
+            (l, s) => l.as_ref().or(s.as_ref()),
+        };
+        let next = Snapshot {
+            pid: std::process::id().cast_signed(),
+            written_ms: self.shown.written_ms,
+            connected: self.stream.status() == StreamStatus::Live,
+            parts: self.parts.clone(),
+            ended: None,
+            playing: playing.cloned().map(|p| Playing { words: Vec::new(), ..p }),
+            recent: self.recent.clone(),
+        };
+        let bare = |s: &Snapshot| Snapshot {
+            playing: s.playing.clone().map(|p| Playing { words: Vec::new(), ..p }),
+            ..s.clone()
+        };
+        let same = bare(&self.shown) == next;
+        if same && now - self.shown.written_ms < REFRESH_MS {
+            return Ok(());
+        }
+        let heard = |s: &Snapshot| s.playing.as_ref().map(|p| (p.episode.clone(), p.live && p.playing));
+        if heard(&self.shown) != heard(&next) {
+            if let Some(p) = &next.playing {
+                let event = match (p.live, p.playing) {
+                    (true, true) => "playing",
+                    (true, false) => "paused",
+                    (false, _) => "lastPlayed",
+                };
+                println!("{}", json!({"event": event, "episode": p.episode, "title": p.title, "show": p.show,
+                    "positionMs": p.position_at(now), "at": now}));
+            }
+        }
+        let mut next = Snapshot { written_ms: now, ..next };
+        if let Some(p) = next.playing.as_mut() {
+            let at = p.position_at(now);
+            p.words = self
+                .transcript
+                .words
+                .iter()
+                .filter(|_| self.transcript.episode == p.episode)
+                .filter(|(start, _)| *start > at - HEARD_MS && *start < at + AHEAD_MS)
+                .cloned()
+                .collect();
+        }
+        next.write(&self.dir)?;
+        self.shown = next;
+        Ok(())
+    }
+}
+
+/// This key's access is over, in the words of its reason.
+fn over(code: &str) -> CliError {
+    CliError::refused(code, crate::words::reason(code).unwrap_or(code))
+}
+
+/// Who made a record, as a person knows them.
+fn by(o: &OperationView) -> String {
+    let label = one_line(&o.author_label, 60);
+    if o.origin == "ai" {
+        format!("{label} (an agent)")
+    } else {
+        label
+    }
+}
+
+fn millis(seconds: f64) -> i64 {
+    // Saturating, and a NaN is 0.
+    (seconds * 1_000.0) as i64
+}
+
+/// A position record as the place playback was last saved.
+fn saved_position(o: &OperationView) -> Option<Playing> {
+    if o.kind != "position" {
+        return None;
+    }
+    Some(Playing {
+        episode: o.payload["id"].as_str()?.to_string(),
+        rate_permille: 1_000,
+        position_ms: millis(o.payload["seconds"].as_f64()?),
+        duration_ms: o.payload["duration"].as_f64().map(millis),
+        at_ms: parse_date(&o.created)?,
+        ..Default::default()
+    })
+}
+
+/// The words of a transcript (docs/domains/listening.podcasts.md: `{text, words: [{text, start,
+/// end}]}`), with when each starts.
+fn words(bytes: &[u8]) -> Vec<(i64, String)> {
+    let v: Value = serde_json::from_slice(bytes).unwrap_or_default();
+    v["words"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| Some((millis(w["start"].as_f64()?), one_line(w["text"].as_str()?, 200))))
+        .filter(|(_, w)| !w.is_empty())
+        .collect()
+}
+
+/// The sealed frame inside a home's `session` message, byte for byte: written out again it might
+/// not be the bytes its sender signed.
+fn frame_of(message: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Carried<'a> {
+        #[serde(borrow)]
+        frame: &'a serde_json::value::RawValue,
+    }
+    serde_json::from_str::<Carried<'_>>(message).ok().map(|c| c.frame.get().to_string())
+}
+
+/// A TCP connection to a WebSocket URL's host, within a bounded time.
+fn dial(url: &str) -> Result<std::net::TcpStream, tungstenite::Error> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let bad = || io_error("the home's stream address can't be read");
+    let uri: tungstenite::http::Uri = url.parse().map_err(|_| bad())?;
+    let host = uri.host().ok_or_else(bad)?.trim_matches(['[', ']']);
+    let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("ws") { 80 } else { 443 });
+    let mut last = io_error("the home's address has no computer behind it");
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, CONNECT) {
+            Ok(s) => {
+                s.set_nodelay(true)?;
+                s.set_read_timeout(Some(CONNECT))?;
+                s.set_write_timeout(Some(CONNECT))?;
+                return Ok(s);
+            }
+            Err(e) => last = e.into(),
+        }
+    }
+    Err(last)
+}
+
+fn io_error(text: &str) -> tungstenite::Error {
+    tungstenite::Error::Io(std::io::Error::other(text.to_string()))
+}
+
