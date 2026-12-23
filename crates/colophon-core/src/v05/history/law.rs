@@ -5,6 +5,7 @@
 use super::state::{self, HeadSet, Outcome, Pending, RECEIPT_WINDOW};
 use super::{keyring::Keyring, Entry, MemberRecord, Objects, Persisted, State};
 use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
+use crate::v05::calls::HOME_PURPOSES;
 use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::AuthorityHeader;
@@ -18,7 +19,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod handing;
 mod writing;
+
+pub use handing::Via;
 
 /// Only the law entry uses this authority version.
 pub const PROTOCOL: &str = "colophon/authority/6";
@@ -607,7 +611,11 @@ impl State {
         if self.adopted() {
             let id = controller.id();
             self.signer_directory().get(&id) == Some(controller)
-                && self.permits_at(&[id], purpose, at_ms)
+                && (self.permits_at(std::slice::from_ref(&id), purpose, at_ms)
+                    // Letting someone in is judged on the history and lands at a home, so a key
+                    // that may do it may read and write there. What it wrote is judged as ever.
+                    || (HOME_PURPOSES.contains(&purpose)
+                        && self.permits_at(&[id], "grant", at_ms)))
         } else {
             crate::v05::calls::controller_allows_call(controller, controller, audience, purpose)
         }
@@ -791,6 +799,7 @@ impl State {
     /// law no longer carries it, as when its key is removed or the app it ran is.
     pub fn members_ended(&self, law: &Law) -> Vec<String> {
         let named = named_accounts(law);
+        let orphaned = self.orphaned(&self.law_in_force().install(law));
         let gone: BTreeSet<String> = self
             .constitution
             .owned
@@ -812,6 +821,7 @@ impl State {
             .filter(|id| {
                 self.law_in_force().grants.iter().any(|g| &g.id == id && g.acts.iter().any(|a| a == MEMBER))
                     && (!law.grants.iter().any(|g| &g.id == id)
+                        || orphaned.contains(id)
                         || (gone.contains(id) && !still.contains(id)))
             })
             .collect()
@@ -882,6 +892,8 @@ impl State {
         for key in owned.values().flat_map(|law| law.0.use_.keys()) {
             ended.remove(&key);
         }
+        // Dropping or changing the grant a member was let in under ends the member.
+        ended.extend(self.orphaned(self.law_in_force()));
         self.constitution
             .law
             .0
@@ -930,6 +942,7 @@ impl State {
     fn member_has_law_grant_at(&self, id: &str, delegate: bool, at_ms: i64) -> bool {
         let law = self.law_in_force();
         law.level_of(MEMBER) != Level::Amend
+            && self.admission_stands(id, at_ms)
             && law.grants.iter().any(|g| {
                 g.id == id
                     && g.live(model_time(at_ms))

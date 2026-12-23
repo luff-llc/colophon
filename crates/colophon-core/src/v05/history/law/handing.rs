@@ -1,0 +1,198 @@
+//! What a key that may let others in can give them.
+//!
+//! A signer at the act's own level gives anything the library has. A signer who may only
+//! because the law grants it gives no more than that one grant: `modules::approvers` says how
+//! a grant is compared with what is handed out. The member remembers the grant it came
+//! through, and is a member only while the law still carries that grant as it was.
+
+use super::{model_time, State};
+use crate::v05::history::MemberRecord;
+use crate::v05::terms::{Access, RecordsEntry, ServicesEntry, Terms};
+use crate::v05::{bad_signature, Result};
+use colophon_law::exact::Speakers;
+use colophon_law::modules::approvers::{may_hand, service_act, Handing};
+use colophon_law::modules::{grant, grants};
+use colophon_law::{Law, Level};
+use serde::{Deserialize, Serialize};
+
+/// The grant a member was let in under: its id, and the law revision it dates from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Via {
+    /// The grant's id.
+    pub grant: String,
+    /// Its `since`: a grant that was changed is another grant.
+    pub since: u64,
+}
+
+impl Via {
+    /// Whether `law` still carries the grant as it was.
+    pub(super) fn stands(&self, law: &Law) -> bool {
+        grant(law, &self.grant).is_some_and(|g| g.since == self.since)
+    }
+}
+
+/// Seconds that cover `ms`, rounded up, so a limit is never passed by a fraction.
+fn whole_seconds(ms: i64) -> u64 {
+    u64::try_from(ms.max(0)).unwrap_or(0).div_ceil(1000)
+}
+
+/// Access as the acts a grant lists.
+fn acts(records: &[RecordsEntry], services: &[ServicesEntry]) -> Vec<String> {
+    let mut out: Vec<String> = records
+        .iter()
+        .flat_map(|entry| {
+            match entry.access {
+                Access::Read => grants::Access::Read,
+                Access::Propose => grants::Access::Propose,
+                Access::Write => grants::Access::Write,
+            }
+            .acts(&entry.namespace)
+        })
+        .collect();
+    for service in services {
+        match &service.purposes {
+            None => out.push(service_act(&service.audience, None)),
+            Some(list) => out.extend(list.iter().map(|p| service_act(&service.audience, Some(p)))),
+        }
+    }
+    out
+}
+
+impl State {
+    /// Whether the signers do `act` by their own standing in the law, not by a grant.
+    fn stands_for(&self, signers: &[String], act: &str, at_ms: i64) -> bool {
+        let world = self.world().at(model_time(at_ms));
+        let law = self.law_in_force();
+        Speakers::compute(&world, signers).speaks(signers, law.validator(law.level_of(act)))
+    }
+
+    /// The limits on `grant`, `renew` and `widen`. `None`: the signers' own standing allows
+    /// it. Otherwise the live grant that covers all of `records`, `services` and the end.
+    fn handed_under(
+        &self,
+        act: &str,
+        signers: &[String],
+        issued_ms: i64,
+        records: &[RecordsEntry],
+        services: &[ServicesEntry],
+        ends_ms: Option<i64>,
+        only: Option<&Via>,
+    ) -> Result<Option<Via>> {
+        if self.stands_for(signers, act, issued_ms) {
+            return Ok(None);
+        }
+        let now = model_time(issued_ms);
+        let world = self.world().at(now);
+        let speakers = Speakers::compute(&world, signers);
+        let law = self.law_in_force();
+        let what = Handing {
+            acts: acts(records, services),
+            ends: ends_ms.map(whole_seconds),
+            lasts: ends_ms.map_or(u64::MAX, |end| whole_seconds(end.saturating_sub(issued_ms))),
+        };
+        let mut why = None;
+        for g in law.grants.iter().filter(|g| {
+            g.live(now)
+                && g.covers(law.level_of(act), act)
+                && law.level_of(act) != Level::Amend
+                && speakers.speaks(signers, &g.holder)
+        }) {
+            let via = Via { grant: g.id.clone(), since: g.since };
+            if only.is_some_and(|had| had != &via) {
+                continue;
+            }
+            match may_hand(law, g, act, &what) {
+                Ok(()) => return Ok(Some(via)),
+                Err(refused) => why = why.or(Some(refused.0)),
+            }
+        }
+        Err(bad_signature(why.unwrap_or_else(|| {
+            "a key let in to approve changes only the access it gave itself".to_owned()
+        })))
+    }
+
+    /// A new member, let in by `act` (`grant`, `member.add`): the grant it comes through, if
+    /// the signers need one. The fold keeps the answer as the member's `via`.
+    pub(crate) fn check_admission(
+        &self,
+        act: &str,
+        signers: &[String],
+        issued_ms: i64,
+        terms: &Terms,
+    ) -> Result<Option<Via>> {
+        self.handed_under(
+            act,
+            signers,
+            issued_ms,
+            terms.records().unwrap_or_default(),
+            terms.services().unwrap_or_default(),
+            terms.expires_ms(),
+            None,
+        )
+    }
+
+    /// More time (`ends_ms`) or more records for a member. Under a grant, only for a member
+    /// that same grant let in, so nothing it gives outlives it. The answer is the member's
+    /// `via` afterwards: an owner who renews a member takes it over.
+    pub(crate) fn check_extension(
+        &self,
+        act: &str,
+        signers: &[String],
+        issued_ms: i64,
+        member: &MemberRecord,
+        ends_ms: Option<i64>,
+        more: &[RecordsEntry],
+    ) -> Result<Option<Via>> {
+        if self.stands_for(signers, act, issued_ms) {
+            let taken_over = act == "renew" && ends_ms.is_some();
+            return Ok(member.via.clone().filter(|_| !taken_over));
+        }
+        let Some(had) = &member.via else {
+            return Err(bad_signature(
+                "a key let in to approve changes only the access it gave itself",
+            ));
+        };
+        let records: Vec<RecordsEntry> = member
+            .terms
+            .records()
+            .unwrap_or_default()
+            .iter()
+            .chain(more)
+            .cloned()
+            .collect();
+        self.handed_under(
+            act,
+            signers,
+            issued_ms,
+            &records,
+            member.terms.services().unwrap_or_default(),
+            ends_ms.or(member.expires_ms),
+            Some(had),
+        )
+    }
+
+    /// Whether the grant member `id` came through, if any, is still the one it came through.
+    pub(super) fn admission_stands(&self, id: &str, at_ms: i64) -> bool {
+        self.members
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+            .and_then(|m| m.via.as_ref())
+            .is_none_or(|via| {
+                let law = self.law_in_force();
+                via.stands(law)
+                    && grant(law, &via.grant).is_some_and(|g| g.live(model_time(at_ms)))
+            })
+    }
+
+    /// The current members `law` would end because the grant they came through is gone or
+    /// changed in it. `law` is as installed, with its grants stamped.
+    pub(super) fn orphaned(&self, law: &Law) -> Vec<String> {
+        self.members
+            .iter()
+            .filter(|m| m.revoked_seq.is_none())
+            .filter(|m| m.via.as_ref().is_some_and(|via| !via.stands(law)))
+            .map(|m| m.request.member_id())
+            .collect()
+    }
+}

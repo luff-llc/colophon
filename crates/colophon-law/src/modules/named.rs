@@ -4,13 +4,14 @@
 
 use super::grants::{Access, Scope};
 use super::validators::Standing;
+use super::approvers::{self, Services};
 use super::{actors, grants, guards, places, recovery, refuse, validators, Change, Refused};
 use crate::file::{parse_level, parse_validator};
 use crate::model::{Law, Validator};
 use serde_json::{Map, Value};
 
 /// The named acts that are shapes of one amendment, in the order a surface lists them.
-pub const ACTS: [&str; 23] = [
+pub const ACTS: [&str; 25] = [
     "device.add",
     "device.remove",
     "member.add",
@@ -19,6 +20,8 @@ pub const ACTS: [&str; 23] = [
     "passkey.add",
     "securityKey.add",
     "key.remove",
+    "approver.add",
+    "approver.remove",
     "app.add",
     "app.access",
     "app.remove",
@@ -121,6 +124,34 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// `{"https://deploy.example/staging": ["deploy"], "urn:example": "*"}`.
+    fn services(&mut self) -> Result<Services, Refused> {
+        let act = self.act;
+        let bad = || {
+            Refused(format!(
+                "{act}: \"services\" maps an audience to a list of purposes, or to \"*\""
+            ))
+        };
+        let Some(Value::Object(m)) = self.left.remove("services") else {
+            return Err(bad());
+        };
+        m.into_iter()
+            .map(|(audience, v)| {
+                let purposes = match v {
+                    Value::String(s) if s == "*" => None,
+                    Value::Array(items) => Some(
+                        items
+                            .iter()
+                            .map(|p| p.as_str().map(str::to_owned).ok_or_else(bad))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    ),
+                    _ => return Err(bad()),
+                };
+                Ok((audience, purposes))
+            })
+            .collect()
+    }
+
     fn done(self) -> Result<(), Refused> {
         match self.left.keys().next() {
             None => Ok(()),
@@ -163,6 +194,15 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
         "device.remove" | "key.remove" => Change::of(validators::key_remove(law, &a.text("key")?)?),
         "passkey.add" => Change::of(validators::passkey_add(law, &a.text("key")?)?),
         "securityKey.add" => Change::of(validators::security_key_add(law, &a.text("key")?)?),
+        "approver.add" => {
+            let key = a.text("key")?;
+            let scope = if a.left.contains_key("scope") { a.scope()? } else { Scope::new() };
+            let services = if a.left.contains_key("services") { a.services()? } else { Services::new() };
+            let expires = a.number("expires")?;
+            let longest = if a.left.contains_key("longest") { Some(a.number("longest")?) } else { None };
+            Change::of(approvers::approver_add(law, &key, &scope, &services, expires, longest)?)
+        }
+        "approver.remove" => Change::of(approvers::approver_remove(law, &a.text("key")?)?),
         "app.add" => {
             let (keys, nonce, scope) = (a.texts("keys")?, a.text("nonce")?, a.scope()?);
             let id = crate::store::account_id(&actors::owned_law(account, &keys)?, &nonce);

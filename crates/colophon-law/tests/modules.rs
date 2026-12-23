@@ -333,6 +333,8 @@ fn every_act_is_reached_by_its_one_name() {
         json!({"key": "passkey"}),
         json!({"key": "yubikey"}),
         json!({"key": "passkey"}),
+        json!({"key": "ci", "services": {"urn:staging": ["deploy"]}, "expires": 500, "longest": 60}),
+        json!({"key": "ci"}),
         json!({"keys": ["phone"], "nonce": "sepia", "scope": {"reading.books": "write"}}),
         json!({"account": "", "scope": {"reading.books": "read"}}),
         json!({"account": ""}),

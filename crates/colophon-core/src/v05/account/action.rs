@@ -2096,8 +2096,7 @@ impl Account {
             super::Identity::Member(id) => (CallSignerSpec::Member(id.clone()), false),
             super::Identity::Controller(id) => {
                 let c = st
-                    .keyring()
-                    .controllers
+                    .signer_directory()
                     .get(id)
                     .ok_or(Failure::Refused(Reason::Revoked))?;
                 (
@@ -2212,8 +2211,7 @@ impl Account {
             super::Identity::Member(id) => (CallSignerSpec::Member(id.clone()), false),
             super::Identity::Controller(id) => {
                 let c = st
-                    .keyring()
-                    .controllers
+                    .signer_directory()
                     .get(id)
                     .ok_or(Failure::Refused(Reason::Revoked))?;
                 (

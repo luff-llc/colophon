@@ -1516,3 +1516,159 @@ fn the_laws_places_bind_which_homes_carry_and_which_orders() {
     act(&mut chain, "home.remove", &hi);
     assert_eq!(ids(&chain.state()), BTreeSet::from([lo.id.clone()]));
 }
+
+/// Staging and production are two audiences. An approver holds a grant for one of them.
+const STAGING: &str = "https://deploy.example/staging";
+const PRODUCTION: &str = "https://deploy.example/production";
+
+fn deploy_terms(audience: &str, expires: Option<&str>) -> Value {
+    let mut terms = json!({"services": [{"audience": audience, "purposes": ["deploy"]}], "depth": 1});
+    if let Some(expires) = expires {
+        terms["expires"] = json!(expires);
+    }
+    terms
+}
+
+fn admit(account: &str, n: u8, audience: &str, expires: Option<&str>) -> Kind {
+    let terms = deploy_terms(audience, expires);
+    Kind::Grant {
+        request: request(account, &key(n), &key(n + 1), "Agent", "agent", terms.clone()),
+        terms,
+        shares: vec![],
+    }
+}
+
+/// The owner lets `approver` hand out staging deploys for at most an hour, for a day.
+fn with_approver() -> (Chain, Host, Key, Key) {
+    use colophon_law::modules::named;
+    let (owner, approver) = (key(1), key(41));
+    let mut chain = account("deploys", &owner);
+    let mut host = Host::default();
+    host.add(&owner);
+    host.add(&approver);
+    let st = chain.state();
+    let ends = u64::try_from(chain.now / 1000).unwrap() + 86_400;
+    let change = named::build(
+        st.law_in_force(),
+        st.account().as_str(),
+        "approver.add",
+        &json!({"key": approver.id, "services": {STAGING: ["deploy"]}, "expires": ends, "longest": 3_600}),
+    )
+    .unwrap();
+    let descriptor = raw_controller(&approver, &key(42), "CI approver", &["approve"]);
+    adopt(&mut chain, &change.law, &[descriptor], &[&owner]);
+    (chain, host, owner, approver)
+}
+
+#[test]
+fn an_approver_hands_out_only_what_its_grant_lists_and_only_for_a_while() {
+    let (mut chain, host, owner, approver) = with_approver();
+    let account = chain.account();
+    let at = chain.now;
+    let within = format_date(at + 3_600 * SEC);
+    let ids = [approver.id.clone()];
+
+    // Its own core refuses to build anything past the grant.
+    for (audience, expires, why) in [
+        (PRODUCTION, Some(within.clone()), "does not cover"),
+        (STAGING, None, "needs an end"),
+        (STAGING, Some(format_date(at + 3_601 * SEC)), "longer than"),
+        (STAGING, Some(format_date(at + 2 * 86_400 * SEC)), "outlast"),
+    ] {
+        let kind = admit(&account, 21, audience, expires.as_deref());
+        let refused = prepare_signed(&chain.objects, at, kind, at, &ids).unwrap_err();
+        assert!(refused.detail().contains(why), "{audience} {expires:?}: {}", refused.detail());
+    }
+
+    // Within it, the agent is in. Its record says which grant let it in.
+    let good = admit(&account, 21, STAGING, Some(&within));
+    chain.signed(&host, good, at, &[&approver]);
+    let st = chain.state();
+    let agent = key(21);
+    let member = st.members().iter().find(|m| m.request.member_id() == agent.id).unwrap();
+    assert_eq!(member.via.as_ref().unwrap().grant, format!("approver:{}", approver.id));
+    assert!(member.terms.allows(STAGING, "deploy") && !member.terms.allows(PRODUCTION, "deploy"));
+    assert!(st.member_granted(&agent.id, true));
+
+    // Every verifier refuses the same entries when they are written by hand.
+    let last = chain.objects.entries.pop().unwrap();
+    let envelope: Value = serde_json::from_slice(&last).unwrap();
+    let body: Value = serde_json::from_slice(&colophon_core::v05::encoding::decode_base64(envelope["body"].as_str().unwrap(), 1 << 20).unwrap()).unwrap();
+    for (terms, why) in [
+        (deploy_terms(PRODUCTION, Some(&within)), "does not cover"),
+        (deploy_terms(STAGING, None), "needs an end"),
+        (deploy_terms(STAGING, Some(&format_date(at + 3_601 * SEC))), "longer than"),
+    ] {
+        let mut forged = body.clone();
+        forged["request"] =
+            json!(b64(&request(&account, &agent, &key(22), "Agent", "agent", terms.clone())));
+        forged["terms"] = terms;
+        let forged = sign_body(&canonical(&forged).unwrap(), &[&approver]);
+        chain.objects.entries.push(forged.clone());
+        let verdict = chain.verdict();
+        let refused = format!("{:?}", verdict.stop);
+        assert!(refused.contains(why), "{refused}");
+        assert!(verdict.state.unwrap().members().is_empty());
+        chain.objects.entries.pop();
+    }
+    chain.objects.entries.push(last);
+
+    // The approver cannot lengthen what the owner gave, nor change the rules itself.
+    let theirs = admit(&account, 31, PRODUCTION, None);
+    chain.signed(&host, theirs, at, &[&owner]);
+    let renew = |member: &Key, ms: i64| Kind::Renew {
+        member: member.id.clone(),
+        expires: Some(format_date(ms)),
+        shares: vec![],
+    };
+    let refused = prepare_signed(&chain.objects, at, renew(&key(31), at + 60 * SEC), at, &ids);
+    assert!(refused.unwrap_err().detail().contains("gave itself"));
+    let open = entry(&chain.state(), &Law::single(Validator::Key(approver.id.clone())), &[], &[&approver]);
+    chain.objects.entries.push(open.clone());
+    assert!(chain.verdict().set_aside.contains_key(&digest(&open)));
+    chain.objects.entries.pop();
+    // Its own member it may renew, inside the same limits.
+    let refused = prepare_signed(&chain.objects, at, renew(&agent, at + 7_200 * SEC), at, &ids);
+    assert!(refused.unwrap_err().detail().contains("longer than"));
+}
+
+#[test]
+fn changing_or_dropping_an_approvers_grant_ends_whoever_it_let_in() {
+    use colophon_law::modules::named;
+    let (mut chain, host, owner, approver) = with_approver();
+    let (account, at) = (chain.account(), chain.now);
+    let within = format_date(at + 3_600 * SEC);
+    for n in [21, 23] {
+        chain.signed(&host, admit(&account, n, STAGING, Some(&within)), at, &[&approver]);
+    }
+    // The owner takes one of them over by renewing it: it no longer rests on the approver.
+    chain.signed(
+        &host,
+        Kind::Renew {
+            member: key(23).id,
+            expires: Some(format_date(at + 7 * 86_400 * SEC)),
+            shares: vec![],
+        },
+        at,
+        &[&owner],
+    );
+    for (act, args) in [
+        ("approver.remove", json!({"key": approver.id})),
+        ("device.remove", json!({"key": approver.id})),
+        (
+            "approver.add",
+            json!({"key": approver.id, "services": {STAGING: ["check"]}, "expires": at / 1000 + 60}),
+        ),
+    ] {
+        let st = chain.state();
+        assert!(st.member_granted(&key(21).id, true));
+        let change = named::build(st.law_in_force(), &account, act, &args).unwrap();
+        assert_eq!(st.members_ended(&change.law), [key(21).id], "{act}");
+        let mut after = Chain { objects: chain.objects.clone(), ..Chain::new(chain.now) };
+        after.objects.entries.push(act_entry(&st, &change, &owner));
+        let st = after.state();
+        assert_eq!(st.law_revision(), chain.state().law_revision() + 1, "{act}");
+        assert!(st.current_principal(&key(21).id, Claim::Member, at).is_err(), "{act}");
+        assert!(st.current_principal(&key(23).id, Claim::Member, at).is_ok(), "{act}");
+    }
+}

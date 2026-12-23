@@ -287,6 +287,7 @@ fn immediate_rule(
         | Kind::UpdateKind { .. }
         | Kind::LinkMember { .. } => {
             state.check_immediate_votes(kind.name(), signers, issued_ms)?;
+            check_handing(state, kind, signers, issued_ms)?;
             Ok(state.immediate_signature_rule(kind.name()))
         }
         Kind::Keyring { .. } | Kind::Vault { .. } | Kind::Suspend { .. } if state.adopted() => {
@@ -2416,4 +2417,33 @@ pub fn verify_evidence(bytes: &[u8], account: &str, ctx: &EvidenceContext<'_>) -
         o.finish_closed()?;
         judge_veto(account, &activation, &veto, &receipt, &fin, ctx)
     }
+}
+
+/// The fold's limits on what the signers can give a member, before anyone signs.
+fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64) -> Result<()> {
+    use crate::v05::terms::{Terms, TermsKind};
+    let member = |id: &str| {
+        state
+            .members()
+            .iter()
+            .find(|m| m.request.member_id() == id)
+            .ok_or_else(|| malformed("the member does not exist"))
+    };
+    match kind {
+        Kind::Grant { terms, .. } => {
+            let terms = Terms::parse(terms.clone(), TermsKind::Member)?;
+            state.check_admission("grant", signers, issued_ms, &terms)?;
+        }
+        Kind::Renew { member: id, expires, .. } => {
+            let ends = expires.as_deref().map(|e| crate::v05::encoding::date(e, "expires")).transpose()?;
+            state.check_extension("renew", signers, issued_ms, member(id)?, ends, &[])?;
+        }
+        Kind::Widen { member: id, records, .. } => {
+            let terms = Terms::parse(serde_json::json!({ "records": records }), TermsKind::Member)?;
+            let more = terms.records().unwrap_or_default();
+            state.check_extension("widen", signers, issued_ms, member(id)?, None, more)?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
