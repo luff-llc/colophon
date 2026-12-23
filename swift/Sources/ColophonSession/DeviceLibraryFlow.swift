@@ -40,6 +40,11 @@ import os
     public internal(set) var notice: LibraryNotice?
     /// How many of the app's files iCloud still holds, while the flow waits for them; nil when it isn't waiting.
     public private(set) var downloading: Int?
+    /// Called when files iCloud had moved off this device are all back, from any entry point, so an app can say later how to
+    /// keep them here. Not called when none was missing, nor when iCloud stopped sending.
+    @ObservationIgnored public var recordsArrived: (@MainActor () -> Void)?
+    /// The library opens from the records the app started with, not from a library those were brought into.
+    public var opensStartingRecords: Bool { app.privateContainer == originalApp.privateContainer }
     /// The card for the computer that makes this device a key, after `makeThisDeviceAKey()`; nil once it did.
     public internal(set) var keyApproval: LibraryKeyApproval?
     public private(set) var combineState: LibraryCombineState = .idle
@@ -2609,6 +2614,7 @@ import os
     public func downloadRecords() async throws {
         defer { downloading = nil }
         try await RecordsDownload.wait(for: app.records, patience: settings.downloadPatience) { [weak self] in self?.downloading = $0 }
+        if downloading != nil { recordsArrived?() }
     }
 
     /// True once `opening` ends, false as soon as it waits for iCloud's files: for an entry point that can't wait minutes.

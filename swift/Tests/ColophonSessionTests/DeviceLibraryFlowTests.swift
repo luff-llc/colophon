@@ -2508,6 +2508,7 @@ import ColophonHosts
 
         settings.downloadPatience = .milliseconds(500)
         let stalled = DeviceLibraryFlow(app: app, settings: settings)
+        stalled.recordsArrived = { Issue.record("Nothing arrived") }
         await stalled.start()
         #expect(stalled.state == .cannotOpen(.other))
         #expect(stalled.notice?.cause == .iCloudStopped)
@@ -2534,6 +2535,8 @@ import ColophonHosts
         let before = try contents()
         let library = Library(app: app, settings: settings)
         let flow = library.flow
+        var arrivals = 0
+        flow.recordsArrived = { arrivals += 1 }
         await #expect(throws: LibraryUnavailable.self) { try await library.ready(.background) }
         #expect(flow.session == nil)
         #expect(try contents() == before)
@@ -2554,6 +2557,13 @@ import ColophonHosts
         #expect(opened.libraryID == id)
         #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Kept".utf8)) != nil)
         await opened.lock()
+        #expect(arrivals == 1 && flow.opensStartingRecords)
+
+        let whole = DeviceLibraryFlow(app: app, settings: settings)
+        whole.recordsArrived = { Issue.record("No file was missing") }
+        await whole.start()
+        #expect(whole.state == .open(.returning))
+        await whole.session?.lock()
     }
 
     /// iOS suspends the app when the person leaves it: that time is not iCloud's.
