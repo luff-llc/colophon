@@ -1072,7 +1072,7 @@ fn a_second_key_cosigns_an_import_grant_so_nothing_waits() {
                 "agreement": STANDARD.encode(&pk.agreement)},
         "label": "Phone", "roles": ["approve", "control", "recover"],
     });
-    let proof = STANDARD.encode(phone.sign(&colophon_cli::owner::key_request_proof_body(&kept, &controller)));
+    let proof = STANDARD.encode(phone.sign(&colophon_core::v05::account::new_key_statement(&kept, &controller).unwrap()));
     let line = URL_SAFE_NO_PAD.encode(
         json!({"keyRequest": 1, "account": kept, "controller": controller, "proof": proof}).to_string(),
     );
@@ -1160,7 +1160,7 @@ fn approve_phone_import(interrupt: bool) {
                 "agreement": STANDARD.encode(&pk.agreement)},
         "label": "Phone", "roles": ["approve", "control", "recover"],
     });
-    let proof = STANDARD.encode(phone.sign(&colophon_cli::owner::key_request_proof_body(&kept, &controller)));
+    let proof = STANDARD.encode(phone.sign(&colophon_core::v05::account::new_key_statement(&kept, &controller).unwrap()));
     let line = URL_SAFE_NO_PAD.encode(
         json!({"keyRequest": 1, "account": kept, "controller": controller, "proof": proof}).to_string(),
     );
@@ -1382,7 +1382,8 @@ fn a_test_library_can_have_a_short_safety_period() {
 fn a_key_request_proves_the_device_holds_its_key() {
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use base64::Engine as _;
-    use colophon_cli::owner::{key_request_proof_body, key_request_proven};
+    use colophon_cli::owner::key_request_proven;
+    use colophon_core::v05::account::new_key_statement;
     let key = colophon_cli::state::KeyFile::generate().unwrap();
     let phone = colophon_cli::host::identity_of(&key).unwrap();
     let other = colophon_cli::host::identity_of(&colophon_cli::state::KeyFile::generate().unwrap()).unwrap();
@@ -1390,32 +1391,28 @@ fn a_key_request_proves_the_device_holds_its_key() {
     let account = "a".repeat(64);
     let controller = json!({
         "key": {"form": "raw", "signing": STANDARD.encode(&pk.signing), "agreement": STANDARD.encode(&pk.agreement)},
-        "label": "Phone", "roles": ["recover", "approve", "control"],
+        "label": "Phone", "roles": ["approve", "control", "recover"],
     });
-    let body = key_request_proof_body(&account, &controller);
-    assert!(String::from_utf8_lossy(&body).contains("\napprove,control,recover\nPhone"));
-    // The same bytes Swift's `DeviceLibraryFlow.keyRequestProofBody` builds (aKeyRequestProofSignsWhatTheCLIChecks).
-    let fixed = json!({"key": {"form": "raw", "signing": "BAs=", "agreement": "BAg="}, "label": "Phone",
-                       "roles": ["recover", "approve", "control"]});
-    assert_eq!(key_request_proof_body("ab", &fixed), b"colophon/key-request/1\nab\nBAs=\nBAg=\napprove,control,recover\nPhone");
+    let body = new_key_statement(&account, &controller).unwrap();
     let line = |proof: Option<[u8; 64]>| {
         let mut v = json!({"keyRequest": 1, "account": account, "controller": controller});
         if let Some(p) = proof { v["proof"] = json!(STANDARD.encode(p)); }
         URL_SAFE_NO_PAD.encode(v.to_string())
     };
-    assert!(key_request_proven(&line(Some(phone.sign(&body))), &pk.signing).unwrap());
-    assert!(!key_request_proven(&line(None), &pk.signing).unwrap());
-    let wrong = key_request_proven(&line(Some(other.sign(&body))), &pk.signing).unwrap_err();
+    let offered = key_request_proven(&line(Some(phone.sign(&body)))).unwrap().unwrap();
+    assert_eq!(offered["proof"], STANDARD.encode(phone.sign(&body)));
+    assert!(key_request_proven(&line(None)).unwrap().is_none());
+    let wrong = key_request_proven(&line(Some(other.sign(&body)))).unwrap_err();
     assert_eq!(wrong.reason(), "notGranted");
     // A proof over another library's request does not carry over.
-    let elsewhere = key_request_proof_body(&"b".repeat(64), &controller);
-    assert!(key_request_proven(&line(Some(phone.sign(&elsewhere))), &pk.signing).is_err());
+    let elsewhere = new_key_statement(&"b".repeat(64), &controller).unwrap();
+    assert!(key_request_proven(&line(Some(phone.sign(&elsewhere)))).is_err());
     // Roles changed after signing are refused.
     let mut wider = controller.clone();
     wider["roles"] = json!(["approve"]);
     let mut v = json!({"keyRequest": 1, "account": account, "controller": wider});
     v["proof"] = json!(STANDARD.encode(phone.sign(&body)));
-    assert!(key_request_proven(&URL_SAFE_NO_PAD.encode(v.to_string()), &pk.signing).is_err());
+    assert!(key_request_proven(&URL_SAFE_NO_PAD.encode(v.to_string())).is_err());
 }
 
 #[test]

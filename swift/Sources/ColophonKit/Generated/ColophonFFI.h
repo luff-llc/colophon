@@ -308,21 +308,28 @@ typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod1)(uint64_t, int8_
 #endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD2
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD2
-typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod2)(uint64_t, RustBuffer, void* _Nonnull, 
+typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod2)(uint64_t, RustBuffer, RustBuffer, RustBuffer, RustBuffer* _Nonnull, 
         RustCallStatus *_Nonnull uniffiCallStatus
     );
 
 #endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD3
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD3
-typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod3)(uint64_t, int8_t, RustBuffer, void* _Nonnull, 
+typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod3)(uint64_t, RustBuffer, void* _Nonnull, 
         RustCallStatus *_Nonnull uniffiCallStatus
     );
 
 #endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD4
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD4
-typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod4)(uint64_t, int8_t, void* _Nonnull, 
+typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod4)(uint64_t, int8_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD5
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD5
+typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod5)(uint64_t, int8_t, void* _Nonnull, 
         RustCallStatus *_Nonnull uniffiCallStatus
     );
 
@@ -357,9 +364,10 @@ typedef struct UniffiVTableCallbackInterfaceCombineSessionHost {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceCombineSessionHostMethod0 _Nonnull sign;
     UniffiCallbackInterfaceCombineSessionHostMethod1 _Nonnull signLaw;
-    UniffiCallbackInterfaceCombineSessionHostMethod2 _Nonnull importBatches;
-    UniffiCallbackInterfaceCombineSessionHostMethod3 _Nonnull store;
-    UniffiCallbackInterfaceCombineSessionHostMethod4 _Nonnull publish;
+    UniffiCallbackInterfaceCombineSessionHostMethod2 _Nonnull proveKey;
+    UniffiCallbackInterfaceCombineSessionHostMethod3 _Nonnull importBatches;
+    UniffiCallbackInterfaceCombineSessionHostMethod4 _Nonnull store;
+    UniffiCallbackInterfaceCombineSessionHostMethod5 _Nonnull publish;
 } UniffiVTableCallbackInterfaceCombineSessionHost;
 
 #endif
@@ -2080,6 +2088,16 @@ RustBuffer uniffi_colophon_ffi_fn_func_account_default_policy(RustCallStatus *_N
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_NEW_KEY_STATEMENT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_NEW_KEY_STATEMENT
+RustBuffer uniffi_colophon_ffi_fn_func_account_new_key_statement(RustBuffer account, RustBuffer controller_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_PROVEN_KEY_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_PROVEN_KEY_JSON
+RustBuffer uniffi_colophon_ffi_fn_func_account_proven_key_json(RustBuffer account, RustBuffer controller_json, RustBuffer signature, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_DECISIONS
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_DECISIONS
 RustBuffer uniffi_colophon_ffi_fn_func_device_decisions(RustBuffer input_json, RustCallStatus *_Nonnull out_status
@@ -2563,6 +2581,18 @@ uint16_t uniffi_colophon_ffi_checksum_func_account_controller_json(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_DEFAULT_POLICY
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_DEFAULT_POLICY
 uint16_t uniffi_colophon_ffi_checksum_func_account_default_policy(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_NEW_KEY_STATEMENT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_NEW_KEY_STATEMENT
+uint16_t uniffi_colophon_ffi_checksum_func_account_new_key_statement(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_PROVEN_KEY_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_PROVEN_KEY_JSON
+uint16_t uniffi_colophon_ffi_checksum_func_account_proven_key_json(void
     
 );
 #endif
@@ -4681,6 +4711,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_combinesessionhost_sign(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_SIGN_LAW
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_SIGN_LAW
 uint16_t uniffi_colophon_ffi_checksum_method_combinesessionhost_sign_law(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_PROVE_KEY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_PROVE_KEY
+uint16_t uniffi_colophon_ffi_checksum_method_combinesessionhost_prove_key(void
     
 );
 #endif

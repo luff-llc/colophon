@@ -1338,7 +1338,7 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+     * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
      * `member.add`.
      */
     func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data) throws  -> AccountAction
@@ -2375,7 +2375,7 @@ open func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String],
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+     * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
      * `member.add`.
      */
 open func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data)throws  -> AccountAction  {
@@ -20457,6 +20457,12 @@ public protocol CombineSessionHost: AnyObject, Sendable {
     
     func signLaw(kept: Bool, body: Data) throws  -> Data
     
+    /**
+     * The signature of a key of the closing library that the kept one takes over, by that key
+     * itself, over `statement`: it proves the key is held.
+     */
+    func proveKey(key: String, label: String, statement: Data) throws  -> Signature
+    
     func importBatches(batchesJson: String) throws 
     
     func store(kept: Bool, stores: [Store]) throws 
@@ -20535,6 +20541,35 @@ fileprivate struct UniffiCallbackInterfaceCombineSessionHost {
 
             
             let writeReturn = { uniffiOutReturn.pointee = FfiConverterData.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        proveKey: { (
+            uniffiHandle: UInt64,
+            key: RustBuffer,
+            label: RustBuffer,
+            statement: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Signature in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCombineSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.proveKey(
+                     key: try FfiConverterString.lift(key),
+                     label: try FfiConverterString.lift(label),
+                     statement: try FfiConverterData.lift(statement)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeSignature_lower($0) }
             uniffiTraitInterfaceCallWithError(
                 callStatus: uniffiCallStatus,
                 makeCall: makeCall,
@@ -22868,6 +22903,36 @@ public func accountDefaultPolicy()throws  -> String  {
 })
 }
 /**
+ * The bytes a new key signs to prove it is held before the library `account` lets it in.
+ * `controller_json` is the key as the change will carry it (`account_controller_json`); the
+ * proof is for exactly these fields. A raw key signs the bytes; a passkey or security key signs
+ * them as an assertion whose challenge is their SHA-256, with its user present.
+ */
+public func accountNewKeyStatement(account: String, controllerJson: String)throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_new_key_statement(
+        FfiConverterString.lower(account),
+        FfiConverterString.lower(controllerJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * `controller_json` with its proof, checked: what `device.add`, `passkey.add` and
+ * `securityKey.add` take as their `key`, and `law_statement` and `begin_law` in `keys_json`.
+ * `signature` is the key's own over `account_new_key_statement`.
+ */
+public func accountProvenKeyJson(account: String, controllerJson: String, signature: Signature)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_proven_key_json(
+        FfiConverterString.lower(account),
+        FfiConverterString.lower(controllerJson),
+        FfiConverterTypeSignature_lower(signature),uniffiCallStatus
+    )
+})
+}
+/**
  * This device's decisions for a pair, read only from records it signed: `{member, earlier, kept,
  * records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
  */
@@ -23462,6 +23527,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_default_policy() != 14553) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_account_new_key_statement() != 33292) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_proven_key_json() != 59029) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_device_decisions() != 24072) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23675,7 +23746,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() != 44477) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 5332) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 56777) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() != 18120) {
@@ -24521,13 +24592,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_combinesessionhost_sign_law() != 50019) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches() != 52301) {
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_prove_key() != 32849) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_store() != 10532) {
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches() != 45234) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() != 190) {
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_store() != 49686) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() != 35896) {
         return InitializationResult.apiChecksumMismatch
     }
 

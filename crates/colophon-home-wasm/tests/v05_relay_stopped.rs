@@ -187,7 +187,7 @@ fn assert_unavailable(
 // As in f2-unknown-kind-control-rule: unknown content follows a genuine control signature.
 fn unknown_entry(w: &World, seq: u64) -> Vec<u8> {
     let (_, previous) = w.f.account.head();
-    let bytes = canonical(&json!({"protocol":"colophon/authority/5", "seq":seq,
+    let bytes = canonical(&json!({"protocol":colophon_core::v05::write::AUTHORITY_PROTOCOL, "seq":seq,
         "previous":previous, "issued":format_date(NOW), "by":w.f.d,
         "kind":"later", "value":1}))
     .unwrap();
