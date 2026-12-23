@@ -75,10 +75,18 @@ public final class Library: Sendable {
     // MARK: Opening
 
     /// The open library, opening it first if needed. `.screen` may make the device's first library or show a passkey
-    /// sheet; `.background` never asks the person and throws `LibraryUnavailable` with the reason when it can't open.
+    /// sheet; `.background` never asks the person and throws `LibraryUnavailable` with the reason when it can't open. While
+    /// iCloud sends the library's files, which can take minutes, `.background` throws at once and the open carries on.
     public func ready(_ entry: LibraryEntry = .background) async throws -> LibraryHandle {
         let started = ContinuousClock.now
-        let handle = try await opener.ready(entry) { [host, app] in try await host.open(entry, app: app) }
+        let opening = Task { [opener, host, app] in
+            try await opener.ready(entry) { try await host.open(entry, app: app) }
+        }
+        if entry == .background, await !flow.finishes(Task { _ = try? await opening.value }) {
+            Task { [host] in if (try? await opening.value) != nil { await host.drainOutbox() } }
+            throw LibraryUnavailable(state: await state, reason: .storageUnavailable)
+        }
+        let handle = try await opening.value
         Self.log.notice("timing ready.\(entry == .screen ? "screen" : "background", privacy: .public) \(Int(((ContinuousClock.now - started) / .milliseconds(1)).rounded()), privacy: .public) ms")
         Task { [host] in await host.drainOutbox() }
         return handle

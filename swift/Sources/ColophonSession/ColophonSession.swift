@@ -109,6 +109,16 @@ import Observation
     @ObservationIgnored private var lockTask: Task<Void, Never>?
     @ObservationIgnored private var lockGeneration: UInt64 = 0
     @ObservationIgnored private(set) var checkpointTask: Task<Void, Never>?
+    /// The launch's own listing of the records, used by the first restore instead of a second walk of the folder.
+    @ObservationIgnored var openingListing: [MediumEntry]?
+    /// The open used it: the folder is looked at once more after the first rows, for what another process wrote meanwhile.
+    @ObservationIgnored private var rechecksFolder = false
+    @ObservationIgnored private var packTask: Task<Void, Never>?
+    /// How long a sync must bring nothing more before what it brought is packed, and how many such waits at most.
+    nonisolated static let packDelay: Duration = .seconds(30)
+    nonisolated static let packWaits = 4
+    /// The library holds saved changes on this device. Known without reading the folder.
+    private(set) var hasItems = false
     @ObservationIgnored private var usable = false
     @ObservationIgnored private var caches: [UUID: @MainActor (Set<String>, Bool) -> Void] = [:]
     @ObservationIgnored private(set) var homesConfigured: Bool
@@ -149,7 +159,7 @@ import Observation
         }
     }
     deinit {
-        checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel()
+        checkpointTask?.cancel(); restoreTask?.cancel(); watchTask?.cancel(); batchTask?.cancel(); packTask?.cancel()
         let scheduler = worker.configuration.scheduler, jobs = [syncJob, dueJob, packJob, loadJob, resealJob], previous = schedulerChain
         Task { await previous?.value; for job in jobs { await scheduler.remove(job) } }
     }
@@ -194,7 +204,10 @@ import Observation
             await startWatching()
             guard canPublish(lease, generation) else { return }
             do {
-                let snapshot = try await worker.restore()
+                let listing = openingListing
+                openingListing = nil
+                rechecksFolder = listing != nil
+                let snapshot = try await worker.restore(listing: listing)
                 guard canPublish(lease, generation), !Task.isCancelled else { return }
                 apply(snapshot)
             } catch { if canPublish(lease, generation) { fail(error) } }
@@ -206,7 +219,10 @@ import Observation
             // per open, and never beside the deferred load (two whole-library passes at once doubled the peak memory):
             // after it (`deferredLoadFinished`), or now when nothing was deferred. Not a timed run: the budget would
             // defer it behind the load and the sync for as long as the app is open.
-            if await !worker.hasDeferredLoad { let packJob = packJob; schedule { await $0.fire(packJob, .foreground) } }
+            if await !worker.hasDeferredLoad {
+                let packJob = packJob; schedule { await $0.fire(packJob, .foreground) }
+                recheckFolder()
+            }
         }
         restoreTask = task
         await task.value
@@ -970,8 +986,41 @@ import Observation
 
     // MARK: Lock
 
+    private func recheckFolder() {
+        guard rechecksFolder else { return }
+        rechecksFolder = false
+        externalChange()
+    }
+
+    /// Packs what a big sync wrote once a whole `packDelay` brought nothing more: otherwise every open until the next
+    /// packing walks each record as its own file. A pass that wrote nothing doesn't start the wait again, and a library
+    /// that never goes quiet is packed after `packWaits` of them.
+    private func packAfterSync() async {
+        guard packTask == nil, await worker.wantsPacking, !suspended, packTask == nil else { return }
+        packTask = Task { [weak self, worker] in
+            guard await Self.settled(every: Self.packDelay, atMost: Self.packWaits, written: { await worker.looseWrites }) else { return }
+            guard let self else { return }
+            packTask = nil
+            guard !suspended, await !worker.hasDeferredLoad else { return }
+            let packJob = packJob
+            schedule { await $0.fire(packJob, .foreground) }
+        }
+    }
+    /// Waits until `written` stays the same for one `delay`, or for `most` of them. False when cancelled.
+    nonisolated static func settled(every delay: Duration, atMost most: Int, written: @Sendable () async -> Int) async -> Bool {
+        var seen = await written()
+        for _ in 0..<most {
+            do { try await Task.sleep(for: delay) } catch { return false }
+            let now = await written()
+            if now == seen { break }
+            seen = now
+        }
+        return !Task.isCancelled
+    }
+
     private func deferredLoadFinished(_ loaded: Bool) async {
-        if loaded { await refresh() }
+        // A refresh lists the folder; without one, the open's borrowed listing still has to be checked.
+        if loaded { rechecksFolder = false; await refresh() } else { recheckFolder() }
         let packJob = packJob
         schedule { await $0.fire(packJob, .foreground) }
     }
@@ -1071,6 +1120,7 @@ import Observation
             _ = await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
             guard let self, !Task.isCancelled else { return false }
             let ok = await self.runSync()
+            await self.packAfterSync()
             await self.finishWaitingSlots()
             return ok
         }
@@ -1335,6 +1385,7 @@ import Observation
         if snapshot.phase.isStopped { syncState = .disabled }
         libraryID = snapshot.libraryID ?? libraryID; memberID = snapshot.memberID ?? memberID
         combinedInto = snapshot.combinedInto
+        if hasItems != snapshot.hasItems { hasItems = snapshot.hasItems }
         if snapshot.usable { everydayNamespaces = snapshot.everyday }
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
@@ -1409,9 +1460,7 @@ import Observation
             }
         case let keys as SessionKeyFailure: phase = .failed(error: .keysUnavailable(detail: keys.detail))
         case is KeyCustodyError: phase = .failed(error: .keysUnavailable(detail: error.localizedDescription))
-        case StorageError.unavailable(let reason):
-            phase = reason.contains("download pending") ? .waitingForDownload : .retry
-            return
+        case StorageError.downloading: phase = .waitingForDownload; return
         case is StorageError: phase = .retry; return
         default: phase = .failed(error: .other(detail: error.localizedDescription))
         }

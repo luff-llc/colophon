@@ -1035,6 +1035,70 @@ fn the_saved_fold_does_not_answer_for_records_it_never_folded() {
     assert_eq!(f.query_saved("notes", "notebooks", json!({})).unwrap(), want);
 }
 
+/// The saved record notes stay sealed until the load, so a damaged one is found late. It is refused then exactly as at an
+/// open that loads at once: counted, named in the mode, what it covered judged again from the records' own signatures,
+/// and the same rows. The rows before the load come from the fold, which has its own seal.
+#[test]
+fn a_damaged_note_found_at_the_load_is_refused_and_what_it_covered_is_judged_again() {
+    let w = world(8);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let want = e.query("notes", "notebooks", json!({})).unwrap();
+    let rows = view(&e);
+    let saved = e.save_for_next_open([1; 32]).unwrap();
+    let note = saved
+        .parts
+        .keys()
+        .find(|n| colophon_core::v05::engine::snapshot::parse_part(n) == Some(("notes", true)))
+        .cloned()
+        .expect("a note for the namespace");
+    let mut bad = saved.clone();
+    let bytes = bad.parts.get_mut(&note).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+
+    let mut r = open_before_load(&w, &bad);
+    assert_eq!(r.query_saved("notes", "notebooks", json!({})).unwrap(), want);
+    r.ensure_loaded().unwrap();
+    assert_eq!(r.stats().refused_parts, 1);
+    assert!(matches!(r.open_mode(), OpenMode::Invalidated(why) if why.contains(&note)));
+    assert!(r.stats().signatures_verified >= 8, "every record it covered was verified again");
+    assert_eq!(view(&r), rows);
+    let healed = r.save([2; 32]).unwrap().over(&bad);
+    let mut again = open_before_load(&w, &healed);
+    again.ensure_loaded().unwrap();
+    assert_eq!(*again.open_mode(), OpenMode::Resumed, "the next save wrote it again");
+    assert_eq!(again.stats().refused_parts, 0);
+}
+
+/// Nothing that writes, saves, syncs or judges a permission runs before the notes are checked: each is refused until the
+/// load, with a good note and with a damaged one, and the write then goes through.
+#[test]
+fn a_write_before_the_notes_are_checked_waits_for_the_load() {
+    let w = world(6);
+    let mut e = open(&w, &w.src, w.src.listing(), None);
+    let saved = e.save_for_next_open([1; 32]).unwrap();
+    let mut damaged = saved.clone();
+    for (name, bytes) in damaged.parts.iter_mut() {
+        if colophon_core::v05::engine::snapshot::parse_part(name).is_some_and(|(_, note)| note) {
+            let middle = bytes.len() / 2;
+            bytes[middle] ^= 1;
+        }
+    }
+    for saved in [saved, damaged] {
+        let mut r = open_before_load(&w, &saved);
+        let write = |r: &Engine<MemSource>| {
+            r.begin_write("notes", "createNotebook", json!({"id": "early", "title": "Early"}), Level::Write, [3; 32])
+        };
+        assert!(write(&r).is_err(), "a write");
+        assert!(r.save([4; 32]).is_err(), "a save");
+        assert!(r.exchange_next("any").is_err(), "a sync step");
+        assert!(r.view("notes").is_err(), "a judged read");
+        assert!(r.is_load_deferred(), "a refused call loads nothing by itself");
+        r.ensure_loaded().unwrap();
+        assert!(write(&r).unwrap().is_ok(), "the same write, once the records are judged");
+    }
+}
+
 /// A namespace that holds no operation yet (a library with no pair has no `library.devices` record) answers from its
 /// saved fold too: "nothing" before the load, never a wait behind it.
 #[test]

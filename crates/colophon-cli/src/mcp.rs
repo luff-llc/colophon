@@ -17,8 +17,8 @@
 //!   one, the call is made as `colophon call` makes it without `--request-id`: no ledger entry.
 //!   The JSON-RPC `id` is never used as a request ID: it names a message, not an intent.
 //! - **Sync.** The server catches up with the home before it lists the tools and before each
-//!   call, as `call` does (a read within five seconds of the last catch-up uses this machine's
-//!   copy), and publishes after a write. A home's `Retry-After` is honoured as
+//!   call, and publishes after a write. Only active devices and controllers outside chat
+//!   can reuse a recent catch-up for reads. A home's `Retry-After` is honoured as
 //!   it is for `call`: a call made while the home asked us to wait is refused `rateLimited`.
 //! - **One writer.** The member's lock is taken when the server starts and held until it ends:
 //!   on end of input, the session is dropped and the lock released. Killed, the lock is released
@@ -61,8 +61,7 @@ pub struct MemberTools<'a> {
     pub env: &'a mut Env,
     /// The member's session.
     pub session: Session,
-    /// When a read last caught up with the home (ms): reads within [`READ_SYNC_MS`] of it use
-    /// this machine's copy, so a run of reads costs one round trip, not one each.
+    /// Last catch-up (ms). A device can share it across a short burst of reads.
     pub synced_ms: Option<i64>,
 }
 
@@ -113,8 +112,12 @@ impl MemberTools<'_> {
             }
         }
         let now = self.env.now();
+        // A delegated reader must see a removal published since its previous call.
+        // Keep the short window for bulk reads on a person's own device.
         let fresh = effect == Some(Effect::Read)
-            && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS);
+            && chat.is_none()
+            && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS)
+            && is_active_device_or_controller(&self.session, now);
         if !fresh {
             if let Err(e) = self.session.sync(self.env) {
                 return Called::Failed(e.to_json());
@@ -144,7 +147,7 @@ const COMBINE_STEPS: &[(&str, crate::combine::Step, &str)] = &[
     ("combine_take_back", crate::combine::Step::TakeBack, "Remove records that were brought into this library from the given source library ID."),
 ];
 
-pub(crate) fn can_select_library(session: &Session, now: i64) -> bool {
+pub(crate) fn is_active_device_or_controller(session: &Session, now: i64) -> bool {
     use colophon_core::v05::account::Standing;
     match session.engine.account().me() {
         Standing::Controller(key) => !key.provisional && !key.suspended,
@@ -258,7 +261,7 @@ impl Surface for LocalTools<'_> {
             input_schema:serde_json::json!({"type":"object","required":["from"],"additionalProperties":false,"properties":{"from":{"type":"string"},"expires":{"type":"string"},"dry-run":{"type":"boolean"}}}),
             effect: Some(Effect::Write),
         });
-        if !can_select_library(&self.0.session, self.0.env.now()) { return tools; }
+        if !is_active_device_or_controller(&self.0.session, self.0.env.now()) { return tools; }
         for (name, _, description) in COMBINE_STEPS {
             tools.push(Spec {
                 name: (*name).into(),
@@ -283,7 +286,7 @@ impl Surface for LocalTools<'_> {
             };
         }
         if let Some((_, step, _)) = COMBINE_STEPS.iter().find(|(name, _, _)| *name == tool) {
-            if !can_select_library(&self.0.session, self.0.env.now()) { return Called::Unknown; }
+            if !is_active_device_or_controller(&self.0.session, self.0.env.now()) { return Called::Unknown; }
             let options = match serde_json::from_value(input) {
                 Ok(options) => options,
                 Err(e) => return Called::Failed(crate::error::CliError::Usage(e.to_string()).to_json()),
