@@ -24,8 +24,8 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD
 use base64::Engine as _;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
-    finish_request, prepare_request, request_info, Account, Change, CreateParams, CreateProgress,
-    Creation, Identity, LibraryExpiry,
+    finish_request, prepare_request, request_info, Account, CreateParams, CreateProgress,
+    Creation, Identity, LibraryExpiry, WaitingLaw,
 };
 use colophon_core::v05::encoding::{decode_base64, digest, strict_parse};
 use colophon_core::v05::engine::exchange::Method;
@@ -36,7 +36,6 @@ use colophon_core::v05::names;
 use colophon_core::v05::pairing::{scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
 use colophon_core::v05::terms::valid_namespace;
-use colophon_core::v05::write::authority::TransitionRule;
 use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::format_date;
 use serde_json::{json, Value};
@@ -737,10 +736,8 @@ fn create(
     )?;
 
     if import.is_some() {
-        use colophon_core::v05::account::ImportDestination;
-        let delay = owner.engine.account().import_grant_delay(ImportDestination::New);
-        if delay != 0 {
-            return Err(CliError::local("initial import access requires a zero recovery wait"));
+        if owner.engine.account().import_grant_delay() != 0 {
+            return Err(CliError::local("initial import access requires a law without a delay"));
         }
         let importer = if !copy {
             let expiry = deadline.map_or((now.div_euclid(1000) + 7 * 86_400) * 1000, |end| end as i64);
@@ -800,14 +797,10 @@ fn appoint_first_home(
     home: &str,
     expiring: bool,
 ) -> CliResult<()> {
-    let change = Change::homes(json!({"appoint": [{
-        "request": STANDARD.encode(home_request), "terms": {"serves": ["home"]}}]}));
-    let action = owner.engine.account().begin_transition(
-        &change,
-        &[owner.id().to_owned()],
-        TransitionRule::Control,
+    owner.act_by_law(
+        "home.add",
+        &json!({"request": STANDARD.encode(home_request), "terms": {"serves": ["home"]}}),
     )?;
-    owner.act(action)?;
     if expiring
         && !matches!(owner.engine.account().homes().as_slice(),
             [only] if matches!(only.endpoints.as_slice(), [e] if e.trim_end_matches('/') == home.trim_end_matches('/')))
@@ -862,16 +855,12 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> crate::comm
                 .into(),
         );
     }
-    let waiting = waiting_appointment(s);
-    let due = waiting.as_ref().and_then(|p| p.due_ms);
-    if let Some(p) = &waiting {
-        text.push(match p.due_ms {
-            Some(at) => format!(
-                "A change to the homes waits until {}; `colophon changes` shows it.",
-                crate::words::when(at)
-            ),
-            None => "A change to the homes is waiting for the homes to record it; `colophon changes` shows it.".into(),
-        });
+    let due = waiting_homes(s).map(|w| w.due_ms);
+    if let Some(at) = due {
+        text.push(format!(
+            "A change to the homes waits until {}; `colophon changes` shows it.",
+            crate::words::when(at)
+        ));
     }
     if let Some(f) = fault {
         text.push(format!(
@@ -881,7 +870,7 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> crate::comm
     }
     crate::commands::Report {
         value: json!({"ok": true, "homes": list, "syncFault": fault.map(ToString::to_string),
-                      "waiting": waiting.is_some(), "dueAt": due.map(format_date)}),
+                      "waiting": due.is_some(), "dueAt": due.map(format_date)}),
         text: text.join("\n"),
     }
 }
@@ -929,9 +918,8 @@ fn find_home(
 
 /// `homes main <home>` and `homes remove <home>` (as the library's key): the home that orders
 /// the library's changes, or one fewer home. Like an app's Library > Homes: the main home can't
-/// be removed (make another main first), nor the last one. Signed with the library's key alone,
-/// a change of homes waits the library's recovery delay; the reply says until when, and
-/// `colophon changes` lists it with a way to refuse it.
+/// be removed (make another main first), nor the last one. A change of the library's law: when the
+/// law holds changes for a while the reply says until when, and `colophon changes` lists it.
 fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &[], &["--yes", "-y", "--dry-run"])?;
     let [target] = o.positionals.as_slice() else {
@@ -948,17 +936,8 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
     let address = home.endpoints.first().cloned().unwrap_or_else(|| home.id.clone());
     let account = s.engine.account();
     let is_main = account.main_home().as_deref() == Some(home.id.as_str());
-    if let Some(p) = waiting_appointment(&s) {
-        let at = p
-            .due_ms
-            .map_or_else(|| "once the homes record it".to_string(), |d| format!("at {}", crate::words::when(d)));
-        return Err(CliError::refused(
-            "pending",
-            &format!(
-                "another change to the homes is waiting (it takes effect {at}): let it take effect, \
-                 or refuse it with `colophon changes refuse <id>`, then run this again"
-            ),
-        ));
+    if let Some(w) = waiting_homes(&s) {
+        return Err(homes_already_waiting(&w));
     }
     if main {
         if is_main {
@@ -1003,61 +982,20 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
         format!("{address} stops being a home")
     };
     let value = json!({"ok": true, "home": address, "id": home.id, "main": main});
-    if s.engine.account().law_names_homes() {
-        let act = if main { "home.main" } else { "home.remove" };
-        let done = crate::law::do_act(env, &mut s, act, &json!({"home": home.id}))?;
-        if let Some(proposal) = done.proposal {
-            return Ok(held(&s, value, &what, &proposal));
-        }
-    } else {
-        let change = if main {
-            Change::policy(json!({"primaryHome": home.id}))
-        } else {
-            Change::homes(json!({"revoke": [home.id]}))
-        };
-        let me = s.id().to_string();
-        let action = s.engine.account().begin_transition(
-            &change,
-            std::slice::from_ref(&me),
-            TransitionRule::Control,
-        )?;
-        s.act(action)?;
-        for _ in 0..3 {
-            s.sync(env)?;
-            let _ = s.act_due()?;
-        }
+    let act = if main { "home.main" } else { "home.remove" };
+    let done = crate::law::do_act(env, &mut s, act, &json!({"home": home.id}))?;
+    if let Some(proposal) = done.proposal {
+        return Ok(held(&s, value, &what, &proposal));
     }
-    let _ = s.sync(env);
-    let account = s.engine.account();
-    let done = if main {
-        account.main_home().as_deref() == Some(home.id.as_str())
-    } else {
-        account.homes().iter().all(|h| h.id != home.id)
-    };
-    if done {
-        let mut value = value;
-        value["changed"] = json!(true);
-        return Ok(ok(
-            value,
-            if main {
-                format!("{address} is the main home now.")
-            } else {
-                format!("Removed {address}: it is no longer a home of this library.")
-            },
-        ));
-    }
-    Ok(pending_reply(
+    let mut value = value;
+    value["changed"] = json!(true);
+    Ok(ok(
         value,
-        waiting_appointment(&s).and_then(|p| p.due_ms),
-        |when| {
-            format!(
-                "Waiting: {what} at {when}. With one key, a change to the homes waits the library's \
-                 recovery delay, so a lost or stolen key can't move your library unseen; a device \
-                 with a passkey (Library > Homes in an app) makes it take effect at once. \
-                 `colophon changes` shows it, and your other keys can refuse it until then."
-            )
+        if main {
+            format!("{address} is the main home now.")
+        } else {
+            format!("Removed {address}: it is no longer a home of this library.")
         },
-        format!("Waiting: {what} once the library's homes record the change. Run `colophon homes` later."),
     ))
 }
 
@@ -1095,34 +1033,15 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             "a library has at most eight homes",
         ));
     }
-    // An appointment of this home already waiting: report it rather than sign a second one.
-    if let Some(p) = waiting_appointment(&s) {
-        return Ok(home_waiting(&home, &account, p.due_ms));
+    if let Some(w) = waiting_homes(&s) {
+        return Err(homes_already_waiting(&w));
     }
     let (request, _) = provision(env, &origin, &slot, &home, &account)?;
-    let me = s.id().to_string();
-    let change = Change::homes(json!({"appoint": [{
-        "request": STANDARD.encode(&request), "terms": {"serves": ["home"]}}]}));
-    let action = s.engine.account().begin_transition(
-        &change,
-        std::slice::from_ref(&me),
-        TransitionRule::Control,
-    )?;
-    s.act(action)?;
-    // The current homes receipt the appointment, then it is recorded and the new home catches up.
-    let mut added = false;
-    for _ in 0..4 {
-        s.sync(env)?;
-        let _ = s.act_due()?;
-        if s.engine.account().homes().len() > before.len() {
-            s.sync(env)?;
-            added = true;
-            break;
-        }
-    }
-    if !added {
-        let due = waiting_appointment(&s).and_then(|p| p.due_ms);
-        return Ok(home_waiting(&home, &account, due));
+    let args = json!({"request": STANDARD.encode(&request), "terms": {"serves": ["home"]}});
+    let done = crate::law::do_act(env, &mut s, "home.add", &args)?;
+    if let Some(proposal) = done.proposal {
+        let what = format!("{home} becomes a home of library {account}");
+        return Ok(held(&s, json!({"ok": true, "home": home}), &what, &proposal));
     }
     Ok(ok(
         json!({"ok": true, "home": home, "homes": s.engine.account().homes().len()}),
@@ -1130,41 +1049,21 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     ))
 }
 
-/// A change to this library's homes that is waiting to take effect, if any. (One at a time is
-/// enough: a second would only wait as long.)
-fn waiting_appointment(s: &Session) -> Option<colophon_core::v05::account::PendingTransition> {
-    s.engine
-        .account()
-        .pending()
-        .into_iter()
-        .find(|p| p.components.iter().any(|c| c == "homes"))
+/// A change to this library's homes that the law still holds. (One at a time is enough: a
+/// second would only wait as long.)
+fn waiting_homes(s: &Session) -> Option<WaitingLaw> {
+    s.engine.account().law_waiting().into_iter().find(|w| w.homes)
 }
 
-/// The reply for a change to the library's keys or homes that waits the library's recovery delay:
-/// with only one key such a change is not a full set (spec §8.7), so a lost or stolen key can't
-/// make it unseen. `value` gains `waiting` and `dueAt`; `at` says what happens on the date,
-/// `later` what to do while the date is not known yet.
-fn pending_reply(mut value: Value, due_ms: Option<i64>, at: impl FnOnce(&str) -> String, later: String) -> Reply {
-    value["waiting"] = json!(true);
-    value["dueAt"] = json!(due_ms.map(format_date));
-    let text = due_ms.map_or(later, |due| at(&crate::words::when(due)));
-    ok(value, text)
-}
-
-/// A home whose appointment waits. A device and a passkey together (an app's Library > Homes >
-/// Add a Home) make it take effect at once.
-fn home_waiting(home: &str, account: &str, due_ms: Option<i64>) -> Reply {
-    pending_reply(
-        json!({"ok": true, "home": home}),
-        due_ms,
-        |when| {
-            format!(
-                "{home} becomes a home of library {account} at {when}. With one key, a new home waits \
-                 the library's recovery delay; adding it from an app with the device and a passkey \
-                 takes effect at once."
-            )
-        },
-        format!("{home} is waiting to become a home of library {account}: run `colophon homes` later."),
+fn homes_already_waiting(waiting: &WaitingLaw) -> CliError {
+    CliError::refused(
+        "pending",
+        &format!(
+            "another change to the homes is waiting (it can take effect at {}): finish it then with \
+             `colophon law enact {}`, or call it off with `colophon law cancel`, then run this again",
+            crate::words::when(waiting.due_ms),
+            waiting.id
+        ),
     )
 }
 
@@ -1258,8 +1157,7 @@ pub(crate) fn link_importer(owner: &mut Session, member: &str) -> CliResult<()> 
     )?;
     let bytes = owner.sign_artifact(proof)?;
     let proof = strict_parse(&bytes)?;
-    let action = owner.engine.account().begin_link_member(proof, &[owner.id().to_owned()])?;
-    owner.act(action)?;
+    owner.act_by_law("member.link", &json!({"proof": proof}))?;
     Ok(())
 }
 
@@ -1303,30 +1201,11 @@ pub(crate) fn approve_request(
         .map_err(|e| CliError::local(format!("no pairing permit: {e:?}")))?;
     let pairing = scanned_request(account.id(), request, permit)
         .map_err(|e| CliError::refused("outOfScope", &format!("the request: {e:?}")))?;
-    let me = owner.id().to_string();
-    if terms["import"] == true {
-        let action = account.begin_grant_transition(
-            &Change::grant(request, terms),
-            &[me],
-            TransitionRule::Control,
-            pairing,
-        )?;
-        owner.act(action)?;
-        Ok(None)
-    } else {
-        // A member comes in by a change of law: one entry carries the grant that says the key
-        // belongs, its request, its terms and the epochs sealed to it. The scan above checked
-        // the request is for this library.
-        drop(pairing);
-        let args = json!({"request": STANDARD.encode(request), "terms": terms});
-        let evidence = account.begin_act("member.add", &args, vec![], &[me], Some(fresh()?))?;
-        let waits = matches!(
-            evidence.change(),
-            colophon_core::v05::account::LawChange::Propose(_)
-        );
-        owner.adopt(evidence)?;
-        Ok(waits.then(|| owner.engine.account().head().1))
-    }
+    // A member comes in by a change of law: one entry carries the grant that says the key
+    // belongs, its request, its terms and the epochs sealed to it. The scan above checked the
+    // request is for this library.
+    drop(pairing);
+    owner.act_by_law("member.add", &json!({"request": STANDARD.encode(request), "terms": terms}))
 }
 
 /// A change the library's law holds for its delay, for a person and a script: when it can take
@@ -1756,7 +1635,6 @@ fn approve_import(
     writer: &str,
     info: colophon_core::v05::account::AccessRequest,
 ) -> CliResult<Reply> {
-    use colophon_core::v05::account::ImportDestination;
 
     let review = o.get("--review");
     if o.yes() != review.is_some()
@@ -1836,17 +1714,6 @@ fn approve_import(
             "sync the kept owner and writing device, then preview the same request again",
         ));
     }
-    // Two signatures cannot replace a waiting permission for a library with a
-    // third key. Count all controllers first, including passkeys.
-    let me = owner.id().to_string();
-    let keys = account.controllers();
-    let pair = keys.len() == 2
-        && keys.iter().any(|c| c.id == me)
-        && keys.iter().all(|c| {
-            !c.provisional && !c.suspended && c.form == "raw" && c.roles.iter().any(|r| r == "control")
-        });
-    let others: Vec<_> = keys.into_iter().filter(|c| pair && c.id != me).collect();
-
     let admission = |s: &Session| {
         s.engine
             .members()
@@ -1855,15 +1722,14 @@ fn approve_import(
     };
     let existing = admission(&owner);
     let pending = account.pending_combine_import(&info.raw);
-    let delay = account.import_grant_delay(ImportDestination::Existing);
+    let delay = account.import_grant_delay();
     let seconds = delay + 7 * 86_400;
     let mut result = json!({
         "account": owner.dir.account, "owner": owner.id(), "writer": writer_id,
-        "otherKeys": others.iter().map(|c| json!({"key": c.id, "label": c.label})).collect::<Vec<_>>(),
         "member": info.member, "label": info.label, "records": records, "import": true,
-        "recoveryDelaySeconds": delay, "durationSeconds": seconds,
-        "pending": pending.as_ref().map(|p| &p.digest),
-        "dueMs": pending.as_ref().and_then(|p| p.due_ms),
+        "delaySeconds": delay, "durationSeconds": seconds,
+        "pending": pending.as_ref().map(|p| &p.id),
+        "dueMs": pending.as_ref().map(|p| p.due_ms),
         "expiresMs": existing.as_ref().and_then(|m| m.expires_ms),
     });
     let subject = json!([digest(&info.raw), account.head(), writer_head, writer_id]);
@@ -1874,34 +1740,18 @@ fn approve_import(
             exit: 0,
         });
     }
-    // A permission that already waits (signed here alone, or by the device alone) is replaced when the other key
-    // co-signs now: the waiting one is refused in the same step, so the grant is never made twice.
-    let replacing = match (&pending, others.as_slice()) {
-        (Some(p), [_]) if p.full_set != Some(true) => Some(p.clone()),
-        _ => None,
-    };
-    if existing.is_none() && (pending.is_none() || replacing.is_some()) {
+    if existing.is_none() && pending.is_none() {
         let mut terms = info.terms.clone();
         terms["import"] = json!(true);
         terms["expires"] = json!(format_date((env.now() / 1000 + seconds as i64) * 1000));
-        match others.as_slice() {
-            [other] => cosigned_import(env, &mut owner, &info.raw, terms, other, replacing.as_ref())?,
-            _ => {
-                approve_request(&mut owner, &info.raw, terms)?;
-            }
-        }
+        approve_request(&mut owner, &info.raw, terms)?;
+        owner.sync_required(env)?;
+    } else if let Some(waiting) = pending.filter(|w| w.due_ms <= env.now()) {
+        let mut done = crate::law::Done::default();
+        owner.enact(&waiting.id, &mut done)?;
         owner.sync_required(env)?;
     }
-    // Publish the activation first. Only a home head covering it can make
-    // the final entry due. Stop if we still need a receipt or a later clock.
-    let mut member = admission(&owner);
-    for _ in 0..2 {
-        if member.as_ref().is_some_and(|m| !m.provisional) || owner.act_due()? == 0 {
-            break;
-        }
-        owner.sync_required(env)?;
-        member = admission(&owner);
-    }
+    let member = admission(&owner);
     if let Some(m) = &member {
         if m.member.kind != colophon_core::model::MemberKind::Device
             || m.member.revoked_at.is_some()
@@ -1911,7 +1761,7 @@ fn approve_import(
                 .grant
                 .as_ref()
                 .is_some_and(|g| g.import == Some(true))
-            || !m.provisional && m.writable.len() != records.len()
+            || m.writable.len() != records.len()
             || m.declared_writable.len() != records.len()
             || !m
                 .declared_writable
@@ -1924,18 +1774,11 @@ fn approve_import(
             ));
         }
     }
-    if member.as_ref().is_none_or(|m| m.provisional) {
-        let transition = owner.engine.account().pending_combine_import(&info.raw);
-        let due = transition.and_then(|p| p.due_ms);
+    if member.is_none() {
+        let waiting = owner.engine.account().pending_combine_import(&info.raw);
         return Ok(Reply {
-            value: json!({"ok": false, "reason": "importPending", "dueMs": due,
-                "detail": if others.is_empty() {
-                    "Review the same import request again after the waiting period. To skip the \
-                     wait next time, make the device a key first (`colophon keys add`): when \
-                     every key signs, the grant takes effect at once."
-                } else {
-                    "Review the same import request again after the waiting period."
-                }}),
+            value: json!({"ok": false, "reason": "importPending", "dueMs": waiting.map(|w| w.due_ms),
+                "detail": "Review the same import request again after the waiting period."}),
             text: None,
             exit: crate::error::EXIT_REFUSED,
         });
@@ -1949,87 +1792,6 @@ fn approve_import(
         text: None,
         exit: 0,
     })
-}
-
-/// The import grant signed by the library's key and by its one other key, a device that checks
-/// it and signs on its own screen (the bring-in's Sign on Both), pasted back here as for
-/// `keys add`. Every key signing makes it a full set: no wait.
-fn cosigned_import(
-    env: &mut Env,
-    owner: &mut Session,
-    request: &[u8],
-    terms: Value,
-    other: &colophon_core::v05::account::ControllerInfo,
-    replacing: Option<&colophon_core::v05::account::PendingTransition>,
-) -> CliResult<()> {
-    let account = owner.engine.account();
-    let at = account.now_ms();
-    let permit = FailureLimiter::new()
-        .permit(at)
-        .map_err(|e| CliError::local(format!("no pairing permit: {e:?}")))?;
-    let pairing = scanned_request(account.id(), request, permit)
-        .map_err(|e| CliError::refused("outOfScope", &format!("the request: {e:?}")))?;
-    let me = owner.id().to_string();
-    let action = account.begin_grant_transition(
-        &Change::grant(request, terms),
-        &[me.clone(), other.id.clone()],
-        TransitionRule::Control,
-        pairing,
-    )?;
-    let body = action
-        .steps()
-        .iter()
-        .find(|st| st.signer() == other.id)
-        .map(|st| st.body().to_vec())
-        .ok_or_else(|| CliError::local("the grant asks the other key for no signature"))?;
-    // The waiting permission is stopped by a key that didn't sign it (the core refuses a veto from a signer's unit):
-    // this computer's key when the device signed it alone, else the device's, which signs the stop with the grant.
-    let veto = match replacing {
-        Some(p) if p.signers.iter().any(|(id, _)| id == &me) => {
-            if p.signers.iter().any(|(id, _)| id == &other.id) {
-                return Err(CliError::refused(
-                    "importPending",
-                    "both keys already signed the waiting permission: it takes effect when its wait ends",
-                ));
-            }
-            let action = account.begin_veto(&p.digest, std::slice::from_ref(&other.id))?;
-            let body = action
-                .steps()
-                .iter()
-                .find(|st| st.signer() == other.id)
-                .map(|st| st.body().to_vec())
-                .ok_or_else(|| CliError::local("the stop asks the other key for no signature"))?;
-            Some((action, Some(body)))
-        }
-        Some(p) => Some((account.begin_veto(&p.digest, std::slice::from_ref(&me))?, None)),
-        None => None,
-    };
-    let veto_body = veto.as_ref().and_then(|(_, b)| b.as_deref());
-    let line = key_change_line_with_veto(account.id().as_str(), &other.id, &body, veto_body);
-    env.say(&format!(
-        "On \"{}\", paste this where it asks for the code your computer shows, then tap Sign. Paste its answer here \
-         within five minutes:\n\n{line}\n",
-        other.label
-    ));
-    let answer = env
-        .answer
-        .as_mut()
-        .and_then(|a| a("Then paste the device's answer here: "))
-        .ok_or_else(|| usage("no answer from the device. The import was not approved. Check the library before trying again"))?;
-    let signature = parse_key_signature(&answer, &other.id)?;
-    // The waiting permission is refused only once the device answered, so a missing answer leaves it as it was.
-    match veto {
-        Some((stop, Some(_))) => {
-            let signed = parse_veto_signature(&answer, &other.id)?;
-            owner.act_with(stop, &[(other.id.clone(), signed)])?;
-        }
-        Some((stop, None)) => {
-            owner.act(stop)?;
-        }
-        None => {}
-    }
-    owner.act_with(action, &[(other.id.clone(), signature)])?;
-    Ok(())
 }
 
 /// The code a phone's Bring In screen shows: base64url of `{"bringIn": 1, "request", "for"}`,
@@ -2047,8 +1809,7 @@ fn bring_in_code(line: &str) -> Option<(String, String)> {
 
 /// `approve <bring-in code>`: one command on the computer that holds the library's key. It
 /// asks once, gives the library the shared catalog if it lacks it (and the phone's device write
-/// on it), then approves the phone's temporary importer as `--import-for <device>` does,
-/// co-signed by the phone when it is the library's other key.
+/// on it), then approves the phone's temporary importer as `--import-for <device>` does.
 fn approve_bring_in(
     env: &mut Env,
     wanted: Option<&str>,
@@ -2080,8 +1841,7 @@ fn approve_bring_in(
         return approve_import(env, Some(&actor), o, device, info);
     }
     let key = crate::dir::select_member(&env.root, Some(&actor))?;
-    // The confirmation syncs, and a sync enacts whatever has come due (the rerun after the safety period does exactly
-    // that). Preview the state confirmation will see: sync first, unless this is only a dry run.
+    // The confirmation syncs. Preview the state it will see: sync first, unless this is only a dry run.
     if !o.has("--dry-run") {
         let mut s = Session::open(env, key.clone())?;
         s.sync_required(env)?;
@@ -2115,7 +1875,6 @@ fn approve_bring_in(
         .flatten()
         .filter_map(|r| r["namespace"].as_str())
         .collect();
-    let others = first.value["otherKeys"].as_array().map_or(0, Vec::len);
     env.say(&format!(
         "{} asks to bring its {} into library {account}.{}\n{}",
         info.label,
@@ -2133,10 +1892,10 @@ fn approve_bring_in(
                 missing.iter().chain(unreached.iter()).map(|n| n.namespace).collect::<Vec<_>>().join(", ")
             )
         },
-        if others == 1 {
-            "Its other key signs too, so this takes effect now."
+        if first.value["delaySeconds"] == json!(0) {
+            "This takes effect now."
         } else {
-            "With only this key signing, it takes effect after the library's waiting period."
+            "It takes effect after the library's waiting period."
         }
     ));
     if o.has("--dry-run") {
@@ -3351,10 +3110,11 @@ fn member_link(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResul
             if link.person != link.project {
                 verify_link_at_home(env, &proof)?;
             }
-            let me = s.id().to_string();
-            let action = s.engine.account().begin_link_member(proof, &[me])?;
-            s.act(action)?;
-            s.sync(env)?;
+            let done = crate::law::do_act(env, &mut s, "member.link", &json!({"proof": proof}))?;
+            if let Some(proposal) = done.proposal {
+                let what = format!("\"{}\" is linked to a person", named.member.label);
+                return Ok(held(&s, json!({"ok": true, "member": named.member.id}), &what, &proposal));
+            }
             Ok(ok(
                 json!({"ok": true, "member": named.member.id, "linkedPerson": link_json(&link)}),
                 format!(
@@ -3748,17 +3508,16 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Change its access? [y/N] ", "nothing changed")?;
-    let me = s.id().to_string();
     let mut proposals = Vec::new();
-    if !widen.is_empty() {
-        // More access for a member already in is a change of law that carries its new terms.
-        if let Some(p) = crate::law::do_act(env, &mut s, "member.access", &json!({"member": id, "records": widen}))?.proposal {
+    if !widen.is_empty() || renew.is_some() {
+        // More access, or access for longer, is one change of law that carries the new terms.
+        let mut args = json!({"member": id, "records": widen});
+        if let Some(at) = renew {
+            args["expires"] = json!(format_date(at));
+        }
+        if let Some(p) = crate::law::do_act(env, &mut s, "member.access", &args)?.proposal {
             proposals.push(p);
         }
-    }
-    if let Some(at) = renew {
-        let action = s.engine.account().begin_renew(&id, at, std::slice::from_ref(&me), fresh()?)?;
-        s.act(action)?;
     }
     if limit {
         let scope: serde_json::Map<String, Value> =
@@ -3848,63 +3607,6 @@ pub fn key_request_proven(line: &str) -> CliResult<Option<Value>> {
     Ok(Some(key))
 }
 
-/// `key_change_line` with, for Sign on Both over a permission this computer signed alone, the stop of that permission
-/// for the device to sign too (`veto`, base64 of its body): the device answers with both signatures.
-pub fn key_change_line_with_veto(account: &str, signer: &str, body: &[u8], veto: Option<&[u8]>) -> String {
-    let Some(veto) = veto else { return key_change_line(account, signer, body) };
-    URL_SAFE_NO_PAD.encode(
-        json!({"keyChange": 1, "account": account, "signer": signer,
-               "body": STANDARD.encode(body), "veto": STANDARD.encode(veto)})
-        .to_string(),
-    )
-}
-
-/// The device's signature of the stop in its answer (`vetoSignature`), raw `r ‖ s`.
-pub fn parse_veto_signature(line: &str, signer: &str) -> CliResult<Vec<u8>> {
-    let bad = || usage("the device's answer has no signature for stopping the waiting permission: update the app, then try again");
-    let bytes = URL_SAFE_NO_PAD
-        .decode(line.trim().trim_end_matches('='))
-        .map_err(|_| bad())?;
-    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
-    if v["signer"].as_str() != Some(signer) {
-        return Err(bad());
-    }
-    v["vetoSignature"]
-        .as_str()
-        .and_then(|s| STANDARD.decode(s).ok())
-        .filter(|s| s.len() == 64)
-        .ok_or_else(bad)
-}
-
-/// The change for the new key to check and sign, as one line: base64url of
-/// `{"keyChange": 1, "account", "signer", "body"}`, the transition body it signs (raw).
-pub fn key_change_line(account: &str, signer: &str, body: &[u8]) -> String {
-    URL_SAFE_NO_PAD.encode(
-        json!({"keyChange": 1, "account": account, "signer": signer,
-               "body": STANDARD.encode(body)})
-        .to_string(),
-    )
-}
-
-/// The new key's answer: base64url of `{"keySignature": 1, "signer", "signature"}`, its raw
-/// `r ‖ s` over the body.
-pub fn parse_key_signature(line: &str, signer: &str) -> CliResult<Vec<u8>> {
-    let bad = || usage("that is not the device's answer: copy it from the device after it signs");
-    let bytes = URL_SAFE_NO_PAD
-        .decode(line.trim().trim_end_matches('='))
-        .map_err(|_| bad())?;
-    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
-    if v["keySignature"] != json!(1) || v["signer"].as_str() != Some(signer) {
-        return Err(bad());
-    }
-    let sig = v["signature"]
-        .as_str()
-        .and_then(|s| STANDARD.decode(s).ok())
-        .filter(|s| s.len() == 64)
-        .ok_or_else(bad)?;
-    Ok(sig)
-}
-
 /// `keys add <request> [--yes]`: another device's key becomes a key of the library, with the
 /// roles it asked for, by a change of the library's law that carries its descriptor (the law's
 /// delay, if any, holds it, with a date). The device signs nothing: it sees the change on its
@@ -3968,15 +3670,14 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     }
     let me = s.id().to_string();
 
-    // Under an installed law nothing else in the change shows the device holds the key (the
-    // transition below has it sign the change itself), so the request's own proof is required.
-    if s.engine.account().law_installed() && proven.is_none() {
+    // Nothing else in the change shows the device holds the key.
+    let Some(key) = proven else {
         return Err(CliError::refused(
             "notGranted",
             "that key request has no proof that the device holds the key: nothing changed. Update \
              the app on the device, then make a new request (Library > Make This Device a Key)",
         ));
-    }
+    };
     // Already a key: give it its slot if it has none, else nothing to do.
     if let Some(c) = s
         .engine
@@ -3985,16 +3686,6 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .into_iter()
         .find(|c| c.id == id)
     {
-        if c.provisional || c.suspended {
-            let due = s
-                .engine
-                .account()
-                .pending()
-                .into_iter()
-                .find(|p| p.adds.iter().any(|a| a == &id))
-                .and_then(|p| p.due_ms);
-            return Ok(key_waiting(&label, &id, due));
-        }
         if c.has_slot {
             return Ok(ok(
                 json!({"ok": true, "key": id, "label": label, "done": true}),
@@ -4011,14 +3702,11 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         agree(env, o.yes(), "Give this key access now? [y/N] ", "nothing changed")?;
         return give_key_slot(env, &mut s, &me, &id, &c.label);
     }
-    if let Some(p) = s
-        .engine
-        .account()
-        .pending()
-        .into_iter()
-        .find(|p| p.adds.iter().any(|a| a == &id))
-    {
-        return Ok(key_waiting(&label, &id, p.due_ms));
+    let waits = json!({"ok": true, "key": id, "label": label, "waiting": true});
+    let what = format!("\"{label}\" becomes a key of this library");
+    let waiting = s.engine.account().law_waiting();
+    if let Some(w) = waiting.iter().find(|w| w.adds_keys.iter().any(|(added, _)| *added == id)) {
+        return Ok(held(&s, waits, &what, &w.id));
     }
 
     env.say(&format!(
@@ -4034,80 +3722,18 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         "Make it a key of this library? [y/N] ",
         "nothing changed",
     )?;
-    // Under a law the library installed, a key is added by a change of law that carries its
-    // descriptor. The law's own delay, if it has one, holds the change.
-    if s.engine.account().law_installed() {
-        let standing = match () {
-            _ if roles.iter().any(|r| r == "control") => "owner",
-            _ if roles.iter().any(|r| r == "approve") => "approve",
-            _ => "use",
-        };
-        let done = crate::law::do_act(
-            env,
-            &mut s,
-            "device.add",
-            &json!({"key": proven.unwrap_or(controller), "standing": standing}),
-        )?;
-        if let Some(proposal) = done.proposal {
-            return Ok(held(
-                &s,
-                json!({"ok": true, "key": id, "label": label, "waiting": true}),
-                &format!("\"{label}\" becomes a key of this library"),
-                &proposal,
-            ));
-        }
-        // In force now: give it its own way in, in the same command, so the device has nothing left to wait for.
-        return give_key_slot(env, &mut s, &me, &id, &label);
+    let standing = match () {
+        _ if roles.iter().any(|r| r == "control") => "owner",
+        _ if roles.iter().any(|r| r == "approve") => "approve",
+        _ => "use",
+    };
+    let args = json!({"key": key, "standing": standing});
+    let done = crate::law::do_act(env, &mut s, "device.add", &args)?;
+    if let Some(proposal) = done.proposal {
+        return Ok(held(&s, waits, &what, &proposal));
     }
-    let change = Change::add_controllers(vec![controller]);
-    let action = s.engine.account().begin_transition(
-        &change,
-        std::slice::from_ref(&me),
-        TransitionRule::Control,
-    )?;
-    let body = action
-        .steps()
-        .iter()
-        .find(|st| st.signer() == id)
-        .map(|st| st.body().to_vec())
-        .ok_or_else(|| CliError::local("the change asks the new key for no signature"))?;
-    let change_line = key_change_line(&account, &id, &body);
-    env.say(&format!(
-        "On \"{label}\", paste this in Library > Make This Device a Key, check it and sign:\n\n{change_line}\n"
-    ));
-    let answer = env
-        .answer
-        .as_mut()
-        .and_then(|a| a("Then paste the device's answer here: "))
-        .ok_or_else(|| {
-            usage("no answer from the device: nothing changed; run the command again")
-        })?;
-    let signature = parse_key_signature(&answer, &id)?;
-    s.act_with(action, &[(id.clone(), signature)])?;
-    // The homes receipt the change; with every control key signing it would be recorded now.
-    for _ in 0..3 {
-        s.sync_required(env)?;
-        let _ = s.act_due()?;
-    }
-    let current = s
-        .engine
-        .account()
-        .controllers()
-        .into_iter()
-        .any(|c| c.id == id && !c.provisional && !c.suspended);
-    if current {
-        return give_key_slot(env, &mut s, &me, &id, &label);
-    }
-    // The change of law needs no signature from the device, so there is nothing to paste
-    // there: it sees itself as a key on its next sync.
-    Ok(ok(
-        json!({"ok": true, "key": id, "label": label, "waiting": false, "nothingToPaste": true}),
-        format!(
-            "\"{label}\" is a key of this library now. Nothing to paste on \"{label}\": it \
-             sees the change when it syncs, and can then add its own passkey from Library > \
-             Keys. Run this command again to let it open the library on its own."
-        ),
-    ))
+    // In force now: give it its own way in, in the same command, so the device has nothing left to wait for.
+    give_key_slot(env, &mut s, &me, &id, &label)
 }
 
 /// Gives a key that is in force its own sealed way into the library (its slot), so the device opens the library and
@@ -4158,21 +3784,6 @@ fn describe_roles(roles: &[String]) -> String {
     }
 }
 
-fn key_waiting(label: &str, id: &str, due_ms: Option<i64>) -> Reply {
-    pending_reply(
-        json!({"ok": true, "key": id, "label": label}),
-        due_ms,
-        |when| {
-            format!(
-                "\"{label}\" becomes a key of this library at {when}. With one key, adding another \
-                 waits the library's recovery delay, so a lost or stolen key can't add keys unseen. \
-                 Run this command again after that to let it open the library on its own."
-            )
-        },
-        format!("\"{label}\" is waiting to become a key of this library: run this command again later."),
-    )
-}
-
 /// What a key is, in the words a person uses.
 fn key_kind(form: &str) -> &'static str {
     if form == "webauthn" {
@@ -4189,7 +3800,7 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     synced?;
     let account = s.engine.account();
     let keys = account.controllers();
-    let pending = account.pending();
+    let pending = account.law_waiting();
     let seqs: std::collections::BTreeSet<u64> = keys.iter().map(|k| k.added_seq).collect();
     let issued = account.entry_issued_ms(&seqs);
     let me = s.id().to_string();
@@ -4200,17 +3811,17 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         let changes = k.roles.iter().any(|r| r == "control") && !k.suspended;
         let waiting = pending
             .iter()
-            .find(|p| p.adds.iter().any(|a| a == &k.id))
-            .map(|p| p.due_ms.map(format_date));
+            .find(|w| w.adds_keys.iter().any(|(id, _)| id == &k.id))
+            .map(|w| format_date(w.due_ms));
         let removing = pending
             .iter()
-            .find(|p| p.removes.iter().any(|r| r == &k.id))
-            .map(|p| p.due_ms.map(format_date));
+            .find(|w| w.drops_keys.iter().any(|id| id == &k.id))
+            .map(|w| format_date(w.due_ms));
         rows.push(json!({
             "key": k.id, "label": k.label, "form": k.form, "roles": k.roles,
             "addedAt": added, "changesKeys": changes, "thisComputer": k.id == me,
             "provisional": k.provisional, "hasSlot": k.has_slot,
-            "waitingUntil": waiting.clone().flatten(), "removingAt": removing.clone().flatten(),
+            "waitingUntil": waiting, "removingAt": removing,
         }));
         let mut line = format!("{}  {} ({})", &k.id[..k.id.len().min(8)], k.label, key_kind(&k.form));
         if k.id == me {
@@ -4220,17 +3831,11 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             line.push_str(&format!(", added {a}"));
         }
         line.push_str(if changes { ", can change keys" } else { ", opens the library only" });
-        if let Some(w) = waiting {
-            line.push_str(&match w {
-                Some(at) => format!(", waiting: becomes a key at {at}"),
-                None => ", waiting to become a key".to_string(),
-            });
+        if let Some(at) = &waiting {
+            line.push_str(&format!(", waiting: becomes a key at {at}"));
         }
-        if let Some(r) = removing {
-            line.push_str(&match r {
-                Some(at) => format!(", being removed: gone at {at}"),
-                None => ", being removed".to_string(),
-            });
+        if let Some(at) = &removing {
+            line.push_str(&format!(", being removed: gone at {at}"));
         }
         lines.push(line);
     }
@@ -4293,72 +3898,13 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
-    if s.engine.account().law_installed() {
-        let done = crate::law::do_act(env, &mut s, "key.remove", &json!({"key": key.id}))?;
-        if let Some(proposal) = done.proposal {
-            return Ok(held(
-                &s,
-                json!({"ok": true, "key": key.id, "label": label, "removed": false}),
-                &format!("\"{label}\" stops being a key"),
-                &proposal,
-            ));
-        }
-    } else {
-        // A key that unlocks the library must leave the lock with it: the passkeys that stay
-        // must agree to the new lock, which only a device can ask them for.
-        let slotted_passkeys = s
-            .engine
-            .account()
-            .slots()?
-            .iter()
-            .any(|slot| slot.kind != "sealed");
-        if key.has_slot && slotted_passkeys {
-            return Err(CliError::refused(
-                "unavailable",
-                "remove this key on a device that has your library: Library > Keys, then the key, \
-                 then Remove Key. Your passkeys must agree to the new lock, and only a device can \
-                 ask them",
-            ));
-        }
-        let rotate = if key.has_slot { Some((fresh()?, fresh()?)) } else { None };
-        let action = s.engine.account().begin_remove_controller(
-            std::slice::from_ref(&key.id),
-            &[],
-            std::slice::from_ref(&me),
-            TransitionRule::Control,
-            rotate,
-        )?;
-        s.act(action)?;
-        for _ in 0..3 {
-            s.sync(env)?;
-            let _ = s.act_due()?;
-        }
+    let done = crate::law::do_act(env, &mut s, "key.remove", &json!({"key": key.id}))?;
+    let removed = done.proposal.is_none();
+    let value = json!({"ok": true, "key": key.id, "label": label, "removed": removed});
+    if let Some(proposal) = done.proposal {
+        return Ok(held(&s, value, &format!("\"{label}\" stops being a key"), &proposal));
     }
-    s.sync(env)?;
-    let account = s.engine.account();
-    if account.controllers().iter().all(|k| k.id != key.id) {
-        return Ok(ok(
-            json!({"ok": true, "key": key.id, "label": label, "removed": true}),
-            format!("Removed \"{label}\": it no longer opens your library."),
-        ));
-    }
-    let due = account
-        .pending()
-        .into_iter()
-        .find(|p| p.removes.iter().any(|r| r == &key.id))
-        .and_then(|p| p.due_ms);
-    Ok(pending_reply(
-        json!({"ok": true, "key": key.id, "label": label, "removed": false}),
-        due,
-        |when| {
-            format!(
-                "\"{label}\" stops being a key at {when}. Removing a key waits the library's \
-                 recovery delay, so a stolen key can't remove your others unseen; your other \
-                 devices can stop it before then."
-            )
-        },
-        format!("\"{label}\" is being removed. Run `colophon keys` later to see it gone."),
-    ))
+    Ok(ok(value, format!("Removed \"{label}\": it no longer opens your library.")))
 }
 
 // ---------------------------------------------------------------------------------------------

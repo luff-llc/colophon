@@ -138,7 +138,7 @@ pub(crate) mod take_back;
 pub use combine::{CloseAsideHost, CloseAsideKeys, CloseAsideReason};
 #[path = "../../imports.rs"]
 pub mod imports;
-pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportDestination, ImportIssue, ImportReport};
+pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportIssue, ImportReport};
 mod law_view;
 pub use law_view::LawView;
 mod create;

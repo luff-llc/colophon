@@ -84,11 +84,10 @@ keeping a library (in its own --dir):
                       make that home (its address, as `homes` lists it) the one that orders the
                       library's changes
   homes remove <home> [--yes] [--dry-run]
-                      a home stops keeping the library (not the main one, nor the last). With
-                      the library's key alone either change waits its recovery delay, with a date
+                      a home stops keeping the library (not the main one, nor the last)
   home add <https://host>
                       ask another home for a place and add it (COLOPHON_PROVISION_TOKEN is
-                      its setup code); with the library's key alone it waits the recovery delay
+                      its setup code)
   write <part> <kind> <json> [--propose]
                       write one record as the acting key (a suggestion with --propose)
   fill <part> --count <n> [--tag <t>] [--feed-base <url>] [--write-feeds <dir>]
@@ -180,7 +179,7 @@ commands:
                       adopt a change now or propose it for later. If a change removes
                       permission to write or propose, law do, adopt and propose ask
                       before a final sync (--yes for scripts). Sync other devices first
-  law cancel | law enact <proposal> [--yes]
+  law cancel | law enact <proposal> [--drop-late-writes] [--yes]
                       call off waiting changes, or finish a waiting change after its delay
                       (`colophon changes` lists them with their dates). If it ends writing,
                       confirm a check for later edits

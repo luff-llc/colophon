@@ -606,6 +606,33 @@ impl Account {
         Ok(a)
     }
 
+    /// The next thing a library's own key should do unasked, one action at a time until there is
+    /// none: a new epoch where someone who may no longer read still holds the latest
+    /// ([`Account::namespaces_to_rekey`]), then the epochs a member is owed. A host calls it
+    /// after each sync as an owner. `None` too when these signers may not, or for now cannot.
+    pub fn begin_upkeep(&self, signers: &[String], seed: [u8; 32]) -> Result<Option<PendingAction>> {
+        let st = self.d.auth.state();
+        if self.require_writable().is_err() || self.d.auth.vault_retiring() {
+            return Ok(None);
+        }
+        let may = |act: &str| st.permits_at(signers, act, self.now_ms);
+        let stale = self.namespaces_to_rekey();
+        if !stale.is_empty() && may("rekey") {
+            return self.begin_rekey(&stale, signers, seed).map(Some);
+        }
+        if !may("renew") {
+            return Ok(None);
+        }
+        // Only a device that opened every epoch a member lacks can pass them on.
+        let owed: BTreeSet<_> = self
+            .owed_shares()
+            .into_iter()
+            .filter(|owed| !owed.provisional)
+            .map(|owed| owed.member)
+            .collect();
+        Ok(owed.iter().find_map(|member| self.begin_renew_shares(member, signers, seed).ok()))
+    }
+
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
     /// its epoch 1, sealed to the vault. Open one to an existing member afterwards with `member.access`.
     pub fn begin_add_namespaces(

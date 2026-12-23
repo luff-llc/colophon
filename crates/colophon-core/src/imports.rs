@@ -1041,15 +1041,6 @@ enum ImportMode {
     BringIn,
 }
 
-/// Whether import access comes from creation or from a subsequent grant.
-#[derive(Clone, Copy)]
-pub enum ImportDestination {
-    /// The initial device receives import access before the home is appointed.
-    New,
-    /// An existing library grants import access under its current policy.
-    Existing,
-}
-
 impl Account {
     /// Every locally held admitted durable operation and current live head, including other
     /// authors. Refuse a partial or unreadable namespace instead of silently omitting records.
@@ -1265,21 +1256,12 @@ impl Account {
         spaces
     }
 
-    /// An import access change still being considered for this exact signed request.
-    pub fn pending_combine_import(&self, request: &[u8]) -> Option<crate::v05::account::PendingTransition> {
-        use crate::v05::encoding::{decode_base64, digest, strict_parse};
-        let pending = self.pending();
-        self.objects().pending.iter().find_map(|envelope| {
-            let envelope = strict_parse(envelope).ok()?;
-            let body = decode_base64(envelope["body"].as_str()?, 1 << 22).ok()?;
-            let transition = strict_parse(&body).ok()?;
-            let held = decode_base64(transition["change"]["grant"]["request"].as_str()?, 1 << 16).ok()?;
-            if held != request || transition["change"]["grant"]["terms"]["import"] != true {
-                return None;
-            }
-            let id = digest(&body);
-            pending.iter().find(|p| p.digest == id).cloned()
-        })
+    /// The waiting change of law that lets in the key which signed this import request.
+    pub fn pending_combine_import(&self, request: &[u8]) -> Option<crate::v05::account::WaitingLaw> {
+        let member = crate::v05::members::Request::parse(request, false).ok()?.member_id();
+        self.law_waiting()
+            .into_iter()
+            .find(|waiting| waiting.admits.iter().any(|(id, _)| *id == member))
     }
 
     /// Prepare one admitted operation for Engine::begin_import. A retry that finds the
@@ -1688,12 +1670,9 @@ impl Account {
             .collect()
     }
 
-    /// Select the import grant wait from the destination's creation state.
-    pub fn import_grant_delay(&self, destination: ImportDestination) -> u64 {
-        match destination {
-            ImportDestination::New => 0,
-            ImportDestination::Existing => self.policy().recovery_delay,
-        }
+    /// The seconds the law makes an import grant wait: what it makes every change wait.
+    pub fn import_grant_delay(&self) -> u64 {
+        self.d.auth.state().law_in_force().amend_delay
     }
 
     /// Prepare the ordinary import publications for a marked copy. Hosts sign and store
@@ -2266,7 +2245,7 @@ impl Account {
     ) -> std::result::Result<ImportReport, H::Error> {
         host.inspect(|_, _, into, _| {
             require(
-                into.import_grant_delay(ImportDestination::New) == 0
+                into.import_grant_delay() == 0
                     && into.records().is_empty()
                     && into
                         .d

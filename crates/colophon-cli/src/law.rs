@@ -50,7 +50,7 @@ pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply>
 
 const USE: &str = "law show | law graph | law check <file> | law preview <file> | \
                    law adopt <file> [--yes] | law propose <file> [--yes] | law cancel | \
-                   law enact <proposal> [--yes] | law acts | law try <act> <json> | law do <act> <json> [--yes]";
+                   law enact <proposal> [--drop-late-writes] [--yes] | law acts | law try <act> <json> | law do <act> <json> [--yes]";
 
 /// The read binding for a law that takes effect, also the receipt of a named act.
 #[derive(Default)]
@@ -87,6 +87,31 @@ impl Session {
         self.install_law(action, binding)
     }
 
+    /// Sign and save one named act, before or without a sync: a member, a home or a link that
+    /// ends nobody's access. The waiting change's ID when the law holds it.
+    pub(crate) fn act_by_law(&mut self, act: &str, args: &Value) -> CliResult<Option<String>> {
+        let evidence = self.act_evidence(act, args)?;
+        let waits = matches!(evidence.change(), LawChange::Propose(_));
+        self.adopt(evidence)?;
+        Ok(waits.then(|| self.engine.account().head().1))
+    }
+
+    /// Letting someone in, or giving them more, is also open to a key that may do only that.
+    fn act_evidence(&self, act: &str, args: &Value) -> CliResult<LawEvidence> {
+        let account = self.engine.account();
+        let me = [self.id().to_owned()];
+        Ok(match act {
+            "member.add" | "member.access" => account.begin_admit(act, args, &me, Some(fresh()?))?,
+            _ => account.begin_act(act, args, vec![], &me, Some(fresh()?))?,
+        })
+    }
+
+    /// Put a held change in force: the law's delay is over.
+    pub(crate) fn enact(&mut self, proposal: &str, done: &mut Done) -> CliResult<()> {
+        let action = self.engine.account().begin_law_enact(proposal)?;
+        self.install_law(action, Some(done))
+    }
+
     /// Internal member admission and combine steps handle their own shares.
     /// Only an interactive law change may close a continuing writer's grant.
     pub(crate) fn adopt(&mut self, evidence: LawEvidence) -> CliResult<()> {
@@ -108,10 +133,10 @@ impl Session {
         let rotation = account
             .retiring_vault_namespaces()
             .filter(|_| !already_retiring);
-        let ends = rotation
-            .or_else(|| binding.as_ref().map(|d| d.ends.as_slice()))
-            .unwrap_or_default()
-            .to_vec();
+        let mut ends = rotation.unwrap_or_default().to_vec();
+        ends.extend(account.namespaces_to_rekey());
+        ends.sort();
+        ends.dedup();
         if rotation.is_some() {
             // The default plan keeps sealed slots only. Never discard a passkey.
             if account.slots()?.iter().any(|slot| slot.kind != "sealed") {
@@ -195,7 +220,7 @@ fn named(
 ) -> CliResult<Done> {
     let account = s.engine.account();
     let ends = account.act_ends_reading(act, args)?;
-    let evidence = account.begin_act(act, args, vec![], &[s.id().to_owned()], Some(fresh()?))?;
+    let evidence = s.act_evidence(act, args)?;
     let held = matches!(evidence.change(), LawChange::Propose(_));
     let mut done = Done {
         ends,
@@ -348,7 +373,9 @@ pub fn write(
             s.sync_required(env)?;
             (LawChange::Cancel, "cancel", None)
         }
-        [cmd, proposal] if cmd == "enact" => {
+        [cmd, proposal, flags @ ..]
+            if cmd == "enact" && (flags.is_empty() || flags == ["--drop-late-writes"]) =>
+        {
             s.sync_required(env)?;
             let (ends, check_writes) = s.engine.account().proposal_effects(proposal)?;
             // The proposal already fixes the approved records. Check this device
@@ -370,7 +397,13 @@ pub fn write(
                 ends,
                 ..Done::default()
             };
-            let action = account.begin_law_enact(proposal)?;
+            // A member being removed can't hold that off by writing: the owner may go ahead
+            // with the change exactly as it was signed, without what came later.
+            let action = if flags.is_empty() {
+                account.begin_law_enact(proposal)?
+            } else {
+                account.begin_law_enact_as_signed(proposal)?
+            };
             s.install_law(action, Some(&mut binding))?;
             let rev = publish_law(env, &mut s)?;
             if rev <= before || s.engine.account().retiring_vault_namespaces().is_some() {

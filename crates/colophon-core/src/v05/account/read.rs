@@ -147,6 +147,12 @@ pub struct WaitingLaw {
     pub removes: Vec<String>,
     /// The keys it gives more record access.
     pub widens: Vec<String>,
+    /// The library's own keys it adds: `(ID, label)`.
+    pub adds_keys: Vec<(String, String)>,
+    /// The library's own keys it removes.
+    pub drops_keys: Vec<String>,
+    /// It changes which homes keep the library, or which one orders it.
+    pub homes: bool,
 }
 
 /// A pending transition, as §17.5 says it must be shown.
@@ -1548,6 +1554,30 @@ impl Account {
                         .filter_map(|m| m["member"].as_str().map(str::to_string))
                         .collect()
                 };
+                let proposed = st.proposed_law(&id).ok().map(|(law, _)| law);
+                let adds_keys = list("keys")
+                    .iter()
+                    .filter_map(|key| {
+                        let mut key = key.clone();
+                        key.as_object_mut()?.remove("proof");
+                        let key = crate::v05::descriptor::Controller::parse(key, "keys").ok()?;
+                        Some((key.id(), key.label().to_owned()))
+                    })
+                    .collect();
+                let drops_keys = proposed.as_ref().map_or_else(Vec::new, |next| {
+                    let own = |law: &colophon_law::Law| -> BTreeSet<String> {
+                        [&law.use_, &law.sensitive, &law.amend, &law.recovery]
+                            .iter()
+                            .flat_map(|rule| rule.keys())
+                            .collect()
+                    };
+                    own(law).difference(&own(next)).cloned().collect()
+                });
+                let homes = proposed.is_some_and(|next| {
+                    use colophon_law::modules::places;
+                    places::homes(law) != places::homes(&next)
+                        || places::main_home(law) != places::main_home(&next)
+                });
                 WaitingLaw {
                     id,
                     by,
@@ -1557,6 +1587,9 @@ impl Account {
                     admits,
                     removes: ids("removed"),
                     widens: ids("access"),
+                    adds_keys,
+                    drops_keys,
+                    homes,
                 }
             })
             .collect()
