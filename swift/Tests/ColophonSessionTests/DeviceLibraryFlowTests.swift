@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import CryptoKit
 import os
 import Testing
@@ -839,6 +840,28 @@ import ColophonHosts
         try #require(await device.kept.syncNow())
         #expect(await device.kept.pairDecisions(device.pair) == waiting)
         #expect(flow.session?.libraryID == device.pair.source)
+    }
+
+    /// With no copy of the kept library here, the check fetches it first. Its home takes the connection and never
+    /// answers: neither a new choice nor leaving the app may wait for it (94 s, gate, Dec 16).
+    @Test(arguments: [false, true])
+    func aHungHomeNeverHoldsANewChoiceOrLeavingTheApp(choosing: Bool) async throws {
+        let device = try await WaitingChoice(PairDecisions(choice: .separate, working: .earlier))
+        defer { device.stop() }
+        let hung = try await HungHome()
+        defer { hung.stop() }
+        var app = device.reader
+        app.homeTransport = hung
+        let flow = device.fixture.flow(app, named: "Reader")
+        await flow.adopt(device.prior)
+        #expect(flow.state == .open(.returning))
+        try await hung.untilHeld()
+        let copy = try flow.keptApp(device.pair.kept).records.resolve()
+        #expect(try copy.listing(prefix: "authority/").isEmpty, "the check is still fetching the library")
+        let started = ContinuousClock.now
+        if choosing { await flow.continueWithoutCombining() } else { await flow.enteredBackground() }
+        #expect(ContinuousClock.now - started < .seconds(1))
+        #expect(flow.decisions(device.pair)?.choice == (choosing ? .notNow : .separate))
     }
 
     @Test func aLaterChoiceIsNeverReplacedByAWaitingOne() async throws {
@@ -4366,6 +4389,44 @@ import ColophonHosts
 
     /// Accepts every request and never answers (the request ends only when its task is cancelled), until `answer()`:
     /// then it passes requests to the home behind it.
+    /// A home behind a real socket: it takes the connection and the request, and never answers. The app's own transport
+    /// sends there.
+    private final class HungHome: HomeTransport, @unchecked Sendable {
+        private let listener: NWListener
+        private let lock = NSLock()
+        private var held: [NWConnection] = []
+        private let inner = URLSessionHomeTransport(allowingLoopbackHTTP: true)
+
+        init() async throws {
+            let parameters = NWParameters.tcp
+            parameters.requiredInterfaceType = .loopback
+            listener = try NWListener(using: parameters)
+            listener.newConnectionHandler = { [weak self] connection in
+                connection.start(queue: .global())
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
+                    guard data != nil, let self else { return }
+                    self.lock.withLock { self.held.append(connection) }
+                }
+            }
+            listener.start(queue: .global())
+            for _ in 0..<250 where (listener.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            try #require((listener.port?.rawValue ?? 0) != 0)
+        }
+
+        func untilHeld() async throws {
+            for _ in 0..<250 where lock.withLock({ held.isEmpty }) { try await Task.sleep(for: .milliseconds(20)) }
+            try #require(!lock.withLock { held.isEmpty }, "the request reached the home")
+        }
+        func stop() { listener.cancel(); lock.withLock { held.forEach { $0.cancel() } } }
+
+        func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            var parts = try #require(URLComponents(string: request.url))
+            parts.scheme = "http"; parts.host = "127.0.0.1"; parts.port = Int(try #require(listener.port).rawValue)
+            return try await inner.send(HttpRequest(ticket: request.ticket, home: request.home, method: request.method, url: try #require(parts.string),
+                                                    headers: request.headers, body: request.body))
+        }
+    }
+
     private actor SilentHome: HomeTransport {
         let home: any HomeTransport
         private(set) var requests = 0
