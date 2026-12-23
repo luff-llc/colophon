@@ -372,33 +372,27 @@ fn classify_listing(
     listing: Vec<String>,
 ) -> Result<BTreeMap<String, Kind>> {
     require(listing.len() <= MAX_LISTING, "the listing is too long")?;
-    let mut kinds = BTreeMap::new();
-    let mut set = BTreeSet::new();
-    for p in listing {
-        match paths::classify(&p) {
-            Some(k) => {
-                set.insert(p.clone());
-                kinds.insert(p, k);
+    // Collected, not inserted one by one: a sorted build of these maps is several times faster at 100,000 paths.
+    let kinds: BTreeMap<String, Kind> = listing
+        .into_iter()
+        .filter_map(|p| {
+            let kind = paths::classify(&p);
+            if kind.is_none() {
+                *ignored += 1;
             }
-            None => *ignored += 1,
+            kind.map(|k| (p, k))
+        })
+        .collect();
+    let unread = kinds.iter().filter(|(p, k)| match k {
+        Kind::Op { namespace, .. } => in_scope(options, namespace) && !ix.have.contains_key(*p),
+        Kind::Live { namespace, .. } => {
+            in_scope(options, namespace) && !ix.live_have.contains_key(*p)
         }
-    }
-    for (p, k) in &kinds {
-        match k {
-            Kind::Op { namespace, .. }
-                if in_scope(options, namespace) && !ix.have.contains_key(p) =>
-            {
-                ix.unread.insert(p.clone());
-            }
-            Kind::Live { namespace, .. }
-                if in_scope(options, namespace) && !ix.live_have.contains_key(p) =>
-            {
-                ix.unread.insert(p.clone());
-            }
-            _ => {}
-        }
-    }
-    ix.listing = set;
+        _ => false,
+    });
+    let mut unread: BTreeSet<String> = unread.map(|(p, _)| p.clone()).collect();
+    ix.unread.append(&mut unread);
+    ix.listing = kinds.keys().cloned().collect();
     Ok(kinds)
 }
 
@@ -533,15 +527,15 @@ impl SavedReader {
     }
 }
 
-/// A record memo chunk whose seal opened at `open`, decoded at `load`.
+/// A record memo chunk the checkpoint names, still sealed: `load` opens its seal and decodes it. The first rows need
+/// none of it, and at 40,000 episodes it is most of the saved state.
 struct PendingChunk {
     namespace: String,
     name: String,
     tag: [u8; 16],
-    plain: Vec<u8>,
+    sealed: Vec<u8>,
 }
 /// A fold part: the fold and the prefix hash of the operations it folded.
-#[derive(Deserialize)]
 struct FoldPart {
     fold: crate::v05::account::FoldSnapshot,
     prefix: String,
@@ -552,16 +546,46 @@ struct FoldPartOut<'a> {
     fold: crate::v05::account::FoldOut<'a>,
     prefix: String,
 }
-/// The state's bytes inside a [`FoldPart`], unparsed.
-#[derive(serde::Deserialize)]
-struct PartState<'a> {
+/// A [`FoldPart`] with its state's bytes unparsed.
+#[derive(Deserialize)]
+struct PartIn<'a> {
     #[serde(borrow)]
-    fold: PartFoldState<'a>,
+    fold: PartFoldIn<'a>,
+    prefix: String,
 }
-#[derive(serde::Deserialize)]
-struct PartFoldState<'a> {
+#[derive(Deserialize)]
+struct PartFoldIn<'a> {
+    namespace: String,
+    print: String,
     #[serde(borrow)]
     state: &'a serde_json::value::RawValue,
+    order: Vec<String>,
+    clock: u64,
+    applied: u64,
+}
+impl FoldPart {
+    /// The part, and its state's own bytes: those are where a late record rewinds to, copied as they are and never
+    /// serialized again.
+    fn parse(plain: &[u8]) -> Option<(Self, std::sync::Arc<[u8]>)> {
+        let part = serde_json::from_slice::<PartIn>(plain).ok()?;
+        let state = part.fold.state.get();
+        let fold = crate::v05::account::FoldSnapshot {
+            namespace: part.fold.namespace,
+            print: part.fold.print,
+            state: serde_json::from_str(state).ok()?,
+            order: part.fold.order,
+            clock: part.fold.clock,
+            applied: part.fold.applied,
+            admitted: Vec::new(),
+        };
+        Some((Self { fold, prefix: part.prefix }, state.as_bytes().into()))
+    }
+}
+/// The scope a saved part is sealed for: the engine's, and the part's own name.
+fn part_scope(scope: &[String], name: &str) -> Vec<String> {
+    let mut ps = scope.to_vec();
+    ps.push(format!("part:{name}"));
+    ps
 }
 
 impl<S: RecordSource> std::fmt::Debug for Engine<S> {
@@ -597,6 +621,18 @@ impl<S: RecordSource> Engine<S> {
         saved: Option<&Saved>,
         now_ms: i64,
     ) -> Result<Self> {
+        Self::open_owned(source, listing, me, options, saved.cloned(), now_ms)
+    }
+
+    /// [`Engine::open`] for a host that hands its saved state over: nothing of it is copied.
+    pub fn open_owned(
+        source: S,
+        listing: Vec<String>,
+        me: Identity,
+        options: EngineOptions,
+        mut saved: Option<Saved>,
+        now_ms: i64,
+    ) -> Result<Self> {
         require(
             crate::v05::encoding::is_lower_hex(&options.account, 64),
             "the account ID is 64 lowercase hex",
@@ -629,7 +665,7 @@ impl<S: RecordSource> Engine<S> {
         scope.dedup();
         let mut mode = OpenMode::Cold;
         let mut body = None;
-        if let Some(s) = saved {
+        if let Some(s) = &saved {
             match seal::open(&s.checkpoint, &options.account, &me, &scope, &key.0)
                 .and_then(|plain| serde_json::from_slice::<checkpoint::Body>(&plain).ok())
             {
@@ -651,7 +687,7 @@ impl<S: RecordSource> Engine<S> {
         let mut account = Account::open_configured(
             objects,
             Vec::new(),
-            saved.map(|s| (s.verifier.as_slice(), &key.0)),
+            saved.as_ref().map(|s| (s.verifier.as_slice(), &key.0)),
             me.clone(),
             now_ms,
             options.waiting,
@@ -695,45 +731,43 @@ impl<S: RecordSource> Engine<S> {
             // judge the same however a medium stores them (a record moved into a pack keeps its memo).
             let mut folds = Vec::new();
             restored = b.index.into_iter().map(|i| (i.path.clone(), i)).collect();
-            if let Some(sv) = saved {
+            if let Some(sv) = saved.take() {
                 // Only the parts the header names, each exactly as it was sealed: a file missing, changed or left
                 // over from another saved state opens what it covered cold, once (the next save writes it again).
                 for name in b.parts.keys().filter(|n| !sv.parts.contains_key(*n)) {
                     bad_parts.push(name.clone());
                 }
-                for (name, bytes) in &sv.parts {
-                    let Some(want) = b.parts.get(name) else { continue };
+                for (name, bytes) in sv.parts {
+                    let Some(want) = b.parts.get(&name) else { continue };
                     // The tag names this sealing exactly (the seal's open below checks it is genuine): no hash
                     // over the part's bytes.
-                    let tag = seal::tag(bytes);
+                    let tag = seal::tag(&bytes);
                     if hex(&tag) != *want {
                         bad_parts.push(name.clone());
                         continue;
                     }
-                    let Some((ns, chunk)) = snapshot::parse_part(name) else {
-                        bad_parts.push(name.clone());
-                        continue;
-                    };
-                    let mut ps = scope.clone();
-                    ps.push(format!("part:{name}"));
-                    let Some(plain) = seal::open(bytes, &options.account, &me, &ps, &key.0) else {
+                    let Some((ns, chunk)) = snapshot::parse_part(&name) else {
                         bad_parts.push(name.clone());
                         continue;
                     };
                     match chunk {
                         true => {
-                            // Records are not needed for the first rows: the chunk is decoded at `load`.
+                            // Records are not needed for the first rows: `load` opens the seal and decodes the chunk.
                             memo_pending.push(PendingChunk {
                                 namespace: ns.to_string(),
                                 name: name.clone(),
                                 tag,
-                                plain,
+                                sealed: bytes,
                             });
                         }
                         false => {
-                            let Some(part) = serde_json::from_slice::<FoldPart>(&plain)
-                                .ok()
-                                .filter(|p| p.fold.namespace == ns)
+                            let ps = part_scope(&scope, &name);
+                            let Some(plain) = seal::open(&bytes, &options.account, &me, &ps, &key.0) else {
+                                bad_parts.push(name.clone());
+                                continue;
+                            };
+                            let Some((part, state)) = FoldPart::parse(&plain)
+                                .filter(|(p, _)| p.fold.namespace == ns)
                             else {
                                 bad_parts.push(name.clone());
                                 continue;
@@ -750,15 +784,6 @@ impl<S: RecordSource> Engine<S> {
                                     },
                                 );
                             }
-                            // The state's own bytes in the part are where a late record rewinds to: copied as
-                            // they are, never serialized again.
-                            let Some(state) = serde_json::from_slice::<PartState>(&plain)
-                                .ok()
-                                .map(|p| std::sync::Arc::<[u8]>::from(p.fold.state.get().as_bytes()))
-                            else {
-                                bad_parts.push(name.clone());
-                                continue;
-                            };
                             folds.push((part.fold, state));
                         }
                     }
@@ -767,7 +792,7 @@ impl<S: RecordSource> Engine<S> {
             account.import_folds(folds);
             // A saved fold answers before the load only when the listing holds exactly the operations it stood for
             // and the part is as long as the fold was: otherwise the folder holds what it never folded.
-            let listed = op_digests(kinds.iter().filter(|(_, k)| matches!(k, Kind::Op { .. })).map(|(p, _)| p));
+            let listed = op_digests(kinds.iter());
             for (ns, cover) in &b.covered {
                 if listed.get(ns).cloned().unwrap_or_else(no_ops_digest) == cover.ops
                     && fold_parts.get(ns).is_some_and(|f| f.len == cover.fold_len)
@@ -1331,11 +1356,18 @@ impl<S: RecordSource> Engine<S> {
     pub fn begin_unlock_epochs(&self) -> Vec<crate::v05::account::EpochAgreement> {
         self.account.begin_unlock_epochs()
     }
-    /// Decodes the saved record memo chunks `open` set aside (their seals already verified) and takes them in.
+    /// Opens and decodes the saved record memo chunks `open` set aside, and takes them in. One that fails its seal opens
+    /// what it covered cold, and the mode says so.
     fn absorb_memo(&mut self) {
         let mut bad = Vec::new();
+        let mut scope = self.options.namespaces.clone();
+        scope.sort();
+        scope.dedup();
         for chunk in std::mem::take(&mut self.memo_pending) {
-            let Some(mut memo) = snapshot::decode_memo(&chunk.plain) else {
+            let ps = part_scope(&scope, &chunk.name);
+            let opened = seal::open(&chunk.sealed, &self.options.account, &self.me, &ps, &self.options.checkpoint_key);
+            drop(chunk.sealed);
+            let Some(mut memo) = opened.and_then(|plain| snapshot::decode_memo(&plain)) else {
                 bad.push(chunk.name);
                 continue;
             };
@@ -1369,6 +1401,7 @@ impl<S: RecordSource> Engine<S> {
             list.sort_by_key(|entry| std::cmp::Reverse(entry.covers.len()));
         }
         if !bad.is_empty() {
+            self.stats.refused_parts += bad.len() as u64;
             self.mode = OpenMode::Invalidated(format!(
                 "saved part(s) failed their seal and open cold: {}",
                 bad.join(", ")
@@ -2203,7 +2236,14 @@ impl<S: RecordSource> Engine<S> {
             covered: {
                 // Every folded namespace, one with no operations too (its fold answers "nothing" before the load).
                 let lengths = self.account.fold_lengths();
-                let mut ops = op_digests(self.ix.have.keys().chain(self.ix.unread.iter()));
+                let held: BTreeMap<&String, Kind> = self
+                    .ix
+                    .have
+                    .keys()
+                    .chain(self.ix.unread.iter())
+                    .filter_map(|p| Some((p, paths::classify(p)?)))
+                    .collect();
+                let mut ops = op_digests(held.iter().map(|(p, k)| (*p, k)));
                 lengths
                     .iter()
                     .map(|(ns, len)| (ns.clone(), *len))
@@ -2453,23 +2493,18 @@ pub fn is_replaceable(path: &str) -> bool {
     path.starts_with("state/") || path.starts_with("heads/")
 }
 /// Per namespace, SHA-256 (hex) over its operation paths in order, each followed by a newline.
-fn op_digests<'a>(list: impl Iterator<Item = &'a String>) -> BTreeMap<String, String> {
-    let mut by_ns: BTreeMap<String, BTreeSet<&'a String>> = BTreeMap::new();
-    for p in list {
-        if let Some(Kind::Op { namespace, .. }) = paths::classify(p) {
-            by_ns.entry(namespace).or_default().insert(p);
+fn op_digests<'a>(sorted: impl Iterator<Item = (&'a String, &'a Kind)>) -> BTreeMap<String, String> {
+    let mut by_ns: BTreeMap<&str, Sha256> = BTreeMap::new();
+    for (p, k) in sorted {
+        if let Kind::Op { namespace, .. } = k {
+            let h = by_ns.entry(namespace).or_default();
+            h.update(p.as_bytes());
+            h.update(b"\n");
         }
     }
     by_ns
         .into_iter()
-        .map(|(ns, set)| {
-            let mut h = Sha256::new();
-            for p in set {
-                h.update(p.as_bytes());
-                h.update(b"\n");
-            }
-            (ns, hex(&h.finalize()))
-        })
+        .map(|(ns, h)| (ns.to_string(), hex(&h.finalize())))
         .collect()
 }
 /// [`op_digests`] of a namespace the listing holds no operation of.

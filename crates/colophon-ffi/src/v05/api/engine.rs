@@ -528,7 +528,7 @@ impl AccountEngine {
         let identity = identity_of(&identity);
         Self::open_with(host, listing, account, namespaces, batch, key, |src, paths, options| {
             let saved = saved?;
-            Ok(Engine::open(src, paths, identity?, options, saved.as_ref(), now_ms)?)
+            Ok(Engine::open_owned(src, paths, identity?, options, saved, now_ms)?)
         })
     }
     /// An engine over the stores a creation returned, keeping the created account unlocked

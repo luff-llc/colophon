@@ -1,5 +1,6 @@
 #if DEBUG
 import ColophonSavedKit
+import ColophonKitStorage
 import Foundation
 import Testing
 @testable import ColophonSession
@@ -41,6 +42,18 @@ import Testing
             if published { break }
         }
         try #require(published)
+
+        // Give a second member its own identity before exporting the rehearsal.
+        let peer = Device(medium: MemoryMedium(files: copy.medium.snapshot().filter { $0.key.hasPrefix("authority/") }),
+                          homes: [HomeConfiguration(endpoint: endpoint, transport: transport)], createWithoutHome: false)
+        await peer.session.restore()
+        peer.session.stopSync()
+        try await approveByCode(joining: peer.session, approving: copy.session)
+        try #require(await copy.session.syncNow())
+        try await relay.tick()
+        _ = await peer.session.syncNow()
+        await peer.session.refresh()
+        try #require(peer.session.phase == .ready && peer.session.memberID != member)
 
         let report = try #require(try DeviceAuthorityCopy.verify(copy.medium.snapshot(), now: Date()))
         let head = try #require(report.branch.last)
@@ -100,6 +113,7 @@ import Testing
         #expect(flow.state == .open(.returning))
         let session = try #require(flow.session)
         defer { session.stopSync() }
+        #expect(session.scheduler === app.scheduler)
         #expect(session.memberID == member)
         #expect(session.libraryID == account)
         let saved = SavedStore(session: session)
@@ -111,6 +125,18 @@ import Testing
             return
         }
         #expect(try await saved.load(ItemsQuery(limit: 10)).get().total == 2)
+        // Only the app returns to the foreground. No socket, explicit reader sync or polling delay.
+        await session.drainSync()
+        await app.scheduler.setMode(.backgroundIdle)
+        try await peer.session.perform(try .saveLink(id: "peer", url: link.appendingPathComponent("peer"), title: "Peer"),
+                                       observed: peer.session.observedRevision)
+        try #require(await peer.session.syncNow())
+        try await relay.tick()
+        #expect(try await saved.load(ItemsQuery(limit: 10)).get().total == 2)
+        await app.scheduler.setMode(.foreground)
+        await session.drainSync()
+        let refreshed = try await saved.load(ItemsQuery(limit: 10)).get()
+        #expect(refreshed.total == 3 && refreshed.rows.contains { $0.id == "peer" })
         #expect(!flow.canChangeKeys)
         #expect(flow.unsentItemsIfLeft == nil)
         await flow.leave()

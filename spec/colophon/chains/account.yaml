@@ -1,11 +1,15 @@
 # The mark stays at 12:34 even as a different device changes the resume position.
 - id: account.replace-player
-  proves: [account.create, account.homes, account.request, account.preview, account.members,
+  proves: [account.create, account.address, account.homes, account.request, account.preview, account.members,
            account.approve, account.access, account.revoke, records.write, records.read,
            sharing.widen-access, sharing.marks-query, sharing.record-ref, ways-in.address]
   steps:
     - do: account.create
-      keep: {account: "$.account", home: "$.home"}
+      keep: {account: "$.account", home: "$.home", address: "$.address"}
+    # `address` prints what `create` did, and both are built from the library ID.
+    - do: account.address
+      expect: {json: {$.address: "{address}", $.account: "{account}", $.home: "{home}"}}
+    - do: account.address
       expect:
         json:
           $.address: "{account} https://home.test"

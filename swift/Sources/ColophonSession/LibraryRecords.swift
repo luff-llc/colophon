@@ -12,6 +12,11 @@ struct LibraryRecords: Sendable {
     let localOnly: Bool
 
     @concurrent static func inspect(_ location: StorageLocation, now: Date) async throws -> Self {
+        try await inspectListed(location, now: now).records
+    }
+
+    /// Also the listing it read, for the open that follows at once.
+    @concurrent static func inspectListed(_ location: StorageLocation, now: Date) async throws -> (records: Self, listing: [MediumEntry]) {
         let medium = try location.resolve()
         let entries = try medium.listing()
         let files = try DeviceAuthorityCopy.files(in: medium, entries: entries)
@@ -23,8 +28,9 @@ struct LibraryRecords: Sendable {
         // This device's own join request (`requests/`) is not a library's records: a device waiting for approval has only that.
         let hasRecords = entries.contains { !$0.path.hasPrefix("requests/") }
         let head = report?.kind == .ok && report?.rollback == false ? report?.branch.last : nil
-        return Self(account: report?.account, verifiedHead: head, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
-                    unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
+        let records = Self(account: report?.account, verifiedHead: head, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
+                           unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
+        return (records, entries)
     }
 
     /// The credential IDs of the passkeys of `rp` that this device's copy of the library history names as current

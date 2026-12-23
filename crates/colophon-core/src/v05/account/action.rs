@@ -2404,7 +2404,8 @@ impl Account {
             && !extra.records.is_empty()
             && !finished.records.is_empty();
         if records_only {
-            if let Some(before) = self.extend_records(&extra.records, self.now_ms) {
+            // A copy goes in: `extra` still names what to take back out when the history refuses it.
+            if let Some(before) = self.extend_records(&mut extra.records.clone(), self.now_ms) {
                 let refusal = finished.records.iter().find_map(|r| {
                     match self.judged_exact(&r.path, &r.bytes) {
                         Some(j)

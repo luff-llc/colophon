@@ -261,6 +261,15 @@ the command and process that hold it. Keep the directory out of Git. `status` re
 computer's files, and first asks the home whether a waiting key has been let in. `--json`
 emits JSON on stdout and errors on stderr. In watch mode each update is a separate JSON line.
 
+## A test home on this machine
+
+A home on this computer with its own certificate authority (a release gate, a device walk) is
+reached by setting `COLOPHON_LOOPBACK_ROOT_PEM` to that authority's root certificate (PEM). The
+root is trusted for this computer's homes only: a loopback address, `localhost`, a name under
+`.localhost`, or a name this computer resolves only to loopback addresses. Every other home keeps
+the system's trust store, so the root can never vouch for a home elsewhere. A root that can't be
+read stops the command. Plain `http` to this computer still needs `COLOPHON_ALLOW_LOOPBACK_HTTP=1`.
+
 ## Keys the JavaScript colophon kept
 
 The JavaScript `colophon` is gone in 0.6.0. A directory it kept (`cli.json`, `member-keys.bin`
@@ -568,9 +577,11 @@ colophon --dir .library-agent mcp --http 8765 --token-file mcp.token
 ```
 
 If forwarding an Origin header, list its exact origin with `--allow-origin`.
-The server catches up with the home when the tools are listed and before each call; a read
-within five seconds of the last catch-up uses this computer's copy, so a run of reads costs
-one round trip. An idle server makes no calls. A catch-up that fails makes that call an error
+The server catches up with the home when it lists tools. Agents, invited apps, servers and
+paired chats catch up before every domain call, even when a helper just read the same book.
+That lets the next read see a removal published at the home. Outside paired chats, an active
+device or controller can reuse a catch-up for five seconds of reads. Writes always catch up
+first. An idle server makes no calls. A catch-up that fails makes that call an error
 with its reason (`rateLimited` with `retryAfter` when the home asked to wait); a write is
 kept on this computer and sent with the next catch-up (`"published": false`).
 
