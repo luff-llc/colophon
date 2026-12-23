@@ -154,7 +154,8 @@ mod unlock;
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
-pub use action::{LawChange, LawEvidence, 
+pub use action::{
+    new_key_statement, proven_key, read_offered_key, LawChange, LawEvidence, UnprovenKey, 
     ActionInfo, AddController, AddMode, CallTarget, Change, Finished, HomeCall, KeyringEdit, PendingAction,
     RevokeKeep, SignerChoice,
 };

@@ -20,8 +20,48 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod writing;
 
-/// Only the law entry uses this authority version.
+/// The marker of 1.0: every entry of a library founded in it, and the law entries of an
+/// earlier one.
 pub const PROTOCOL: &str = "colophon/authority/6";
+/// The domain of the statement a new key signs to prove it is held ([`key_statement`]).
+pub const KEY_DOMAIN: &str = "colophon-law/key/v1";
+
+/// The bytes a key signs to prove it is held before a change of law brings it into `library`:
+/// its descriptor exactly as the entry's `keys[]` carries it, for that library only. It says
+/// nothing about what the key may do, which is the owners' to decide, and it never goes stale:
+/// a key enters a library once.
+pub fn key_statement(library: &str, descriptor: &Value) -> Result<Vec<u8>> {
+    canonical(&json!({"domain": KEY_DOMAIN, "target": library, "key": descriptor}))
+}
+
+/// Check a new key's own signature over [`key_statement`]. A passkey or security key shows it is
+/// present; it need not verify its user, whom the owners' signatures already speak for.
+pub(crate) fn check_key_proof(
+    library: &str,
+    descriptor: &Value,
+    key: &Controller,
+    proof: &Value,
+    prepared: Option<&PreparedKeys>,
+) -> Result<()> {
+    let (signature, assertion) = parse_proof(proof)?;
+    let assertion = assertion.as_ref().map(|(a, c)| crate::v05::signature::AssertionBytes {
+        authenticator_data: a,
+        client_data: c,
+    });
+    let checked = crate::v05::signature::verify_authority_signature_with(
+        key,
+        &key_statement(library, descriptor)?,
+        &signature,
+        assertion,
+        AuthorityRule::Possession,
+        prepared,
+    );
+    if matches!(checked, Ok(crate::v05::signature::Checked::Verified)) {
+        Ok(())
+    } else {
+        Err(bad_signature("a new key's proof is not its own signature"))
+    }
+}
 
 /// The body and issued time an authority receipt can name.
 pub fn recording_target(bytes: &[u8]) -> Option<(String, i64)> {
@@ -123,6 +163,9 @@ pub struct Carried {
     pub removed: Vec<Value>,
     /// For each writing permission lost by a continuing member, its approved digests.
     pub retained: Vec<Value>,
+    /// By key id, the proof of each key in `keys` that does not itself sign the entry
+    /// ([`key_statement`]).
+    pub proofs: BTreeMap<String, Value>,
 }
 
 /// [`signed_body`] for a change that also founds or replaces the laws of accounts this
@@ -166,6 +209,9 @@ pub fn signed_body_with(
         if !items.is_empty() {
             fields[name] = json!(items);
         }
+    }
+    if !carried.proofs.is_empty() {
+        fields["proofs"] = json!(carried.proofs);
     }
     fields["keys"] = json!(keys);
     fields["evidence"] = json!(proofs);
@@ -1260,6 +1306,7 @@ impl State {
         let mut directory = self.signer_directory().clone();
         let mut next = None;
         let mut carried_keys = Vec::new();
+        let mut new_keys = BTreeMap::new();
         for value in fields.array("keys")? {
             carried_keys.push(value.clone());
             let c = Controller::parse(value, "keys[]")?;
@@ -1274,11 +1321,13 @@ impl State {
                     "law descriptor reuses a principal key",
                 )?;
             }
+            new_keys.insert(c.id(), carried_keys.len() - 1);
             require(
                 directory.insert(c.id(), c).is_none(),
                 "law key descriptor already present",
             )?;
         }
+        let key_proofs = fields.opt_value("proofs")?;
         let proofs: BTreeMap<String, Value> = serde_json::from_value(fields.value("evidence")?)
             .map_err(|_| malformed("expected law evidence by signer ID"))?;
         // Keys supplied by a candidate must never populate the retained prefix's cache.
@@ -1296,6 +1345,7 @@ impl State {
             &proofs,
             &prepared,
         )?;
+        self.check_new_keys(&new_keys, &carried_keys, &directory, &proofs, key_proofs, &prepared)?;
         let keys = model::keys_for(&signed, &statement);
         let founded = self.owned_laws(fields.opt_value("accounts")?, law.is_some())?;
         let admitted = self.admitted_members(fields.opt_value("members")?, entry, law.is_some())?;
@@ -1693,6 +1743,50 @@ impl State {
             out.insert(id, *law);
         }
         Ok(out)
+    }
+
+    /// Whether a key a change of law brings in must prove it is held: in a 1.0 library, unless
+    /// the law in force says otherwise.
+    pub(crate) fn proves_new_keys(&self) -> bool {
+        self.is_v1() && self.law_in_force().prove_new_keys
+    }
+
+    /// Every key an entry brings in proves it is held: by signing the entry, or by its own
+    /// signature in `proofs`. A law in force that asks for no proof still has any given checked.
+    fn check_new_keys(
+        &self,
+        new_keys: &BTreeMap<String, usize>,
+        descriptors: &[Value],
+        directory: &BTreeMap<String, Controller>,
+        evidence: &BTreeMap<String, Value>,
+        proofs: Option<Value>,
+        prepared: &PreparedKeys,
+    ) -> Result<()> {
+        let given = match proofs {
+            None => Default::default(),
+            Some(Value::Object(given)) if self.is_v1() && !given.is_empty() => given,
+            Some(_) => return Err(malformed("expected the new keys' proofs by key ID")),
+        };
+        require(
+            given
+                .keys()
+                .all(|id| new_keys.contains_key(id) && !evidence.contains_key(id)),
+            "a proof is for a key the entry brings in and that does not sign it",
+        )?;
+        for (id, index) in new_keys {
+            match given.get(id) {
+                Some(proof) => check_key_proof(
+                    self.account().as_str(),
+                    &descriptors[*index],
+                    &directory[id],
+                    proof,
+                    Some(prepared),
+                )?,
+                None if evidence.contains_key(id) || !self.proves_new_keys() => {}
+                None => return Err(bad_signature("a new key has not proved it is held")),
+            }
+        }
+        Ok(())
     }
 
     fn verify_votes(

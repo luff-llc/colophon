@@ -1378,6 +1378,7 @@ fn entries_evidence_from_fabricated_entries_convicts_nobody() {
 fn activate_on(seq: u64, previous: &str, transition: &[u8], issued_ms: i64, by: &str) -> Vec<u8> {
     use colophon_core::v05::write::{envelope, Header, Kind};
     let header = Header {
+        protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
         seq,
         previous: Some(previous.to_string()),
         issued: format_date(issued_ms),
@@ -2562,6 +2563,7 @@ fn veto_evidence_convicts_only_a_home_that_receipted_in_time_and_witnessed_the_f
     hv["signature"] = json!(b64(&[0u8; 64]));
     let fake_head = canonical(&hv).unwrap();
     let header = Header {
+        protocol: fin_body["protocol"].as_str().unwrap().into(),
         seq: fin_body["seq"].as_u64().unwrap(),
         previous: fin_body["previous"].as_str().map(str::to_string),
         issued: fin_body["issued"].as_str().unwrap().to_string(),
@@ -2777,6 +2779,7 @@ fn prepare_refuses_what_only_finish_would_refuse() {
         shares: vec![],
     };
     let header = Header {
+        protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
         seq: 2,
         previous: Some("0".repeat(64)),
         issued: "2026-11-11T08:00:00Z".into(),
@@ -3142,6 +3145,7 @@ fn kind_body_round_trips_the_candidate_vectors_field_names_and_encoding() {
             continue;
         }
         let header = Header {
+            protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: bv["seq"].as_u64().unwrap(),
             previous: bv["previous"].as_str().map(str::to_string),
             issued: bv["issued"].as_str().unwrap().to_string(),
@@ -3907,6 +3911,7 @@ fn activate_with(
 ) -> Vec<u8> {
     use colophon_core::v05::write::{envelope, Header, Kind};
     let header = Header {
+        protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
         seq,
         previous: Some(previous.to_string()),
         issued: format_date(issued_ms),

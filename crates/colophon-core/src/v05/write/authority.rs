@@ -399,6 +399,7 @@ pub fn prepare_genesis(p: &GenesisParams, now_ms: i64) -> Result<PendingBatch> {
         keyring: p.keyring.clone(),
     }
     .body(&Header {
+        protocol: super::AUTHORITY_PROTOCOL.into(),
         seq: 1,
         previous: None,
         issued: format_date(p.issued_ms),
@@ -450,6 +451,7 @@ pub(crate) fn next_header(state: &State, issued_ms: i64, by: &str) -> Result<Hea
         "issued is earlier than the preceding entry's",
     )?;
     Ok(Header {
+        protocol: state.protocol().into(),
         seq: state.history().len() as u64 + 1,
         previous: state.history().last().cloned(),
         issued: format_date(issued_ms),
@@ -1657,6 +1659,7 @@ fn prepare_activate_resolve(
         )));
     }
     let header = Header {
+        protocol: state.protocol().into(),
         seq: a_seq
             .checked_add(1)
             .ok_or_else(|| malformed("seq overflow"))?,

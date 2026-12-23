@@ -1,0 +1,157 @@
+// What a law means, in plain JavaScript: reading a law file, who speaks for whom, what is
+// permitted. Checked against crates/colophon-law/conformance/vectors.jsonl by run.mjs.
+
+export class Refused extends Error {
+  constructor(code, why) {
+    super(`${code}: ${why}`);
+    this.code = code;
+  }
+}
+export const need = (ok, why, code = "malformed") => {
+  if (!ok) throw new Refused(code, why);
+};
+
+export const LEVELS = ["use", "sensitive", "amend"];
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isNat = (v) => Number.isSafeInteger(v) && v >= 0;
+
+/** An object with every `required` field, and no field outside `required` and `optional`. */
+export function closed(v, required, optional = []) {
+  need(isObject(v), "expected an object");
+  for (const f of required) need(Object.hasOwn(v, f), `${f} is missing`);
+  for (const f of Object.keys(v)) need(required.includes(f) || optional.includes(f), `unknown field ${f}`);
+  return v;
+}
+
+export function byCodePoint(a, b) {
+  return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
+export function canonical(v) {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (!isObject(v)) return JSON.stringify(v);
+  const fields = Object.keys(v).sort(byCodePoint);
+  return `{${fields.map((f) => `${JSON.stringify(f)}:${canonical(v[f])}`).join(",")}}`;
+}
+export const same = (a, b) => canonical(a) === canonical(b);
+
+function checkRule(v) {
+  if (v === "anyone" || v === "nobody") return;
+  need(isObject(v), "unknown rule");
+  if ("key" in v) need(typeof closed(v, ["key"]).key === "string", "key is text");
+  else if ("account" in v) {
+    closed(v, ["account", "level"]);
+    need(typeof v.account === "string" && LEVELS.includes(v.level), "an account at a level");
+  } else if ("atLeast" in v) {
+    closed(v, ["atLeast", "of"]);
+    need(isNat(v.atLeast) && Array.isArray(v.of), "a count of a list");
+    v.of.forEach(checkRule);
+  } else {
+    const op = "both" in v ? "both" : "either";
+    closed(v, [op]);
+    need(Array.isArray(v[op]) && v[op].length === 2, `${op} takes two rules`);
+    v[op].forEach(checkRule);
+  }
+}
+
+export const RULES = ["use", "sensitive", "amend", "veto", "recovery"];
+
+/**
+ * A law file with its defaults written in: the normal form. Throws `newerFormat` for a later
+ * version of the language and `malformed` for anything else that is not a law.
+ */
+export function readLaw(file) {
+  need(isObject(file), "a law is an object");
+  if ("version" in file) {
+    need(isNat(file.version) && file.version > 0, "version");
+    need(file.version === 1, `law version ${file.version}`, "newerFormat");
+  }
+  closed(file, ["use", "sensitive", "amend", "defaultLevel"],
+    ["levels", "grants", "revision", "amendDelay", "veto", "recovery", "recoveryDelay", "version"]);
+  const law = { levels: {}, grants: [], revision: 0, amendDelay: 0, veto: "nobody", recovery: "nobody",
+    recoveryDelay: 0, version: 1, ...file };
+  RULES.forEach((r) => checkRule(law[r]));
+  need(LEVELS.includes(law.defaultLevel), "defaultLevel");
+  need(isObject(law.levels) && Object.values(law.levels).every((l) => LEVELS.includes(l)), "levels");
+  for (const f of ["revision", "amendDelay", "recoveryDelay"]) need(isNat(law[f]), f);
+  need(Array.isArray(law.grants), "grants");
+  law.grants = law.grants.map((given) => {
+    closed(given, ["id", "holder", "acts"], ["passOn", "reach", "since", "expires", "cap", "budget"]);
+    const g = { passOn: false, reach: "use", since: 0, ...given };
+    checkRule(g.holder);
+    need(typeof g.id === "string" && typeof g.passOn === "boolean" && LEVELS.includes(g.reach), "a grant");
+    need(Array.isArray(g.acts) && g.acts.every((a) => typeof a === "string"), "acts");
+    for (const f of ["since", "expires", "cap", "budget"]) need(!(f in g) || isNat(g[f]), f);
+    need(g.since <= law.revision, "a grant stamped later than its law");
+    return g;
+  });
+  need(new Set(law.grants.map((g) => g.id)).size === law.grants.length, "two grants with one id");
+  return law;
+}
+
+const parts = (rule) => rule.of ?? rule.both ?? rule.either ?? [];
+export const keysOf = (rule) => (rule.key !== undefined ? [rule.key] : parts(rule).flatMap(keysOf));
+export const accountsOf = (rule) => (rule.account !== undefined ? [rule.account] : parts(rule).flatMap(accountsOf));
+
+/** Do `keys` together meet `rule`? An account speaks when its own law, at that level, is met. */
+export function speaks(world, keys, rule) {
+  const met = new Set();
+  const holds = (r) => {
+    if (r === "anyone") return true;
+    if (r === "nobody") return false;
+    if (r.key !== undefined) return keys.includes(r.key);
+    if (r.account !== undefined) return met.has(`${r.level} ${r.account}`);
+    if (r.both) return r.both.every(holds);
+    if (r.either) return r.either.some(holds);
+    return r.of.filter(holds).length >= r.atLeast;
+  };
+  // The least set closed under the laws: a loop of accounts never starts itself.
+  for (let size = -1; size !== met.size; ) {
+    size = met.size;
+    for (const [id, law] of Object.entries(world))
+      for (const level of LEVELS) if (holds(law[level])) met.add(`${level} ${id}`);
+  }
+  return holds(rule);
+}
+
+export const levelOf = (law, act) => (Object.hasOwn(law.levels, act) ? law.levels[act] : law.defaultLevel);
+const live = (now) => (x) => now === undefined || x.expires === undefined || now <= x.expires;
+
+/** May `keys` do `act` in `target` at `now` (seconds)? */
+export function permits(world, keys, target, act, now) {
+  const law = world[target];
+  if (!law) return false;
+  const level = levelOf(law, act);
+  if (speaks(world, keys, law[level])) return true;
+  if (level === "amend") return false;
+  return law.grants.some((g) => live(now)(g) && g.acts.includes(act) &&
+    LEVELS.indexOf(level) <= LEVELS.indexOf(g.reach) && speaks(world, keys, g.holder));
+}
+
+/** The law in force once `next` replaces `old`. */
+export function install(old, next) {
+  const revision = old.revision + 1;
+  const grants = next.grants.map((g) => {
+    const before = old.grants.find((o) => o.id === g.id);
+    return before && same({ ...g, since: before.since }, before) ? before : { ...g, since: revision };
+  });
+  return { ...next, revision, grants };
+}
+
+export function readStatement(s) {
+  const what = isObject(s) && "act" in s ? "act" : "amend";
+  closed(s, ["domain", "target", what, "seen"]);
+  need([s.domain, s.target, s[what]].every((t) => typeof t === "string"), "statement text");
+  need(Array.isArray(s.seen), "seen");
+  for (const p of s.seen) {
+    closed(p, ["account", "revision"]);
+    need(typeof p.account === "string" && isNat(p.revision), "seen");
+  }
+  return s;
+}
+/** Every account seen is held, once, in rising order; and, unless `anyRevision`, is current. */
+export const seenHolds = (world, seen, anyRevision = false) =>
+  seen.every((p, i) => world[p.account] && (anyRevision || world[p.account].revision === p.revision) &&
+    (i === 0 || byCodePoint(seen[i - 1].account, p.account) < 0));
+/** Only the accounts the statement has seen may help its signers. */
+export const visible = (world, seen) =>
+  Object.fromEntries(Object.entries(world).filter(([id]) => seen.some((p) => p.account === id)));

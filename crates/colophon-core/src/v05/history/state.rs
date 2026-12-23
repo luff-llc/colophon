@@ -285,6 +285,8 @@ pub struct State {
     pub(super) constitution: super::law::Constitution,
     pub(super) libraries: super::law::LibrarySnapshot,
     pub(crate) account: AccountId,
+    /// The marker every entry of this library carries: the one its genesis has.
+    pub(super) protocol: String,
     #[serde(default)]
     pub(crate) combined_into: Option<CombinedLibrary>,
     #[serde(default)]
@@ -564,6 +566,14 @@ impl State {
     /// Account identifier.
     pub fn account(&self) -> &AccountId {
         &self.account
+    }
+    /// Whether the library was founded in 1.0: its genesis has the 1.0 marker.
+    pub fn is_v1(&self) -> bool {
+        self.protocol == super::law::PROTOCOL
+    }
+    /// The marker every entry of this library but a law entry carries.
+    pub fn protocol(&self) -> &str {
+        &self.protocol
     }
     /// Held history digests from seq 1.
     pub fn history(&self) -> &[String] {
@@ -1340,6 +1350,7 @@ pub(crate) fn genesis(
         libraries: Default::default(),
         prepared: prepared.clone(),
         account: AccountId::of_genesis(&e.env.body),
+        protocol: e.protocol().to_owned(),
         combined_into: None,
         combined_history_readers: BTreeSet::new(),
         combined_test_copy: None,
@@ -2746,6 +2757,11 @@ fn check_entry_header(s: &State, e: &Entry) -> Step<()> {
     if s.combined_frozen() {
         return Err(Failure::Refused(crate::v05::Reason::NotGranted).into());
     }
+    // One marker throughout. A library founded before 1.0 has the 1.0 marker on law entries only.
+    crate::v05::require(
+        e.protocol() == s.protocol || e.is_law(),
+        "the entry's version is not its library's",
+    )?;
     Ok(())
 }
 

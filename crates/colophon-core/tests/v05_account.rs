@@ -5234,6 +5234,7 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
     };
     let body = Kind::LibraryCombined(late)
         .body(&Header {
+            protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: seq + 1,
             previous: Some(previous),
             issued: successor.at.clone(),

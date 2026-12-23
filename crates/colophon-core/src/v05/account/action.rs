@@ -11,7 +11,9 @@
 use super::{Account, Changes, Incoming};
 
 mod law;
-pub use law::{LawChange, LawEvidence};
+pub use law::{
+    new_key_statement, proven_key, read_offered_key, LawChange, LawEvidence, UnprovenKey,
+};
 use crate::crypto::Entropy;
 use crate::v05::calls::CallConfig;
 use crate::v05::descriptor::{Controller, MemberRule, Role};
