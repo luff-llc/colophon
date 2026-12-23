@@ -3,6 +3,7 @@
 ## 0.8.0 (unreleased)
 
 - **An agent can follow along.** `colophon follow` keeps a live connection to the home, and `colophon now` says what the person is doing at this moment: the episode that plays and where it is, what was just said in it, their latest notes and what else changed. It reads only the parts its key was let into, and removing the key ends it. `examples/openclaw-follow` tells an OpenClaw agent before each reply; `docs/cli.md` has the hook for Claude Code.
+- **`NowPlayingPublisher`** (Swift): an app says what its player plays with one call, over the stream its `Library` already keeps (`Library.onHomeStream`).
 
 ## 0.7.0 (10 December 2026)
 

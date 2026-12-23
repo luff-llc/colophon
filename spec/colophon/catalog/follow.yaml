@@ -22,12 +22,18 @@
   design: []
   depends_on: []
   impact: high
-  applies_to: [cli]
+  applies_to: [cli, swift, kotlin, js]
   platforms:
     cli:
       status: implemented
       source: [crates/colophon-cli/src/follow.rs#run, crates/colophon-cli/src/now.rs#context]
       tests: [crates/colophon-cli/tests/follow_relay.rs#an_agent_follows_what_plays]
+    swift:
+      status: partial
+      source: [swift/Sources/ColophonListeningKit/NowPlayingPublisher.swift#NowPlayingPublisher, swift/Sources/ColophonHosts/Library.swift#onHomeStream]
+      tests: [swift/Tests/ColophonHostsTests/NowPlayingPublisherTests.swift#whatPlaysIsHeardAndTheOneThatPlaysKeepsTheRole]
+    kotlin: {status: missing, source: [], tests: []}
+    js: {status: missing, source: [], tests: []}
   acceptance:
     - given: An agent's key that may read podcasts, and a phone that publishes what plays
       when: The phone starts, pauses or changes an episode

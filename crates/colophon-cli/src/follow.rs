@@ -131,11 +131,13 @@ pub(crate) fn run(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             }
         }
     }
+    // Players publish through the main home (`Library.onHomeStream` in Swift), so it is followed.
     let home = session
         .engine
         .exchange_homes()
         .into_iter()
-        .find(|h| !h.endpoints.is_empty())
+        .filter(|h| !h.endpoints.is_empty())
+        .max_by_key(|h| h.primary)
         .ok_or_else(|| CliError::refused("unavailable", "This library has no home yet, so there is nothing to follow."))?
         .id;
     let seed = fresh()?;

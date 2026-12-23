@@ -220,7 +220,7 @@ and 3.
 What the agent is told goes to the model it runs on, like everything else in your chat with it.
 
 How soon a play or a pause shows depends on the app that plays. One that publishes what plays
-(`NowPlayingSession` in ColophonListeningKit) is heard at once. For any other, `follow` shows the
+(`NowPlayingPublisher` in ColophonListeningKit) is heard at once. For any other, `follow` shows the
 place it last saved and says that whether it still plays isn't known.
 
 `now` alone prints the same for a person, and `--json now` for a program. When `follow` isn't
