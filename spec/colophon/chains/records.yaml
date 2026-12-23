@@ -31,11 +31,13 @@
       keep: {pending: "$.proposals[0]"}
       expect:
         json:
-          $.proposals: ["{pending}"]
           "$.proposals[0].id": "{first}"
           "$.proposals[0].proposer": "{member}"
           "$.proposals[0].state": pending
           "$.proposals[0].payload.title": Dune
+    # The retries and the refused calls added nothing: it is the only one.
+    - do: records.proposals
+      expect: {json: {$.proposals: ["{pending}"]}}
     - do: records.books
       expect: {json: {$.result.value.value.rows: []}}
     - do: records.resolve
