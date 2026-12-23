@@ -10,6 +10,13 @@ main = "main"
 # without a passing record of it.
 check = ["bash", "scripts/release-check.sh"]
 
+[reuse]
+# What makes two release checks the same check, beyond the source tree and the command:
+# the tools release-check.sh and test-js.sh put first on PATH, as they run them. A passing
+# result for the same key is reused (`edition check`); `--fresh` runs it again.
+toolchain = [["bash", "-c", "export PATH=\"$HOME/.cargo/tools/wasm-bindgen-0.2.130/bin:/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$PATH\"; rustc -Vv; cargo -V; rustup target list --installed; bun --version; node --version; npm --version; openssl version; wasm-bindgen --version"]]
+env = ["RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_BUILD_TARGET", "RUSTUP_TOOLCHAIN"]
+
 [tags]
 final = "v{version}"
 prerelease = "v{version}-rc.{n}"
@@ -165,6 +172,10 @@ checks = ["rust"]
 run = ["{var.home_kit_script}", "release", "{commit}"]
 env = { HOLDER = "{var.holder}", COLOPHON_HOME_SITE = "{var.staging_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
 probe = ["curl", "-fsS", "https://colophon.toolsperson.com/healthz"]
+# One session owns each home at a time (Galley D99/D100): the deploy runs inside
+# `galley deploy run`, which refuses unless this session owns the host. `pass` tells it
+# which session is calling, since Edition clears the environment.
+owner = { run = ["galley", "deploy", "run", "{target_host}", "--op", "deploy", "--commit", "{commit}", "--"], pass = ["GALLEY_SESSION", "GALLEY_HARNESS", "GALLEY_HOST", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GROK_SESSION_ID", "MUSE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "OPENCLAW_SESSION_ID", "TERM_SESSION_ID", "ITERM_SESSION_ID", "TMUX_PANE", "WT_SESSION", "SSH_TTY"] }
 
 # prod: a final vX.Y.Z tag on release/X.Y, on the remote. The home kit additionally
 # accepts only the commit its production settings pin, so an upgrade is a reviewed
@@ -179,3 +190,7 @@ checks = ["rust"]
 run = ["{var.home_kit_script}", "release", "{commit}"]
 env = { HOLDER = "{var.holder}", COLOPHON_HOME_SITE = "{var.production_site}", SSH_AUTH_SOCK = "{var.ssh_auth_sock}" }
 probe = ["curl", "-fsS", "https://colophon.luff.works/healthz"]
+# One session owns each home at a time (Galley D99/D100): the deploy runs inside
+# `galley deploy run`, which refuses unless this session owns the host. `pass` tells it
+# which session is calling, since Edition clears the environment.
+owner = { run = ["galley", "deploy", "run", "{target_host}", "--op", "deploy", "--commit", "{commit}", "--"], pass = ["GALLEY_SESSION", "GALLEY_HARNESS", "GALLEY_HOST", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GROK_SESSION_ID", "MUSE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "OPENCLAW_SESSION_ID", "TERM_SESSION_ID", "ITERM_SESSION_ID", "TMUX_PANE", "WT_SESSION", "SSH_TTY"] }

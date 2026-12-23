@@ -15,9 +15,11 @@ public struct MediumWrite: Equatable, Sendable {
 }
 
 public enum StorageError: Error, Equatable, Sendable {
-    /// The medium cannot answer now (iCloud download pending, a container that is inaccessible, a read
-    /// that failed). Never read as "empty".
+    /// The medium cannot answer now (a container that is inaccessible, a read that failed). Never read as "empty".
     case unavailable(String)
+    /// iCloud holds this many of the library's files (at least) and this device doesn't: they were asked for. Never
+    /// read as "empty", and nothing is written while files are missing.
+    case downloading(Int)
     /// The folder lock stayed busy. A write returning this error has not started its batch.
     case busy
     case invalidPath(String)
@@ -29,6 +31,7 @@ extension StorageError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unavailable(let reason): reason
+        case .downloading(let files): "iCloud download pending: \(files) files"
         case .busy: "The library is busy. Try again."
         case .invalidPath(let path): "Invalid record path: \(path)"
         case .conflict(let path): "Immutable record conflict: \(path)"

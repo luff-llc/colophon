@@ -295,6 +295,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .libraryDidNotOpen: "The library on \(thisDevice) didn’t open. Your items are still there."
         case .changedMeanwhile: "The libraries changed while this ran. Try again."
         case .homeUnreachable: "Your home couldn’t be reached. Check the connection and try again."
+        case .iCloudStopped: "iCloud hasn’t sent all of your library yet. Check that \(thisDevice) is online, is signed in to iCloud and has free storage, then try again. Your items are still in iCloud."
         case .earlierHomeUnreachable: "The home of \(appName)’s earlier library couldn’t be reached. Check the connection and try again."
         }
     }
@@ -318,7 +319,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .homeFull: return "That home has no room for another library right now. Try again later; nothing changed."
         case .passkeyLibraryNotReached:
             return "Your passkey’s library couldn’t be reached, so \(appName) made a new library on \(thisDevice). You can open your other library later from Settings > Library > \(Page.useExisting)."
-        case .passkeyNotForLibrary: return "That passkey belongs to another app’s library, so it can’t open this one. Choose another, or set this library aside."
+        // The passkey carries no library ID: an older passkey, or a sign-in passkey of the same domain. It belongs to no
+        // library at all, so naming another app's library would send the person looking for one that isn't there.
+        case .passkeyNotForLibrary:
+            return "That passkey isn’t a library passkey, so it can’t open a library. Library passkeys are named “LUFF library, made in …”. If your library has none, choose \(SignIn.askAnother) instead."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
         case .suggestionUnconfirmed: return "Your choice was saved here. The library’s decision couldn’t be confirmed."
