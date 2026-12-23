@@ -114,8 +114,9 @@ import Observation
     /// The open used it: the folder is looked at once more after the first rows, for what another process wrote meanwhile.
     @ObservationIgnored private var rechecksFolder = false
     @ObservationIgnored private var packTask: Task<Void, Never>?
-    /// How long syncing stays quiet before what it brought is packed.
+    /// How long a sync must bring nothing more before what it brought is packed, and how many such waits at most.
     nonisolated static let packDelay: Duration = .seconds(30)
+    nonisolated static let packWaits = 4
     /// The library holds saved changes on this device. Known without reading the folder.
     private(set) var hasItems = false
     @ObservationIgnored private var usable = false
@@ -991,17 +992,30 @@ import Observation
         externalChange()
     }
 
-    /// Packs what a big sync wrote once syncing has been quiet for `packDelay`: otherwise every open until the next
-    /// packing walks each record as its own file. Each later pass that wrote more starts the wait again.
+    /// Packs what a big sync wrote once a whole `packDelay` brought nothing more: otherwise every open until the next
+    /// packing walks each record as its own file. A pass that wrote nothing doesn't start the wait again, and a library
+    /// that never goes quiet is packed after `packWaits` of them.
     private func packAfterSync() async {
-        guard await worker.wantsPacking, !suspended else { return }
-        packTask?.cancel()
-        packTask = Task { [weak self] in
-            do { try await Task.sleep(for: Self.packDelay) } catch { return }
-            guard let self, !suspended, await !worker.hasDeferredLoad else { return }
+        guard packTask == nil, await worker.wantsPacking, !suspended, packTask == nil else { return }
+        packTask = Task { [weak self, worker] in
+            guard await Self.settled(every: Self.packDelay, atMost: Self.packWaits, written: { await worker.looseWrites }) else { return }
+            guard let self else { return }
+            packTask = nil
+            guard !suspended, await !worker.hasDeferredLoad else { return }
             let packJob = packJob
             schedule { await $0.fire(packJob, .foreground) }
         }
+    }
+    /// Waits until `written` stays the same for one `delay`, or for `most` of them. False when cancelled.
+    nonisolated static func settled(every delay: Duration, atMost most: Int, written: @Sendable () async -> Int) async -> Bool {
+        var seen = await written()
+        for _ in 0..<most {
+            do { try await Task.sleep(for: delay) } catch { return false }
+            let now = await written()
+            if now == seen { break }
+            seen = now
+        }
+        return !Task.isCancelled
     }
 
     private func deferredLoadFinished(_ loaded: Bool) async {

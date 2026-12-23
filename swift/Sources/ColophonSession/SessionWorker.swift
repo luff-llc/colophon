@@ -3465,7 +3465,7 @@ actor SessionWorker {
     /// Whether the folder holds saved changes, by the last listing and the writes since.
     private var hasItems = false
     /// Records written since the last packing: a big sync leaves thousands of loose files.
-    private var looseWrites = 0
+    private(set) var looseWrites = 0
     /// Enough loose records were written that the folder is worth packing.
     var wantsPacking: Bool { looseWrites >= Self.packBatch }
 
