@@ -403,6 +403,7 @@ impl Account {
             LawChange::Amend(built.law)
         };
         carried.accounts = built.created;
+        carried.founded = built.nonces;
         let mut evidence = self.law_evidence(change, keys, signers, carried)?;
         // A member the act ends keeps what this device holds of its writing.
         for member in st.members_ended(&evidence_law(&evidence.change)) {

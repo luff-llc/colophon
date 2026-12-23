@@ -129,6 +129,12 @@ impl<'a> Args<'a> {
     }
 }
 
+/// The change with the nonce its new account's id was derived with, which readers check the id by.
+fn founded(mut change: Change, id: String, nonce: String) -> Change {
+    change.nonces.insert(id, nonce);
+    change
+}
+
 /// Build the change one named act asks for, against the law in force of `account`.
 ///
 /// `app.add` and `machine.add` take a `nonce`; the new account's id is derived from its founding
@@ -166,7 +172,7 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
         "app.add" => {
             let (keys, nonce, scope) = (a.texts("keys")?, a.text("nonce")?, a.scope()?);
             let id = crate::store::account_id(&actors::owned_law(account, &keys)?, &nonce);
-            actors::app_add(law, account, &id, &keys, &scope)?
+            founded(actors::app_add(law, account, &id, &keys, &scope)?, id, nonce)
         }
         "app.access" => {
             let (id, scope) = (a.text("account")?, a.scope()?);
@@ -177,7 +183,7 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
             let (key, nonce, scope) = (a.text("key")?, a.text("nonce")?, a.scope()?);
             let founding = actors::owned_law(account, std::slice::from_ref(&key))?;
             let id = crate::store::account_id(&founding, &nonce);
-            actors::machine_add(law, account, &id, &key, &scope)?
+            founded(actors::machine_add(law, account, &id, &key, &scope)?, id, nonce)
         }
         "machine.remove" => Change::of(actors::machine_remove(law, &a.text("account")?)?),
         "agent.add" => {
