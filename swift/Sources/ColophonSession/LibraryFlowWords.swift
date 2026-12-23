@@ -38,6 +38,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case "library": "app settings"
         case "library.purchases": "purchases"
         case "library.names": "names"
+        case "library.tiers": "access tiers"
         case "reading.projects": "reading projects"
         // A part this list doesn't know: its last word, never the dotted name.
         default: namespace.split(separator: ".").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? namespace

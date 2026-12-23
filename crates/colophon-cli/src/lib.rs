@@ -28,6 +28,7 @@ mod purchases;
 pub mod relay;
 pub mod saved;
 pub mod state;
+mod tiers;
 pub mod transport;
 pub mod words;
 

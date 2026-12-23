@@ -240,7 +240,7 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
 ### Display names
 
 Install [the names kind](../kinds/library.names.kinds.json) with
-`colophon namespace add library.names --kinds kinds/library.names.kinds.json`. Open this
+`colophon namespace add library.names`. Open this
 namespace to the devices that should see the names. The writing device needs a write grant
 and a same-account controller proof recorded using `members link`. Use the current device
 member ID after the namespace command applies.
@@ -249,6 +249,20 @@ member ID after the namespace command applies.
 controller or member ID. Use the same command with the previous name to undo a rename.
 Devices with read access can look up the name with
 `colophon read library.names displayName '{"id":"<id>"}'`.
+
+### Access tiers
+
+`colophon tier` lists from where the pages of each part of the library can be opened:
+`local` (the computer that serves them), `tailnet` (your Tailscale network), `tunnel` (over the
+internet, after signing in) or `public` (anyone with the address). Every part starts at `local`.
+
+`colophon tier <part> tailnet` changes one. Reaching further asks first, or needs `--yes`;
+`--dry-run` shows the change. The first change adds the `library.tiers` part to the library and
+records that this computer's device belongs to the holder of the library's key, because only such
+a device may write a tier. A server that shows pages needs read access to `library.tiers`.
+
+A tier gives no one access. Who may read or change a part is still its grants alone. Servers
+enforce it with [the page guard](server-calls.md#show-and-enforce-access-tiers).
 
 ## State directory
 

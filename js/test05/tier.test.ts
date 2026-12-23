@@ -1,0 +1,68 @@
+import { beforeAll, expect, test } from 'bun:test';
+import { checkTierListener, markedTier, pageTier, tierGuard, tierMark, tierWords, type AccessTier } from '../src/server/index.js';
+import { init } from '../src/session/index.js';
+
+beforeAll(async () => { await init(); });
+
+const TIERS: readonly AccessTier[] = ['local', 'tailnet', 'tunnel', 'public'];
+const PEER: Record<AccessTier, string> = { local: '127.0.0.1', tailnet: '100.101.102.103', tunnel: '127.0.0.1', public: '203.0.113.9' };
+const html = (body: string, headers: Record<string, string> = {}) =>
+  new Response(body, { headers: { 'Content-Type': 'text/html; charset=utf-8', ...headers } });
+const ask = (listener: AccessTier, body: () => Response, headers: Record<string, string> = {}, peer = PEER[listener]) =>
+  tierGuard(listener, body)(new Request('http://pages.test/', { headers }), peer);
+
+test('a page is shown exactly where its tier reaches, and says which tier it has', async () => {
+  for (const page of TIERS) for (const listener of TIERS) {
+    const answer = await ask(listener, () => html(`<body>${tierMark(page)}secret</body>`));
+    const reaches = TIERS.indexOf(listener) <= TIERS.indexOf(page);
+    expect(answer.status).toBe(reaches ? 200 : 404);
+    const text = await answer.text();
+    expect(text.includes('secret')).toBe(reaches);
+    if (reaches) {
+      expect(answer.headers.get('Colophon-Tier')).toBe(page);
+      expect(text).toContain(tierWords(page).about);
+    }
+  }
+});
+
+test('a page that does not say its tier is not shown on any listener', async () => {
+  for (const listener of TIERS) for (const page of [
+    () => html('<body>secret</body>'),
+    // Text about the mark is not the mark.
+    () => html('<body>secret &lt;p class="colophon-tier" data-colophon-tier="public"></body>'),
+    () => html(tierMark('public') + 'secret', { 'Content-Encoding': 'gzip' }),
+  ]) {
+    const answer = await ask(listener, page);
+    expect(answer.status).toBe(500);
+    expect(await answer.text()).not.toContain('secret');
+  }
+  expect(markedTier(tierMark('public') + tierMark('tailnet'))).toBe('tailnet');
+});
+
+test('a tunnel pointed at a nearer listener is refused before the handler runs', async () => {
+  let ran = 0;
+  const page = () => { ran++; return html(tierMark('public')); };
+  expect((await ask('local', page, { 'CF-Ray': '1' })).status).toBe(403);
+  expect((await ask('tailnet', page, { 'Tailscale-Funnel-Request': '?1' }, '127.0.0.1')).status).toBe(403);
+  expect((await ask('tailnet', page, {}, '192.168.1.4')).status).toBe(403);
+  expect((await tierGuard('local', page)(new Request('http://pages.test/'), undefined)).status).toBe(403);
+  expect(ran).toBe(0);
+  expect((await ask('tunnel', page, { 'CF-Ray': '1' })).status).toBe(200);
+  expect(() => checkTierListener('tailnet', '0.0.0.0')).toThrow('Tailscale');
+});
+
+test('a page of several parts takes the nearest declared tier, and an unreadable one is local', async () => {
+  const declared: Record<string, unknown> = {
+    notes: { value: { id: 'notes', tier: 'public' } }, 'reading.saved': { value: { id: 'reading.saved', tier: 'tailnet' } },
+    odd: { value: { tier: 'everywhere' } }, refused: { ok: false, reason: 'notGranted' }, none: null,
+  };
+  const session = { query: async (_: string, __: string, args: string) => {
+    const { id } = JSON.parse(args) as { id: string };
+    if (id === 'throws') throw new Error('not configured');
+    return JSON.stringify(declared[id] ?? null);
+  } };
+  expect(await pageTier(session, ['notes'])).toBe('public');
+  expect(await pageTier(session, ['notes', 'reading.saved'])).toBe('tailnet');
+  for (const id of ['odd', 'refused', 'none', 'throws']) expect(await pageTier(session, ['notes', id])).toBe('local');
+  expect(await pageTier(session, [])).toBe('local');
+});

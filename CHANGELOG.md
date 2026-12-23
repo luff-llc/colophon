@@ -2,6 +2,9 @@
 
 ## 0.8.0 (unreleased)
 
+- **Access tiers.** Each part of a library says from where its pages can be opened: `local`, `tailnet`, `tunnel` or `public`. The owner sets it with `colophon tier`, as a signed record in the new catalog namespace `library.tiers`; a part with no record is `local`. In `@colophon/core/server`, `tierGuard` refuses an HTML page that does not show its tier, one asked for from further away than its tier, and a request that a proxy carried in from beyond the listener's network. A tier gives no one access.
+- **`namespace add`** declares a catalog namespace with its own kinds, without `--kinds`. `members` no longer tries to check a proof that marks the owner's own device.
+
 ## 0.7.0 (10 December 2026)
 
 - **Much faster.** These are Register medians on one Mac mini against 0.7.0-dev at 67f9af08; the records are in `register/records/` and the method is in the perf doc.
