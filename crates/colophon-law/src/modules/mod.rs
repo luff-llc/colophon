@@ -53,6 +53,8 @@ pub(crate) fn refuse<T>(why: impl Into<String>) -> Result<T, Refused> {
 pub struct Change {
     pub law: Law,
     pub created: BTreeMap<AccountId, Law>,
+    /// For each created account, the nonce its id was derived with ([`crate::store::account_id`]).
+    pub nonces: BTreeMap<AccountId, String>,
 }
 
 impl Change {
@@ -60,6 +62,7 @@ impl Change {
         Change {
             law,
             created: BTreeMap::new(),
+            nonces: BTreeMap::new(),
         }
     }
 }

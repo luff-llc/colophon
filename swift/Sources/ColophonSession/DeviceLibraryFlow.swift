@@ -3820,9 +3820,9 @@ import os
                                       holder: session?.memberID, audiences: [])
             let controller = try accountControllerJson(controller: spec)
             guard let object = try JSONSerialization.jsonObject(with: Data(controller.utf8)) as? [String: Any] else { return nil }
-            // The proof that this device holds the key it asks to add: `colophon keys add` refuses a request without
-            // it when the library's law is in force, and any proof by another key.
-            let proof = try await app.keychain.ownerKeys.sign(body: Self.keyRequestProofBody(account: account, controller: object))
+            // The proof that this device holds the key it asks to add. The change of law that lets the key in carries
+            // it, so `colophon keys add` refuses a request without it, and any proof by another key.
+            let proof = try await app.keychain.ownerKeys.sign(body: try accountNewKeyStatement(account: account, controllerJson: controller))
             let request = try JSONSerialization.data(withJSONObject: ["keyRequest": 1, "account": account, "controller": object,
                                                                       "proof": proof.base64EncodedString()],
                                                      options: [.sortedKeys])
@@ -3831,16 +3831,6 @@ import os
             notice = LibraryNotice(kind: .couldNotFinish)
             return nil
         }
-    }
-
-    /// The bytes a key request's proof signs, exactly as the CLI's `key_request_proof_body` builds them: the purpose,
-    /// the library, the key's two points as the request spells them, its roles (sorted) and its label, one per line.
-    nonisolated static func keyRequestProofBody(account: String, controller: [String: Any]) -> Data {
-        let key = controller["key"] as? [String: Any] ?? [:]
-        let roles = (controller["roles"] as? [String] ?? []).sorted()
-        let lines = ["colophon/key-request/1", account, key["signing"] as? String ?? "", key["agreement"] as? String ?? "",
-                     roles.joined(separator: ","), controller["label"] as? String ?? ""]
-        return Data(lines.joined(separator: "\n").utf8)
     }
 
     /// Signs the change the computer shows after `keyRequest`, once it is checked to do exactly one thing: add this

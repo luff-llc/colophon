@@ -840,6 +840,24 @@ fn session_keys(out: &mut Out) {
     let open = with(&c.law, json!({"grants": grants}));
     let end = 7200;
     assert_eq!(ts(end), "2026-11-11T10:00:00Z");
+    // The owner signs exactly this session: another key, act, end or grant is not what was signed.
+    let changed = |edit: Value| with(&c.law, json!({"grants": [with(&grants[0], edit)]}));
+    for other in [
+        changed(json!({"holder": key(&*B)})),
+        changed(json!({"acts": ["note", "publish", "change", "delete"]})),
+        changed(json!({"expires": 1794391201u64})),
+        changed(json!({"id": "session:other"})),
+        with(&c.law, json!({"grants": [grant("session:phone", key(&session), &["note", "publish", "change"])]})),
+    ] {
+        let mut e = c.change("amend", &open, sg![pass], 60);
+        e.keys = vec![descriptor(&session, "Phone session")];
+        e.fields["law"] = other;
+        c.refuse(c.sign(&e), "malformed");
+    }
+    // Nor does the session's own word let it in.
+    let mut e = c.change("amend", &open, sg![session], 60);
+    e.keys = vec![descriptor(&session, "Phone session")];
+    c.refuse(c.sign(&e), "badSignature");
     c.amend_with(&open, vec![descriptor(&session, "Phone session")], sg![pass], 60);
     let wanted = law(key(&session));
     c.refuse(c.sign(&c.change("amend", &wanted, sg![session], 90)), "badSignature");
@@ -1192,7 +1210,7 @@ fn owned_accounts(out: &mut Out) {
     let (a, app_key, next_key) = (A.clone(), derived("v1/app"), derived("v1/app/next"));
     let mut c = Case::new(
         "An app is an account the library owns",
-        "accounts carries the laws of accounts this library founds or replaces, by ID. Each is amended by this library alone and has no recovery; it lives while the library's law names it.",
+        "accounts carries the laws of accounts this library founds or replaces, by ID. Each is amended by this library alone and has no recovery; it lives while the library's law names it. founded gives the nonce of each account the entry founds, and no other: the ID is a and the digest of its founding law and that nonce, so nobody chooses an ID.",
         &a,
     );
     let me = c.id();
@@ -1203,23 +1221,47 @@ fn owned_accounts(out: &mut Out) {
         &law(key(&a)),
         json!({"grants": [grant("app:notes", account(&app, "use"), &["notes.write"])]}),
     );
-    let carry = |c: &Case, l: &Value, accounts: Value, at| {
+    let carry = |c: &Case, l: &Value, accounts: Value, founded: Value, at| {
         let mut e = c.change("amend", l, sg![A], at);
         e.fields["accounts"] = accounts;
+        if !founded.is_null() {
+            e.fields["founded"] = founded;
+        }
         c.sign(&e)
     };
-    for accounts in [
+    let nonce = json!({app.clone(): "notes"});
+    for accounts in [json!({}), json!([])] {
+        c.refuse(carry(&c, &l, accounts, json!(null), 60), "malformed");
+    }
+    // Each law below is wrong in itself: its ID is the one it gives.
+    for wrong in [
+        with(&founding, json!({"amend": key(&app_key)})),
+        with(&founding, json!({"recovery": key(&app_key)})),
+        with(&founding, json!({"amend": account(&me, "use")})),
+        with(&founding, json!({"version": 2})),
+    ] {
+        let id = account_of(&wrong, "notes");
+        c.refuse(carry(&c, &l, json!({id.clone(): wrong}), json!({id: "notes"}), 60), "malformed");
+    }
+    c.refuse(carry(&c, &l, json!({me.clone(): founding}), json!({me.clone(): "notes"}), 60), "malformed");
+    let accounts = json!({app.clone(): founding});
+    for founded in [
+        json!(null),
         json!({}),
         json!([]),
-        json!({app.clone(): with(&founding, json!({"amend": key(&app_key)}))}),
-        json!({app.clone(): with(&founding, json!({"recovery": key(&app_key)}))}),
-        json!({app.clone(): with(&founding, json!({"amend": account(&me, "use")}))}),
-        json!({app.clone(): with(&founding, json!({"version": 2}))}),
-        json!({me.clone(): founding}),
+        json!({app.clone(): "other"}),
+        json!({app.clone(): ""}),
+        json!({app.clone(): 1}),
+        json!({app.clone(): "notes", me.clone(): "notes"}),
     ] {
-        c.refuse(carry(&c, &l, accounts, 60), "malformed");
+        c.refuse(carry(&c, &l, accounts.clone(), founded, 60), "malformed");
     }
-    let env = carry(&c, &l, json!({app.clone(): founding}), 60);
+    let long = "n".repeat(129);
+    let id = account_of(&founding, &long);
+    c.refuse(carry(&c, &l, json!({id.clone(): founding}), json!({id: long}), 60), "malformed");
+    // An ID that someone chose.
+    c.refuse(carry(&c, &l, json!({"notes": founding}), json!({"notes": "notes"}), 60), "malformed");
+    let env = carry(&c, &l, json!({app.clone(): founding}), nonce.clone(), 60);
     c.installed(env, &l);
     c.owned.insert(app.clone(), founding.clone());
     c.answer(sg![app_key], "notes.write", 60, true);
@@ -1232,11 +1274,12 @@ fn owned_accounts(out: &mut Out) {
         "Replacing an owned law raises its own revision. When the library's law no longer names the account, the account is gone.",
         &a,
     );
-    let env = carry(&c, &l, json!({app.clone(): founding}), 60);
+    let env = carry(&c, &l, json!({app.clone(): founding}), nonce.clone(), 60);
     c.installed(env, &l);
     let replaced = owned(&next_key);
     let same = c.law.clone();
-    let env = carry(&c, &same, json!({app.clone(): replaced}), 120);
+    c.refuse(carry(&c, &same, json!({app.clone(): replaced}), nonce.clone(), 120), "malformed");
+    let env = carry(&c, &same, json!({app.clone(): replaced}), json!(null), 120);
     c.installed(env, &same);
     c.owned.insert(app.clone(), install(&founding, &replaced));
     c.answer(sg![app_key], "notes.write", 120, false);
@@ -1359,6 +1402,7 @@ fn fields(out: &mut Out, format: &Value) {
             let value = match field.as_str() {
                 "law" => wanted.clone(),
                 "accounts" => json!({"x": wanted}),
+                "founded" => json!({"x": "notes"}),
                 "proposal" => json!(sha(&body_of(&proposal))),
                 "keys" => json!([]),
                 "proofs" => json!({b.id.clone(): "AA=="}),

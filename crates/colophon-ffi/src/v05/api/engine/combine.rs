@@ -12,6 +12,10 @@ pub trait CombineSessionHost: Send + Sync {
         steps: Vec<AccountSigningStep>,
     ) -> Result<Vec<Signature>, AccountError>;
     fn sign_law(&self, kept: bool, body: Vec<u8>) -> Result<Vec<u8>, AccountError>;
+    /// The signature of a key of the closing library that the kept one takes over, by that key
+    /// itself, over `statement`: it proves the key is held.
+    fn prove_key(&self, key: String, label: String, statement: Vec<u8>)
+        -> Result<Signature, AccountError>;
     fn import_batches(&self, batches_json: String) -> Result<(), AccountError>;
     fn store(&self, kept: bool, stores: Vec<Store>) -> Result<(), AccountError>;
     fn publish(&self, kept: bool) -> Result<(), AccountError>;
@@ -70,6 +74,15 @@ impl CombineHost for NativeCombine<'_> {
         self.host.import_batches(
             serde_json::to_string(&batches).map_err(|e| AccountError::internal(&e.to_string()))?,
         )
+    }
+
+    fn prove(
+        &mut self,
+        key: &colophon_core::v05::account::UnprovenKey,
+    ) -> R<colophon_core::v05::write::SignatureResult> {
+        let signature =
+            self.host.prove_key(key.id.clone(), key.label.clone(), key.statement.clone())?;
+        Ok(cv::signatures(vec![signature])?.remove(0))
     }
 
     fn adopt(&mut self, evidence: LawEvidence) -> R<()> {

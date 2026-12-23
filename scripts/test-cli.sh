@@ -46,6 +46,18 @@ export COLOPHON_TEST_HOME_PORT="$local_home_port" COLOPHON_PROVISION_TOKEN="$loc
 "$cli" write reading.books addBook '{"id":"book","title":"Dune","creator":"Frank Herbert"}' >/dev/null
 "$cli" write reading.saved capture '{"id":"a","url":"https://example.com/article","title":"A story"}' >/dev/null
 
+# Concordance clears each step's environment and keeps the values it is given out of its
+# record, so the settings travel in a launcher in the private directory. The launcher takes
+# the binary as its first argument, which puts the binary's digest in the record.
+{
+  echo '#!/bin/bash'
+  for name in COLOPHON_HOME COLOPHON_TEST_HOME_PORT COLOPHON_PROVISION_TOKEN; do
+    printf 'export %s=%q\n' "$name" "${!name}"
+  done
+  echo 'exec "$@"'
+} > "$work/launch"
+chmod 700 "$work/launch"
+
 run_chains() {
   local transport="$1" report="$work/$1.json" result=0 evidence=0
   shift
@@ -57,5 +69,5 @@ run_chains() {
   bun scripts/cli-evidence.ts "$transport" "$report" "$work/$transport.yaml" "${CONCORDANCE_RECORD_DIR:-}" || evidence=$?
   return "$((result ? result : evidence))"
 }
-run_chains cli --cli "$cli"
-run_chains mcp --chain records.shared-queries --mcp "$cli" --mcp-arg=mcp
+run_chains cli --cli "$work/launch" --cli-arg="$cli"
+run_chains mcp --chain records.shared-queries --mcp "$work/launch" --mcp-arg="$cli" --mcp-arg=mcp

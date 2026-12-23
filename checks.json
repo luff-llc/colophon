@@ -46,6 +46,24 @@
         "Cargo.lock",
         ".cargo/"
       ]
+    },
+    {
+      "name": "format-1.0",
+      "command": "bash scripts/test-format.sh",
+      "timeoutMs": 900000,
+      "definedBy": [
+        "checks.json",
+        "scripts/test-format.sh",
+        "conformance/1.0/",
+        "crates/colophon-law/conformance/",
+        "crates/colophon-core/tests/v1_format.rs",
+        "crates/colophon-core/tests/v1_format/",
+        "crates/colophon-core/tests/v5_candidate/kit.rs",
+        "crates/colophon-core/Cargo.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/"
+      ]
     }
   ]
 }

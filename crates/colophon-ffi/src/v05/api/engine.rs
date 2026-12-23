@@ -947,7 +947,7 @@ begin_methods! {
     /// A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
     /// signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
     /// passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-    /// for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+    /// for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
     /// `member.add`.
     fn begin_law(change_json: String, keys_json: Vec<String>, signers: Vec<String>, evidence: Vec<Signature>) Law |e, s| {
         // 32 bytes of entropy seal the epoch shares of a member the change admits (`member.add`).

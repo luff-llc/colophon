@@ -309,13 +309,14 @@ callback:CloseAsideSessionHost.sign
 callback:CloseAsideSessionHost.sign_law
 callback:CloseAsideSessionHost.store
 callback:CombineSessionHost.import_batches
+callback:CombineSessionHost.prove_key
 callback:CombineSessionHost.publish
 callback:CombineSessionHost.sign
 callback:CombineSessionHost.sign_law
 callback:CombineSessionHost.store
 callback:HostSource.read
-callback:HostSource.read_many
 callback:HostSource.read_blob
+callback:HostSource.read_many
 enum:AccessKind.Read
 enum:AccessKind.Write
 enum:AccountDenialReason.BudgetSpent
@@ -579,7 +580,9 @@ fn:account_history_page
 fn:account_history_page_path
 fn:account_key_id
 fn:account_member_link_claim
+fn:account_new_key_statement
 fn:account_passkey_points
+fn:account_proven_key_json
 fn:account_request_info
 fn:account_vault_public
 fn:account_verify_at_head
