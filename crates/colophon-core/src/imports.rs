@@ -1437,8 +1437,9 @@ impl Account {
                 self.id().as_str(),
                 batch.key
             ]))?);
+            // A detached copy says nothing of the library it came from, its writers included.
             batch.key = format!("copy-{token}");
-            batch.evidence = json!({"copy":token,"kind":op.kind,"written":op.written});
+            batch.evidence = json!({"copy":token,"kind":op.kind});
         }
         let key = batch.key.clone();
         let batch = match self.d.folded[&op.namespace]
