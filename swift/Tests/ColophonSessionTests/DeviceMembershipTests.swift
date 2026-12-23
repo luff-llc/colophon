@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import Testing
@@ -125,6 +126,39 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
         }
     }
     #endif
+
+    /// Reads the made keys back from the enclave, so a protection dropped on the way there fails here.
+    @Test(.enabled(if: SecureEnclave.isAvailable))
+    func theMemberKeyWorksFromTheFirstUnlockAndTheOwnerKeyOnlyWhileUnlocked() async throws {
+        let items = MemoryKeychainItems()
+        let keychain = DeviceKeychain(accessGroup: "test.protection", backend: .secureEnclave, items: items)
+        _ = try await keychain.keys.publicKeys()
+        _ = try await keychain.ownerKeys.publicKeys()
+        for (account, expected) in [("member", kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly),
+                                    ("owner", kSecAttrAccessibleWhenUnlockedThisDeviceOnly)] {
+            let item = KeychainItem(service: "works.luff.colophon.device", account: account, accessGroup: "test.protection")
+            let stored = try #require(try items.read(item)).withUnsafeBytes { [UInt8]($0) }
+            // [version][backend 0: enclave][u16 length][signing][u16 length][agreement] (`KeychainKeys`).
+            #expect(stored[1] == 0)
+            let signing = Int(stored[2]) << 8 | Int(stored[3])
+            for reference in [Data(stored[4..<(4 + signing)]), Data(stored[(6 + signing)...])] {
+                #expect(try protection(ofEnclaveKey: reference) == expected as String, "the \(account) key")
+            }
+        }
+    }
+
+    /// The accessibility class in an enclave key's own access control, whose description starts with it.
+    private func protection(ofEnclaveKey reference: Data) throws -> String {
+        let attributes: [CFString: Any] = [
+            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+            kSecAttrTokenID: kSecAttrTokenIDSecureEnclave, "toid" as CFString: reference,
+        ]
+        let key = try #require(SecKeyCreateWithData(Data() as CFData, attributes as CFDictionary, nil))
+        let access = try #require((SecKeyCopyAttributes(key) as? [CFString: Any])?[kSecAttrAccessControl])
+        let shown = String(describing: access)
+        let start = try #require(shown.range(of: "SecAccessControlRef: ")).upperBound
+        return String(shown[start...].prefix { $0 != ";" && $0 != ">" })
+    }
 
     @Test func theAccountNoteKeepsOtherLibrariesWhenTheCurrentLibraryChanges() throws {
         let items = MemoryKeychainItems()

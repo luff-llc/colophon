@@ -32,6 +32,7 @@ AccountEngine.begin_call
 AccountEngine.begin_end_my_sessions
 AccountEngine.begin_end_sessions
 AccountEngine.begin_grant_transition
+AccountEngine.begin_home_call
 AccountEngine.begin_import
 AccountEngine.begin_keyring
 AccountEngine.begin_law

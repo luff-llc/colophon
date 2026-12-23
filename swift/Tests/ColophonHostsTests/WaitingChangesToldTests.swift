@@ -1,5 +1,5 @@
 @testable import ColophonHosts
-import ColophonSession
+@testable import ColophonSession
 import Foundation
 import Testing
 

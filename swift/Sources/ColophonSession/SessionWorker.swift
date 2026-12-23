@@ -3952,7 +3952,7 @@ actor SessionWorker {
             if engine == nil { _ = try await reconcile() }
             guard let engine, let home = homeConfigurations.first else { throw SessionError.notReady }
             guard path == "/requests" || path.hasPrefix("/requests/") else { throw SessionError.invalidCommand }
-            return (try await homeCall(engine, home, method: method, path: path, purpose: "colophon.home.read"), home.endpoint)
+            return (try await homeCall(engine, home, method: method, path: path), home.endpoint)
         }
     }
 
@@ -3968,17 +3968,17 @@ actor SessionWorker {
             for home in try await engine.run({ try $0.homes() }) {
                 guard let configured = transport(for: home) else { continue }
                 let base = Self.base(configured.endpoint.absoluteString)
-                let sender = configured.transport ?? URLSessionHomeTransport(allowingLoopbackHTTP: configured.allowsLoopbackHTTP)
+                let sender = configured.transport
                 do {
                     // The home says which apps it can send to. One that can't is left alone.
-                    let read = try await homeCall(engine, configured, method: "GET", path: "", purpose: "colophon.home.read")
+                    let read = try await homeCall(engine, configured, method: "GET", path: "")
                     let about = try await sender.send(HttpRequest(ticket: 0, home: "", method: .get, url: base, headers: [
                         Header(name: "Authorization", value: "Colophon " + Self.base64url(read)),
                     ], body: Data()))
                     struct About: Decodable { struct Push: Decodable { let apns: [String] }; let push: Push? }
                     guard about.status == 200, let push = try? JSONDecoder().decode(About.self, from: about.body).push,
                           push.apns.contains(topic) else { continue }
-                    let call = try await homeCall(engine, configured, method: "POST", path: "/routes", body: body, purpose: "colophon.home.write")
+                    let call = try await homeCall(engine, configured, method: "POST", path: "/routes", body: body)
                     let answer = try await sender.send(HttpRequest(ticket: 0, home: "", method: .post, url: base + "/routes", headers: [
                         Header(name: "Content-Type", value: "application/json"),
                         Header(name: "Authorization", value: "Colophon " + Self.base64url(call)),
@@ -3993,21 +3993,16 @@ actor SessionWorker {
         }
     }
 
-    /// A fresh call by this device's member key for one request to `home`, bound to its body.
-    private func homeCall(_ engine: AccountEngine, _ home: HomeConfiguration, method: String, path: String, body: Data = Data(),
-                          purpose: String) async throws -> Data {
+    /// A fresh call by this device's member key for one request to `home`, bound to its body. The engine picks the
+    /// purpose and judges the call by the home's own rule before it returns it.
+    private func homeCall(_ engine: ColophonEngine, _ home: HomeConfiguration, method: String, path: String, body: Data = Data()) async throws -> Data {
         guard let custody = memberCustody, let id = memberID else { throw SessionError.notReady }
         let audience = Self.base(home.endpoint.absoluteString)
         let signing = try await custody.provider(for: id).publicKeys().signing
         try await advance(engine, to: nowMs)
-        // The body's SHA-256, as the home binds the call (`home_call_args`).
-        let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
-        guard let args = Self.canonicalJSON(["method": method, "path": path, "body": digest]) else { throw SessionError.invalidCommand }
-        let target = CallTarget(audiences: [audience], callOrigins: [], controllerPurposes: [], homeEndpoints: [audience])
         let written = try await engine.execute(custody: custody) { engine in
             try withEntropy(32) {
-                try engine.beginCall(key: signing, links: [], audience: audience, purpose: purpose, argsJson: args,
-                                     target: target, entropy: $0)
+                try engine.beginHomeCall(audience: audience, method: method, path: path, body: body, key: signing, entropy: $0)
             }
         }
         observeAuthorityChanges(written.changes, from: engine)

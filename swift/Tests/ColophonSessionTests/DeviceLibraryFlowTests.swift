@@ -1824,6 +1824,40 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// A request that asks for a service is allowed from its code, and the admitted member holds the service the screen listed.
+    @Test func allowingARequestThatAsksForAServiceGrantsThatService() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        let flow = fixture.flow(app, named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        let service = ServiceTerms(audience: "https://service.test", purposes: ["photos.read"])
+        let requester = fixture.app("Agent", items: MemoryKeychainItems()).keychain.keys
+        let keys = try await requester.publicKeys()
+        let terms = try #require(SessionWorker.canonicalJSON([
+            "records": [["namespace": "reading.saved", "access": "read"]],
+            "services": [["audience": service.audience, "purposes": service.purposes]],
+        ]))
+        let spec = RequestSpec(account: account, signing: keys.signing, agreement: keys.agreement, label: "Photo helper",
+                               kind: .agent, termsJson: terms,
+                               created: try accountFormatDate(ms: Int64(Date().timeIntervalSince1970 * 1000) - 1000),
+                               custody: nil, operator: nil, endpoints: [])
+        let signed = try AccountRequest.prepare(spec: spec)
+        let sig = try await requester.sign(body: try signed.step().body)
+        let bytes = try signed.finish(signature: Signature(signature: sig, authenticatorData: nil, clientData: nil)).raw
+        let asking = try #require(await flow.read(code: SessionWorker.base64url(bytes)))
+        #expect(asking.services == [service])
+        await flow.allow(asking)
+        #expect(flow.notice == nil)
+        await session.refresh()
+        let entry = try #require(flow.access.first { $0.id == asking.id })
+        let held = try #require(await flow.renewalReview(for: entry))
+        #expect(held.services == [.init(audience: service.audience, purposes: service.purposes)])
+        #expect(held.records.map(\.namespace) == ["reading.saved"])
+        await session.lock()
+    }
+
     /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
     /// signed request), with an end it chooses, and the agent then shows under Access with that end.
     @Test func aLibraryAddressParsesOnlyAsAnIDAndAnHTTPSHome() {

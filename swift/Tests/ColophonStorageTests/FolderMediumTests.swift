@@ -30,6 +30,32 @@ struct FolderMediumTests {
         #expect(try medium.listing().first { $0.path == "authority/00000001.json" }?.version == before)
     }
 
+    @Test func removingBlobsTakesOldChunksAndNothingElse() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let old = "blobs/" + String(repeating: "a", count: 64), fresh = "blobs/" + String(repeating: "b", count: 64)
+        let record = "authority/00000001.json"
+        try medium.write([MediumWrite(path: old, bytes: Data([1, 2, 3])), MediumWrite(path: fresh, bytes: Data([4])),
+                          MediumWrite(path: record, bytes: Data([5]))])
+        let dayAgo = Date().addingTimeInterval(-24 * 60 * 60)
+        for path in [old, record] {
+            try FileManager.default.setAttributes([.modificationDate: dayAgo.addingTimeInterval(-60)],
+                                                  ofItemAtPath: root.appendingPathComponent(path).path)
+        }
+        // One path that is not a chunk refuses the whole call, before the old chunk beside it goes.
+        #expect(throws: StorageError.invalidPath(record)) { _ = try medium.removeBlobs([old, record], storedBefore: dayAgo) }
+        #expect(throws: StorageError.invalidPath("blobs/../" + record)) {
+            _ = try medium.removeBlobs(["blobs/../" + record], storedBefore: dayAgo)
+        }
+        #expect(try medium.listing().map(\.path) == [record, old, fresh])
+
+        let removed = try medium.removeBlobs([old, fresh, "blobs/" + String(repeating: "c", count: 64)], storedBefore: dayAgo)
+        #expect(removed.chunks == 1 && removed.bytes == 3, "a fresh chunk and one not held here don't count")
+        #expect(try medium.listing().map(\.path) == [record, fresh])
+        #expect(try medium.readBlob(old).isEmpty)
+        #expect(try medium.readBlob(fresh) == Data([4]))
+    }
+
     @Test func packedRecordsListAndReadAsTheyWereWritten() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let medium = FolderMedium(folder: root, coordinated: false)

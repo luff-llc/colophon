@@ -118,7 +118,7 @@ extension SessionWorker {
         var result = BlobCollection()
         for namespace in configuration.namespaces {
             let unused = try await engine.run { try $0.removableBlobChunks(namespace: namespace) }
-            let removed = try medium.removeBlobs(unused, storedBefore: date)
+            let removed = try storage().removeBlobs(unused, storedBefore: date)
             result.removedChunks += removed.chunks
             result.removedBytes += removed.bytes
             result.keptChunks += unused.count - removed.chunks
