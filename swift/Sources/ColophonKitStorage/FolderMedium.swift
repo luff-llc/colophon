@@ -61,6 +61,9 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     /// changes, and every `FolderMedium` over the folder (a launch resolves several) reads each header once.
     private static let packIndexCache = PackIndexCache()
     private static let packing = FolderClaims()
+    /// When each missing item was last asked for from iCloud.
+    private var askedFor: [URL: ContinuousClock.Instant] = [:]
+    private static let askAgainAfter = Duration.seconds(30)
     static let journalName = ".colophon.nosync"
     /// Whether a pack of this folder is running in this process.
     public var isPacking: Bool { Self.packing.isHeld(folder.path) }
@@ -124,7 +127,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                     let componentCount = directoryPrefix.split(separator: "/").count
                     let actual = child.openPath()?.split(separator: "/").suffix(componentCount).joined(separator: "/")
                     if actual == nil || actual == directoryPrefix {
-                        try list(child, prefix: (actual ?? directoryPrefix) + "/", into: &result)
+                        try listComplete(child, prefix: (actual ?? directoryPrefix) + "/", into: &result)
                         try addPacked(root, prefix: (actual ?? directoryPrefix) + "/", into: &result)
                         return result.sorted { $0.path < $1.path }
                     }
@@ -134,7 +137,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                     return result.sorted { $0.path < $1.path }
                 }
             }
-            try list(root, prefix: "", into: &result)
+            try listComplete(root, prefix: "", into: &result)
             try addPacked(root, prefix: "", into: &result)
             if !prefix.isEmpty { result = result.filter { $0.path.hasPrefix(prefix) } }
             return result.sorted { $0.path < $1.path }
@@ -142,13 +145,21 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         return entries ?? []
     }
 
-    private func list(_ directory: DirectoryHandle, prefix: String, into result: inout [MediumEntry]) throws {
+    /// Lists the subtree, or throws naming everything in it that iCloud still holds, so one listing asks for it all.
+    private func listComplete(_ directory: DirectoryHandle, prefix: String, into result: inout [MediumEntry]) throws {
+        var missing: [URL] = []
+        try list(directory, prefix: prefix, into: &result, missing: &missing)
+        if !missing.isEmpty { throw DownloadPending(urls: missing) }
+    }
+
+    /// A folder iCloud holds hides what is in it: it counts as one missing item until it arrives.
+    private func list(_ directory: DirectoryHandle, prefix: String, into result: inout [MediumEntry], missing: inout [URL]) throws {
         for entry in try directory.entries() {
             let name = entry.name
             if name.hasPrefix(".") {
                 if name.hasSuffix(".icloud") {
                     let path = prefix + String(name.dropFirst().dropLast(7))
-                    throw DownloadPending(url: folder.appendingPathComponent(path), name: name)
+                    missing.append(folder.appendingPathComponent(path))
                 }
                 continue // the journal, Finder's files, a 0.4 stage file: never records
             }
@@ -159,10 +170,13 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
             // Bound recursion using the same path limit imposed on stored records.
             try RecordPaths.validate(path)
             let info = entry.info
-            try checkDataless(info, path)
+            if Self.isDataless(info) {
+                missing.append(folder.appendingPathComponent(path))
+                continue
+            }
             if entry.isDirectory {
                 guard let child = try directory.directory(name, create: false) else { continue }
-                try list(child, prefix: path + "/", into: &result)
+                try list(child, prefix: path + "/", into: &result, missing: &missing)
                 continue
             }
             let modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
@@ -344,7 +358,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     public func packablePaths() throws -> [String] {
         guard let root = try DirectoryHandle.open(folder.path) else { return [] }
         var listed: [MediumEntry] = []
-        try list(root, prefix: "", into: &listed)
+        try listComplete(root, prefix: "", into: &listed)
         return listed.map(\.path).filter(Self.isPackable).sorted()
     }
 
@@ -366,7 +380,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 let packable: [String]
                 if let candidates { packable = Array(candidates) } else {
                     var listed: [MediumEntry] = []
-                    try list(root, prefix: "", into: &listed)
+                    try listComplete(root, prefix: "", into: &listed)
                     packable = listed.map(\.path).filter(Self.isPackable).sorted()
                 }
                 let exclusive = try FolderFiles.Lock(journal, exclusive: true)
@@ -656,28 +670,30 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         let placeholder = "." + name + ".icloud"
         var info = stat()
         if fstatat(directory.fd, placeholder, &info, AT_SYMLINK_NOFOLLOW) == 0 {
-            throw DownloadPending(url: folder.appendingPathComponent(path), name: placeholder)
+            throw DownloadPending(urls: [folder.appendingPathComponent(path)])
         }
     }
 
     private func checkDataless(_ info: stat, _ path: String) throws {
-        if info.st_flags & UInt32(SF_DATALESS) != 0 {
-            let url = path.isEmpty ? folder : folder.appendingPathComponent(path)
-            throw DownloadPending(url: url, name: url.lastPathComponent)
-        }
+        if Self.isDataless(info) { throw DownloadPending(urls: [path.isEmpty ? folder : folder.appendingPathComponent(path)]) }
     }
+    private static func isDataless(_ info: stat) -> Bool { info.st_flags & UInt32(SF_DATALESS) != 0 }
 
-    private struct DownloadPending: Error {
-        let url: URL
-        let name: String
-    }
+    private struct DownloadPending: Error { let urls: [URL] }
 
-    /// The lock and any file coordination have unwound before a download request reaches FileProvider.
+    /// The lock and any file coordination have unwound before the download requests reach FileProvider. Everything found
+    /// missing is asked for at once; an item asked for lately is not asked for again on each recheck.
     private func downloadAfterUnlock<T>(_ body: () throws -> T) throws -> T {
         do { return try body() }
         catch let pending as DownloadPending {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: pending.url)
-            throw StorageError.unavailable("iCloud download pending: \(pending.name)")
+            let now = ContinuousClock.now
+            let due = lock.withLock { () -> [URL] in
+                let due = pending.urls.filter { url in askedFor[url].map { now - $0 > Self.askAgainAfter } ?? true }
+                for url in due { askedFor[url] = now }
+                return due
+            }
+            for url in due { try? FileManager.default.startDownloadingUbiquitousItem(at: url) }
+            throw StorageError.downloading(pending.urls.count)
         }
     }
 
@@ -735,7 +751,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         let name = url.lastPathComponent
         let placeholder = url.deletingLastPathComponent().appendingPathComponent("." + name + ".icloud")
         if name.hasSuffix(".icloud") || FileManager.default.fileExists(atPath: placeholder.path) {
-            throw DownloadPending(url: url, name: name)
+            throw DownloadPending(urls: [url])
         }
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
@@ -751,7 +767,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
             let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
             switch values.isUbiquitousItem {
             case true?:
-                if values.ubiquitousItemDownloadingStatus != .current { throw DownloadPending(url: url, name: name) }
+                if values.ubiquitousItemDownloadingStatus != .current { throw DownloadPending(urls: [url]) }
             case false?:
                 lock.withLock { localFolder = identity }
             case nil:

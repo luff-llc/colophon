@@ -29,6 +29,9 @@ public struct LibraryFlowSettings: Sendable {
     /// What this device is, for its own key's row ("This iPhone"). Nil: the platform's word (iPhone, iPad, Mac).
     public var deviceKind: String? = nil
 
+    /// How long an opening waits for iCloud to send the library's files without any arriving.
+    public var downloadPatience: Duration = .seconds(60)
+
     #if DEBUG
     /// Lifetime for libraries created by UI tests on a staging or loopback home.
     public var testLibraryExpiry: Duration? = nil

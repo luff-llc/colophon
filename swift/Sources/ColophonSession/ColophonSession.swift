@@ -1409,9 +1409,7 @@ import Observation
             }
         case let keys as SessionKeyFailure: phase = .failed(error: .keysUnavailable(detail: keys.detail))
         case is KeyCustodyError: phase = .failed(error: .keysUnavailable(detail: error.localizedDescription))
-        case StorageError.unavailable(let reason):
-            phase = reason.contains("download pending") ? .waitingForDownload : .retry
-            return
+        case StorageError.downloading: phase = .waitingForDownload; return
         case is StorageError: phase = .retry; return
         default: phase = .failed(error: .other(detail: error.localizedDescription))
         }

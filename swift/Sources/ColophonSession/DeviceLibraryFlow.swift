@@ -38,6 +38,8 @@ import os
     }
     public internal(set) var isWorking = false
     public internal(set) var notice: LibraryNotice?
+    /// How many of the app's files iCloud still holds, while the flow waits for them; nil when it isn't waiting.
+    public private(set) var downloading: Int?
     /// The card for the computer that makes this device a key, after `makeThisDeviceAKey()`; nil once it did.
     public internal(set) var keyApproval: LibraryKeyApproval?
     public private(set) var combineState: LibraryCombineState = .idle
@@ -2348,7 +2350,7 @@ import os
             if let note, note.account != existing.account {
                 // The device belongs to another library, which its other apps use. An app adopts on every launch until
                 // the journey settles, so this runs mid-journey too.
-                let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+                let records = try await arrivedRecords()
                 guard records.account == existing.account else {
                     // None of the app's earlier records are on this device: it opens the device's library like any app.
                     state = .starting
@@ -2478,6 +2480,28 @@ import os
             if settingAside, resting { state = previous }
             await drive(.failed(DeviceMachine.fault(for: error)))
             if case .starting = state, resting { state = previous }
+            // The machine only knows that storage didn't answer; the person can do something about iCloud.
+            if case StorageError.downloading = error { notice = failed(error) }
+        }
+    }
+
+    // MARK: Records iCloud holds
+
+    /// Waits until every file of the app's records is on this device, asking iCloud for the missing ones; returns at
+    /// once when none is. `downloading` says how many are left meanwhile. Throws `StorageError.downloading` when nothing
+    /// arrives for `settings.downloadPatience`: offline, signed out, or no room.
+    public func downloadRecords() async throws {
+        defer { downloading = nil }
+        try await RecordsDownload.wait(for: app.records, patience: settings.downloadPatience) { [weak self] in self?.downloading = $0 }
+    }
+
+    /// The app's records, once all of them are here. Everything a launch or adoption decides follows from this read, so
+    /// a file iCloud holds is never taken for a library that isn't there.
+    private func arrivedRecords() async throws -> LibraryRecords {
+        do { return try await LibraryRecords.inspect(app.records, now: settings.now()) }
+        catch StorageError.downloading {
+            try await downloadRecords()
+            return try await LibraryRecords.inspect(app.records, now: settings.now())
         }
     }
 
@@ -2495,7 +2519,7 @@ import os
         launchQuietPasskey = tryQuietPasskey
         launchSelected = selectedLibrary
         unfinishedRejected = false
-        let records = try await OpenTiming.measure("launch.inspect") { try await LibraryRecords.inspect(app.records, now: settings.now()) }
+        let records = try await OpenTiming.measure("launch.inspect") { try await arrivedRecords() }
         let facts = try await deviceFacts(records)
         if let selectedLibrary {
             guard facts.note?.library == selectedLibrary, records.account == nil || records.account == selectedLibrary
@@ -3950,7 +3974,9 @@ import os
             // A library this device selected but never received holds nothing to keep aside.
             var nothingHere = false
             if stuck != nil {
-                nothingHere = (try? await LibraryRecords.inspect(app.records, now: settings.now()).hasRecords) != true
+                do { nothingHere = try await !LibraryRecords.inspect(app.records, now: settings.now()).hasRecords }
+                catch StorageError.downloading(let files) { throw StorageError.downloading(files) } // held by iCloud, not absent
+                catch { nothingHere = true }
             }
             let removedRevision = removed?.revision
             do {
@@ -4045,6 +4071,7 @@ import os
         switch error {
         case SessionError.notReady: .libraryDidNotOpen
         case SessionError.destinationChanged, SessionError.staleRevision: .changedMeanwhile
+        case StorageError.downloading: .iCloudStopped
         case is EarlierHomeUnreachable: .earlierHomeUnreachable
         case CombineFailure.homeRequired, is HomeTransportError, is JoinError: .homeUnreachable
         default: nil

@@ -2307,6 +2307,59 @@ import ColophonHosts
         #expect(lockedList.rows.isEmpty)
     }
 
+    /// Taupe 1.3 (73) showed Couldn't Open Your Library for good once iCloud offloaded a file of its library. A launch
+    /// waits for the files, says how many are left, and opens the same library by itself. With nothing arriving it
+    /// stops and says why. It never makes a new library or offers to set records aside because files are missing.
+    @Test func aLaunchWaitsForFilesICloudHolds() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", folder: true)
+        var settings = LibraryFlowSettings(appName: "First", defaultHomeBase: fixture.homeBase,
+                                           defaultHomeLabel: "Home", relyingParty: "example.org")
+        let first = DeviceLibraryFlow(app: app, settings: settings)
+        await first.start()
+        let session = try #require(first.session)
+        let id = try #require(session.libraryID)
+        _ = try await session.perform(try .saveLink(url: #require(URL(string: "https://example.org")), title: "Kept"),
+                                      observed: session.observedRevision)
+        await session.lock()
+
+        guard case .folder(let folder) = app.records else { Issue.record("Expected a folder"); return }
+        let files = try app.records.resolve().listing().map { folder.appendingPathComponent($0.path) }
+        try #require(files.count > 1)
+        let away = files.map { file in
+            (file, file.deletingLastPathComponent().appendingPathComponent("." + file.lastPathComponent + ".icloud"))
+        }
+        for (file, placeholder) in away { try FileManager.default.moveItem(at: file, to: placeholder) }
+
+        settings.downloadPatience = .milliseconds(500)
+        let stalled = DeviceLibraryFlow(app: app, settings: settings)
+        await stalled.start()
+        #expect(stalled.state == .cannotOpen(.other))
+        #expect(stalled.notice?.cause == .iCloudStopped)
+        #expect(stalled.downloading == nil)
+        #expect(stalled.session == nil)
+
+        settings.downloadPatience = .seconds(60)
+        let flow = DeviceLibraryFlow(app: app, settings: settings)
+        let opening = Task { await flow.start() }
+        func waits(for count: Int) async throws {
+            for _ in 0..<200 where flow.downloading != count { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(flow.downloading == count)
+            #expect(flow.state == .starting)
+        }
+        try await waits(for: away.count)
+        try FileManager.default.moveItem(at: away[0].1, to: away[0].0)
+        try await waits(for: away.count - 1)
+        for (file, placeholder) in away.dropFirst() { try FileManager.default.moveItem(at: placeholder, to: file) }
+        await opening.value
+        #expect(flow.downloading == nil)
+        #expect(flow.state == .open(.returning))
+        let opened = try #require(flow.session)
+        #expect(opened.libraryID == id)
+        #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Kept".utf8)) != nil)
+        await opened.lock()
+    }
+
     @Test func nudgesPersistAndLeavingKeepsLocalRecordsAndTheLastOwner() async throws {
         let fixture = try Fixture()
         let app = fixture.app("First", folder: true)
