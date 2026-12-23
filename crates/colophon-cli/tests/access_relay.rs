@@ -263,7 +263,7 @@ fn another_device_asks_to_become_a_key() {
     });
     let unsigned = URL_SAFE_NO_PAD
         .encode(json!({"keyRequest": 1, "account": account, "controller": controller}).to_string());
-    let proof_body = colophon_cli::owner::key_request_proof_body(&account, &controller);
+    let proof_body = colophon_core::v05::account::new_key_statement(&account, &controller).unwrap();
     let signed_by = |who: &colophon_core::v05::vault::SoftwareIdentity| {
         URL_SAFE_NO_PAD.encode(
             json!({"keyRequest": 1, "account": account, "controller": controller,

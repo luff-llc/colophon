@@ -2103,9 +2103,21 @@ actor SessionWorker {
             _ = try await actPlan("key.remove", arguments: args, on: engine, requireImmediate: true)
         }
     }
+    /// A new key as a change of law takes it: its descriptor with its own signature for this library, which proves
+    /// it is held. `custody` holds the new key. With `possessionPRF`, a passkey answers once for this proof and for
+    /// opening its slot.
+    static func provenKey(_ spec: ControllerSpec, account: String, custody: KeyCustody) async throws -> Data {
+        let descriptor = try accountControllerJson(controller: spec)
+        let statement = try accountNewKeyStatement(account: account, controllerJson: descriptor)
+        let id = try KeyCustody.keyID(of: spec)
+        let proof = try await custody.sign(statement, by: id, form: custody.provider(for: id).form,
+                                           challenge: base64url(Data(SHA256.hash(data: statement))), possession: true)
+        return Data(try accountProvenKeyJson(account: account, controllerJson: descriptor, signature: proof).utf8)
+    }
     /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds.
     private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String,
-                        addingSlot: (controller: String, label: String)? = nil, requireImmediate: Bool = false,
+                        addingSlot: (controller: String, label: String, possessionPRF: TransitionPossessionPRF?)? = nil,
+                        requireImmediate: Bool = false,
                         finalSync: (scopes: [[String: String]], inputs: Set<MediumEntry>)? = nil) async throws {
         let approved = finalSync?.scopes ?? []
         let plan = try await actPlan(act, arguments: arguments, on: owner, requireImmediate: requireImmediate)
@@ -2142,7 +2154,7 @@ actor SessionWorker {
         var stores = written.stores
         if let addingSlot {
             let slot = try await controllerSlot(addingSlot.controller, label: addingSlot.label, owner: owner,
-                                                custody: custody, ownerID: ownerID)
+                                                custody: custody, ownerID: ownerID, possessionPRF: addingSlot.possessionPRF)
             stores += slot.stores
         }
         if removing, try await owner.run({ try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []).vaultRetiring }) {
@@ -2568,7 +2580,10 @@ actor SessionWorker {
             try await withOwner { owner, ownerCustody, ownerID in
                 if try await lawInstalled(owner) {
                     // Under a law the library installed, the key comes in by a change of law that carries it.
-                    var arguments: [String: Any] = ["key": try JSONSerialization.jsonObject(with: Data(try accountControllerJson(controller: spec).utf8))]
+                    guard let account = accountID else { throw SessionError.notReady }
+                    let custody = KeyCustody(providers: ownerCustody.providers.merging([try KeyCustody.keyID(of: spec): key]) { _, new in new })
+                    let proven = try await Self.provenKey(spec, account: account, custody: custody)
+                    var arguments: [String: Any] = ["key": try JSONSerialization.jsonObject(with: proven)]
                     if spec.key.form != .webauthn { arguments["standing"] = Self.standing(spec.roles) }
                     let act = spec.key.form == .webauthn ? "passkey.add" : "device.add"
                     try await runAct(act, arguments: try JSONSerialization.data(withJSONObject: arguments), owner: owner, custody: ownerCustody, ownerID: ownerID)
@@ -2694,11 +2709,14 @@ actor SessionWorker {
                         inFlight.append(p.digest)
                     } else if try await lawInstalled(owner) {
                         // Under a law the library installed, the key comes in by a change of law that carries it.
-                        var arguments: [String: Any] = ["key": requested]
-                        if adding.spec.key.form != .webauthn { arguments["standing"] = Self.standing(adding.spec.roles) }
                         let passkey = adding.spec.key.form == .webauthn
+                        let prf = passkey && adding.key.supportsPRF ? try TransitionPossessionPRF(controller: addedID) : nil
+                        custody = KeyCustody(providers: custody.providers, possessionPRF: prf)
+                        let proven = try await Self.provenKey(adding.spec, account: account, custody: custody)
+                        var arguments: [String: Any] = ["key": try JSONSerialization.jsonObject(with: proven)]
+                        if !passkey { arguments["standing"] = Self.standing(adding.spec.roles) }
                         try await runAct(passkey ? "passkey.add" : "device.add", arguments: try JSONSerialization.data(withJSONObject: arguments),
-                                         owner: owner, custody: custody, ownerID: ownerID, addingSlot: passkey ? (addedID, adding.spec.label) : nil)
+                                         owner: owner, custody: custody, ownerID: ownerID, addingSlot: passkey ? (addedID, adding.spec.label, prf) : nil)
                     } else {
                         add.append(requested)
                     }

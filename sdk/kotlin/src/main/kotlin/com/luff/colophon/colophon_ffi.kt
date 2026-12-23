@@ -678,12 +678,15 @@ internal interface UniffiCallbackInterfaceCombineSessionHostMethod1 : com.sun.jn
     fun callback(`uniffiHandle`: Long,`kept`: Byte,`body`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceCombineSessionHostMethod2 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`batchesJson`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,`statement`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceCombineSessionHostMethod3 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`kept`: Byte,`stores`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`batchesJson`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceCombineSessionHostMethod4 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`kept`: Byte,`stores`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCombineSessionHostMethod5 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`kept`: Byte,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "read", "readMany", "readBlob")
@@ -739,31 +742,34 @@ internal open class UniffiVTableCallbackInterfaceCloseAsideSessionHost(
     }
 
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "sign", "signLaw", "importBatches", "store", "publish")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "sign", "signLaw", "proveKey", "importBatches", "store", "publish")
 internal open class UniffiVTableCallbackInterfaceCombineSessionHost(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
     @JvmField internal var `sign`: UniffiCallbackInterfaceCombineSessionHostMethod0? = null,
     @JvmField internal var `signLaw`: UniffiCallbackInterfaceCombineSessionHostMethod1? = null,
-    @JvmField internal var `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod2? = null,
-    @JvmField internal var `store`: UniffiCallbackInterfaceCombineSessionHostMethod3? = null,
-    @JvmField internal var `publish`: UniffiCallbackInterfaceCombineSessionHostMethod4? = null,
+    @JvmField internal var `proveKey`: UniffiCallbackInterfaceCombineSessionHostMethod2? = null,
+    @JvmField internal var `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod3? = null,
+    @JvmField internal var `store`: UniffiCallbackInterfaceCombineSessionHostMethod4? = null,
+    @JvmField internal var `publish`: UniffiCallbackInterfaceCombineSessionHostMethod5? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
         `uniffiClone`: UniffiCallbackInterfaceClone? = null,
         `sign`: UniffiCallbackInterfaceCombineSessionHostMethod0? = null,
         `signLaw`: UniffiCallbackInterfaceCombineSessionHostMethod1? = null,
-        `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod2? = null,
-        `store`: UniffiCallbackInterfaceCombineSessionHostMethod3? = null,
-        `publish`: UniffiCallbackInterfaceCombineSessionHostMethod4? = null,
-    ): UniffiVTableCallbackInterfaceCombineSessionHost(`uniffiFree`,`uniffiClone`,`sign`,`signLaw`,`importBatches`,`store`,`publish`,), Structure.ByValue
+        `proveKey`: UniffiCallbackInterfaceCombineSessionHostMethod2? = null,
+        `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod3? = null,
+        `store`: UniffiCallbackInterfaceCombineSessionHostMethod4? = null,
+        `publish`: UniffiCallbackInterfaceCombineSessionHostMethod5? = null,
+    ): UniffiVTableCallbackInterfaceCombineSessionHost(`uniffiFree`,`uniffiClone`,`sign`,`signLaw`,`proveKey`,`importBatches`,`store`,`publish`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceCombineSessionHost) {
         `uniffiFree` = other.`uniffiFree`
         `uniffiClone` = other.`uniffiClone`
         `sign` = other.`sign`
         `signLaw` = other.`signLaw`
+        `proveKey` = other.`proveKey`
         `importBatches` = other.`importBatches`
         `store` = other.`store`
         `publish` = other.`publish`
@@ -800,6 +806,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_func_account_controller_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_default_policy(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_new_key_statement(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_proven_key_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_decisions(
     ): Int
@@ -1506,6 +1516,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_sign(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_sign_law(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_prove_key(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches(
     ): Int
@@ -2222,6 +2234,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_default_policy(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_new_key_statement(`account`: RustBuffer.ByValue,`controllerJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_proven_key_json(`account`: RustBuffer.ByValue,`controllerJson`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_decisions(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_home_refusal(`code`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2430,6 +2446,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_default_policy() and 0xFFFF) != 14553) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_new_key_statement() and 0xFFFF) != 33292) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_proven_key_json() and 0xFFFF) != 59029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_decisions() and 0xFFFF) != 24072) {
@@ -2645,7 +2667,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() and 0xFFFF) != 44477) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 5332) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 56777) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() and 0xFFFF) != 18120) {
@@ -3491,13 +3513,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_sign_law() and 0xFFFF) != 50019) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches() and 0xFFFF) != 52301) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_prove_key() and 0xFFFF) != 32849) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_store() and 0xFFFF) != 10532) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches() and 0xFFFF) != 45234) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() and 0xFFFF) != 190) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_store() and 0xFFFF) != 49686) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() and 0xFFFF) != 35896) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -5162,7 +5187,7 @@ public interface AccountEngineInterface {
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+     * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
      * `member.add`.
      */
     fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction
@@ -6300,7 +6325,7 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy, except 32 bytes for
+     * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
      * `member.add`.
      */
     @Throws(AccountException::class)override fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction {
@@ -23843,6 +23868,12 @@ public interface CombineSessionHost {
     
     fun `signLaw`(`kept`: kotlin.Boolean, `body`: kotlin.ByteArray): kotlin.ByteArray
     
+    /**
+     * The signature of a key of the closing library that the kept one takes over, by that key
+     * itself, over `statement`: it proves the key is held.
+     */
+    fun `proveKey`(`key`: kotlin.String, `label`: kotlin.String, `statement`: kotlin.ByteArray): Signature
+    
     fun `importBatches`(`batchesJson`: kotlin.String)
     
     fun `store`(`kept`: kotlin.Boolean, `stores`: List<Store>)
@@ -23892,7 +23923,26 @@ internal object uniffiCallbackInterfaceCombineSessionHost {
             )
         }
     }
-    internal object `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod2 {
+    internal object `proveKey`: UniffiCallbackInterfaceCombineSessionHostMethod2 {
+        override fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,`statement`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`proveKey`(
+                    FfiConverterString.lift(`key`),
+                    FfiConverterString.lift(`label`),
+                    FfiConverterByteArray.lift(`statement`),
+                )
+            }
+            val writeReturn = { value: Signature -> uniffiOutReturn.setValue(FfiConverterTypeSignature.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: AccountException -> FfiConverterTypeAccountError.lower(e) }
+            )
+        }
+    }
+    internal object `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod3 {
         override fun callback(`uniffiHandle`: Long,`batchesJson`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -23909,7 +23959,7 @@ internal object uniffiCallbackInterfaceCombineSessionHost {
             )
         }
     }
-    internal object `store`: UniffiCallbackInterfaceCombineSessionHostMethod3 {
+    internal object `store`: UniffiCallbackInterfaceCombineSessionHostMethod4 {
         override fun callback(`uniffiHandle`: Long,`kept`: Byte,`stores`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -23927,7 +23977,7 @@ internal object uniffiCallbackInterfaceCombineSessionHost {
             )
         }
     }
-    internal object `publish`: UniffiCallbackInterfaceCombineSessionHostMethod4 {
+    internal object `publish`: UniffiCallbackInterfaceCombineSessionHostMethod5 {
         override fun callback(`uniffiHandle`: Long,`kept`: Byte,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -23962,6 +24012,7 @@ internal object uniffiCallbackInterfaceCombineSessionHost {
         uniffiClone,
         `sign`,
         `signLaw`,
+        `proveKey`,
         `importBatches`,
         `store`,
         `publish`,
@@ -26426,6 +26477,44 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     UniffiLib.uniffi_colophon_ffi_fn_func_account_default_policy(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * The bytes a new key signs to prove it is held before the library `account` lets it in.
+         * `controller_json` is the key as the change will carry it (`account_controller_json`); the
+         * proof is for exactly these fields. A raw key signs the bytes; a passkey or security key signs
+         * them as an assertion whose challenge is their SHA-256, with its user present.
+         */
+    @Throws(AccountException::class) fun `accountNewKeyStatement`(`account`: kotlin.String, `controllerJson`: kotlin.String): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_new_key_statement(
+    
+        
+        FfiConverterString.lower(`account`),
+        FfiConverterString.lower(`controllerJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * `controller_json` with its proof, checked: what `device.add`, `passkey.add` and
+         * `securityKey.add` take as their `key`, and `law_statement` and `begin_law` in `keys_json`.
+         * `signature` is the key's own over `account_new_key_statement`.
+         */
+    @Throws(AccountException::class) fun `accountProvenKeyJson`(`account`: kotlin.String, `controllerJson`: kotlin.String, `signature`: Signature): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_proven_key_json(
+    
+        
+        FfiConverterString.lower(`account`),
+        FfiConverterString.lower(`controllerJson`),
+        FfiConverterTypeSignature.lower(`signature`),_status)
 }
     )
     }

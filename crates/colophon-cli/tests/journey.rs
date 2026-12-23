@@ -696,7 +696,7 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     let raw = {
         let world = rig.world.borrow();
         colophon_core::v05::encoding::canonical(&json!({
-            "protocol": "colophon/authority/5", "kind": "synthetic.futureGrant",
+            "protocol": colophon_core::v05::write::AUTHORITY_PROTOCOL, "kind": "synthetic.futureGrant",
             "seq": seq + 1, "previous": world.f.account.head().1,
             "by": world.f.d, "issued": format_date(rig.clock.get()),
         }))
