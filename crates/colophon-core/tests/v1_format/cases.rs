@@ -6,6 +6,7 @@ mod ending;
 mod epochs;
 mod founding;
 mod going;
+pub mod limits;
 
 use crate::kit::*;
 use serde_json::{json, Map, Value};
@@ -541,6 +542,7 @@ pub fn build(format: &Value) -> Out {
     epochs::cases(&mut out);
     founding::cases(&mut out);
     going::cases(&mut out);
+    limits::cases(&mut out);
     members(&mut out);
     approvers(&mut out);
     links(&mut out);
@@ -2081,7 +2083,18 @@ fn members(out: &mut Out) {
         gone.sign(&gone.change("amend", &bare, sg![A], 120)),
         "malformed",
     );
-    let env = carry(&gone, &bare, "removed", json!([removed]), 120);
+    // So does a change that leaves the grant and takes only its act member away.
+    let mut idle = gone.law.clone();
+    for g in idle["grants"].as_array_mut().unwrap() {
+        if g["id"] == agent.id.as_str() {
+            g["acts"] = json!(["publish"]);
+        }
+    }
+    gone.refuse(gone.sign(&gone.change("amend", &idle, sg![A], 120)), "malformed");
+    let env = carry(&gone, &idle, "removed", json!([removed]), 120);
+    gone.installed(env, &idle);
+    gone.refuse(carry(&gone, &bare, "removed", json!([removed]), 130), "malformed");
+    let env = gone.sign(&gone.change("amend", &bare, sg![A], 130));
     gone.installed(env, &bare);
     gone.write(out, "member-removed");
 }

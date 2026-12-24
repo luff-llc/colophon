@@ -184,7 +184,6 @@ const embedded = (text) => readBody(bytes(text), 1_048_576);
 
 /** The law of a library before its first law entry, read off its genesis keyring. */
 function foundingLaw(ring, controllers) {
-  need(ring.countBy === "keys" && ring.policy.memberRule === "single", "keyring");
   const any = (rules) => (rules.length === 0 ? "nobody" : rules.length === 1 ? rules[0] : { atLeast: 1, of: rules });
   const having = (...roles) =>
     controllers.filter((c) => roles.some((r) => c.value.roles.includes(r))).map((c) => ({ key: c.id }));
@@ -192,8 +191,6 @@ function foundingLaw(ring, controllers) {
   for (const act of ["rekey", "renew", "endSessions", "member.add", "member.access"]) levels[act] = "sensitive";
   // The keys that may recover change the law too, after the wait the library was founded with.
   const recover = having("recover");
-  need(recover.length === 0 ? ring.recoverThreshold === 0
-    : ring.recoverThreshold >= 1 && ring.recoverThreshold <= recover.length, "recoverThreshold");
   const recovery = recover.length === 0 ? {} :
     { recovery: { atLeast: ring.recoverThreshold, of: recover }, recoveryDelay: ring.policy.recoveryDelay };
   return readLaw({
@@ -207,24 +204,85 @@ function foundingLaw(ring, controllers) {
   });
 }
 
-function genesis(e) {
+const MIB = 1_048_576;
+/** What a library is founded with for good: the ranges of its policy, and how much is signed in a day. */
+export const POLICY = {
+  callWindow: [30, 3_600], headMaxAge: [30, 86_400], headQuorum: [1, 8], linkMaxAge: [60, 2_592_000],
+  recoveryDelay: [0, 2_592_000],
+};
+export const RATE = {
+  signer: { entries: [16, 1_024], bytes: [MIB, 64 * MIB] },
+  account: { entries: [64, 4_096], bytes: [4 * MIB, 256 * MIB] },
+};
+const DAY = 86_400_000;
+
+/** A genesis that holds what this version does not know asks for a newer reader: nothing goes on without it. */
+function open(v, required, later) {
+  need(isObject(v), "expected an object");
+  for (const f of required) need(Object.hasOwn(v, f), `${f} is missing`);
+  later.push(...Object.keys(v).filter((f) => !required.includes(f)));
+}
+const inRange = (v, ranges) => Object.entries(ranges).forEach(([f, [least, most]]) =>
+  need(Number.isSafeInteger(v[f]) && v[f] >= least && v[f] <= most, `${f} out of range`));
+function readPolicy(policy, later) {
+  need(policy?.primaryHome === undefined, "no home is there yet");
+  open(policy, [...Object.keys(POLICY), "history", "memberRule", "rate"], later);
+  inRange(policy, POLICY);
+  need(typeof policy.history === "string" && typeof policy.memberRule === "string", "text");
+  if (!["members", "public"].includes(policy.history)) later.push("history");
+  if (!["single", "control"].includes(policy.memberRule)) later.push("memberRule");
+  open(policy.rate, Object.keys(RATE), later);
+  for (const [who, ranges] of Object.entries(RATE)) {
+    open(policy.rate[who], Object.keys(ranges), later);
+    inRange(policy.rate[who], ranges);
+  }
+}
+
+/** The entries of the last 24 hours, this one among them, within what the policy allows. */
+function charged(s, e, together) {
+  const day = [...s.day.filter((d) => d.issued > e.issued - DAY), { by: e.body.by, issued: e.issued, size: e.raw.length, together }];
+  const within = (some, most) => some.length <= most.entries && some.reduce((n, d) => n + d.size, 0) <= most.bytes;
+  need(within(day.filter((d) => d.by === e.body.by), s.rate.signer), "the signer's day is full");
+  need(!together || within(day.filter((d) => d.together), s.rate.account), "the library's day is full");
+  return day;
+}
+
+function genesis(e, now) {
   if (e.body.protocol !== MARKER) throw new NotRead("a library founded before 1.0");
-  closed(e.body, [...HEADER, "label", "namespaces", "keyring"]);
+  need(e.body.kind === "genesis", "a history starts with a genesis");
+  const later = [];
+  open(e.body, [...HEADER, "label", "namespaces", "keyring"], later);
   const ring = e.body.keyring;
-  const controllers = ring.controllers.map(readController).sort((a, b) => byCodePoint(a.id, b.id));
-  if (controllers.length !== 1 || e.body.namespaces.length > 0)
-    throw new NotRead("a genesis with several keys or with namespaces");
+  open(ring, ["controllers", "threshold", "recoverThreshold", "addThreshold", "countBy", "policy", "vault", "slots"], later);
+  need(sized(e.body.label, 200), "label");
+  need(Array.isArray(ring.controllers) && Array.isArray(e.body.namespaces), "lists");
+  if (ring.controllers.length !== 1 || e.body.namespaces.length > 0 || ring.countBy === "holders" || ring.policy?.memberRule === "control")
+    throw new NotRead("a genesis with several keys, holders or namespaces");
+  need(typeof ring.countBy === "string", "countBy");
+  if (ring.countBy !== "keys") later.push("countBy");
+  readPolicy(ring.policy, later);
+  closed(ring.vault, ["signing", "agreement"]);
+  const controllers = ring.controllers.map(readController);
+  // One key: whatever counts keys counts one.
+  const { roles } = controllers[0].value;
+  need(roles.includes("control") && ring.threshold === 1 && ring.addThreshold === 1, "thresholds");
+  need(ring.recoverThreshold === (roles.includes("recover") ? 1 : 0), "recoverThreshold");
   need(e.votes.length > 0 && e.body.by === controllers[0].id, "by", "badSignature");
   checkSignature(controllers[0].value, e.raw, e.votes[0].signature, e.votes[0].assertion);
   need([...e.votes, ...e.additions].every((v) => v.signer === e.body.by), "a signer from elsewhere", "badSignature");
   need(e.additions.length === 0, "who signs proves no addition");
+  if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
+  need(later.length === 0, `something this version does not have: ${later}`, "newerFormat");
   const points = new Set();
-  for (const p of [...controllers[0].points, bytes(ring.vault.signing), bytes(ring.vault.agreement)]) take(points, p);
+  const vault = [bytes(ring.vault.signing), bytes(ring.vault.agreement)];
+  vault.forEach(publicKey);
+  for (const p of [...controllers[0].points, ...vault]) take(points, p);
   return {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
     links: new Map(), points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
     vault: keyId(bytes(ring.vault.signing)), putOut: new Map(), epochs: {}, sent: [], adopted: false,
+    rate: ring.policy.rate, day: [],
   };
 }
 
@@ -998,8 +1056,9 @@ function apply(s, e, evidence, now) {
     if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
     throw new Stopped(`entry kind ${e.body.kind}`);
   }
+  const day = charged(s, e, ["law", "renew"].includes(e.body.kind));
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
-  return { ...next, branch: [...s.branch, e.digest], issued: e.issued };
+  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued };
 }
 
 /** Who first wrote an imported record: `evidence.written` of an import batch. */
@@ -1086,7 +1145,7 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, now
   first.forEach((e, i) => {
     if (state) return;
     try {
-      state = genesis(e);
+      state = genesis(e, clock);
     } catch (error) {
       if (!(error instanceof Refused) || i === first.length - 1) throw error;
       aside(e.id, error);
@@ -1120,4 +1179,16 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, now
     if (!moved && (held || stopped)) result = stopped ? "newerFormat" : "held";
   }
   return { result, setAside, why, state, world: worldOf(state, laws) };
+}
+
+/** Whether a library may start with this entry: "ok", or what stops it. */
+export function founds(env, now) {
+  try {
+    genesis(readEntry(env), date(now));
+    return "ok";
+  } catch (error) {
+    if (error instanceof Held) return "held";
+    if (error instanceof Refused) return error.code;
+    throw error;
+  }
 }

@@ -1142,9 +1142,8 @@ impl Account {
             .collect()
     }
 
-    /// The namespaces that need a new epoch ([`Account::begin_rekey`]) before more is written,
-    /// because the latest one is still open to someone who may no longer read: whoever ended,
-    /// expired, left or was held to less.
+    /// The namespaces owed a new epoch ([`Account::begin_rekey`]), because the latest one is still
+    /// open to someone who may no longer read: whoever ended, expired, left or was held to less.
     pub fn namespaces_to_rekey(&self) -> Vec<String> {
         self.d.auth.stale_epochs(self.now_ms)
     }

@@ -28,8 +28,12 @@ export function byCodePoint(a, b) {
 }
 export function canonical(v) {
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  if (!isObject(v)) return JSON.stringify(v);
+  if (!isObject(v)) {
+    need(typeof v !== "string" || v.isWellFormed(), "half a surrogate pair");
+    return JSON.stringify(v);
+  }
   const fields = Object.keys(v).sort(byCodePoint);
+  need(fields.every((f) => f.isWellFormed()), "half a surrogate pair");
   return `{${fields.map((f) => `${JSON.stringify(f)}:${canonical(v[f])}`).join(",")}}`;
 }
 export const same = (a, b) => canonical(a) === canonical(b);
