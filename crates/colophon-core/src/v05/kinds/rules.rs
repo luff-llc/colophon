@@ -338,7 +338,7 @@ mod tests {
             state.validate(
                 &kind,
                 &json!({"id": "x", "status": status}),
-                Writer { author: "writer", accepter: None, controller: false, unsettled: false },
+                super::Writer { author: "writer", accepter: None, controller: false, unsettled: false },
             )
         };
         assert!(check("open").is_ok());
