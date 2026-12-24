@@ -32,6 +32,9 @@ public struct OpenItem: Sendable, Equatable {
     /// §S13: said again this often, and dropped by the others after three times as long.
     static let repeatEvery = Duration.seconds(20)
     static let timeoutMs = 60_000
+    /// Said again this many times, a second apart, after joining: the others take nothing but a hello from a member until
+    /// they have answered each other's hellos (§S3), so what is said right behind the first hello is lost.
+    static let repeatsAfterJoining = 2
 
     private struct Shown { let screen: AnyHashable; let item: OpenItem; let since: ContinuousClock.Instant }
 
@@ -93,10 +96,10 @@ public struct OpenItem: Sendable, Equatable {
         running = Task { await run(home.session, home.stream) }
     }
 
-    /// Joins the cell when there is something to say, says it at each change (once a second at most) and again every
-    /// `repeatEvery`, and ends once it has said that nothing is open.
+    /// Joins the cell when there is something to say, says it at each change (once a second at most), again right after joining
+    /// and every `repeatEvery`, and ends once it has said that nothing is open.
     private func run(_ session: ColophonSession, _ stream: HomeStreamHost) async {
-        var failures = 0
+        var failures = 0, again = 0
         while !Task.isCancelled {
             changed = false
             guard let payload = self.payload() else {
@@ -105,6 +108,7 @@ public struct OpenItem: Sendable, Equatable {
             }
             let isOpen = !shown.isEmpty
             do {
+                if self.cell == nil { again = Self.repeatsAfterJoining + 1 }
                 let cell = try await joined(session, stream)
                 try Task.checkCancellation()
                 try await cell.presence(payload)
@@ -119,7 +123,8 @@ public struct OpenItem: Sendable, Equatable {
             }
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
-            if changed, failures == 0 { continue }
+            again = max(0, again - 1)
+            if changed || again > 0, failures == 0 { continue }
             // Frames said while the stream is down are lost, so it is looked at sooner until it is back.
             let live = await stream.live
             guard !Task.isCancelled else { return }
