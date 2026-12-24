@@ -144,6 +144,8 @@ final class DirectoryHandle: @unchecked Sendable {
         return String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF8.self)
     }
 
+    /// `ATTR_CMN_OBJTYPE` answers a vnode type (`VREG`, `VDIR`, `VLNK`): <sys/vnode.h>, which the iOS SDK leaves out.
+    private static let regular: UInt32 = 1, folder: UInt32 = 2, link: UInt32 = 5
     /// The entries of this directory (not `.` or `..`), with their own (`lstat`) type, inode, size, change time and flags.
     /// The kernel answers for hundreds of entries at a time: a library of 40,000 episodes is about 120,000 files, and one
     /// call for each was most of the time its opening took.
@@ -191,14 +193,14 @@ final class DirectoryHandle: @unchecked Sendable {
                 info.st_flags = next(UInt32.self)
                 info.st_ino = next(UInt64.self)
                 switch type {
-                case UInt32(VREG.rawValue):
+                case Self.regular:
                     guard got.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) != 0 else {
                         if let info = try self.info(name) { out.append(Entry(name: name, info: info)) }
                         continue
                     }
                     info.st_mode = S_IFREG; info.st_size = next(off_t.self)
-                case UInt32(VDIR.rawValue): info.st_mode = S_IFDIR
-                case UInt32(VLNK.rawValue): info.st_mode = S_IFLNK
+                case Self.folder: info.st_mode = S_IFDIR
+                case Self.link: info.st_mode = S_IFLNK
                 default: break
                 }
                 out.append(Entry(name: name, info: info))
