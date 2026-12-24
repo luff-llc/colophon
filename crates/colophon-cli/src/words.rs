@@ -207,6 +207,7 @@ mod tests {
         assert!(!is_plain(&serde_json::json!({"terms": [label]})) && !is_plain(&serde_json::json!({"a\u{9b}": 1})));
         assert!(is_plain(&serde_json::json!({"label": "Zoë’s 👩‍💻 iPad", "n": 1})));
         assert!(!name(label).chars().any(restyles));
+        assert_eq!(name("\u{1b}\u{202e}"), "(no name)", "a sentence never quotes nothing");
         assert_eq!(name(&format!("a{}b", " ".repeat(150))), "a b");
         assert_eq!(name(&"x".repeat(200)).chars().count(), 60);
         assert_eq!(plain("one\ntwo\u{1b}[2K\r"), "one\ntwo\u{fffd}[2K\u{fffd}");

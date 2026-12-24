@@ -53,12 +53,17 @@ pub fn shown(label: &str) -> String {
     label.chars().map(|c| if restyles(c) { ' ' } else { c }).collect()
 }
 
-/// A name someone else chose, for a sentence that quotes it: one line of at most 60 characters. A
-/// double curly quote is made straight, so that the name can't seem to end where it doesn't.
+/// A name someone else chose, for a sentence that quotes it: one line of at most 60 characters, or
+/// `(no name)` for one that shows nothing. The sentence puts it between double curly quotes
+/// (“ ”) and no others: those are made straight in the name, so that it can't seem to end
+/// where it doesn't.
 pub fn shown_name(name: &str) -> String {
     let words = shown(name).split_whitespace().collect::<Vec<_>>().join(" ");
     let words: String =
         words.chars().map(|c| if matches!(c, '\u{201c}'..='\u{201f}') { '"' } else { c }).collect();
+    if words.chars().all(|c| c.is_whitespace() || invisible(c) || c == '\u{2800}') {
+        return "(no name)".into();
+    }
     if words.chars().count() <= 60 {
         return words;
     }
@@ -138,6 +143,9 @@ mod tests {
         let quoted = super::shown_name("Phone\u{201d} must show\nK7QF\u{202e}, Ada\u{2019}s");
         assert_eq!(quoted, "Phone\" must show K7QF , Ada\u{2019}s");
         assert_eq!(super::shown_name(&"x".repeat(200)).chars().count(), 60);
+        for nothing in ["", " \n", "\u{200b}", "\u{2060}\u{2800}", "\u{e0041}\u{e007f}", "\u{202e}"] {
+            assert_eq!(super::shown_name(nothing), "(no name)", "{nothing:?}");
+        }
         assert_eq!(super::shown("Phone\u{1b}[2K\r\nreads: nothing\u{202e}"), "Phone [2K  reads: nothing ");
         assert!(super::check_label("Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}").is_ok());
         assert!(super::check_label("Phone\nreads: nothing").is_err());

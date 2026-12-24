@@ -126,7 +126,8 @@ code made from it. Exactly three pairings approve:
    is the request's check, twelve characters such as `K7QF 9M2T XC4D`, and `confirm()` or `reject` ends it as
    for the six digits. The joining device shows `account_request_check(request)` of the request it sent, and
    opens the library only once the person says the two are the same.
-   A sentence that quotes the asker's name takes it from `account_shown_name(name)`: the asker chose it.
+   A sentence that quotes the asker's name takes it from `account_shown_name(name)`, between “ and ”: the asker chose it. A name that shows nothing
+   comes back as `(no name)`.
    `account_request_is_plain(request)` says beforehand whether pairing would refuse the request's words.
 
 `begin_approve(request, terms_json, signers, pairing, entropy)` and `begin_grant_transition(change_json,
