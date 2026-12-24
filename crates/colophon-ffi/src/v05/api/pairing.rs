@@ -751,6 +751,22 @@ impl AccountPairing {
     }
 }
 
+/// Whether a membership request can be read and its label and terms are plain lines of text, as it
+/// was signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_request_is_plain(request: Vec<u8>) -> bool {
+    colophon_core::v05::pairing::request_is_plain(&request)
+}
+
+/// A name someone else chose, such as a request's label, for a sentence that quotes it: one line of
+/// at most 60 characters, with double curly quotes made straight.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_shown_name(name: String) -> String {
+    colophon_core::v05::names::shown_name(&name)
+}
+
 /// What a joining device shows beside its own membership request, for the person to compare with
 /// what the approving device shows (`AccountPairing.relayed_request`): twelve characters in three
 /// groups, such as `K7QF 9M2T XC4D`. It opens the library only once they say the two are the same.

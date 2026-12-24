@@ -2203,6 +2203,16 @@ RustBuffer uniffi_colophon_ffi_fn_func_now_playing_projection(RustBuffer bytes, 
 RustBuffer uniffi_colophon_ffi_fn_func_account_request_check(RustBuffer request, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_REQUEST_IS_PLAIN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_REQUEST_IS_PLAIN
+int8_t uniffi_colophon_ffi_fn_func_account_request_is_plain(RustBuffer request, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_SHOWN_NAME
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_SHOWN_NAME
+RustBuffer uniffi_colophon_ffi_fn_func_account_shown_name(RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_SESSION_CLOCK_SAMPLE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_SESSION_CLOCK_SAMPLE
 RustBuffer uniffi_colophon_ffi_fn_func_session_clock_sample(uint64_t now, uint64_t t, uint64_t echo, uint64_t hold, RustCallStatus *_Nonnull out_status
@@ -2720,6 +2730,18 @@ uint16_t uniffi_colophon_ffi_checksum_func_now_playing_projection(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_REQUEST_CHECK
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_REQUEST_CHECK
 uint16_t uniffi_colophon_ffi_checksum_func_account_request_check(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_REQUEST_IS_PLAIN
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_REQUEST_IS_PLAIN
+uint16_t uniffi_colophon_ffi_checksum_func_account_request_is_plain(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_SHOWN_NAME
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_SHOWN_NAME
+uint16_t uniffi_colophon_ffi_checksum_func_account_shown_name(void
     
 );
 #endif

@@ -576,6 +576,8 @@ fn:account_passkey_points
 fn:account_proven_key_json
 fn:account_request_check
 fn:account_request_info
+fn:account_request_is_plain
+fn:account_shown_name
 fn:account_vault_public
 fn:account_verify_at_head
 fn:account_verify_history

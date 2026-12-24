@@ -3,39 +3,14 @@
 //! these are only for a terminal. They follow the apps' words (Swift `LibraryFlowWords`): a
 //! library, its keys, passkeys and security keys, devices, homes and access.
 
-/// Whether a character moves the cursor, hides text or turns its direction round. A terminal obeys
-/// those, so text from someone else could draw over what this program says.
-fn draws(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
+use colophon_core::v05::names::restyles;
+pub use colophon_core::v05::names::{is_plain, shown_name as name};
 
-/// Text for a terminal: only its own line breaks and tabs are kept of what [`draws`] names.
+/// Text for a terminal: only its own line breaks and tabs are kept of what [`restyles`] names.
 pub fn plain(text: &str) -> String {
     text.chars()
-        .map(|c| if draws(c) && c != '\n' && c != '\t' { char::REPLACEMENT_CHARACTER } else { c })
+        .map(|c| if restyles(c) && c != '\n' && c != '\t' { char::REPLACEMENT_CHARACTER } else { c })
         .collect()
-}
-
-/// Whether every text in `value` is one plain line, names of fields included.
-pub fn is_plain(value: &serde_json::Value) -> bool {
-    use serde_json::Value;
-    let line = |s: &str| !s.chars().any(draws);
-    match value {
-        Value::String(s) => line(s),
-        Value::Array(items) => items.iter().all(is_plain),
-        Value::Object(fields) => fields.iter().all(|(name, v)| line(name) && is_plain(v)),
-        _ => true,
-    }
-}
-
-/// A name someone else chose, short enough not to fill lines with space.
-pub fn name(label: &str) -> String {
-    let words = plain(&label.split_whitespace().collect::<Vec<_>>().join(" "));
-    if words.chars().count() <= 60 {
-        return words;
-    }
-    words.chars().take(59).chain(['…']).collect()
 }
 
 /// What a person calls a namespace (`LibraryFlowWords.part`).
@@ -231,7 +206,7 @@ mod tests {
         let label = "Tablet\" asks.\n  Its check: 2222 2222 2222\u{1b}[8m\u{202e}";
         assert!(!is_plain(&serde_json::json!({"terms": [label]})) && !is_plain(&serde_json::json!({"a\u{9b}": 1})));
         assert!(is_plain(&serde_json::json!({"label": "Zoë’s 👩‍💻 iPad", "n": 1})));
-        assert!(!name(label).chars().any(draws));
+        assert!(!name(label).chars().any(restyles));
         assert_eq!(name(&format!("a{}b", " ".repeat(150))), "a b");
         assert_eq!(name(&"x".repeat(200)).chars().count(), 60);
         assert_eq!(plain("one\ntwo\u{1b}[2K\r"), "one\ntwo\u{fffd}[2K\u{fffd}");

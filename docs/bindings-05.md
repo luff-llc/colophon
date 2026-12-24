@@ -119,13 +119,15 @@ code made from it. Exactly three pairings approve:
 2. **The request scanned**, the scan path's one payload (§9.1): the approving device scans the
    canonical request envelope from the joining device's screen:
    `AccountPairing.scan_request(account, request, limiter, now_ms)` is confirmed for that request's
-   `member.signing` (a request that does not verify is `pairing:invalidRequest`, another account
-   `pairing:wrongAccount`; each counts as a failure). It carries no nonces and cannot move the seed.
+   `member.signing` (a request that does not verify, or whose words are not plain lines, is
+   `pairing:invalidRequest`, another account `pairing:wrongAccount`; each counts as a failure). It carries no nonces and cannot move the seed.
 3. **The request carried by someone else**: a home's meeting place, its list of requests, a message. That is
    never a scan. `AccountPairing.relayed_request(account, request, limiter, now_ms)` is at the code: `digits()`
    is the request's check, twelve characters such as `K7QF 9M2T XC4D`, and `confirm()` or `reject` ends it as
    for the six digits. The joining device shows `account_request_check(request)` of the request it sent, and
    opens the library only once the person says the two are the same.
+   A sentence that quotes the asker's name takes it from `account_shown_name(name)`: the asker chose it.
+   `account_request_is_plain(request)` says beforehand whether pairing would refuse the request's words.
 
 `begin_approve(request, terms_json, signers, pairing, entropy)` and `begin_grant_transition(change_json,
 signers, rule, pairing, entropy)` then spend it. A pairing that is not `Confirmed` (or already `Spent`) is
@@ -311,7 +313,7 @@ logs and never carries key material. `Refused` carries the §19 reason; `Denied`
 
 | Variant | `code` | Meaning |
 | --- | --- | --- |
-| `Malformed` | `malformed` | A rule is broken; also an argument that is not valid JSON. Pairing aborts: `pairing:commitmentMismatch`, `pairing:invalidPoint`, `pairing:wrongAccount`, `pairing:invalidRequest` (a scanned request that does not verify), `pairing:timeout` (a reveal after the ten-minute ceremony timeout). |
+| `Malformed` | `malformed` | A rule is broken; also an argument that is not valid JSON. Pairing aborts: `pairing:commitmentMismatch`, `pairing:invalidPoint`, `pairing:wrongAccount`, `pairing:invalidRequest` (a request that does not verify, or whose label or terms are not plain lines of text), `pairing:timeout` (a reveal after the ten-minute ceremony timeout). |
 | `BadSignature` | `badSignature`; from `account_webauthn_check` `badSignature:<check>`, with `check: SignatureCheck` | A signature, assertion, possession proof or key binding failed. Checks: `point rawLength scalar der verify clientData clientDataBound unknownForm type challenge origin crossOrigin relyingParty userPresence userVerification form callOrigin`. |
 | `NewerFormat` | `newerFormat` | Authenticated content of a newer format. |
 | `Unavailable` | `unavailable` | Something needed could not be obtained. |

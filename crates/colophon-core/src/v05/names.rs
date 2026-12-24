@@ -20,6 +20,17 @@ fn valid_id(id: &str) -> bool {
     is_lower_hex(id, 32) || is_lower_hex(id, 64)
 }
 
+/// Whether every text in `value` is one plain line, names of fields included.
+pub fn is_plain(value: &Value) -> bool {
+    let line = |s: &str| !s.chars().any(restyles);
+    match value {
+        Value::String(s) => line(s),
+        Value::Array(items) => items.iter().all(is_plain),
+        Value::Object(fields) => fields.iter().all(|(name, v)| line(name) && is_plain(v)),
+        _ => true,
+    }
+}
+
 fn invisible(c: char) -> bool {
     matches!(c,
         '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}'..='\u{1160}' |
@@ -32,7 +43,7 @@ fn invisible(c: char) -> bool {
 
 /// What a label may not hold where it is shown beside what its device asks for: a line break, a terminal control or a
 /// turn of the writing direction could hide or restyle the words around it.
-fn restyles(c: char) -> bool {
+pub fn restyles(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
@@ -40,6 +51,18 @@ fn restyles(c: char) -> bool {
 /// A label as words show it: each such character is a space. The library keeps the label as it was signed.
 pub fn shown(label: &str) -> String {
     label.chars().map(|c| if restyles(c) { ' ' } else { c }).collect()
+}
+
+/// A name someone else chose, for a sentence that quotes it: one line of at most 60 characters. A
+/// double curly quote is made straight, so that the name can't seem to end where it doesn't.
+pub fn shown_name(name: &str) -> String {
+    let words = shown(name).split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: String =
+        words.chars().map(|c| if matches!(c, '\u{201c}'..='\u{201f}') { '"' } else { c }).collect();
+    if words.chars().count() <= 60 {
+        return words;
+    }
+    words.chars().take(59).chain(['…']).collect()
 }
 
 /// Refuse a new label that [`shown`] would change. Only for what is being let in: a library that already holds one
@@ -112,6 +135,9 @@ mod tests {
     #[test]
     fn a_label_is_shown_without_what_could_hide_the_words_beside_it() {
         assert_eq!(super::shown("Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}"), "Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}");
+        let quoted = super::shown_name("Phone\u{201d} must show\nK7QF\u{202e}, Ada\u{2019}s");
+        assert_eq!(quoted, "Phone\" must show K7QF , Ada\u{2019}s");
+        assert_eq!(super::shown_name(&"x".repeat(200)).chars().count(), 60);
         assert_eq!(super::shown("Phone\u{1b}[2K\r\nreads: nothing\u{202e}"), "Phone [2K  reads: nothing ");
         assert!(super::check_label("Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}").is_ok());
         assert!(super::check_label("Phone\nreads: nothing").is_err());

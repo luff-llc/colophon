@@ -23058,6 +23058,30 @@ public func accountRequestCheck(request: Data)throws  -> String  {
 })
 }
 /**
+ * Whether a membership request can be read and its label and terms are plain lines of text, as it
+ * was signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
+ */
+public func accountRequestIsPlain(request: Data) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_request_is_plain(
+        FfiConverterData.lower(request),uniffiCallStatus
+    )
+})
+}
+/**
+ * A name someone else chose, such as a request's label, for a sentence that quotes it: one line of
+ * at most 60 characters, with double curly quotes made straight.
+ */
+public func accountShownName(name: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_shown_name(
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+/**
  * The §S7 sample of one `pong` (`rtt = max(0, (now - echo) - hold)`, `offset = t - now +
  * floor(rtt / 2)`, `error = ceil(rtt / 2)`), as the machine computes it.
  */
@@ -23470,6 +23494,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_request_check() != 21044) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_request_is_plain() != 64170) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_shown_name() != 40092) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_session_clock_sample() != 26025) {
