@@ -1132,6 +1132,38 @@ import ColophonHosts
         await second.lock()
     }
 
+    /// Another device's item can arrive while the kept library is checked at its opening. It opens all the same.
+    @Test func theKeptLibraryOpensWhileSomethingArrives() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", folder: true)
+        let original = fixture.flow(app, named: "First")
+        await original.start()
+        await original.session?.lock()
+
+        let currentItems = MemoryKeychainItems()
+        let current = fixture.flow(fixture.app("Current", items: currentItems), named: "Current")
+        await current.start()
+        let second = try #require(current.session)
+        var otherApp = app
+        otherApp.keychain = fixture.keychain(currentItems)
+        let flow = fixture.flow(otherApp, named: "First")
+        await flow.start()
+        var arrived = 0, reads = 0
+        flow.candidateForTests = { candidate in
+            candidate.afterViewForTests = { [weak candidate] in
+                reads += 1
+                guard arrived < 4, let candidate, let link = URL(string: "https://example.org/\(arrived)") else { return }
+                if (try? await candidate.perform(.saveLink(url: link, title: "Arrived"), observed: candidate.observedRevision)) != nil { arrived += 1 }
+            }
+        }
+        await flow.keepSeparate(using: .kept)
+        flow.session?.afterViewForTests = nil
+        #expect(arrived == 4 && reads > 4, "read until nothing arrived")
+        #expect(flow.session?.libraryID == second.libraryID, "\(flow.state) \(flow.lastFailure ?? "-")")
+        await flow.session?.lock()
+        await second.lock()
+    }
+
     /// The race behind the flaky test above, made deterministic: a sibling imports the shared device history, then another
     /// app publishes a newer one before the sibling's own publish. A newer history is not a conflict: the sibling opens and
     /// takes it at its next reconcile. A competing history (one that lacks something the sibling holds) still fails.

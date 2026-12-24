@@ -10,6 +10,7 @@
 - **A change the source library refused stays refused** when it is copied or combined. It could take effect under the importer's wider access.
 - **Large libraries.** The first rows show from the saved state before the records load, records are packed into fewer files after a big sync, and a library no longer holds its operations several times over while it opens. A record note found damaged at the load is refused and counted (`EngineStats.refusedParts`). The CLI's sync carries on past one pass's step limit, so a first publish of tens of thousands of records finishes.
 - **A library iCloud moved off the device is fetched whole.** The launch waits and shows how many files are left (`DeviceLibraryFlow.downloading`), says when iCloud stopped, and never takes a missing file for a missing library. `StorageError.downloading` replaces a message to match on.
+- **An app opens its library also while another device's item arrives** (Swift). Opening the kept library reads up to eight times when a sync brings something during the opening's own check. It stopped with "can't open" before.
 - **Moving into another library** (Swift and Kotlin). Bring Them In, Keep Them Separate and Not Now are records in the library, survive a relaunch at any step, and open the chosen library without waiting for a silent home. Bringing in, undoing it and closing the source library are separate choices.
 - **Letting devices in.** A home keeps join requests and a meeting place for short codes, so a device waiting to join is listed on the library's devices and hears Don't Allow. `colophon requests` lists and declines them.
 - **Narrowing access keeps the history already accepted**: the owner signs a final sync first. Reads and writes are shown per collection, and an approval is bound to the request that was reviewed.
@@ -30,6 +31,8 @@
 - **Removing a key never leaves rules nobody can change.** `key.remove` and `device.remove` are refused then, and name `owner.remove`.
 - **CLI:** after a question the library is read again, so what is signed is what was shown, dated when it was answered. A change that two owners sign is completed within five minutes or made again.
 - **Every change that lets someone in takes what was checked of their request**: a confirmed pairing for exactly that request, spent once, whichever call signs the change. A home, which shows no code, comes in by `begin_law_with_homes` with the address its request was fetched from. `begin_law` and `colophon law do` let nobody in.
+- **No key can fill a library's day.** In a 1.0 library everyday acts, letting someone in and renewals use at most half of the library's daily limit, and proposals three quarters, so removing a device or cancelling a change always has room.
+- **Nothing someone writes can stop their access from being ended or narrowed.** What a change can't keep is counted and shown (`LawEvidence::left_out`).
 - **A new key proves the device holds it** before the library takes it, and the proof is kept in the entry.
 - **A member who loses one section keeps the others open.** A session is denied only when nothing its grant names is left to read. What it holds of the lost section is cleared.
 - **A device's name can't restyle what is shown beside it.** A new device or key whose name holds line breaks, terminal controls or direction marks is refused, and the CLI shows any as spaces.

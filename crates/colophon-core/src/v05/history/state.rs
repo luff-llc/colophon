@@ -2989,7 +2989,7 @@ pub(crate) fn apply(
                 "seq 2 must introduce epochs",
             )?;
             let mut n = s.apply_law(e, pending, heads, now_ms)?;
-            charge_rate(&mut n, e, true)?;
+            charge_rate(&mut n, e, Some(s.day_eighths(e)))?;
             Ok(n)
         }
         "activate" => activate(s, e, now_ms),
@@ -3604,7 +3604,7 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
         return Err(Failure::NewerFormat("a signer's key form is unknown".into()).into());
     }
     let mut n = s.clone();
-    charge_rate(&mut n, e, false)?;
+    charge_rate(&mut n, e, None)?;
     n.suspensions.push(Suspension {
         key,
         unit,
@@ -3679,7 +3679,7 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
     n.keyring = Keyring::parse_kept(raw, 1, s.is_v1())?;
     check_keyring_keys(s, &n.keyring)?;
     n.retiring = None;
-    charge_rate(&mut n, e, false)?;
+    charge_rate(&mut n, e, None)?;
     // Unknown content in `previousVault`, the new vault or slots (§2.3), as for a `keyring`
     // entry.
     unknown.0.extend(n.keyring.unknown.0.iter().cloned());
@@ -3702,13 +3702,15 @@ fn charged(s: &State, by: &str) -> String {
     c
 }
 
-fn charge_rate(n: &mut State, e: &Entry, account: bool) -> Result<()> {
-    let item = check_rate(n, e, account)?;
+/// `eighths`: how much of the library's own limit may be used with this entry in it. None for one
+/// that counts for its signer alone.
+fn charge_rate(n: &mut State, e: &Entry, eighths: Option<u64>) -> Result<()> {
+    let item = check_rate(n, e, eighths)?;
     record_rate(n, item);
     Ok(())
 }
 
-fn check_rate(s: &State, e: &Entry, account: bool) -> Result<RateItem> {
+fn check_rate(s: &State, e: &Entry, eighths: Option<u64>) -> Result<RateItem> {
     let who = charged(s, &e.by);
     let from = e.issued.saturating_sub(DAY);
     let window: Vec<&RateItem> = s
@@ -3729,7 +3731,7 @@ fn check_rate(s: &State, e: &Entry, account: bool) -> Result<RateItem> {
             && signer_bytes as u64 <= p.rate_signer().bytes(),
         "rate: the signer's limit is exceeded",
     )?;
-    if account {
+    if let Some(eighths) = eighths {
         let acc_entries = window.iter().filter(|r| r.account).count() + 1;
         let acc_bytes: usize = window
             .iter()
@@ -3738,8 +3740,8 @@ fn check_rate(s: &State, e: &Entry, account: bool) -> Result<RateItem> {
             .sum::<usize>()
             + e.size;
         crate::v05::require(
-            acc_entries as u64 <= p.rate_account().entries()
-                && acc_bytes as u64 <= p.rate_account().bytes(),
+            acc_entries as u64 <= p.rate_account().entries() * eighths / 8
+                && acc_bytes as u64 <= p.rate_account().bytes() * eighths / 8,
             "rate: the account's limit is exceeded",
         )?;
     }
@@ -3747,15 +3749,20 @@ fn check_rate(s: &State, e: &Entry, account: bool) -> Result<RateItem> {
         issued: e.issued,
         charged: who,
         size: e.size,
-        account,
+        account: eighths.is_some(),
     })
 }
 
 impl State {
+    /// What one key may sign in a day.
+    pub(crate) fn signer_day(&self) -> crate::v05::descriptor::RateLimit {
+        self.keyring.policy.rate_signer()
+    }
+
     /// The most bytes an entry of `by` issued at `issued` may have for the day to stay within
-    /// one `part`th of the limits [`check_rate`] holds it to. None when they have no room for
+    /// `eighths` of the limits [`check_rate`] holds it to. None when they have no room for
     /// one more entry.
-    pub(crate) fn room_today(&self, by: &str, issued: i64, account: bool, part: u64) -> u64 {
+    pub(crate) fn room_today(&self, by: &str, issued: i64, account: bool, eighths: u64) -> u64 {
         let who = charged(self, by);
         let from = issued.saturating_sub(DAY);
         let room = |limit: crate::v05::descriptor::RateLimit, counts: &dyn Fn(&RateItem) -> bool| {
@@ -3766,10 +3773,10 @@ impl State {
                     bytes += item.size as u64;
                 }
             }
-            if entries > limit.entries() / part {
+            if entries > limit.entries() * eighths / 8 {
                 return 0;
             }
-            (limit.bytes() / part).saturating_sub(bytes)
+            (limit.bytes() * eighths / 8).saturating_sub(bytes)
         };
         let policy = &self.keyring.policy;
         let signer = room(policy.rate_signer(), &|item| item.charged == who);
@@ -3951,7 +3958,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 "member rule: endSessions names another member",
             )
             .map_err(Outcome::from)?;
-            let rate = check_rate(s, e, false)?;
+            let rate = check_rate(s, e, None)?;
             return Ok(Immediate::Update(
                 ImmediateChange::EndSessions(member),
                 rate,
@@ -4029,7 +4036,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 return Err(malformed("a home or import grant is a transition").into());
             }
             let via = s.check_admission("grant", &signers, e.issued, &g.terms, None)?;
-            let rate = check_rate(s, e, true)?;
+            let rate = check_rate(s, e, Some(8))?;
             let mut member = member_record(g.request, g.terms, e.seq, false);
             member.provisional = None;
             member.via = via;
@@ -4103,7 +4110,8 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             } else {
                 s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[], None)?
             };
-            (ImmediateChange::Renew(r, via), check_rate(s, e, true)?)
+            let share = if s.is_v1() { super::law::RENEW } else { 8 };
+            (ImmediateChange::Renew(r, via), check_rate(s, e, Some(share))?)
         }
         "widen" => {
             super::prescan("widen", v).check()?;
@@ -4114,7 +4122,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             s.check_extension("widen", &signers, e.issued, m, None, &w.records, None)?;
             (
                 ImmediateChange::Widen(index, w, seen),
-                check_rate(s, e, false)?,
+                check_rate(s, e, None)?,
             )
         }
         "revoke" => {
@@ -4175,7 +4183,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 )
                 .map_err(Outcome::from)?;
             }
-            let rate = check_rate(s, e, false)?;
+            let rate = check_rate(s, e, None)?;
             // The legacy fold checks the current record and updates the first match.
             let index = s
                 .members
@@ -4196,7 +4204,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             .map_err(Outcome::from)?;
             (
                 ImmediateChange::EndSessions(member),
-                check_rate(s, e, false)?,
+                check_rate(s, e, None)?,
             )
         }
         "rekey" => {
@@ -4249,7 +4257,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 )
                 .map_err(Outcome::from)?;
             }
-            (ImmediateChange::Rekey(epochs), check_rate(s, e, false)?)
+            (ImmediateChange::Rekey(epochs), check_rate(s, e, None)?)
         }
         _ => {
             return other_immediate(s, e, &signers, undecidable)
@@ -4292,7 +4300,7 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
                 "the successor must be another library",
             )?;
             crate::v05::require(at_ms == e.issued, "the successor time must match issued")?;
-            charge_rate(&mut n, e, true)?;
+            charge_rate(&mut n, e, (!s.is_v1()).then_some(8))?;
             n.combined_into = Some(CombinedLibrary {
                 into,
                 address,
@@ -4302,7 +4310,7 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
         }
         "member.link" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
-            charge_rate(&mut n, e, false)?;
+            charge_rate(&mut n, e, None)?;
             n.link_member(link_proof(fields)?, e.seq, e.issued)?;
         }
         "kind.update" => {
@@ -4314,7 +4322,7 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
                 Some(p) => Some(Kinds::parse(vec![p.document.clone()])?),
                 None => None,
             };
-            charge_rate(&mut n, e, false)?;
+            charge_rate(&mut n, e, None)?;
             n.kind_history
                 .entry(namespace.clone())
                 .or_default()
@@ -4326,7 +4334,7 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
         "namespace.add" | "namespace.add.v2" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let added = s.check_namespace_add(fields, e.kind == "namespace.add.v2", e.issued)?;
-            charge_rate(&mut n, e, false)?;
+            charge_rate(&mut n, e, None)?;
             for AddedNamespace {
                 name: namespace,
                 kinds,
@@ -4590,8 +4598,9 @@ fn keyring_entry(
     crate::v05::require(new.slots.len() <= 224, "keyring: more than 224 slots")
         .map_err(Outcome::from)?;
     unknown.check()?;
-    // Rate, charged to the adder for planted keys.
-    charge_rate(n, e, true)?;
+    // Rate, charged to the adder for planted keys. In 1.0 it brings no keys, and counts for its
+    // signer alone, as every entry that is neither of the law nor a `renew`.
+    charge_rate(n, e, (!s.is_v1()).then_some(8))?;
     let who = charged(s, by);
     for c in &added {
         n.meta.insert(

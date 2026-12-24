@@ -861,13 +861,17 @@ class DeviceLibraryFlow(
         val asked = approval.first.askedEndMs
         if (asked != null && (asking.endsMs == null || asking.endsMs > asked)) throw SessionError.InvalidCommand()
         pendingApproval = null
-        val expires = asking.endsMs?.let { com.luff.colophon.accountFormatDate(it) }
-        if (expires != null) session.approve(approval.second.request, approval.second.pairing, ServiceGrant(services = null, expires = expires))
-        else session.approve(approval.second.request, approval.second.pairing, null as String?)
+        val terms = shownTerms(approval.second.request.termsJson)
+        asking.endsMs?.let { terms["expires"] = com.luff.colophon.accountFormatDate(it) }
+        session.approve(approval.second.request, approval.second.pairing, Json.write(terms))
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
         if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
         refreshDates(session)
     }
+
+    /** What Let In gives of the terms a request asks for: its records and what limits them, nothing the screen doesn't list. */
+    internal fun shownTerms(requestTerms: String): MutableMap<String, Any?> =
+        (Json.obj(requestTerms) ?: throw SessionError.InvalidCommand()).filterKeys { it in setOf("records", "expires", "writes", "conditions") }.toMutableMap()
 
     /** Turns down the request [read] returned; nothing is signed. */
     suspend fun refuse(asking: DeviceAsking) = act {

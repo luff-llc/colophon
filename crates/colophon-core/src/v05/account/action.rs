@@ -706,8 +706,8 @@ impl Account {
     /// none: a new epoch where someone who may no longer read still holds the latest
     /// ([`Account::namespaces_to_rekey`]), then the epochs a member is owed. A host calls it
     /// after each sync as an owner. `None` too when these signers may not, or for now cannot: a
-    /// day holds only so many entries, and shares leave half of it free, so that a member can
-    /// still be ended.
+    /// day holds only so many entries. Shares leave half of it free and new epochs a quarter, so
+    /// that a member can still be ended.
     pub fn begin_upkeep(
         &self,
         signers: &[String],
@@ -723,16 +723,15 @@ impl Account {
         let at = self.issue_ms();
         let may = |act: &str| st.permits_at(signers, act, at);
         if may("rekey") {
-            if let Some(part) = self.rekey_parts(&self.namespaces_to_rekey()).first() {
-                let room = st.room_today(by, at, false, 1);
-                let action = self.begin_rekey(part, signers, seed)?;
-                return Ok(Some(action).filter(|action| action.fits(room)));
+            let (epochs, waits) = self.upkeep_rekey(by, at, signers, seed);
+            if epochs.is_some() || waits {
+                return Ok(epochs);
             }
         }
         if !may(st.renew_act(false, signers, at)) {
             return Ok(None);
         }
-        let room = st.room_today(by, at, true, 2);
+        let room = st.room_today(by, at, true, 4);
         // Beside the shares an entry holds its header and the member's ID.
         let most = usize::try_from(room.saturating_sub(1_024)).unwrap_or(usize::MAX)
             / crate::v05::write::records::SHARE_BYTES;
@@ -747,10 +746,45 @@ impl Account {
             .filter(|owed| !owed.provisional)
             .map(|owed| owed.member)
             .collect();
-        Ok(owed
-            .iter()
-            .find_map(|member| self.renew_shares(member, signers, seed, most).ok())
-            .filter(|action| action.fits(room)))
+        Ok(owed.iter().find_map(|member| {
+            let action = self.renew_shares(member, signers, seed, most).ok()?;
+            action.fits(room).then_some(action)
+        }))
+    }
+
+    /// The new epochs to make now, and whether some wait for a day with more room. They
+    /// leave a quarter of the signer's day, so that a member can still be ended; only a
+    /// namespace that alone needs more than that may use it. One too large for any day or
+    /// entry holds up nothing else.
+    fn upkeep_rekey(
+        &self,
+        by: &str,
+        at: i64,
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> (Option<PendingAction>, bool) {
+        let st = self.d.auth.state();
+        let stale = self.namespaces_to_rekey();
+        let [room, last] = [6, 8].map(|eighths| st.room_today(by, at, false, eighths));
+        let day = st.signer_day().bytes();
+        let mut waits = false;
+        for part in self.rekey_parts(&stale) {
+            if part.len() > 1 {
+                if let Some(action) = self.begin_rekey(&part, signers, seed).ok().filter(|a| a.fits(room)) {
+                    return (Some(action), false);
+                }
+            }
+            for ns in part {
+                let Ok(action) = self.begin_rekey(&[ns], signers, seed) else {
+                    continue;
+                };
+                if action.fits(room) || (!action.fits(day * 6 / 8) && action.fits(last)) {
+                    return (Some(action), false);
+                }
+                waits |= action.fits(day);
+            }
+        }
+        (None, waits)
     }
 
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and

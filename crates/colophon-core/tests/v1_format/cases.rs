@@ -1905,16 +1905,24 @@ fn departures(out: &mut Out) {
     let (a, b, agent) = (A.clone(), B.clone(), AGENT_K.clone());
     let mut c = Case::new(
         "A member ends its own access",
-        "The holder of a grant ends it by its own word: leave names the grant and its since. Nobody else can, and nobody's permission is needed. The law and its revision stay; the grant no longer counts, though the text still has it. A member's own membership is the grant with its ID, and removed says what is kept of it.",
+        "The holder of a grant ends it by its own word: leave names the grant and its since. Nobody else can, and nobody's permission is needed; a grant that anyone holds is nobody's to end. The law and its revision stay; the grant no longer counts, though the text still has it. A member's own membership is the grant with its ID, and removed says what is kept of it.",
         &a,
     );
-    let l = with(&law(key(&a)), json!({"grants": [member_grant(&agent)]}));
+    let open = [grant("open", json!("anyone"), &["read"]), grant("wide", at_least(0, &[key(&a)]), &["read"])];
+    let l = with(&law(key(&a)), json!({"grants": [member_grant(&agent), open[0], open[1]]}));
     let mut e = c.change("amend", &l, sg![a], 60);
     e.fields["members"] = json!([agent_item(&c.id(), &agent)]);
     let env = c.sign(&e);
     c.installed(env, &l);
     c.members.push(agent.id.clone());
     let me = c.id();
+    for id in ["open", "wide"] {
+        for by in [&a, &agent] {
+            let mut e = c.leave(&me, id, 1, &[(&me, 1)], &[by], 65);
+            e.fields = json!({});
+            c.refuse(c.sign(&e), "badSignature");
+        }
+    }
     // What it signed holds whatever changed since: the revision it saw may be old.
     let same = c.law.clone();
     c.amend(&same, sg![a], 70);
@@ -1996,6 +2004,27 @@ fn departures(out: &mut Out) {
     c.left(env, &app, "helper", 0);
     c.answer(sg![app_key], "notes.write", 130, false);
     c.write(out, "leave-account");
+
+    let mut c = Case::new("A grant that anyone reaches through an account", "Whether anyone at all speaks for a holder is read from every law in force, and not only from what the statement lists: leaving the open account out of seen ends nothing.", &a);
+    let me = c.id();
+    let founding = with(&law(key(&a)), json!({"use": "anyone", "amend": account(&me, "amend")}));
+    let app = account_of(&founding, "door");
+    let mut l = c.next(json!({"defaultLevel": "use"}));
+    l["grants"].as_array_mut().unwrap().push(grant("door", at_least(1, &[key(&b), account(&app, "use")]), &["read"]));
+    let mut e = c.change("amend", &l, sg![a], 60);
+    e.keys = vec![descriptor(&*B, "Helper")];
+    e.fields["accounts"] = json!({app.clone(): founding});
+    e.fields["founded"] = json!({app.clone(): "door"});
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.owned.insert(app.clone(), founding);
+    let all = [(me.as_str(), 1), (app.as_str(), 0)];
+    for seen in [&all[..], &all[..1]] {
+        let mut e = c.leave(&me, "door", 1, &[(&me, 1)], sg![b], 120);
+        e.statement["seen"] = json!(seen_list(seen));
+        c.refuse(c.sign(&e), "badSignature");
+    }
+    c.write(out, "leave-open-account");
 }
 
 /// A change waits that writes a grant anew, in the library's law and in its app's, and the
