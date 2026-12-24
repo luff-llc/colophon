@@ -1743,9 +1743,19 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     later(&held);
     let done = add(&[&limits[..], &["20d"]].concat()).unwrap().value;
     assert_eq!(done["waiting"], false, "{done}");
-    // A waiting change that gives it those limits and does something else too is never finished by this command.
     // The home's head may name the change a moment before the home hands its recording out.
     let _ = rig.owner(&["sync"]);
+    // The very limits it has, to the second, change nothing: nobody it let in is out, so nothing says so.
+    let law = rig.owner_ok(&["law", "show"])["law"].clone();
+    let grants = law["grants"].as_array().unwrap();
+    let grant = grants.iter().find(|g| g["id"].as_str().unwrap().starts_with("approver:")).unwrap();
+    rig.clock.set((grant["expires"].as_i64().unwrap() - 19 * 24 * 3_600) * SEC - 5 * SEC);
+    rig.diag.borrow_mut().clear();
+    let same = add(&[&limits[..], &["19d"]].concat()).unwrap().value;
+    assert_eq!((&same["waiting"], &same["held"]), (&json!(false), &Value::Null), "{same}");
+    assert!(!rig.diag.borrow().iter().any(|line| line.contains("loses access")));
+    assert_eq!(rig.owner_ok(&["law", "show"])["law"]["revision"], law["revision"]);
+    // A waiting change that gives it those limits and does something else too is never finished by this command.
     let mut draft = rig.owner_ok(&["law", "show"])["law"].clone();
     let end = (rig.clock.get() + 10 * 24 * HOUR).div_euclid(SEC);
     let grants = draft["grants"].as_array_mut().unwrap();

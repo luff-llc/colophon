@@ -787,8 +787,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val held = heldNow(engine)
         return due.firstOrNull { notHere[it.id] != held }?.id
     }
-    /** What a refusal to put a change in force was judged by: the library's head, and how much this device holds. */
-    private suspend fun heldNow(engine: ColophonEngine): String = "${engine.run { it.headDigest() }} ${storage().listing().size}"
+    /**
+     * What a refusal to put a change in force was judged by: the library's head, how much this device holds, and which
+     * changes take something from someone, which can end by the clock alone.
+     */
+    private suspend fun heldNow(engine: ColophonEngine): String {
+        val taking = engine.run(::waitingChanges).filter { it.endsWriting }.joinToString(",") { it.id }
+        return "${engine.run { it.headDigest() }} ${storage().listing().size} $taking"
+    }
     /** The due changes this key could not put in force, and [heldNow] when it tried. */
     private val notHere = HashMap<String, String>()
     private suspend fun enact(id: String, owner: ColophonEngine, custody: KeyCustody, ownerId: String, asSigned: Boolean = false, check: () -> Unit = {}) {

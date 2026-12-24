@@ -971,8 +971,10 @@ impl State {
         let (law, effects) = self.proposed_law(id)?;
         let mut ended = self.members_ended(&law, &effects.accounts);
         ended.retain(|id| {
-            self.latest_member(id)
-                .is_some_and(|m| m.granted_seq > signed && m.expires_ms.is_none_or(|end| end > now_ms))
+            self.member_granted_at(id, false, now_ms)
+                && self
+                    .latest_member(id)
+                    .is_some_and(|m| m.granted_seq > signed && m.expires_ms.is_none_or(|end| now_ms <= end))
         });
         Ok(ended)
     }

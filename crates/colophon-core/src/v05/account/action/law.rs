@@ -937,6 +937,11 @@ impl Account {
             && bare(&law) == bare(new)
     }
 
+    /// The members let in while the change `id` waited, whom it would put out: [`Account::begin_law_enact`] refuses it.
+    pub fn newcomers_ended(&self, id: &str) -> Result<Vec<String>> {
+        self.d.auth.state().newcomers_ended(id, self.now_ms)
+    }
+
     /// Namespaces to rekey on enactment and whether to check for new writing first.
     pub fn proposal_effects(&self, id: &str) -> Result<(Vec<String>, bool)> {
         let (law, effects) = self.d.auth.state().proposed_law(id)?;
@@ -944,7 +949,6 @@ impl Account {
             self.ended_readers(&law, &effects.accounts),
             !effects.retained.is_empty()
                 || !effects.removed.is_empty()
-                || !self.d.auth.state().newcomers_ended(id, self.now_ms)?.is_empty()
                 || !self.writing_scopes(&law, &effects.accounts).is_empty(),
         ))
     }

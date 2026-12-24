@@ -897,9 +897,13 @@ export class SessionWorker {
     const held = this.heldNow(engine);
     return due.find(c => c.by === ownerId && this.asksNobody(engine, c, ownerId) && this.notHere.get(c.id) !== held)?.id;
   }
-  /** What a refusal to put a change in force was judged by: the library's head, and how much this device holds. */
+  /**
+   * What a refusal to put a change in force was judged by: the library's head, how much this device holds, and which changes
+   * take something from someone, which can end by the clock alone.
+   */
   private heldNow(engine: ColophonEngine): string {
-    return `${this.removalHead(engine)} ${this.storage.listing().length}`;
+    const taking = waitingChanges(engine).filter(c => c.endsWriting).map(c => c.id);
+    return `${this.removalHead(engine)} ${this.storage.listing().length} ${taking.join()}`;
   }
   /** The due changes this key could not put in force, and `heldNow` when it tried. */
   private readonly notHere = new Map<string, string>();

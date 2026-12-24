@@ -1964,9 +1964,11 @@ actor SessionWorker {
         let held = try await heldNow(engine)
         return due.first { notHere[$0.id] != held }?.id
     }
-    /// What a refusal to put a change in force was judged by: the library's head, and how much this device holds.
+    /// What a refusal to put a change in force was judged by: the library's head, how much this device holds, and which
+    /// changes take something from someone, which can end by the clock alone.
     private func heldNow(_ engine: ColophonEngine) async throws -> String {
-        "\(try await engine.run { try $0.headDigest() }) \(try storage().listing().count)"
+        let taking = try await engine.run { try Self.waitingChanges($0) }.filter(\.endsWriting).map(\.id)
+        return "\(try await engine.run { try $0.headDigest() }) \(try storage().listing().count) \(taking.joined(separator: ","))"
     }
     /// The due changes this key could not put in force, and `heldNow` when it tried.
     private var notHere: [String: String] = [:]

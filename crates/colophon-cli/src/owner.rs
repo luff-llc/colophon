@@ -4239,6 +4239,11 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         }
         return Ok(held(s, value, &format!("\"{label}\" may let others in"), &w.id));
     }
+    // The very same limits change nothing, and whoever it let in would stay.
+    if replaces && !world.accounts[&me].restamped(&built.law).contains(&grant) {
+        let value = json!({"ok": true, "key": id, "label": label, "approver": true, "limits": words, "waiting": false});
+        return Ok(ok(value, format!("\"{label}\" may let others in already, only to: {words}. Nothing changed.")));
+    }
     let mut preview = format!("\"{label}\" may let others in, only to: {words}.\n  Its key: {id}");
     if replaces {
         preview.push_str("\n  It is an approver already: this replaces its limits, and whoever it let in so far loses access.");

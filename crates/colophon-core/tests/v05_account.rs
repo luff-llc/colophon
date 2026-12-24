@@ -6581,7 +6581,7 @@ fn a_held_change_does_not_put_out_someone_let_in_since_unsaid() {
     sign_law(&mut f, evidence);
 
     assert!(f.account.law_waiting()[0].ends_writing);
-    assert!(f.account.proposal_effects(&proposal).unwrap().1);
+    assert_eq!(f.account.newcomers_ended(&proposal).unwrap(), [reader.clone()]);
     let refused = f.account.begin_law_enact(&proposal).unwrap_err();
     assert!(refused.detail().contains("let in while it waited"), "{refused:?}");
     let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();

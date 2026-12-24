@@ -474,6 +474,15 @@ pub fn write(
         [cmd, proposal] if cmd == "enact" => {
             s.sync_required(env)?;
             let (ends, check_writes) = s.engine.account().proposal_effects(proposal)?;
+            let newcomers = s.engine.account().newcomers_ended(proposal)?;
+            if drop_late && !newcomers.is_empty() {
+                let names = s.engine.account().key_names();
+                for id in &newcomers {
+                    let name = names.get(id).map_or(id.as_str(), String::as_str);
+                    env.say(&format!("{} was let in after this change was signed, and loses access.", name));
+                }
+                crate::owner::agree(env, yes, "Put the change in force all the same? [y/N] ", "proposal remains pending")?;
+            }
             // The proposal already fixes the approved records. Check this device
             // for any later writing before installing that decision.
             let _writer = if check_writes {
