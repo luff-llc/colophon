@@ -8,11 +8,11 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::exact::Speakers;
 use crate::file::{
     law_json, parse_accounts, parse_json, parse_law, read_law, validator_json, FileError,
 };
 use crate::model::{self, AccountId, Because, KeyId, Level, World};
+use crate::rules::{ruled_speaks, settle, Answer};
 use crate::show::{mermaid, validator_text, Names};
 
 static mut RESULT: Vec<u8> = Vec::new();
@@ -113,6 +113,13 @@ fn handle(text: &str) -> Result<Value, FileError> {
                 return Ok(json!({"permit": false, "why": "no such account"}));
             };
             let lvl = law.level_of(act);
+            let answer = settle(w.rules(), &vec![], |rules| {
+                model::permits(&w, &[&ks, rules].concat(), &t, act)
+            });
+            if answer == Answer::Unknown {
+                return Ok(json!({"permit": false, "unknown": true, "level": lvl.name(),
+                    "why": "it turns on a rule, and this page runs no rules"}));
+            }
             let (permit, why) = match model::permits_because(&w, &ks, &t, act) {
                 Some(Because::Level(l)) => (
                     true,
@@ -155,11 +162,18 @@ fn handle(text: &str) -> Result<Value, FileError> {
                 .flatten()
                 .filter_map(|a| a.as_str().map(str::to_owned))
                 .collect();
+            let says = |ask: &dyn Fn(&[KeyId]) -> bool| {
+                match settle(w.rules(), &vec![], |rules| ask(&[&ks, rules].concat())) {
+                    Answer::Yes => json!(true),
+                    Answer::No => json!(false),
+                    Answer::Unknown => Value::Null,
+                }
+            };
             let rows: Vec<Value> = w
                 .accounts
                 .keys()
-                .map(|t| json!({"target": t, "permits": acts.iter().map(|a| model::permits(&w, &ks, t, a)).collect::<Vec<_>>(),
-                    "amend": model::amend(&w, &ks, t, w.accounts[t].clone()).is_some()}))
+                .map(|t| json!({"target": t, "permits": acts.iter().map(|a| says(&|ks| model::permits(&w, ks, t, a))).collect::<Vec<_>>(),
+                    "amend": says(&|ks| model::speaks(&w, ks, &w.accounts[t].amend))}))
                 .collect();
             Ok(json!({"rows": rows}))
         }
@@ -183,25 +197,45 @@ fn handle(text: &str) -> Result<Value, FileError> {
                 }
             }
             let mut out = vec![];
+            let old_amend = before
+                .law(&t)
+                .map(|l| l.amend.clone())
+                .unwrap_or(model::Validator::Nobody);
+            let can = |w: &World, k: &KeyId, act: &str| {
+                settle(w.rules(), &vec![], |rules| {
+                    model::permits(w, &[std::slice::from_ref(k), rules].concat(), &t, act)
+                })
+            };
+            let amends = |w: &World, k: &KeyId, v: &model::Validator| {
+                ruled_speaks(w, &vec![], std::slice::from_ref(k), v)
+            };
             for k in keys(&j, "speakers")? {
-                let ks = [k.clone()];
-                let allowed = model::newly_allowed(&before, &after, &ks, &t, &acts);
-                let refused = model::newly_refused(&before, &after, &ks, &t, &acts);
-                let old_amend = before
-                    .law(&t)
-                    .map(|l| l.amend.clone())
-                    .unwrap_or(model::Validator::Nobody);
-                let a0 = Speakers::compute(&before, &ks).speaks(&ks, &old_amend);
-                let a1 = Speakers::compute(&after, &ks).speaks(&ks, &new_law.amend);
-                if !allowed.is_empty() || !refused.is_empty() || a0 != a1 {
-                    out.push(json!({"key": k, "name": names.key(&k), "allowed": allowed, "refused": refused, "amendBefore": a0, "amendAfter": a1}));
+                let mut changed: [Vec<&str>; 3] = Default::default();
+                for act in &acts {
+                    let is = can(&after, &k, act);
+                    if is != can(&before, &k, act) {
+                        changed[is as usize].push(act);
+                    }
+                }
+                let [allowed, refused, waits] = changed;
+                let a0 = amends(&before, &k, &old_amend);
+                let a1 = amends(&after, &k, &new_law.amend);
+                if ![&allowed, &refused, &waits].iter().all(|c| c.is_empty()) || a0 != a1 {
+                    out.push(json!({"key": k, "name": names.key(&k), "allowed": allowed, "refused": refused,
+                        "waitsOnRule": waits, "amendBefore": a0 == Answer::Yes, "amendAfter": a1 == Answer::Yes,
+                        "amendWaitsOnRule": a1 == Answer::Unknown}));
                 }
             }
+            let rules = before.law(&t).map(model::Law::rules).unwrap_or_default();
+            let other_rules = {
+                let next = new_law.rules();
+                rules.iter().any(|r| !next.contains(r)) || next.iter().any(|r| !rules.contains(r))
+            };
             let asks = before
                 .law(&t)
                 .map(|l| validator_text(&l.amend, &names))
                 .unwrap_or_default();
-            Ok(json!({"changes": out, "acts": acts, "adoptionAsks": asks}))
+            Ok(json!({"changes": out, "acts": acts, "adoptionAsks": asks, "otherRules": other_rules}))
         }
         "amend" => {
             let w = world(&j)?;
@@ -212,7 +246,13 @@ fn handle(text: &str) -> Result<Value, FileError> {
                     json!({"ok": false, "why": format!("this law makes changes wait {}s: propose it, then enact it after the wait", l.amend_delay)}),
                 );
             }
-            match crate::exact::amend(&w, &keys(&j, "keys")?, &t, new_law) {
+            let ks = keys(&j, "keys")?;
+            if let Some(law) = w.law(&t) {
+                if ruled_speaks(&w, &vec![], &ks, &law.amend) == Answer::Unknown {
+                    return Ok(json!({"ok": false, "why": "it turns on a rule, and this page runs no rules"}));
+                }
+            }
+            match crate::exact::amend(&w, &ks, &t, new_law) {
                 Ok(next) => Ok(json!({"ok": true, "world": world_json(&next)})),
                 Err(model::Refusal::NotAtAmendLevel(v)) => Ok(
                     json!({"ok": false, "why": format!("changing this law asks for {}", validator_text(&v, &names)), "asks": validator_json(&v)}),

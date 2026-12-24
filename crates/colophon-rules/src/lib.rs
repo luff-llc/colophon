@@ -10,7 +10,8 @@
 //! ```
 //!
 //! The answer is yes if the policies allow the request and none of them fails. It is no if they do
-//! not allow it, if one of them fails, or if the source or the settings are past a limit. Cedar by
+//! not allow it, if one of them fails or has a slot to fill in, or if the source, the settings
+//! or a name in the question are past a limit. Cedar by
 //! itself passes over a policy that fails, which would drop a `forbid` unseen.
 //!
 //! A source that does not read has no answer: this engine cannot tell. A later Cedar 4 may know a
@@ -38,6 +39,9 @@ pub const MAX_DEPTH: usize = 16;
 /// The most bytes of settings, as JSON with no spaces.
 pub const MAX_SETTINGS: usize = 4096;
 
+/// The most bytes of an act's name, and of an account's.
+pub const MAX_NAME: usize = 1024;
+
 /// Enough for any source within the limits, in a debug build too.
 const STACK: usize = 32 * 1024 * 1024;
 
@@ -50,8 +54,9 @@ pub struct Question<'a> {
     pub at: u64,
 }
 
-/// Is this source within the limits? A run of letters, digits and `_` is one token, a text in
-/// quotes is one, and so is any other character that is not white space. Comments are not counted.
+/// Is this source within the limits? A run of ASCII letters, digits and `_` is one token, a text in
+/// quotes is one, and so is any other character that is not ASCII white space. Comments are not
+/// counted. ASCII, because which other characters are letters changes between releases of Unicode.
 fn within_limits(source: &str) -> Result<(), String> {
     if source.len() > MAX_SOURCE {
         return Err(format!("a rule takes at most {MAX_SOURCE} bytes"));
@@ -60,7 +65,7 @@ fn within_limits(source: &str) -> Result<(), String> {
     let mut rest = source.chars().peekable();
     while let Some(c) = rest.next() {
         match c {
-            c if c.is_whitespace() => continue,
+            c if c.is_ascii_whitespace() => continue,
             '/' if rest.peek() == Some(&'/') => {
                 while rest.next_if(|c| *c != '\n').is_some() {}
                 continue;
@@ -83,8 +88,11 @@ fn within_limits(source: &str) -> Result<(), String> {
                 }
             }
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            c if c.is_alphanumeric() || c == '_' => {
-                while rest.next_if(|c| c.is_alphanumeric() || *c == '_').is_some() {}
+            c if c.is_ascii_alphanumeric() || c == '_' => {
+                while rest
+                    .next_if(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .is_some()
+                {}
             }
             _ => {}
         }
@@ -122,6 +130,9 @@ pub fn allows(source: &str, settings: &Value, question: &Question<'_>) -> Option
     }
     on_enough_stack(|| {
         let policies = read(source).ok()?;
+        if policies.templates().next().is_some() {
+            return Some(false);
+        }
         let Some(request) = request(settings, question) else {
             return Some(false);
         };
@@ -141,6 +152,9 @@ fn uid(kind: &str, id: &str) -> Option<EntityUid> {
 }
 
 fn request(settings: &Value, q: &Question<'_>) -> Option<Request> {
+    if q.act.len() > MAX_NAME || q.account.len() > MAX_NAME {
+        return None;
+    }
     if !settings.is_object() || settings.to_string().len() > MAX_SETTINGS {
         return None;
     }

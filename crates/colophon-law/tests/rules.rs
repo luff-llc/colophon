@@ -5,9 +5,12 @@ use std::collections::BTreeMap;
 use colophon_law::file::{
     law_json, open_law, parse_accounts, parse_grant, parse_json, parse_law, parse_link, Reading,
 };
-use colophon_law::leaving::LeaveStatement;
-use colophon_law::model::{edges_into, requirements, warnings, Reason, Source, Warning, World};
+use colophon_law::leaving::{Departure, LeaveStatement};
+use colophon_law::model::{
+    edges_into, requirements, warnings, Law, Reason, Source, Warning, World,
+};
 use colophon_law::modules::installed::{with_module, without_module};
+use colophon_law::modules::Refused;
 use colophon_law::rules::{ruled_at, ruled_leave, ruled_speaks, ruled_via, Answer, RuleUse, Says};
 use colophon_law::sealing::readers;
 use colophon_law::signed::new_keys_proven;
@@ -56,6 +59,28 @@ fn warning_json(w: Warning) -> Value {
     }
 }
 
+fn left(v: &Value) -> Vec<Departure> {
+    let one = |d: &Value| Departure {
+        account: text(&d["account"]),
+        grant: text(&d["grant"]),
+        since: d["since"].as_u64().expect("since"),
+    };
+    v.as_array().expect("left").iter().map(one).collect()
+}
+fn drafted(law: Result<Law, Refused>) -> Value {
+    law.map_or(Value::Null, |law| law_json(&law))
+}
+/// The text a rule speaks under, read from a law that names it.
+fn rule_text(rule: &str) -> String {
+    let law =
+        format!(r#"{{"use":{rule},"sensitive":"nobody","amend":"nobody","defaultLevel":"use"}}"#);
+    let Reading::Law(law) = open_law(&law) else {
+        panic!("reads: {rule}")
+    };
+    let voice = law.rules()[0].voice().to_owned();
+    voice.strip_prefix("rule:").expect("a rule").to_owned()
+}
+
 fn answer(world: &World, v: &Value) -> Value {
     let target = v["target"].as_str().unwrap_or_default().to_owned();
     let keys = || texts(&v["keys"]);
@@ -83,10 +108,9 @@ fn answer(world: &World, v: &Value) -> Value {
                     .map(|x| (text(&x["account"]), x["revision"].as_u64().expect("revision")))
                     .collect(),
             };
-            assert_eq!(v["left"], json!([]));
-            json!(ruled_leave(world, &[], &text(&v["domain"]), &keys(), &statement))
+            json!(ruled_leave(world, &left(&v["left"]), &text(&v["domain"]), &keys(), &statement))
         }
-        "readers" => json!(readers(world, &[], now, &target, &text(&v["act"]))),
+        "readers" => json!(readers(world, &left(&v["left"]), now, &target, &text(&v["act"]))),
         "requirements" => requirements(world, &target)
             .iter()
             .map(|(r, held)| json!({ "reason": reason_json(r), "requires": colophon_law::file::validator_json(held) }))
@@ -111,9 +135,9 @@ fn answer(world: &World, v: &Value) -> Value {
         "withModule" => {
             let grants = v["grants"].as_array().expect("grants").iter();
             let grants = grants.map(|g| parse_grant(g).expect("grant reads")).collect();
-            law_json(&with_module(law(), &text(&v["mark"]), grants).expect("marked"))
+            drafted(with_module(law(), &text(&v["mark"]), grants))
         }
-        "withoutModule" => law_json(&without_module(law(), &text(&v["mark"]))),
+        "withoutModule" => drafted(without_module(law(), &text(&v["mark"]))),
         other => panic!("unknown kind {other}: this crate is behind the model"),
     }
 }
@@ -142,7 +166,9 @@ fn every_vector_about_rules_and_modules_matches_the_lean_model() {
     let (mut count, mut wrong) = (0, vec![]);
     for line in include_str!("../conformance/rules.jsonl").lines() {
         let v: Value = serde_json::from_str(line).expect("line reads");
-        let got = if v["kind"] == "lawread" {
+        let got = if v["kind"] == "ruleText" {
+            json!(rule_text(&text(&v["text"])))
+        } else if v["kind"] == "lawread" {
             json!(match open_law(&text(&v["text"])) {
                 Reading::Law(_) => "law",
                 Reading::UpdateRequired(_) => "update",

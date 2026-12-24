@@ -115,7 +115,9 @@ fn a_module_goes_in_is_held_to_its_rule_is_upgraded_and_leaves_nothing() {
     let first = w.law();
     let shown = w.ok(&install(SCRIBE, &["--set", "hours.from=7h"]));
     assert!(
-        shown.contains("module:scribe/write becomes a new grant"),
+        shown.contains("module:scribe/write becomes a new grant")
+            && shown.contains(", was rule scribe/hours")
+            && !shown.contains("nothing changes"),
         "{shown}"
     );
     let second = w.law();
@@ -147,7 +149,7 @@ fn a_module_goes_in_is_held_to_its_rule_is_upgraded_and_leaves_nothing() {
 }
 
 #[test]
-fn acts_are_recorded_only_when_the_rule_says_yes() {
+fn acts_are_recorded_as_done_only_when_the_rule_says_yes() {
     let w = World::new("acts");
     w.ok(&install(
         SCRIBE,
@@ -161,6 +163,65 @@ fn acts_are_recorded_only_when_the_rule_says_yes() {
     w.no(&["do", "ada", "notes.write", "--as", "helper"]);
     w.ok(&["do", "ada", "notes.read", "--as", "helper"]);
     w.ok(&["evidence", "--verify"]);
+    let acts: Vec<(String, bool)> = std::fs::read_to_string(w.0.join("evidence.jsonl"))
+        .expect("a log")
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("an entry"))
+        .filter_map(|e| {
+            let act = e["statement"]["act"].as_str()?.to_owned();
+            Some((act, e["permitted"].as_bool().expect("a decision")))
+        })
+        .collect();
+    let write = |done| ("notes.write".to_owned(), done);
+    assert_eq!(
+        acts,
+        [write(true), write(false), ("notes.read".to_owned(), true)]
+    );
+}
+
+/// The sample module, changed and written to a file.
+fn changed(w: &World, change: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut module: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(SCRIBE).expect("sample")).expect("JSON");
+    change(&mut module);
+    let file = w.0.join("changed.json");
+    std::fs::write(&file, module.to_string()).expect("written");
+    file.to_str().expect("path").to_owned()
+}
+
+#[test]
+fn a_module_that_asks_for_nothing_is_listed_and_can_leave() {
+    let w = World::new("kinds");
+    let file = changed(&w, |m| {
+        let m = m.as_object_mut().expect("a module");
+        m.remove("asks");
+        m.remove("rules");
+    });
+    w.ok(&install(&file, &[]));
+    assert!(w.ok(&["module", "list", "ada"]).starts_with("scribe ("));
+    w.no(&["module", "remove", "ada", "scribe", "--as", "helper"]);
+    assert!(w.ok(&["module", "list", "ada"]).starts_with("scribe ("));
+    w.ok(&["module", "remove", "ada", "scribe", "--as", "ada"]);
+    assert_eq!(w.ok(&["module", "list", "ada"]), "");
+}
+
+#[test]
+fn a_setting_is_found_under_a_rule_with_dots_in_its_name() {
+    let w = World::new("dots");
+    let file = changed(&w, |m| {
+        let rule = m["rules"].as_object_mut().expect("rules").remove("hours");
+        m["rules"]["office.hours"] = rule.expect("the rule");
+        for ask in m["asks"].as_array_mut().expect("asks") {
+            if let Some(used) = ask.get_mut("rules").and_then(|r| r.as_object_mut()) {
+                let with = used.remove("hours").expect("its settings");
+                used.insert("office.hours".into(), with);
+            }
+        }
+    });
+    w.ok(&install(&file, &["--set", "office.hours.from=7h"]));
+    assert!(w.law().to_string().contains(r#""from":"7h""#));
+    let out = w.no(&install(&file, &["--set", "office.from=7h"]));
+    assert!(out.contains("brings no rule"), "{out}");
 }
 
 /// Write `ada`'s law with this rule beside her key for changes, and return the file.

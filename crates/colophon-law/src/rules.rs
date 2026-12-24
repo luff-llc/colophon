@@ -9,6 +9,8 @@
 //! rule cannot matter, and otherwise [`Answer::Unknown`]. So two readers with different engines
 //! never say opposite things.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Map, Value};
 
 use crate::file::{canonical, err, FileError};
@@ -31,14 +33,21 @@ fn is_digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Settings are plain JSON whose numbers every reader reads alike.
+/// How many objects and lists may stand inside one another, the outermost counted.
+const MAX_NESTING: usize = 16;
+
+/// Settings and documents are plain JSON that every reader reads alike: whole numbers, and no
+/// nesting that would be too deep for one reader and not for another. Lean: `LawFile.plain`.
 fn plain(v: &Value) -> bool {
-    match v {
-        Value::Number(n) => n.as_u64().is_some_and(|n| n <= MAX_NUMBER),
-        Value::Array(vs) => vs.iter().all(plain),
-        Value::Object(m) => m.values().all(plain),
-        _ => true,
+    fn within(v: &Value, left: usize) -> bool {
+        match v {
+            Value::Number(n) => n.as_u64().is_some_and(|n| n <= MAX_NUMBER),
+            Value::Array(vs) => left > 0 && vs.iter().all(|v| within(v, left - 1)),
+            Value::Object(m) => left > 0 && m.values().all(|v| within(v, left - 1)),
+            _ => true,
+        }
     }
+    within(v, MAX_NESTING)
 }
 
 /// One use of a rule in a law. Lean: `RuleUse`.
@@ -61,7 +70,9 @@ impl RuleUse {
             return err("a rule is named by the SHA-256 of its document, in lowercase hex");
         }
         if !settings.is_object() || !plain(settings) {
-            return err("\"with\" must be an object of plain JSON, its numbers whole");
+            return err(format!(
+                "\"with\" must be an object of plain JSON, its numbers whole, at most {MAX_NESTING} deep"
+            ));
         }
         let text = canonical(&json!({ "rule": digest, "with": settings }));
         Ok(RuleUse {
@@ -111,7 +122,9 @@ impl RuleDocument {
             return err("a rule's document says its \"format\" and its \"engine\"");
         }
         if !plain(j) {
-            return err("the numbers in a rule's document must be whole");
+            return err(format!(
+                "a rule's document is plain JSON, its numbers whole, at most {MAX_NESTING} deep"
+            ));
         }
         let text = canonical(j);
         if text.len() > MAX_DOCUMENT {
@@ -194,8 +207,8 @@ pub enum Answer {
     Unknown,
 }
 
-/// What each rule says to one question, by the name it speaks under. A rule that is not listed
-/// is unknown to this reader and must be listed as such to count: see [`ask`].
+/// What each rule says to one question, by the name it speaks under. A rule that is not listed is
+/// unknown, the same as one listed as [`Answer::Unknown`].
 pub type Says = Vec<(KeyId, Answer)>;
 
 /// Put one question to these rules. A rule whose document this reader does not have is unknown.
@@ -216,17 +229,28 @@ pub fn ask(
 
 /// The answer to a question that depends on which rules say yes. It is asked twice: counting only
 /// the rules that say yes, then counting every rule that might. Right as long as more voices never
-/// turn a yes into a no, which holds of every question in this crate. Lean: `settle`.
-pub fn settle(says: &Says, holds: impl Fn(&[KeyId]) -> bool) -> Answer {
+/// turn a yes into a no, which holds of every question in this crate. `named` is every rule the
+/// question may meet, so that one `says` leaves out is not taken for a no. Lean: `settle`.
+pub fn settle(
+    named: impl IntoIterator<Item = RuleUse>,
+    says: &Says,
+    holds: impl Fn(&[KeyId]) -> bool,
+) -> Answer {
+    let mut rules: BTreeMap<KeyId, Answer> = named
+        .into_iter()
+        .map(|r| (r.voice, Answer::Unknown))
+        .collect();
+    rules.extend(says.iter().cloned());
     let counting = |might: bool| -> Vec<KeyId> {
-        says.iter()
-            .filter(|(_, a)| *a == Answer::Yes || (might && *a == Answer::Unknown))
+        rules
+            .iter()
+            .filter(|(_, a)| **a == Answer::Yes || (might && **a == Answer::Unknown))
             .map(|(r, _)| r.clone())
             .collect()
     };
     if holds(&counting(false)) {
         Answer::Yes
-    } else if says.iter().any(|(_, a)| *a == Answer::Unknown) && holds(&counting(true)) {
+    } else if rules.values().any(|a| *a == Answer::Unknown) && holds(&counting(true)) {
         Answer::Unknown
     } else {
         Answer::No
@@ -242,12 +266,12 @@ pub fn ruled_at(
     target: &str,
     act: &str,
 ) -> Answer {
-    settle(says, |rules| {
+    settle(w.rules(), says, |rules| {
         permits_at(w, now, &[keys, rules].concat(), target, act)
     })
 }
 
-/// The same through a link. The rules of its grant are asked about this act too, so whoever is
+/// The same through a link, which must not have ended. The rules of its grant are asked about this act too, so whoever is
 /// held to a rule cannot hand on a way around it. Lean: `ruledVia`.
 pub fn ruled_via(
     w: &World,
@@ -259,17 +283,19 @@ pub fn ruled_via(
     act: &str,
 ) -> Answer {
     let live = w.at(now);
-    settle(says, |rules| {
+    let ended = link.expires.is_some_and(|e| now > e);
+    settle(live.rules(), says, |rules| {
         let mut link = link.clone();
         link.issuer.extend_from_slice(rules);
-        permits_via(&live, keys, &link, target, act)
+        !ended && permits_via(&live, keys, &link, target, act)
     })
 }
 
 /// "Do they speak?" in a law that uses rules: what is asked before it is changed.
 /// Lean: `ruledSpeaks`.
 pub fn ruled_speaks(w: &World, says: &Says, keys: &[KeyId], v: &Validator) -> Answer {
-    settle(says, |rules| speaks(w, &[keys, rules].concat(), v))
+    let named = w.rules().into_iter().chain(v.rules());
+    settle(named, says, |rules| speaks(w, &[keys, rules].concat(), v))
 }
 
 /// May these keys leave a grant that is held through rules? Whoever would pass if every rule said
