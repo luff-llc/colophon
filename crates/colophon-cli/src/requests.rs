@@ -8,7 +8,7 @@ use crate::commands::{ok, Reply, Report};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::transport::{busy, home_result, HttpRequest};
-use colophon_core::v05::account::request_info;
+use colophon_core::v05::account::{request_info, AccessRequest};
 use colophon_core::v05::encoding::{decode_base64, encode_base64url};
 use colophon_core::v05::engine::exchange::{Method, Response};
 use colophon_core::v05::ids::is_key_id;
@@ -19,6 +19,20 @@ use serde_json::{json, Value};
 const HELP: &str = "colophon requests                 the devices waiting to be let in\n\
                     colophon requests decline <id>    Don't Allow: the device is told, with the date\n\
                     colophon approve <id>             let it in, once its check is the one the device shows";
+
+/// What a request says, for a person to read before letting it in. Whoever signed it chose its
+/// words, so one that holds more than plain lines is refused: it could draw a false answer.
+pub(crate) fn read(raw: &[u8]) -> CliResult<AccessRequest> {
+    let info = request_info(raw).map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
+    if !crate::words::is_plain(&json!([info.label, info.terms])) {
+        return Err(CliError::refused(
+            "malformed",
+            "that request's own words hold characters that change what a terminal shows, which no app of ours \
+             writes. Nobody was let in",
+        ));
+    }
+    Ok(info)
+}
 
 /// One waiting request, as the home listed it and this computer read it.
 pub(crate) struct Waiting {
@@ -87,7 +101,7 @@ pub(crate) fn waiting(env: &mut Env, s: &mut Session) -> CliResult<Vec<Waiting>>
     for e in body["requests"].as_array().into_iter().flatten() {
         let Some(raw) = e["request"].as_str().and_then(|t| decode_base64(t, INBOX_REQUEST_BYTES).ok()) else { continue };
         // The home is not trusted with what a request says: each is read and checked here.
-        let Ok(info) = request_info(&raw) else { continue };
+        let Ok(info) = read(&raw) else { continue };
         if info.member != e["id"].as_str().unwrap_or_default() || info.kind != "device" {
             continue;
         }
@@ -122,10 +136,10 @@ pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<Report> {
         let mut lines = Vec::new();
         for w in &all {
             lines.push(format!(
-                "\"{}\" asks to {}.\n  Its check: {} (let it in only if the device shows the same)\n  Asked {}; the request ends {}.\n  Let it in: colophon approve {}\n  Don't allow: colophon requests decline {}",
-                w.label,
-                crate::join::asks_text(&w.terms),
+                "Its check: {} (let it in only if the device shows the same)\n  \"{}\" asks to {}.\n  Asked {}; the request ends {}.\n  Let it in: colophon approve {}\n  Don't allow: colophon requests decline {}",
                 w.check,
+                crate::words::name(&w.label),
+                crate::join::asks_text(&w.terms),
                 crate::words::when(w.asked_ms),
                 crate::words::when(w.ends_ms),
                 w.id,

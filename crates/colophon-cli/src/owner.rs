@@ -75,7 +75,7 @@ pub(crate) fn agree(env: &mut Env, yes: bool, question: &str, refused: &str) -> 
     }
     match env.confirm.as_mut() {
         Some(ask) => {
-            if ask(question) {
+            if ask(&crate::words::plain(question)) {
                 Ok(())
             } else {
                 Err(usage(refused))
@@ -1931,8 +1931,7 @@ fn approve_bring_in(
     device: &str,
 ) -> CliResult<Reply> {
     let raw = read_request_line(request)?;
-    let info = request_info(&raw)
-        .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
+    let info = crate::requests::read(&raw)?;
     let account = colophon_core::v05::members::Request::parse(&raw, false)?
         .account
         .as_str()
@@ -2201,8 +2200,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     } else {
         read_request_line(line)?
     };
-    let info = request_info(&raw)
-        .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
+    let info = crate::requests::read(&raw)?;
     let check = check_of_request(&raw)
         .map_err(|e| CliError::refused("malformed", &format!("that request: {e:?}")))?;
     if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
@@ -2311,8 +2309,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         _ => "a key",
     };
     let mut preview = format!(
-        "\"{}\" ({kind}) asks to {}.",
-        info.label,
+        "Its check: {check}\n\"{}\" ({kind}) asks to {}.",
+        crate::words::name(&info.label),
         describe(&info.terms)
     );
     if info.kind == "agent" {
@@ -2348,7 +2346,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if unending {
         preview.push_str("\n  This has no end: it lasts until you `colophon revoke` it.");
     }
-    preview.push_str(&format!("\n  Its key: {}\n  Its check: {check}", info.member));
+    preview.push_str(&format!("\n  Its key: {}", info.member));
     if carried {
         preview.push_str(
             "\n  This request came through the library's home. Let it in only if the device that asks shows the same check.",
@@ -2358,7 +2356,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    if unchecked && o.yes() {
+    if unchecked && (o.yes() || env.confirm.is_none()) {
         return Err(needs_check());
     }
     let question = if unchecked {
@@ -4037,6 +4035,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     // Checked before anything else: a proof that is there must be the key's own.
     let proven = key_request_proven(line)?;
     let id = parsed.id();
+    if !crate::words::is_plain(&controller) {
+        return Err(CliError::refused(
+            "malformed",
+            "that key request holds characters that change what a terminal shows: nothing changed",
+        ));
+    }
     let label = controller["label"].as_str().unwrap_or("Device").to_string();
     let roles: Vec<String> = controller["roles"]
         .as_array()
