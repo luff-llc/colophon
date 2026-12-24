@@ -290,6 +290,10 @@ struct SyncOutcome: Sendable {
             next.join(homePrefix: invite.homePrefix, slot: invite.slot)
             guard let base = next.homeBase, let home = URL(string: base + "/") else { throw SessionError.invalidCommand }
             let app = try deviceApp(next)
+            // A join that failed part way opens again at the home it was asked at, whatever the new invite names.
+            if let begun = try app.keychain.account(), begun.account == invite.account, begun.home != home {
+                throw Provisioner.Failure(text: "this device already asked to join this account at \(begun.home?.host() ?? "no home"); reset it to ask at another home")
+            }
             do {
                 accept(try await ColophonDevice.join(app, account: invite.account, home: home, homeLabel: "Test home"))
             } catch {

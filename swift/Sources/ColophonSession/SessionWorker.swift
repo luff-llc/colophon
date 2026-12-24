@@ -28,20 +28,6 @@ final class MediumSource: HostSource, @unchecked Sendable {
     func readBlob(path: String) throws -> Data { try autoreleasepool { try medium.readBlob(path) } }
 }
 
-/// Records held in memory: a library being created, before any of it is saved.
-private final class HeldSource: HostSource {
-    private let records: [String: Data]
-    init(_ stores: [Store]) { records = Dictionary(stores.map { ($0.path, $0.bytes) }) { _, last in last } }
-    func read(path: String) throws -> Data {
-        guard let bytes = records[path] else { throw CocoaError(.fileReadNoSuchFile) }
-        return bytes
-    }
-    func readMany(paths: [String]) throws -> [HostRead] {
-        paths.map { path in records[path].map { HostRead(bytes: $0, error: nil) } ?? HostRead(bytes: Data(), error: "no such record: \(path)") }
-    }
-    func readBlob(path: String) throws -> Data { try read(path: path) }
-}
-
 struct SessionSnapshot: Sendable {
     var phase: SessionPhase
     var revision: UInt64
@@ -375,7 +361,7 @@ actor SessionWorker {
 
     /// Persists the stores of one finished step, all or none. If the disk refuses, the engine is ahead of
     /// the disk: discard it so the next operation reopens over what is really stored, then fail.
-    /// While `declareCatalog` or `create` signs, what its owner engine writes is held here instead of saved.
+    /// While `declareCatalog` signs, what its owner engine writes is held here instead of saved (publish first).
     private struct Staging { let owner: ColophonEngine; var stores: [Store] }
     private var staging: Staging?
 
@@ -2661,24 +2647,14 @@ actor SessionWorker {
                 signers: [ownerID], rekeySigners: [ownerID], expires: expires)
             let (creation, created) = try await AccountCreator.create(params: params, identity: AccountIdentity(kind: .controller, id: ownerID),
                                                                        custody: custody, nowMs: nowMs)
-            // The creation's own engine: unlocked as the creation left it, so the owner is asked once at first run.
-            let owner = try await ColophonEngine.openCreated(creation, label: "org.luff.colophon.owner", source: HeldSource(created.stores),
-                listing: created.stores.map { ListedPath(path: $0.path, version: nil) }, account: created.account,
-                identity: AccountIdentity(kind: .controller, id: ownerID),
-                namespaces: configuration.libraryNamespaces, deviceKey: try configuration.deviceSecrets.key(for: created.account), nowMs: nowMs)
-            // Saved only once the owner has signed everything. Its key may stop answering on the way (the phone locks while
-            // the home answers), and a library without its first device could be neither opened nor created again.
-            let before = (accountID, memberID)
-            staging = Staging(owner: owner, stores: created.stores)
-            defer { staging = nil }
-            do {
-                try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody, expires: expires)
-            } catch { (accountID, memberID) = before; throw error }
-            let stores = staging?.stores ?? []
-            staging = nil
-            try await persist(stores)
-            journal.account = created.account
+            try storage().write(created.stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) })
+            journal.account = created.account; accountID = created.account
             try saveJournal()
+            // The creation's own engine: unlocked as the creation left it, so the owner is asked once at first run.
+            let owner = try await ColophonEngine.openCreated(creation, label: "org.luff.colophon.owner", source: MediumSource(try storage()),
+                listing: listed(try storage().listing()), account: created.account, identity: AccountIdentity(kind: .controller, id: ownerID),
+                namespaces: configuration.libraryNamespaces, deviceKey: try configuration.deviceSecrets.key(for: created.account), nowMs: nowMs)
+            try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody, expires: expires)
             return try await reconcile()
         }
     }

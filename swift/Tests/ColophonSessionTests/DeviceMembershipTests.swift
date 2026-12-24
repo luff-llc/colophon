@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Security
 import Testing
@@ -45,56 +44,8 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
     }
 }
 
-/// An owner key that stops answering while its phone is locked.
-private final class LockingKeys: AsyncKeyProvider, @unchecked Sendable {
-    private let base = SoftwareKeys(), lock = NSLock()
-    private var locked = false
-    var isLocked: Bool {
-        get { lock.withLock { locked } }
-        set { lock.withLock { locked = newValue } }
-    }
-    private func check() throws { if isLocked { throw KeyError.secureEnclaveUnavailable } }
-    func publicKeys() async throws -> KeyPublicPoints { try await base.publicKeys() }
-    func sign(body: Data) async throws -> Data { try check(); return try await base.sign(body: body) }
-    func sharedSecret(peer: Data) async throws -> SecretBytes { try check(); return try await base.sharedSecret(peer: peer) }
-}
-
 @MainActor struct DeviceMembershipTests {
     #if DEBUG || targetEnvironment(simulator)
-    /// The phone locks while the home answers, so the owner key refuses the rest of the setup: nothing of the unfinished
-    /// library is kept, and creating again once it is unlocked works.
-    @Test(.timeLimit(.minutes(5))) func aLockedPhoneDuringCreationLeavesNothingBehind() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let base = "https://device-membership.test/v1/accounts/locked"
-        let relay = RelayHome(base: base)
-        defer { relay.stop() }
-        let owner = LockingKeys()
-        let app = DeviceApp(deviceLabel: "Phone", namespaces: ["notes"], deviceNamespaces: ["notes"], libraryNamespaces: ["notes"],
-                            records: .folder(root.appendingPathComponent("records")), privateContainer: root.appendingPathComponent("session"),
-                            keychain: DeviceKeychain(accessGroup: "test.device", backend: .software, items: MemoryKeychainItems()),
-                            homeTransport: relay.transport())
-        let endpoint = try #require(URL(string: base + "/"))
-        let locking = HomeConfiguration(endpoint: endpoint, request: { account in
-            owner.isLocked = true
-            return try relay.memberRequest(account: account)
-        }, transport: relay.transport())
-        await #expect(throws: SessionError.notReady) { _ = try await ColophonDevice.create(app, home: locking, owner: owner) }
-        #expect(owner.isLocked)
-        #expect(try app.records.resolve().listing().isEmpty)
-        #expect(try app.keychain.account() == nil)
-
-        owner.isLocked = false
-        let home = HomeConfiguration(endpoint: endpoint, request: { account in
-            try relay.start(account: account)
-            return try relay.memberRequest(account: account)
-        }, transport: relay.transport())
-        let session = try await ColophonDevice.create(app, home: home, owner: owner)
-        defer { session.stopSync() }
-        #expect(session.phase == .ready)
-        try await publish(session)
-    }
-
     @Test(.timeLimit(.minutes(10))) func appsShareOneDeviceGrantAndAnotherDeviceCanJoin() async throws {
         let namespaces = ["notes", "reading.saved"]
         let base = "https://device-membership.test/v1/accounts/swift"
@@ -174,39 +125,6 @@ private final class LockingKeys: AsyncKeyProvider, @unchecked Sendable {
         }
     }
     #endif
-
-    /// Reads the made keys back from the enclave, so a protection dropped on the way there fails here.
-    @Test(.enabled(if: SecureEnclave.isAvailable))
-    func theMemberKeyWorksFromTheFirstUnlockAndTheOwnerKeyOnlyWhileUnlocked() async throws {
-        let items = MemoryKeychainItems()
-        let keychain = DeviceKeychain(accessGroup: "test.protection", backend: .secureEnclave, items: items)
-        _ = try await keychain.keys.publicKeys()
-        _ = try await keychain.ownerKeys.publicKeys()
-        for (account, expected) in [("member", kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly),
-                                    ("owner", kSecAttrAccessibleWhenUnlockedThisDeviceOnly)] {
-            let item = KeychainItem(service: "works.luff.colophon.device", account: account, accessGroup: "test.protection")
-            let stored = try #require(try items.read(item)).withUnsafeBytes { [UInt8]($0) }
-            // [version][backend 0: enclave][u16 length][signing][u16 length][agreement] (`KeychainKeys`).
-            #expect(stored[1] == 0)
-            let signing = Int(stored[2]) << 8 | Int(stored[3])
-            for reference in [Data(stored[4..<(4 + signing)]), Data(stored[(6 + signing)...])] {
-                #expect(try protection(ofEnclaveKey: reference) == expected as String, "the \(account) key")
-            }
-        }
-    }
-
-    /// The accessibility class in an enclave key's own access control, whose description starts with it.
-    private func protection(ofEnclaveKey reference: Data) throws -> String {
-        let attributes: [CFString: Any] = [
-            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
-            kSecAttrTokenID: kSecAttrTokenIDSecureEnclave, "toid" as CFString: reference,
-        ]
-        let key = try #require(SecKeyCreateWithData(Data() as CFData, attributes as CFDictionary, nil))
-        let access = try #require((SecKeyCopyAttributes(key) as? [CFString: Any])?[kSecAttrAccessControl])
-        let shown = String(describing: access)
-        let start = try #require(shown.range(of: "SecAccessControlRef: ")).upperBound
-        return String(shown[start...].prefix { $0 != ";" && $0 != ">" })
-    }
 
     @Test func theAccountNoteKeepsOtherLibrariesWhenTheCurrentLibraryChanges() throws {
         let items = MemoryKeychainItems()

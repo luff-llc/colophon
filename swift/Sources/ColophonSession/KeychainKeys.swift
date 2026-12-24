@@ -24,21 +24,14 @@ public actor KeychainKeys: AsyncKeyProvider {
     private let item: KeychainItem
     private let items: any KeychainItemStore
     private let backend: Backend
-    /// When a key made here answers. An existing key keeps the use it was made with.
-    nonisolated let use: SecureEnclaveKeys.Use
     private var enclave: SecureEnclaveKeys?
-    /// The default suits a device's own key, which records everyday changes with the screen locked. Pass `.whileUnlocked` for
-    /// a key that changes who holds the library. Only the Secure Enclave holds a key to it: a `.software` key is for tests
-    /// and debug builds, and always answers from the first unlock.
-    public init(service: String, account: String = "member", accessGroup: String? = nil, backend: Backend = .secureEnclave,
-                use: SecureEnclaveKeys.Use = .afterFirstUnlock) {
-        self.init(service: service, account: account, accessGroup: accessGroup, backend: backend, use: use, items: KeychainSecret())
+    public init(service: String, account: String = "member", accessGroup: String? = nil, backend: Backend = .secureEnclave) {
+        self.init(service: service, account: account, accessGroup: accessGroup, backend: backend, items: KeychainSecret())
     }
 
-    init(service: String, account: String, accessGroup: String?, backend: Backend, use: SecureEnclaveKeys.Use = .afterFirstUnlock,
-         items: any KeychainItemStore) {
+    init(service: String, account: String, accessGroup: String?, backend: Backend, items: any KeychainItemStore) {
         item = KeychainItem(service: service, account: account, accessGroup: accessGroup)
-        self.backend = backend; self.use = use; self.items = items
+        self.backend = backend; self.items = items
     }
 
     // Layout: [version 1][backend: 0 enclave, 1 software][u16 length][signing][u16 length][agreement], lengths big-endian.
@@ -78,7 +71,7 @@ public actor KeychainKeys: AsyncKeyProvider {
         let item: SecretBytes
         switch backend {
         case .secureEnclave:
-            let keys = try SecureEnclaveKeys(use: use)
+            let keys = try SecureEnclaveKeys()
             guard let signing = keys.signingReference, let agreement = keys.agreementReference else { throw KeyError.secureEnclaveUnavailable }
             item = try Self.encode(backend: 0, signing.count, agreement.count) { s, a in
                 signing.withUnsafeBytes { s.copyMemory(from: $0) }; agreement.withUnsafeBytes { a.copyMemory(from: $0) }
