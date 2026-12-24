@@ -3825,6 +3825,11 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 share.check_share(&r.member, &m.terms, Some(&s.epochs))?;
                 if r.expires_ms.is_none() {
                     let key = (share.namespace.clone(), share.epoch);
+                    // In a 1.0 library a second share repairs a wrong one: `check` tells them apart.
+                    crate::v05::require(
+                        s.is_v1() || !m.sealed.contains(&key),
+                        "renew: a share for an epoch the member already has",
+                    )?;
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }

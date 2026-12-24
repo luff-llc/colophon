@@ -34,6 +34,7 @@
     "colophon-cli/member/1": "local",
     "colophon-cli/state/1": "local",
     "colophon-cli/session/1": "local",
+    "colophon/key-request/2": "signed",
     "colophon-law/account/v1": "derived",
     "colophon-law/key/v1": "signed",
     "colophon-law/v1": "signed",

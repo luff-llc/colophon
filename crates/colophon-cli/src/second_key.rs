@@ -14,7 +14,7 @@ use crate::owner::{make_device, DEVICE, OWNER};
 use crate::state::{KeyFile, MemberFile};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use colophon_core::v05::account::{new_key_statement, Account};
+use colophon_core::v05::account::Account;
 use colophon_core::v05::encoding::encode_base64url;
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::join::{verify_with_key, AtHead};
@@ -133,12 +133,7 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
                         "agreement": STANDARD.encode(&p.agreement)},
                 "label": label, "roles": roles,
             });
-            let proof = identity.sign(&new_key_statement(&account, &controller)?);
-            let mut line = json!({"keyRequest": 1, "account": account, "controller": controller,
-                                  "proof": STANDARD.encode(proof)});
-            if together {
-                line["together"] = json!(true);
-            }
+            let line = crate::owner::key_request(&account, &controller, together, |body| identity.sign(body))?;
             key.create(&dir)?;
             // The library's ID is the digest of its first entry, which every copy of its
             // history holds: the one head this computer can name before it has read any.

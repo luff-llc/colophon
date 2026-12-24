@@ -147,7 +147,7 @@ fn renew_widen_end_sessions_and_rekey_match_for_success_and_refusal() {
         member: member.clone(),
     };
     let rekey = Kind::Rekey {
-        epochs: vec![json!({"namespace":"notes", "epoch":2})],
+        epochs: vec![json!({"namespace":"notes", "epoch":2, "check":"0".repeat(64)})],
     };
     for (signer, kind) in [
         (&f.d, &renew),
