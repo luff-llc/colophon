@@ -103,7 +103,7 @@ impl Session {
     }
 
     /// Letting someone in, or giving them more, is also open to a key that may do only that.
-    fn act_evidence(&self, act: &str, args: &Value) -> CliResult<LawEvidence> {
+    pub(crate) fn act_evidence(&self, act: &str, args: &Value) -> CliResult<LawEvidence> {
         let account = self.engine.account();
         let me = [self.id().to_owned()];
         Ok(match act {

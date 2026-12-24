@@ -1736,4 +1736,30 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     assert_eq!(add(&[&limits[..], &["29d"]].concat()).unwrap_err().reason(), "conflict");
     let done = add(&[&limits[..], &["30d"]].concat()).unwrap().value;
     assert_eq!((&done["waiting"], &done["limits"]), (&json!(false), &held["limits"]), "{done}");
+    // Other limits for it wait and are finished the same way.
+    let held = add(&[&limits[..], &["20d"]].concat()).unwrap().value;
+    assert_eq!(held["held"], true, "{held}");
+    assert_eq!(add(&[&limits[..], &["20d"]].concat()).unwrap().value["proposal"], held["proposal"]);
+    later(&held);
+    let done = add(&[&limits[..], &["20d"]].concat()).unwrap().value;
+    assert_eq!(done["waiting"], false, "{done}");
+    // A waiting change that gives it those limits and does something else too is never finished by this command.
+    // The home's head may name the change a moment before the home hands its recording out.
+    let _ = rig.owner(&["sync"]);
+    let mut draft = rig.owner_ok(&["law", "show"])["law"].clone();
+    let end = (rig.clock.get() + 10 * 24 * HOUR).div_euclid(SEC);
+    let grants = draft["grants"].as_array_mut().unwrap();
+    let grant = grants.iter_mut().find(|g| g["id"].as_str().unwrap().starts_with("approver:")).unwrap();
+    grant["expires"] = json!(end);
+    draft["levels"]["notes:wipe"] = json!("amend");
+    let file = rig.owner_root.with_extension("draft.json");
+    std::fs::write(&file, draft.to_string()).unwrap();
+    let more = rig.owner_ok(&["law", "propose", file.to_str().unwrap(), "--yes"]);
+    later(&json!({"held": true}));
+    let own = add(&[&limits[..], &["10d"]].concat()).unwrap().value;
+    assert_eq!(own["held"], true, "it asks for its own change: {own}");
+    assert_ne!(own["proposal"], more["proposal"], "{own}");
+    std::fs::remove_file(&file).unwrap();
+    let law = rig.owner_ok(&["law", "show"])["law"].clone();
+    assert!(law["levels"].get("notes:wipe").is_none(), "{law}");
 }

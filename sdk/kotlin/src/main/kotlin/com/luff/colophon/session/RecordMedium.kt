@@ -167,15 +167,18 @@ class MemoryMedium(files: Map<String, ByteArray> = mapOf()) : RecordMedium {
  * process; one process per folder (Android app-private storage).
  */
 class FolderMedium(val root: File) : RecordMedium {
-    private val lock = locks.computeIfAbsent(root.canonicalPath) { Any() }
+    /** Shared by every object on this folder, so that a save one of them left is completed before another writes. */
+    private val lock = folders.computeIfAbsent(root.canonicalPath) { Folder() }
+    init { lock.unsettled = true }
     private val control = File(root, ".colophon")
     private val staging = File(control, "staging")
     private val hints = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    /** True while a committed batch may be waiting (at the first call, and after a failure past the commit point). */
-    @Volatile private var unsettled = true
+    private class Folder {
+        /** True while a committed batch may be waiting (at the first call, and after a failure past the commit point). */
+        @Volatile var unsettled = true
+    }
     private companion object {
-        /** One lock per folder: every session of this process on it takes turns, whichever object it holds. */
-        val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+        val folders = java.util.concurrent.ConcurrentHashMap<String, Folder>()
     }
     /** Test hook: called before each step (`stage:<path>`, `commit`, `move:<path>`); a throw is an injected failure. */
     internal var fault: ((String) -> Unit)? = null
@@ -194,9 +197,9 @@ class FolderMedium(val root: File) : RecordMedium {
 
     /** Completes every committed batch and removes staging that never reached a record. Throws if a batch cannot be completed. */
     private fun settle() {
-        if (!unsettled) return
+        if (!lock.unsettled) return
         synchronized(lock) {
-            if (!unsettled) return
+            if (!lock.unsettled) return
             if (!root.isDirectory && !root.mkdirs()) throw StorageException.Unavailable("cannot create ${root.path}")
             try {
                 val journal = control.listFiles() ?: if (Files.notExists(control.toPath())) emptyArray()
@@ -209,7 +212,7 @@ class FolderMedium(val root: File) : RecordMedium {
             } catch (e: Exception) {
                 throw StorageException.Unavailable("a recorded batch could not be completed: ${e.message}")
             }
-            unsettled = false
+            lock.unsettled = false
         }
     }
 
@@ -295,9 +298,9 @@ class FolderMedium(val root: File) : RecordMedium {
     }
 
     override fun write(writes: List<MediumWrite>) {
-        settle()
-        if (writes.isEmpty()) return
+        if (writes.isEmpty()) return settle()
         synchronized(lock) {
+            settle()
             for (w in writes) {
                 file(w.path)
                 if (w.bytes.size > RecordPaths.MAXIMUM_BYTES) throw StorageException.LimitExceeded()
@@ -342,7 +345,7 @@ class FolderMedium(val root: File) : RecordMedium {
             try {
                 applyCommit(commit)
             } catch (e: Exception) {
-                unsettled = true
+                lock.unsettled = true
                 throw StorageException.Unavailable("The batch is recorded and will be completed by the next call: ${e.message}")
             }
         }

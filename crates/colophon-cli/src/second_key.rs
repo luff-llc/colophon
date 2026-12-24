@@ -83,8 +83,10 @@ pub enum Asks {
 /// `keys request <address> --label <name> [--owner | --approver]`. Running it again prints the same line.
 pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResult<Reply> {
     let (approver, together) = (asks == Asks::Approver, asks == Asks::Owner);
-    if label.is_empty() || label.len() > 191 || colophon_core::v05::names::check_label(label).is_err() {
-        return Err(usage("a label is 1 to 191 bytes, without control characters"));
+    // An owner's device is named after its key (`…'s device`), and a name holds 200 bytes.
+    let most = if approver { 200 } else { 191 };
+    if label.is_empty() || label.len() > most || colophon_core::v05::names::check_label(label).is_err() {
+        return Err(usage(format!("a label is 1 to {most} bytes, without control characters")));
     }
     let invite = parse_invite(address)?;
     let account = invite.account.ok_or_else(|| {

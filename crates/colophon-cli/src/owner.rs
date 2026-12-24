@@ -4026,6 +4026,19 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         agree(env, o.yes(), "Give this key access now? [y/N] ", "nothing changed")?;
         return give_key_slot(env, &mut s, &me, &id, &c.label);
     }
+    let shared = crate::cosign::together(s.engine.account());
+    let standing = match () {
+        _ if roles.iter().any(|r| r == "control") => "owner",
+        _ if roles.iter().any(|r| r == "approve") => "approve",
+        _ => "use",
+    };
+    let (act, args) = if together {
+        ("owner.add", json!({"key": key}))
+    } else if shared {
+        ("device.add", json!({"key": key, "standing": standing, "beside": me}))
+    } else {
+        ("device.add", json!({"key": key, "standing": standing}))
+    };
     let waits = json!({"ok": true, "key": id, "label": label, "waiting": true});
     let what = format!("\"{label}\" becomes a key of this library");
     if let Some(w) = waiting_for_key(&s, &id) {
@@ -4038,6 +4051,9 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         if !due || account.proposal_effects(&w.id)?.1 {
             return Ok(held(&s, waits, &what, &w.id));
         }
+        if !does_only(&s, &w, &id, act, &args, None) {
+            return Err(does_more(&label, &w.id));
+        }
         if o.has("--dry-run") {
             return Ok(dry_run());
         }
@@ -4047,7 +4063,6 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         return give_key_slot(env, &mut s, &me, &id, &label);
     }
 
-    let shared = crate::cosign::together(s.engine.account());
     let (lib, world) = s.engine.account().law_world();
     let recovers = world
         .accounts
@@ -4087,18 +4102,6 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         "Make it a key of this library? [y/N] ",
         "nothing changed",
     )?;
-    let standing = match () {
-        _ if roles.iter().any(|r| r == "control") => "owner",
-        _ if roles.iter().any(|r| r == "approve") => "approve",
-        _ => "use",
-    };
-    let (act, args) = if together {
-        ("owner.add", json!({"key": key}))
-    } else if shared {
-        ("device.add", json!({"key": key, "standing": standing, "beside": me}))
-    } else {
-        ("device.add", json!({"key": key, "standing": standing}))
-    };
     let done = crate::law::do_act(env, &mut s, act, &args)?;
     if let Some(proposal) = done.proposal {
         return Ok(held(&s, waits, &what, &proposal));
@@ -4111,6 +4114,42 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
 fn waiting_for_key(s: &Session, id: &str) -> Option<colophon_core::v05::account::WaitingLaw> {
     let adds = |w: &colophon_core::v05::account::WaitingLaw| w.adds_keys.iter().any(|(added, _)| added == id);
     s.engine.account().law_waiting().into_iter().find(adds)
+}
+/// Whether the waiting change is what `act` would make now and nothing beside it, so that a question about the act says
+/// all it does. The end of `grant` may differ: it was counted from another day.
+fn does_only(s: &Session, w: &colophon_core::v05::account::WaitingLaw, id: &str, act: &str, args: &Value, grant: Option<&str>) -> bool {
+    use colophon_core::v05::account::LawChange;
+    if w.by != s.id() || w.recovery || w.homes || !w.admits.is_empty() || !w.widens.is_empty()
+        || w.adds_keys.iter().any(|(added, _)| added != id)
+    {
+        return false;
+    }
+    let bare = |law: &colophon_law::Law| {
+        let mut law = law.clone();
+        law.revision = 0;
+        for g in &mut law.grants {
+            g.since = 0;
+            if grant == Some(g.id.as_str()) {
+                g.expires = None;
+            }
+        }
+        law
+    };
+    let Ok(waits) = s.engine.account().waiting_law(&w.id) else { return false };
+    let Ok(evidence) = s.act_evidence(act, args) else { return false };
+    match evidence.change() {
+        LawChange::Amend(law) | LawChange::Propose(law) => bare(law) == bare(&waits),
+        _ => false,
+    }
+}
+fn does_more(label: &str, proposal: &str) -> CliError {
+    CliError::refused(
+        "conflict",
+        &format!(
+            "what waits for \"{label}\" ({proposal}) does more than that, or another key asked for it, or the library changed since. \
+             Look at it with colophon changes, then colophon law enact {proposal} or colophon law cancel"
+        ),
+    )
 }
 fn waits_otherwise(label: &str, proposal: &str) -> CliError {
     CliError::refused(
@@ -4170,26 +4209,25 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         .map_err(|e| usage(e.0))?;
     let asked = limits(&built.law);
     let words = asked.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
-    // New limits for an approver bring no key in: their wait shows in its grant alone.
-    let now_held = limits(&world.accounts[&me]);
-    let regrants = || {
-        account.law_waiting().into_iter().filter(|_| replaces).find(|w| {
-            account.waiting_law(&w.id).is_ok_and(|law| limits(&law).is_some_and(|g| Some(g) != now_held))
-        })
-    };
-    if let Some(w) = waiting_for_key(s, id).or_else(regrants) {
-        // The same request again: its length, counted from when the waiting one was signed, comes
-        // to the same end. Another length is another request.
-        let waits = limits(&account.waiting_law(&w.id)?);
-        let same = waits.as_ref().zip(asked).is_some_and(|(have, mut asked)| {
+    // The same request again: its length, counted from when the waiting one was signed, comes to the same end. New
+    // limits for an approver bring no key in: their wait shows in its grant alone.
+    let grant = colophon_law::modules::approvers::approver_id(id);
+    let same = |w: &colophon_core::v05::account::WaitingLaw| {
+        let have = account.waiting_law(&w.id).ok().and_then(|law| limits(&law));
+        have.zip(asked.clone()).is_some_and(|(have, mut asked)| {
             let again = (w.issued_ms + (end - now)).div_euclid(1_000);
             let ends = have.expires.and_then(|at| i64::try_from(at).ok());
-            asked.expires = have.expires;
-            asked == *have && ends == Some(again)
-        });
-        if !same {
-            return Err(waits_otherwise(label, &w.id));
-        }
+            (asked.expires, asked.since) = (have.expires, have.since);
+            asked == have && ends == Some(again)
+        })
+    };
+    let begun = waiting_for_key(s, id);
+    let again = account.law_waiting().into_iter().find(|w| same(w) && does_only(s, w, id, "approver.add", &args, Some(&grant)));
+    if let (Some(w), None) = (&begun, &again) {
+        return Err(if same(w) { does_more(label, &w.id) } else { waits_otherwise(label, &w.id) });
+    }
+    if let Some(w) = again {
+        let waits = limits(&account.waiting_law(&w.id)?);
         let words = waits.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
         // Its wait is over: the same command finishes what it began, unless the change does more.
         let over = w.recorded && w.due_ms <= now && !w.ends_writing;
