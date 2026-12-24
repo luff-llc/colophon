@@ -6118,6 +6118,10 @@ fn a_member_ended_alone_stays_out_when_a_waiting_change_takes_effect() {
         let home = appoint_home(&mut f);
         let mut law = law_in_force(&f);
         law.levels.insert("member.remove".into(), colophon_law::Level::Sensitive);
+        // Its key may let others in too.
+        let mut hands = law.grants.iter().find(|g| g.id == writer).unwrap().clone();
+        (hands.id, hands.acts) = ("hands".into(), vec!["member.add".into(), "notes.read".into()]);
+        law.grants.push(hands);
         law.amend_delay = 3_600;
         change_law(&mut f, LawChange::Amend(law));
         assert!(!may_end(&f, &home), "a home is removed by a change of law");
@@ -6146,6 +6150,8 @@ fn a_member_ended_alone_stays_out_when_a_waiting_change_takes_effect() {
         run(&mut f.account, &f.host, enact);
         assert!(f.account.law_revision() > revision && out(&f), "{waiting}: still out");
         assert!(!holds_key(&f, "board", 1, &writer), "{waiting}");
+        let held = colophon_law::Validator::Key(writer.clone());
+        assert!(law_in_force(&f).grants.iter().all(|g| g.holder != held), "{waiting}: it holds nothing");
         // What it wrote until it was ended is kept, as the entry that ended it says.
         assert!(notebooks(&f).contains("Plans") && notebooks(&f).contains("Later"), "{waiting}");
     }
