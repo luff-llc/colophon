@@ -70,6 +70,7 @@ impl State {
 
     /// The limits on `member.add` and `member.access`. `None`: the signers' own standing allows
     /// it. Otherwise the live grant that covers all of `records`, `services` and the end.
+    #[allow(clippy::too_many_arguments)]
     fn handed_under(
         &self,
         act: &str,
@@ -147,7 +148,9 @@ impl State {
         if !self.permits_at(signers, act, issued_ms) {
             return Err(bad_signature("the signers may not let members in"));
         }
+        let waiting = self.waiting_members()?;
         for member in &carried.members {
+            waiting.check_brought(&super::embedded_request(member)?)?;
             let terms = Terms::parse(member["terms"].clone(), TermsKind::Member)?;
             require(
                 !terms.serves_home() && !terms.import(),
@@ -157,6 +160,7 @@ impl State {
         }
         for item in &carried.access {
             let change = AccessChange::parse(Obj::new(item.clone(), "access[]")?)?;
+            waiting.check_given(&change)?;
             let member = self
                 .members
                 .iter()
@@ -187,6 +191,9 @@ impl State {
         ends_ms: Option<i64>,
         more: &[RecordsEntry],
     ) -> Result<Option<Via>> {
+        if act == "rekey" {
+            return Ok(member.via.clone());
+        }
         if self.stands_for(signers, act, issued_ms) {
             return Ok(member.via.clone().filter(|_| ends_ms.is_none()));
         }

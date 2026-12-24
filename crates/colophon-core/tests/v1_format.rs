@@ -19,6 +19,7 @@ mod kit;
 #[path = "v1_format/cases.rs"]
 mod cases;
 
+use colophon_core::v05::account::imports::Written;
 use colophon_core::v05::encoding::{bounds, parse_date};
 use colophon_core::v05::history::law::{enact_body, VerifiedLibraries};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
@@ -153,6 +154,18 @@ fn reads_kind(genesis: &Chain, kind: &str) -> bool {
 }
 
 #[test]
+fn an_imported_record_names_its_first_writer_as_the_cases_say() {
+    let file = std::fs::read(home().join("import/written.json")).unwrap();
+    let file: Value = serde_json::from_slice(&file).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let read = Written::of(&json!({"written": case["written"]}));
+        let got = if read.is_ok() { "ok" } else { "malformed" };
+        assert_eq!(got, case["expect"], "{}", case["why"]);
+    }
+    assert_eq!(Written::of(&json!({})).unwrap(), None);
+}
+
+#[test]
 fn the_reader_knows_exactly_the_entry_kinds_listed() {
     let format = format();
     let entries = &format["entries"];
@@ -199,10 +212,8 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("authorityBody", bounds::AUTHORITY_BODY as u64),
         ("receiptBody", bounds::RECEIPT_BODY as u64),
         ("receiptEnvelope", bounds::RECEIPT_ENVELOPE as u64),
-        (
-            "foundingNonce",
-            colophon_core::v05::history::law::MAX_NONCE_BYTES as u64,
-        ),
+        ("foundingNonce", colophon_core::v05::history::law::MAX_NONCE_BYTES as u64),
+        ("retainedHeads", colophon_core::v05::history::law::MAX_RETAINED_HEADS as u64),
         ("largestInteger", bounds::MAX_INTEGER),
     ] {
         assert_eq!(b[name], value, "{name}");

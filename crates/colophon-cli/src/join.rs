@@ -23,7 +23,7 @@ use colophon_core::v05::join::{
 };
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::calls::{
-    finish_history_read, prepare_history_read, HistoryReadSpec, RequestSpec,
+    finish_history_read, prepare_history_read, prepare_key_history_read, HistoryReadSpec, RequestSpec,
 };
 use colophon_core::v05::write::format_date;
 use colophon_core::v05::Failure;
@@ -464,6 +464,9 @@ pub fn open(env: &mut Env, dir: MemberDir) -> CliResult<Session> {
 /// Read the history as this member and judge it: the open session once admitted, or none while
 /// the request waits for a person.
 fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
+    if MemberFile::load(dir)?.controller {
+        return crate::second_key::admit(env, dir);
+    }
     let held = crate::dir::lock(dir)?;
     let mut member = MemberFile::load(dir)?;
     if member.joined {
@@ -546,9 +549,9 @@ impl HistoryPages {
     }
 }
 
-/// Every page of the history, read with this member's own `colophon.history.read` calls; none
+/// Every page of the history, read with this member's or library key's own `colophon.history.read` calls; none
 /// when the home says no grant names this key yet (`refused:revoked`, §13.4).
-fn read_history(
+pub(crate) fn read_history(
     env: &mut Env,
     member: &MemberFile,
     identity: &SoftwareIdentity,
@@ -559,7 +562,8 @@ fn read_history(
     for _ in 0..MAX_PAGES {
         let path = history.path();
         let created = format_date(env.now());
-        let prepared = prepare_history_read(&HistoryReadSpec {
+        let prepare = if member.controller { prepare_key_history_read } else { prepare_history_read };
+        let prepared = prepare(&HistoryReadSpec {
             account: &account,
             as_of: (member.seq, &member.head),
             signing: &signing,
@@ -696,6 +700,9 @@ pub fn asks_text(terms: &Value) -> String {
 /// The words a person (or an agent relaying to one) reads while a request waits: since when,
 /// for what, where the library's keeper lets it in, the line to give them, and how to stop.
 pub fn awaiting_text(m: &MemberFile) -> String {
+    if m.controller {
+        return crate::second_key::awaiting_text(m);
+    }
     let line = m
         .request_bytes()
         .map(|raw| encode_base64url(&raw))

@@ -159,7 +159,7 @@
           "id": "c274db66e7a92beb5ecf7708f077f13e",
           "passOn": false,
           "reach": "sensitive",
-          "since": 3
+          "since": 2
         }
       ],
       "levels": {
@@ -175,7 +175,7 @@
         "key": "1ea74636684021c2d78cfbd99d2f011b"
       },
       "recoveryDelay": 0,
-      "revision": 3,
+      "revision": 2,
       "sensitive": {
         "key": "b609e0fd25ac2aefc193156581e112cb"
       },
@@ -185,7 +185,7 @@
       "version": 1,
       "veto": "nobody"
     },
-    "lawDigest": "fe7361197cb8f8178d3aa8dd613226120e601884689b02b8073a97f90ae6e4ae",
+    "lawDigest": "85e6f2c699450db0656db7a798be500f8fa0d9f382442ca8f3c212237bf74a00",
     "library": "2d4684721212b29ba0fe498dcc59f51aa9b91e20a773d89e813baa9f88062cee",
     "members": [
       "0aa39099fb12a53bd14e2421e99c4761",

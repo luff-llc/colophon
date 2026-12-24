@@ -7,11 +7,11 @@ use super::validators::Standing;
 use super::approvers::{self, Services};
 use super::{actors, grants, guards, places, recovery, refuse, validators, Change, Refused};
 use crate::file::{parse_level, parse_validator};
-use crate::model::{Law, Validator};
+use crate::model::{Law, Level, Validator};
 use serde_json::{Map, Value};
 
 /// The named acts that are shapes of one amendment, in the order a surface lists them.
-pub const ACTS: [&str; 26] = [
+pub const ACTS: [&str; 28] = [
     "device.add",
     "device.remove",
     "member.add",
@@ -21,6 +21,8 @@ pub const ACTS: [&str; 26] = [
     "passkey.add",
     "securityKey.add",
     "key.remove",
+    "owner.add",
+    "owner.remove",
     "approver.add",
     "approver.remove",
     "app.add",
@@ -106,6 +108,11 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// The owner's key a new key stands beside, when the act names one.
+    fn beside(&mut self) -> Result<Option<String>, Refused> {
+        self.left.contains_key("beside").then(|| self.text("beside")).transpose()
+    }
+
     fn scope(&mut self) -> Result<Scope, Refused> {
         let act = self.act;
         let bad = || {
@@ -182,7 +189,10 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
                 "owner" => Standing::Owner,
                 _ => return refuse("device.add: \"standing\" is use, approve or owner"),
             };
-            Change::of(validators::device_add(law, &key, standing)?)
+            Change::of(match a.beside()? {
+                Some(who) => validators::key_beside(law, &key, &who, standing.levels())?,
+                None => validators::device_add(law, &key, standing)?,
+            })
         }
         "member.add" => {
             let (member, pass_on) = (a.text("member")?, a.flag("passOn")?);
@@ -201,8 +211,18 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
         }
         "member.link" => Change::of(grants::member_link(law, &a.text("member")?)?),
         "device.remove" | "key.remove" => Change::of(validators::key_remove(law, &a.text("key")?)?),
-        "passkey.add" => Change::of(validators::passkey_add(law, &a.text("key")?)?),
-        "securityKey.add" => Change::of(validators::security_key_add(law, &a.text("key")?)?),
+        "passkey.add" | "securityKey.add" => {
+            let key = a.text("key")?;
+            Change::of(match a.beside()? {
+                Some(who) => {
+                    validators::key_beside(law, &key, &who, &[Level::Sensitive, Level::Amend])?
+                }
+                None if act == "passkey.add" => validators::passkey_add(law, &key)?,
+                None => validators::security_key_add(law, &key)?,
+            })
+        }
+        "owner.add" => Change::of(validators::owner_add(law, &a.text("key")?)?),
+        "owner.remove" => Change::of(validators::owner_remove(law, &a.text("key")?)?),
         "approver.add" => {
             let key = a.text("key")?;
             let scope = if a.left.contains_key("scope") { a.scope()? } else { Scope::new() };

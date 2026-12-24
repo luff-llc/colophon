@@ -13,16 +13,6 @@
       "what": "Two added statement shapes: an act that needs several accounts (parts) and a holder ending its own grant (leave)."
     },
     {
-      "id": "import-written",
-      "waitsFor": "Build the library upgrade tool",
-      "what": "The optional evidence.written object of an import batch: author, label, kind, created."
-    },
-    {
-      "id": "retained-heads",
-      "waitsFor": "Write and freeze the 1.0 format",
-      "what": "Writing kept from a member that stays (retained) names record chains by their heads, as removed does, so its size does not grow with the records."
-    },
-    {
       "id": "epoch-key-sharers",
       "waitsFor": "Write and freeze the 1.0 format",
       "what": "A signed case for who may make or share an epoch key: a reader that holds the epoch, signing the whole step."
@@ -32,6 +22,7 @@
     "colophon-cli/key/1": "local",
     "colophon-cli/key/2": "local",
     "colophon-cli/member/1": "local",
+    "colophon-cli/session/1": "local",
     "colophon-cli/state/1": "local",
     "colophon-law/account/v1": "derived",
     "colophon-law/key/v1": "signed",
@@ -265,12 +256,14 @@
     "receiptWindowSeconds": 300,
     "clockLeadSeconds": 60,
     "foundingNonce": 128,
+    "retainedHeads": 16,
     "largestInteger": 9007199254740991
   },
   "suites": [
     "conformance/0.5",
     "conformance/0.6-kinds-v2",
     "conformance/0.6-sessions",
+    "conformance/1.0/import",
     "conformance/1.0/law",
     "conformance/device",
     "crates/colophon-law/conformance"

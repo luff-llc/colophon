@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod handing;
 mod writing;
+pub(crate) use writing::Retained;
+pub use writing::MAX_RETAINED_HEADS;
 
 pub use handing::Via;
 
@@ -199,7 +201,8 @@ pub struct Carried {
     pub links: Vec<Value>,
     /// For each member the change ends, what is kept of what it wrote.
     pub removed: Vec<Value>,
-    /// For each writing permission lost by a continuing member, its approved digests.
+    /// For each writing permission lost by a continuing member, the approved records:
+    /// `digests`, and in a 1.0 library `heads`, whose chains they are found by.
     pub retained: Vec<Value>,
     /// By key id, the proof of each key in `keys` that does not itself sign the entry
     /// ([`key_statement`]).
@@ -731,7 +734,11 @@ impl State {
                     // Letting someone in is judged on the history and lands at a home, so a key
                     // that may do it may read and write there. What it wrote is judged as ever.
                     || (HOME_PURPOSES.contains(&purpose)
-                        && self.permits_at(std::slice::from_ref(&id), "member.add", at_ms))
+                        && (self.permits_at(std::slice::from_ref(&id), "member.add", at_ms)
+                            // An owner who decides with others still syncs alone.
+                            // What it may read there is still the law's to say.
+                            || (self.controller_in_law(&id)
+                                && self.permits_at(std::slice::from_ref(&id), "read", at_ms))))
                     // A recovery key reads the history and hands in its change of law, and
                     // nothing more: the records stay closed to it.
                     || ([HISTORY_READ, HOME_WRITE].contains(&purpose) && self.recovery_key(&id)))
@@ -1107,9 +1114,27 @@ impl State {
             }
         }
         if !self.permits_at(keys, act, at_ms) {
+            // More than one voice decides here: say so, for an owner who is one of them.
+            if self.adopted() && keys.iter().any(|id| self.controller_in_law(id)) {
+                return Err(bad_signature("the entry's rule is not met: other owners must sign this too"));
+            }
             return Err(bad_signature("the entry's rule is not met"));
         }
         Ok(())
+    }
+
+    /// The act a `renew` is judged as. One that gives no more time only seals what the law
+    /// already lets the member read, so whoever may start a new key there may do it.
+    pub(crate) fn renew_act(&self, gives_time: bool, keys: &[String], at_ms: i64) -> &'static str {
+        if !gives_time
+            && self.adopted()
+            && !self.permits_at(keys, "renew", at_ms)
+            && self.permits_at(keys, "rekey", at_ms)
+        {
+            "rekey"
+        } else {
+            "renew"
+        }
     }
 
     pub(super) fn update_law_after(&mut self, previous: &State, issued_ms: i64) -> Result<()> {
@@ -1169,6 +1194,7 @@ impl State {
             );
             law
         };
+        let otherwise_same = law == *old;
         for m in added {
             let grant = member_grant(m);
             if law.grants.iter().any(|g| g.id == grant.id) {
@@ -1181,8 +1207,14 @@ impl State {
                     law.amend_delay == 0,
                     "install the member grant through propose and enact first",
                 )?;
-                law.grants.push(grant);
+                // An admission is not a change of law: it leaves the revision and every waiting
+                // change alone, or whoever may let one member in could undo a recovery.
+                let since = if self.is_v1() && otherwise_same { old.revision } else { grant.since };
+                law.grants.push(Grant { since, ..grant });
             }
+        }
+        if self.is_v1() && otherwise_same {
+            return Ok((law != *old).then_some(law));
         }
         for id in revoked {
             // A guarded law can be edited only by enactment. Revocation still
@@ -1197,9 +1229,12 @@ impl State {
 
     pub(super) fn install_entry_law(&mut self, law: Option<Law>) {
         if let Some(law) = law {
+            let changed = law.revision != self.law_revision();
             self.constitution.law = LawFile(law);
-            self.constitution.proposals.clear();
-            self.constitution.proposal_homes.clear();
+            if changed {
+                self.constitution.proposals.clear();
+                self.constitution.proposal_homes.clear();
+            }
         }
     }
 
@@ -1585,7 +1620,7 @@ impl State {
                 })?;
                 if proposal.needs_law_recording() && !enact {
                     let preview = self.preview_law(&law, &founded);
-                    self.check_writing(&preview, proposal.issued, entry.seq, retained)?;
+                    self.check_writing(&preview, proposal.issued, entry.seq, entry.seq, retained)?;
                     if self.is_v1() {
                         self.check_removed(&removed, &self.members_ended(&law, &founded))?;
                         // Whoever holds the entry could open them before it is in force.
@@ -1746,7 +1781,11 @@ impl State {
             if was && !is && m.revoked_seq.is_none() {
                 m.revoked_seq = Some(entry.seq);
                 if m.home == super::state::HomeStatus::NotHome {
-                    ended_members.insert(id);
+                    // A change that waited says nothing of members let in after it was signed:
+                    // they end with it, and what they wrote is held.
+                    if m.granted_seq <= proposal.seq {
+                        ended_members.insert(id);
+                    }
                 } else {
                     // Nothing recorded before waits any longer for a home that is out.
                     next.excused.insert(id);
@@ -1757,7 +1796,7 @@ impl State {
         self.check_removed(&removed, &ended)?;
         // The voters signed the proposal's snapshot. Its boundary is the installation,
         // so a waiting or cancelled proposal never changes record admission.
-        for (index, change) in self.check_writing(&next, proposal.issued, entry.seq, retained)? {
+        for (index, change) in self.check_writing(&next, proposal.issued, entry.seq, proposal.seq, retained)? {
             next.members[index].writing.push(change);
         }
         // A key the change admits is a member from here on: the law's grant says it belongs,
@@ -1787,6 +1826,35 @@ impl State {
             next.link_member(proof, entry.seq, entry.issued)?;
         }
         Ok(next)
+    }
+}
+
+/// The signed request a member's item (`members[]`) carries.
+fn embedded_request(item: &Value) -> Result<crate::v05::members::Request> {
+    let mut item = Obj::new(item.clone(), "members[]")?;
+    let bytes = item.bytes("request", bounds::REQUEST_BODY * 2 + 4_096)?;
+    crate::v05::members::Request::parse(&bytes, true)
+}
+
+/// What the waiting changes bring in and give, which no admission may take first.
+struct WaitingMembers {
+    points: BTreeSet<Vec<u8>>,
+    given: BTreeSet<String>,
+}
+
+impl WaitingMembers {
+    fn check_brought(&self, request: &crate::v05::members::Request) -> Result<()> {
+        require(
+            !self.points.contains(&request.signing) && !self.points.contains(&request.agreement),
+            "a change that waits brings this key in",
+        )
+    }
+
+    fn check_given(&self, change: &AccessChange) -> Result<()> {
+        require(
+            !self.given.contains(&change.member),
+            "a change that waits gives this member access",
+        )
     }
 }
 
@@ -1862,6 +1930,7 @@ impl State {
             return Err(malformed("expected the act that lets members in"));
         };
         let mut next = self.clone();
+        let waiting = self.waiting_members()?;
         match act.as_str() {
             "member.add" => {
                 require(
@@ -1869,7 +1938,9 @@ impl State {
                     "member.add carries the members it lets in",
                 )?;
                 for mut member in admitted {
-                    member.via = self.check_admission(act, signers, entry.issued, &member.terms)?;
+                    waiting.check_brought(&member.request)?;
+                    member.via =
+                        self.check_admission(act, signers, entry.issued, &member.terms)?;
                     // The member's grant joins the law when the entry is finished.
                     next.let_in(member)?;
                 }
@@ -1880,12 +1951,36 @@ impl State {
                     "member.access carries what it gives",
                 )?;
                 for change in access {
+                    waiting.check_given(&change)?;
                     next.give_more(entry, change, true, Some(signers))?;
                 }
             }
             _ => return Err(malformed("only member.add and member.access admit")),
         }
         Ok(next)
+    }
+
+    /// The points the waiting changes bring in, and the members they give more. An admission
+    /// that took one of them first would make the change fail when it comes due.
+    fn waiting_members(&self) -> Result<WaitingMembers> {
+        let (mut points, mut given) = (BTreeSet::new(), BTreeSet::new());
+        for bytes in self.constitution.proposals.values() {
+            let value = super::parse_entry(bytes)?.env.value;
+            let items = |name: &str| value[name].as_array().cloned().unwrap_or_default();
+            for key in items("keys") {
+                let c = Controller::parse(key, "keys[]")?;
+                points.insert(c.key().signing().to_vec());
+                points.extend(c.key().agreement().map(<[u8]>::to_vec));
+            }
+            for item in items("members") {
+                let request = embedded_request(&item)?;
+                points.extend([request.signing, request.agreement]);
+            }
+            for change in access_changes(value.get("access").cloned(), true)? {
+                given.insert(change.member);
+            }
+        }
+        Ok(WaitingMembers { points, given })
     }
 
     /// A new member, whose keys nobody in the library's history has used.

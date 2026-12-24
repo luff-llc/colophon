@@ -127,6 +127,24 @@ impl Account {
         Ok(view)
     }
 
+    /// [`Self::law_preview`] for a change another key made and asks this one to sign.
+    pub fn law_change_preview(&self, evidence: &super::LawEvidence) -> crate::v05::Result<LawView> {
+        use super::LawChange;
+        let (LawChange::Amend(draft) | LawChange::Propose(draft) | LawChange::ProposeRecovery(draft)) =
+            evidence.change()
+        else {
+            return Ok(ok(json!({"cancels": true}), "Calls off every change that is waiting.\n".into()));
+        };
+        let (me, world, law, n) = self.law_parts()?;
+        let mut after = world.clone();
+        after.accounts.extend(evidence.founded().clone());
+        after.accounts.insert(me.clone(), draft.clone());
+        let mut view = preview(&world, &after, &law, draft, &me, &n);
+        view.value["endsWriting"] = self.ends_writing(draft, evidence.founded());
+        view.value["endsReading"] = json!(self.law_change_ends_reading(evidence));
+        Ok(view)
+    }
+
     /// [`Self::law_preview`] for one named act with its arguments, the accounts it founds
     /// (an app, a machine) included, so the preview shows what their keys gain.
     pub fn act_preview(&self, act: &str, args: &serde_json::Value) -> crate::v05::Result<LawView> {

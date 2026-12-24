@@ -9,7 +9,7 @@
 use super::{Account, PendingAction};
 use crate::v05::descriptor::Controller;
 use crate::v05::history::law as authority;
-use crate::v05::records::{operation_path, HeldRecord, Level, OperationHeader, Outcome};
+use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
 use crate::v05::write::authority::prepare_law;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
@@ -17,6 +17,8 @@ use colophon_law::modules::{grants, named, places};
 use colophon_law::{evidence, file, model, Law};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod cosign;
 
 /// What a law entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +163,21 @@ impl LawEvidence {
             self.carried.proofs.insert(c.id(), proof);
         }
         Ok(self)
+    }
+
+    /// Records of this device the change makes durable. They stay here when the change goes to
+    /// another key to sign ([`Self::with_copies`] puts them back).
+    pub fn copies(&self) -> &[HeldRecord] {
+        &self.copies
+    }
+    /// The same change with this device's own records.
+    pub fn with_copies(mut self, copies: Vec<HeldRecord>) -> Self {
+        self.copies = copies;
+        self
+    }
+    /// The laws the change founds (an app's, a machine's), by account id.
+    pub(crate) fn founded(&self) -> &BTreeMap<String, Law> {
+        &self.carried.accounts
     }
 
     /// The exact bytes every signer signs, in [`Self::signers`] order: a raw key directly
@@ -349,6 +366,9 @@ impl Account {
             rows.insert((id.as_str(), ns.as_str(), *proposal), BTreeSet::new());
         }
         let mut copies = Vec::new();
+        // Each record this device holds of the members concerned, for the chains' order.
+        let mut chains: BTreeMap<&str, &Judged> = BTreeMap::new();
+        let mut settled: BTreeSet<&str> = BTreeSet::new();
         let issued_ms = self.now_ms.max(self.d.auth.state().last_issued_ms());
         for r in &self.d.judgement.records {
             let (Some(id), Some(ns), Some(level), Some(digest)) = (
@@ -359,10 +379,24 @@ impl Account {
             ) else {
                 continue; // malformed, unsigned or unreadable header
             };
+            if !r.live && scopes.iter().any(|(m, n, _)| m == id && n == ns) {
+                chains.insert(digest, r);
+            }
             let proposal = level == Level::Propose;
             let Some(digests) = rows.get_mut(&(id, ns, proposal)) else {
                 continue;
             };
+            // An earlier close of this permission already decides it.
+            if self
+                .d
+                .auth
+                .state()
+                .retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None)
+                .is_some()
+            {
+                settled.insert(digest);
+                continue;
+            }
             match r.outcome {
                 Outcome::Admitted => {}
                 Outcome::Refused(_) | Outcome::Invalid(_) => continue,
@@ -376,15 +410,7 @@ impl Account {
                 r.created_ms <= issued_ms,
                 "a record is dated after this sync: check the device clock and retry",
             )?;
-            if self
-                .d
-                .auth
-                .state()
-                .retained_write(id, ns, proposal, r.authority, r.created_ms, digest)
-                .is_none()
-            {
-                digests.insert(digest);
-            }
+            digests.insert(digest);
         }
         // Preserve the final verified position under ops/. A mutable slot
         // itself cannot be an anchor once the writer has lost permission.
@@ -406,6 +432,14 @@ impl Account {
                 });
             }
         }
+        let mut named = Vec::new();
+        for ((id, ns, proposal), digests) in &mut rows {
+            named.push(if self.d.auth.state().is_v1() {
+                name_chains(&chains, &settled, id, ns, *proposal, digests)
+            } else {
+                Vec::new()
+            });
+        }
         require(
             rows.values().map(BTreeSet::len).sum::<usize>()
                 <= crate::v05::write::records::MAX_KEPT_DIGESTS,
@@ -413,9 +447,13 @@ impl Account {
         )?;
         let snapshot = rows
             .into_iter()
-            .map(|((id, ns, proposal), digests)| {
+            .zip(named)
+            .map(|(((id, ns, proposal), digests), heads)| {
                 let mut scope = Self::writing_scope(id, ns, proposal);
                 scope["digests"] = json!(digests);
+                if self.d.auth.state().is_v1() {
+                    scope["heads"] = json!(heads);
+                }
                 scope
             })
             .collect();
@@ -475,10 +513,9 @@ impl Account {
     ) -> Result<LawEvidence> {
         let st = self.d.auth.state();
         let mut built = self.build_acts(acts, seed)?;
-        if acts
-            .iter()
-            .any(|(act, _)| matches!(act.as_str(), "device.remove" | "key.remove"))
-        {
+        if acts.iter().any(|(act, _)| {
+            matches!(act.as_str(), "device.remove" | "key.remove" | "owner.remove")
+        }) {
             st.check_key_removal(&built.law, self.now_ms)?;
         }
         built.keys.splice(0..0, keys);
@@ -507,7 +544,11 @@ impl Account {
             "only member.add and member.access admit",
         )?;
         let st = self.d.auth.state();
-        if model::speaks(&st.world(), signers, &st.law_in_force().amend) {
+        let amend = &st.law_in_force().amend;
+        // An owner who decides with others starts the change, and they complete it.
+        let shares = !st.permits_at(signers, act, self.now_ms)
+            && amend.keys().iter().any(|key| signers.contains(key));
+        if shares || model::speaks(&st.world(), signers, amend) {
             return self.begin_act(act, args, Vec::new(), signers, seed);
         }
         let (_, carried) = self.act_members(act, args, seed, &mut Vec::new())?;
@@ -664,7 +705,7 @@ impl Account {
             }
             // A key the law does not know yet comes as its descriptor: the entry carries it,
             // and the module is told its id.
-            "device.add" | "passkey.add" | "securityKey.add" | "approver.add"
+            "device.add" | "passkey.add" | "securityKey.add" | "approver.add" | "owner.add"
                 if args["key"].is_object() =>
             {
                 let (descriptor, _) =
@@ -890,4 +931,62 @@ impl Account {
         let batch = prepare_law(&self.writable_objects(), self.now_ms, body, &[])?;
         Ok(self.batch_action("law.enact", batch))
     }
+}
+
+/// The heads that name `approved` records of one member by their chains, taking what they reach
+/// out of `approved`. `settled` records are decided by an earlier close, so reaching one says
+/// nothing. A chain is followed back from its newest record. A head never reaches a
+/// record of this permission that was not approved, or a header not held: what is newer than
+/// one stays listed.
+fn name_chains<'a>(
+    chains: &BTreeMap<&'a str, &'a Judged>,
+    settled: &BTreeSet<&str>,
+    id: &str,
+    ns: &str,
+    proposal: bool,
+    approved: &mut BTreeSet<&'a str>,
+) -> Vec<&'a str> {
+    let mine = |r: &Judged| r.author.as_deref() == Some(id) && r.namespace.as_deref() == Some(ns);
+    let named: BTreeSet<&str> = chains
+        .values()
+        .filter(|r| mine(r))
+        .filter_map(|r| r.previous.as_deref())
+        .collect();
+    let mut found: Vec<Vec<&'a str>> = Vec::new();
+    for (tip, _) in chains.iter().filter(|(d, r)| mine(r) && !named.contains(*d)) {
+        // The approved part of this chain, oldest reached last; emptied at anything else.
+        let mut run: Vec<&'a str> = Vec::new();
+        let mut at = Some(*tip);
+        for _ in 0..=chains.len() {
+            let Some(digest) = at else { break };
+            let Some(r) = chains.get(digest).filter(|r| mine(r)) else {
+                run.clear();
+                break;
+            };
+            let ours =
+                (r.level == Some(Level::Propose)) == proposal && !settled.contains(digest);
+            if ours && !approved.contains(digest) {
+                run.clear();
+            } else if ours {
+                run.push(digest);
+            }
+            at = r.previous.as_deref().and_then(|p| chains.get_key_value(p).map(|(d, _)| *d));
+            if at.is_none() && r.previous.is_some() {
+                run.clear();
+            }
+        }
+        // One record is as short listed as named.
+        if run.len() > 1 {
+            found.push(run);
+        }
+    }
+    found.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    found.truncate(crate::v05::history::law::MAX_RETAINED_HEADS);
+    let mut heads: Vec<&str> = found.iter().map(|run| run[0]).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    for digest in found.into_iter().flatten() {
+        approved.remove(digest);
+    }
+    heads
 }
