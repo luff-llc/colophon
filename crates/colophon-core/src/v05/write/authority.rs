@@ -300,6 +300,8 @@ fn immediate_rule(
             Ok(state.immediate_signature_rule(kind.name()))
         }
         Kind::Keyring { .. } | Kind::Vault { .. } | Kind::Suspend { .. } if state.adopted() => {
+            let alone = !state.is_v1() || !matches!(kind, Kind::Vault { .. }) || signers.len() == 1;
+            require(alone, "vault: one signer")?;
             state.check_immediate_votes(kind.name(), signers, issued_ms)?;
             Ok(if matches!(kind, Kind::Suspend { .. }) {
                 AuthorityRule::Suspend
@@ -343,7 +345,8 @@ fn immediate_rule(
 /// §8.4 "Self-slot": the only change adds slots to the current vault naming only the signer,
 /// and the signer is not a `sign` controller.
 fn is_self_slot(old: &Keyring, new: &Value, signer: &str) -> bool {
-    let Ok(new) = Keyring::parse(new.clone(), 0) else {
+    // Its controllers must be the old ones, so how many there are is not asked again.
+    let Ok(new) = Keyring::parse_kept(new.clone(), 0, true) else {
         return false;
     };
     let strip = |k: &Keyring| {
@@ -555,7 +558,7 @@ pub fn prepare_signed(
         validate_vault_entry_slots(&state.keyring().controllers, slots, &signers[0])?;
     }
     if let Kind::Keyring { keyring } = &kind {
-        let new = Keyring::parse(keyring.clone(), 0)?;
+        let new = Keyring::parse_kept(keyring.clone(), 0, state.is_v1())?;
         validate_slots(&new.controllers, &new.slots, 0)?;
         for c in possession_controllers(state.keyring(), &new) {
             steps.push(step(
@@ -597,7 +600,11 @@ pub fn prepare_law(
         seq == state.history().len() as u64 + 1,
         "the law body does not follow the head",
     )?;
-    let mut added = BTreeMap::new();
+    let mut added = if fields["operation"] == "leave" {
+        state.leaving_directory()?
+    } else {
+        BTreeMap::new()
+    };
     for value in fields["keys"].as_array().into_iter().flatten() {
         let c = Controller::parse(value.clone(), "keys[]")?;
         added.insert(c.id(), c);
@@ -1006,9 +1013,7 @@ fn transition_batch(
         ),
     };
     require(
-        a_seq
-            .checked_sub(1)
-            .and_then(|i| state.history().get(i as usize))
+        crate::v05::encoding::nth(state.history(), a_seq)
             == Some(&a_digest),
         "anchor is not on this branch",
     )?;
@@ -1816,9 +1821,7 @@ fn final_over(verified: &VerifiedObjects<'_>, activation_seq: u64) -> Result<Pen
         if !required.iter().any(|h| h == by)
             || env.value.get("protocol").and_then(Value::as_str) != Some("colophon/head/5")
             || seq < act.seq
-            || seq
-                .checked_sub(1)
-                .and_then(|i| state.history().get(i as usize))
+            || crate::v05::encoding::nth(state.history(), seq)
                 .map(String::as_str)
                 != Some(dg)
         {
@@ -2100,9 +2103,7 @@ fn judge_heads(
     if recording(&xa) || recording(&xb) {
         // §8.6 rule 1 settles this divergence. An honest home signs a head over what it held,
         // and later over the entry that displaced it, however far past the divergence it is.
-        let standing = at
-            .checked_sub(1)
-            .and_then(|i| st.history().get(i as usize))
+        let standing = crate::v05::encoding::nth(st.history(), at)
             .ok_or_else(|| unavailable("the held history does not reach the divergence"))?;
         let (later_side, issued_later, issued_earlier) = if issued_a > issued_b {
             (&xa, issued_a, issued_b)
@@ -2449,7 +2450,7 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
     match kind {
         Kind::Grant { terms, .. } => {
             let terms = Terms::parse(terms.clone(), TermsKind::Member)?;
-            state.check_admission("grant", signers, issued_ms, &terms)?;
+            state.check_admission("grant", signers, issued_ms, &terms, None)?;
         }
         Kind::Renew {
             member: id,
@@ -2460,8 +2461,12 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
                 .as_deref()
                 .map(|e| crate::v05::encoding::date(e, "expires"))
                 .transpose()?;
-            let act = state.renew_act(ends.is_some(), signers, issued_ms);
-            state.check_extension(act, signers, issued_ms, member(id)?, ends, &[])?;
+            let known = member(id)?;
+            // As in the fold: shares alone need nobody to have let the member in.
+            if !state.is_v1() || ends.is_some() {
+                let act = state.renew_act(ends.is_some(), signers, issued_ms);
+                state.check_extension(act, signers, issued_ms, known, ends, &[], None)?;
+            }
         }
         Kind::Widen {
             member: id,
@@ -2470,7 +2475,7 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
         } => {
             let terms = Terms::parse(serde_json::json!({ "records": records }), TermsKind::Member)?;
             let more = terms.records().unwrap_or_default();
-            state.check_extension("widen", signers, issued_ms, member(id)?, None, more)?;
+            state.check_extension("widen", signers, issued_ms, member(id)?, None, more, None)?;
         }
         _ => {}
     }

@@ -260,6 +260,8 @@ fn another_device_asks_to_become_a_key() {
         "key": {"form": "raw", "signing": STANDARD.encode(&pk.signing),
                 "agreement": STANDARD.encode(&pk.agreement)},
         "label": "Phone", "roles": ["approve", "control", "recover"],
+        // The phone's own member, as the app names it: this is no other person's key.
+        "holder": "ab".repeat(16),
     });
     let unsigned = URL_SAFE_NO_PAD
         .encode(json!({"keyRequest": 1, "account": account, "controller": controller}).to_string());

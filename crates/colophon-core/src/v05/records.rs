@@ -409,15 +409,12 @@ pub fn admit_opened(
     let payload = plaintext.get("payload").unwrap_or(&Value::Null);
     if kind == crate::imports::BATCH_KIND {
         if let Some(children) = payload["children"].as_array() {
+            // A batch gives nobody more than an operation of their own would: every record in it
+            // is held to the kinds and conditions that hold the batch.
             for child in children {
-                if child["kind"]
-                    .as_str()
-                    .is_some_and(crate::imports::blob_kind)
-                {
-                    let admission = admit_opened(child, entry, terms);
-                    if admission != Admission::Admitted {
-                        return admission;
-                    }
+                let admission = admit_opened(child, entry, terms);
+                if admission != Admission::Admitted {
+                    return admission;
                 }
             }
         }
@@ -542,6 +539,10 @@ impl EpochKey {
     /// The epoch number.
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+    /// What the entry that introduces the epoch says of this key.
+    pub(crate) fn check(&self) -> String {
+        crate::v05::members::epoch_check(&self.account, &self.namespace, self.epoch, &self.key)
     }
     fn binds(&self, account: &AccountId, namespace: &str, epoch: u64) -> bool {
         &self.account == account && self.namespace == namespace && self.epoch == epoch
@@ -676,7 +677,9 @@ pub struct RecordAuthority {
     stop: Option<Stop>,
     namespaces: Vec<String>,
     introductions: Vec<(u64, String, u64)>,
-    sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>>,
+    sealed: BTreeMap<(String, u64), BTreeMap<String, Vec<SealedBox>>>,
+    /// What each epoch's key must hash to, from the entry that introduced it (1.0 libraries).
+    checks: BTreeMap<(String, u64), String>,
     revokes: BTreeMap<String, RevokeInfo>,
     member_links: BTreeMap<String, Vec<u64>>,
 }
@@ -752,7 +755,8 @@ impl RecordAuthority {
         }
         let namespaces = state.namespaces().to_vec();
         let mut introductions = Vec::new();
-        let mut sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>> = BTreeMap::new();
+        let mut sealed: BTreeMap<(String, u64), BTreeMap<String, Vec<SealedBox>>> = BTreeMap::new();
+        let mut checks = BTreeMap::new();
         let mut revokes = BTreeMap::new();
         let mut member_links: BTreeMap<String, Vec<u64>> = BTreeMap::new();
         // What a change of law carries counts from the entry that puts it in force. A change
@@ -837,6 +841,9 @@ impl RecordAuthority {
                     let key = (ns.to_string(), epoch);
                     let recipients = if introduces {
                         introductions.push((*seq, ns.to_string(), epoch));
+                        if let Some(check) = item.get("check").and_then(Value::as_str) {
+                            checks.insert(key.clone(), check.to_string());
+                        }
                         sealed.entry(key).or_default()
                     } else if let Some(recipients) = sealed.get_mut(&key) {
                         recipients
@@ -848,7 +855,12 @@ impl RecordAuthority {
                     };
                     for (rid, sb) in seals {
                         if let Ok(sb) = serde_json::from_value::<SealedBox>(sb.clone()) {
-                            recipients.entry(rid.clone()).or_insert(sb);
+                            // Every one is kept: a later share repairs a bad one, and
+                            // never takes the place of a good one.
+                            let held = recipients.entry(rid.clone()).or_default();
+                            if !held.contains(&sb) {
+                                held.push(sb);
+                            }
                         }
                     }
                 }
@@ -891,7 +903,8 @@ impl RecordAuthority {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    revokes.insert(member.to_string(), RevokeInfo { kept, heads });
+                    // A member ends once: a change that waited meanwhile may name it again.
+                    revokes.entry(member.to_string()).or_insert(RevokeInfo { kept, heads });
                 }
             }
         }
@@ -908,6 +921,7 @@ impl RecordAuthority {
             namespaces,
             introductions,
             sealed,
+            checks,
             revokes,
             member_links,
         })
@@ -1085,7 +1099,10 @@ impl RecordAuthority {
     }
     /// The namespaces whose latest epoch is sealed to someone who may no longer read them: a
     /// member that ended, expired, left or was held to less, or a vault since replaced. Each
-    /// needs a new epoch before more is written, however the reader was lost.
+    /// is owed a new epoch, however the reader was lost: a key that may make one does so unasked.
+    /// Until then others go on writing under the old one, for whoever ends a member may be unable
+    /// to make epochs, and nobody else's writing waits for it. What keeps those records from the
+    /// one who left is that an honest home hands it nothing.
     pub fn stale_epochs(&self, at_ms: i64) -> Vec<String> {
         if self.vault_retiring() {
             return Vec::new();
@@ -1171,25 +1188,78 @@ impl RecordAuthority {
     }
     /// Begin opening the seal of `(namespace, epoch)` addressed to `recipient_id`: the point
     /// the host agrees with its key for that recipient (§11.1: "decapsulation takes raw ECDH
-    /// from the host"). `None` when the history holds no such seal.
+    /// from the host"). `None` when the history holds no such seal. The first, where an epoch
+    /// was sealed to the recipient more than once ([`Self::epoch_seal_requests`]).
     pub fn epoch_seal_request(
         &self,
         namespace: &str,
         epoch: u64,
         recipient_id: &str,
     ) -> Option<SealRequest> {
-        let sb = self
-            .sealed
-            .get(&(namespace.to_string(), epoch))?
-            .get(recipient_id)?;
-        Some(SealRequest {
-            enc: sb.enc.clone(),
-            recipient: self.recipient_point(recipient_id)?,
-        })
+        self.epoch_seal_requests(namespace, epoch, recipient_id).into_iter().next()
+    }
+    /// Every seal of `(namespace, epoch)` addressed to `recipient_id`, oldest first.
+    pub fn epoch_seal_requests(
+        &self,
+        namespace: &str,
+        epoch: u64,
+        recipient_id: &str,
+    ) -> Vec<SealRequest> {
+        let Some(recipient) = self.recipient_point(recipient_id) else { return Vec::new() };
+        self.seals(namespace, epoch, recipient_id)
+            .iter()
+            .map(|sb| SealRequest { enc: sb.enc.clone(), recipient: recipient.clone() })
+            .collect()
+    }
+    fn seals(&self, namespace: &str, epoch: u64, recipient_id: &str) -> &[SealedBox] {
+        self.sealed
+            .get(&(namespace.to_string(), epoch))
+            .and_then(|m| m.get(recipient_id))
+            .map_or(&[], Vec::as_slice)
+    }
+    /// Whether `key` is the one the entry that introduced its epoch named. An epoch of a
+    /// library from before 1.0 names none.
+    pub fn is_epoch_key(&self, key: &EpochKey) -> bool {
+        key.account() == self.account()
+            && self
+                .checks
+                .get(&(key.namespace().to_string(), key.epoch()))
+                .is_none_or(|check| *check == key.check())
+    }
+    /// The first of `seals` that `open` opens to this epoch's key.
+    fn open_seals(
+        &self,
+        seals: &[SealedBox],
+        namespace: &str,
+        epoch: u64,
+        open: impl Fn(&SealedBox) -> Result<Vec<u8>>,
+    ) -> Result<EpochKey> {
+        let mut failed = Failure::Unavailable("no such seal in the verified history".into());
+        for sb in seals {
+            let mut plain = match open(sb) {
+                Ok(plain) => plain,
+                Err(e) => {
+                    // A seal that holds another key says more than one that does not open.
+                    if !matches!(failed, Failure::Malformed(_)) {
+                        failed = e;
+                    }
+                    continue;
+                }
+            };
+            let bytes = <[u8; 32]>::try_from(plain.as_slice());
+            erase(&mut plain);
+            let Ok(bytes) = bytes else { continue };
+            let key = EpochKey::from_secret(self.account(), namespace, epoch, bytes);
+            if self.is_epoch_key(&key) {
+                return Ok(key);
+            }
+            failed = malformed(format!("the key shared for {namespace} epoch {epoch} is not that epoch's key"));
+        }
+        Err(failed)
     }
     /// Finish opening an epoch seal with the host's raw ECDH result. The key is bound to this
     /// account, `namespace` and `epoch`. A wrong result, or a seal made for another context, is
-    /// `refused:vaultLocked`.
+    /// `refused:vaultLocked`; a seal that holds another key than the epoch's is `malformed`.
     pub fn open_epoch(
         &self,
         namespace: &str,
@@ -1197,24 +1267,13 @@ impl RecordAuthority {
         recipient_id: &str,
         dh: &EcdhOutput,
     ) -> Result<EpochKey> {
-        let sb = self
-            .sealed
-            .get(&(namespace.to_string(), epoch))
-            .and_then(|m| m.get(recipient_id))
-            .ok_or_else(|| Failure::Unavailable("no such seal in the verified history".into()))?;
         let recipient = self
             .recipient_point(recipient_id)
             .ok_or_else(|| malformed("the recipient is not in the verified history"))?;
         let info = epoch_info(self.account(), namespace, epoch, recipient_id);
-        let mut plain = super::vault::open_core_seal_with_dh(sb, &recipient, dh, &info)?;
-        let key = <[u8; 32]>::try_from(plain.as_slice()).map_err(|_| super::vault::locked());
-        erase(&mut plain);
-        Ok(EpochKey::from_secret(
-            self.account(),
-            namespace,
-            epoch,
-            key?,
-        ))
+        self.open_seals(self.seals(namespace, epoch, recipient_id), namespace, epoch, |sb| {
+            super::vault::open_core_seal_with_dh(sb, &recipient, dh, &info)
+        })
     }
     /// Open the seal addressed to the vault with the vault seed. The seed must derive this
     /// account's keyring `vault`.
@@ -1224,25 +1283,10 @@ impl RecordAuthority {
         namespace: &str,
         epoch: u64,
     ) -> Result<EpochKey> {
-        let vault = self.vault();
-        if seed.public()? != vault {
+        if seed.public()? != self.vault() {
             return Err(super::vault::locked());
         }
-        let sb = self
-            .sealed
-            .get(&(namespace.to_string(), epoch))
-            .and_then(|m| m.get(&vault.id()))
-            .ok_or_else(|| Failure::Unavailable("no vault seal for this epoch".into()))?;
-        let info = epoch_info(self.account(), namespace, epoch, &vault.id());
-        let mut plain = seed.open_core_seal(sb, &info)?;
-        let key = <[u8; 32]>::try_from(plain.as_slice()).map_err(|_| super::vault::locked());
-        erase(&mut plain);
-        Ok(EpochKey::from_secret(
-            self.account(),
-            namespace,
-            epoch,
-            key?,
-        ))
+        self.open_epoch_with_seed(seed, namespace, epoch)
     }
 }
 
@@ -1257,27 +1301,15 @@ impl RecordAuthority {
         namespace: &str,
         epoch: u64,
     ) -> Result<EpochKey> {
-        let public = seed.public()?;
-        let id = public.id();
+        let id = seed.public()?.id();
         require(
             self.member(&id).is_none(),
             "the seal is addressed to a member, not a vault",
         )?;
-        let sb = self
-            .sealed
-            .get(&(namespace.to_string(), epoch))
-            .and_then(|m| m.get(&id))
-            .ok_or_else(|| Failure::Unavailable("no seal for this vault and epoch".into()))?;
         let info = epoch_info(self.account(), namespace, epoch, &id);
-        let mut plain = seed.open_core_seal(sb, &info)?;
-        let key = <[u8; 32]>::try_from(plain.as_slice()).map_err(|_| super::vault::locked());
-        erase(&mut plain);
-        Ok(EpochKey::from_secret(
-            self.account(),
-            namespace,
-            epoch,
-            key?,
-        ))
+        self.open_seals(self.seals(namespace, epoch, &id), namespace, epoch, |sb| {
+            seed.open_core_seal(sb, &info)
+        })
     }
 }
 
@@ -1794,14 +1826,6 @@ fn judge_candidate(
         j.outcome = Outcome::Refused("notGranted");
         return j;
     };
-    if member.revoked_seq.is_none()
-        && !auth
-            .state()
-            .member_granted_at(&hd.author, false, hd.created.1)
-    {
-        j.outcome = Outcome::Refused("notGranted");
-        return j;
-    }
     let needed = match hd.level {
         Level::Write => Access::Write,
         Level::Propose => Access::Propose,
@@ -1827,14 +1851,16 @@ fn judge_candidate(
         return j;
     }
     // A revoked author still has to pass the separate signed revocation below.
-    // For a continuing member the law checked at the cited interval applies.
-    // Its current membership was checked above in both open and closed intervals.
+    // For a continuing member the law checked at the cited interval applies. What a change
+    // of law said is kept stays, also where that change left its grant and made it hold
+    // nothing: with another holder, out of its reach, or at the level only owners have.
     if interval == Some(Retained::Lost)
         || (member.revoked_seq.is_none()
             && interval.is_none()
-            && !auth
-                .state()
-                .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1))
+            && !(auth.state().member_granted_at(&hd.author, false, hd.created.1)
+                && auth
+                    .state()
+                    .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1)))
     {
         j.outcome = Outcome::Refused("notGranted");
         return j;

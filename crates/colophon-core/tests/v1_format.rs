@@ -18,11 +18,15 @@
 mod kit;
 #[path = "v1_format/cases.rs"]
 mod cases;
+#[path = "v1_format/damage.rs"]
+mod damage;
 
 use colophon_core::v05::account::imports::Written;
 use colophon_core::v05::encoding::{bounds, parse_date};
-use colophon_core::v05::history::law::{enact_body, VerifiedLibraries};
+use colophon_core::v05::history::law::{enact_body, VerifiedLibraries, OPERATIONS};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
+use colophon_core::v05::records::RecordAuthority;
+use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
 use colophon_law::file;
 use kit::*;
@@ -109,14 +113,17 @@ fn the_list_names_every_version_marker_the_source_has() {
         .cloned()
         .collect();
     let missing: Vec<_> = found.difference(&listed).collect();
-    let gone: Vec<_> = listed.difference(&found).collect();
+    // A marker of libraries from before 1.0 is read only to upgrade them. That reader may leave
+    // the source without any change to 1.0.
+    let earlier = |name: &str| format["markers"][name] == "earlier";
+    let gone: Vec<_> = listed.difference(&found).filter(|name| !earlier(name)).collect();
     assert!(
         missing.is_empty() && gone.is_empty(),
         "conformance/1.0/format.json and the source differ.\n  in the source, not listed: {missing:?}\n  listed, not in the source: {gone:?}"
     );
     for (name, class) in format["markers"].as_object().unwrap() {
         assert!(
-            ["signed", "derived", "carried", "local", "retiring"]
+            ["signed", "derived", "carried", "local", "earlier"]
                 .contains(&class.as_str().unwrap()),
             "{name}: unknown class {class}"
         );
@@ -205,6 +212,37 @@ fn the_reader_knows_exactly_the_entry_kinds_listed() {
     );
 }
 
+/// The marker says which fields the known kinds have, so more of them stops nobody.
+#[test]
+fn a_known_kind_with_a_field_nobody_has_is_set_aside() {
+    let mut chain = Chain::new();
+    let controllers = vec![ctrl(&*A, &["approve", "control"], None, json!({}))];
+    let mut ring = keyring(controllers, Kr::default());
+    cases::found(&mut chain, &ring, &A);
+    ring["note"] = json!("more");
+    let fields = json!({"protocol": "colophon/authority/6", "keyring": ring});
+    chain.add("keyring", &*A, &ts(60), &*A, Opt::default(), fields);
+    let entries = chain.envs.iter().map(env_bytes).collect();
+    let objects = Objects { entries, ..Objects::default() };
+    let verdict = verify_history(&objects, &Persisted::default(), parse_date(&ts(120)).unwrap());
+    assert!(verdict.stop.is_none(), "{:?}", verdict.stop);
+    let why: Vec<_> = verdict.set_aside.values().map(Failure::code).collect();
+    assert_eq!(why, ["newerFormat"]);
+}
+
+#[test]
+fn a_request_that_someone_carried_has_the_check_listed() {
+    use colophon_core::v05::pairing;
+    let listed = &format()["requestCheck"];
+    assert_eq!(listed["label"].as_str().unwrap().as_bytes(), pairing::CHECK_LABEL);
+    assert_eq!(listed["alphabet"].as_str().unwrap().as_bytes(), pairing::CHECK_ALPHABET);
+    for v in listed["values"].as_array().unwrap() {
+        let library = colophon_core::v05::ids::AccountId::parse(v["library"].as_str().unwrap()).unwrap();
+        let signing = colophon_core::v05::encoding::decode_base64(v["signing"].as_str().unwrap(), 65).unwrap();
+        assert_eq!(pairing::request_check(&library, &signing).unwrap(), v["check"], "{v}");
+    }
+}
+
 #[test]
 fn the_bounds_listed_are_the_bounds_read() {
     let b = &format()["bounds"];
@@ -215,10 +253,24 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("foundingNonce", colophon_core::v05::history::law::MAX_NONCE_BYTES as u64),
         ("retainedHeads", colophon_core::v05::history::law::MAX_RETAINED_HEADS as u64),
         ("largestInteger", bounds::MAX_INTEGER),
+        ("namespaces", colophon_core::v05::history::MAX_NAMESPACES as u64),
+        ("foundingKeys", colophon_core::v05::history::keyring::MAX_CONTROLLERS as u64),
+        ("slots", colophon_core::v05::history::keyring::MAX_SLOTS as u64),
     ] {
         assert_eq!(b[name], value, "{name}");
     }
+    use colophon_core::v05::history::law::{DAY_EIGHTHS, IDLE_CANCEL, RENEW};
+    let mut shares = json!({"cancelNothing": IDLE_CANCEL, "renew": RENEW});
+    for (operation, eighths) in DAY_EIGHTHS {
+        shares[*operation] = json!(eighths);
+    }
+    assert_eq!(format()["founding"]["rateEighths"], shares);
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+    let operations: serde_json::Map<String, Value> = OPERATIONS
+        .iter()
+        .map(|(name, required, optional)| ((*name).into(), json!({"required": required, "optional": optional})))
+        .collect();
+    assert_eq!(format()["lawEntry"]["operations"], Value::Object(operations));
 }
 
 #[test]
@@ -301,7 +353,7 @@ fn answer(case: &Value) -> Value {
         .map(|e| sha(&body_of(&serde_json::from_slice(e).unwrap())))
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter(|id| enact_body(state, id, now).is_ok())
+        .filter(|id| enact_body(state, id, now.max(state.last_issued_ms())).is_ok())
         .collect();
     let mut members: Vec<String> = state
         .members()
@@ -322,8 +374,13 @@ fn answer(case: &Value) -> Value {
             q
         })
         .collect();
+    let readers = case["expect"].get("readers").map(|asked| readers(&objects, now, asked));
     let law = file::law_json(state.law_in_force());
+    let mut ended: Vec<_> =
+        state.ended_grants().iter().map(|e| (&e.account, &e.grant, e.since)).collect();
+    ended.sort();
     json!({
+        "ended": ended.into_iter().map(|(account, grant, since)| json!({"account": account, "grant": grant, "since": since})).collect::<Vec<_>>(),
         "result": match &verdict.stop {
             None => "ok".to_owned(),
             Some(Stop::Held { .. }) => "held".to_owned(),
@@ -339,7 +396,47 @@ fn answer(case: &Value) -> Value {
         "owned": state.owned_laws_in_force().iter().map(|(id, l)| (id.clone(), file::law_json(l))).collect::<serde_json::Map<_, _>>(),
         "members": members,
         "answers": answers,
+        "epochs": epochs(&verdict.branch, &objects),
+        "readers": readers,
     })
+}
+
+/// Each epoch the branch makes, by what its entry calls its key.
+fn epochs(branch: &[String], objects: &Objects) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let bodies: BTreeMap<String, Value> = objects
+        .entries
+        .iter()
+        .map(|e| body_of(&serde_json::from_slice(e).unwrap()))
+        .filter_map(|body| Some((sha(&body), serde_json::from_slice(&body).ok()?)))
+        .collect();
+    for made in branch.iter().filter_map(|id| bodies[id]["epochs"].as_array()).flatten() {
+        let name = made["check"].as_str().unwrap().to_owned();
+        out.entry(made["namespace"].as_str().unwrap().to_owned()).or_default().push(name);
+    }
+    out
+}
+
+/// Whether each reader opens the epoch with one of the shares it was sent.
+fn readers(objects: &Objects, now: i64, asked: &Value) -> Vec<Value> {
+    let asked = asked.as_array().unwrap();
+    // A history that stops is not asked who reads.
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let auth = RecordAuthority::from_objects(objects, now).unwrap();
+    let opens = |q: &Value| {
+        let text = |field: &str| q[field].as_str().unwrap().to_owned();
+        let (namespace, epoch, member) = (text("namespace"), q["epoch"].as_u64().unwrap(), text("member"));
+        let agreement = p256::SecretKey::from_slice(&unb64(&text("agreement"))).unwrap();
+        auth.epoch_seal_requests(&namespace, epoch, &member).iter().any(|request| {
+            let peer = p256::PublicKey::from_sec1_bytes(&request.enc).unwrap();
+            let dh = p256::ecdh::diffie_hellman(agreement.to_nonzero_scalar(), peer.as_affine());
+            let dh = EcdhOutput::from_host(dh.raw_secret_bytes().as_slice()).unwrap();
+            auth.open_epoch(&namespace, epoch, &member, &dh).is_ok()
+        })
+    };
+    asked.iter().map(|q| { let mut q = q.clone(); q["opens"] = json!(opens(&q)); q }).collect()
 }
 
 #[test]
@@ -356,6 +453,9 @@ fn the_core_answers_every_law_case() {
         let name = path.file_stem().unwrap().to_str().unwrap();
         let case: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let (got, want) = (answer(&case), &case["expect"]);
+        if want.get("ended").is_none() && got["ended"] != json!([]) {
+            wrong.push(format!("{name}: ended: {}, not none", got["ended"]));
+        }
         for (field, want) in want.as_object().unwrap() {
             if &got[field] == want {
                 continue;
@@ -402,6 +502,30 @@ fn the_core_answers_every_law_case() {
     assert_eq!(seen, results, "every listed result has a case");
 }
 
+#[test]
+fn a_library_starts_with_the_entries_the_cases_say() {
+    let path = home().join("founding/genesis.json");
+    let built = cases::limits::founding(&format());
+    if writes("vectors") {
+        return std::fs::write(path, built).unwrap();
+    }
+    assert!(std::fs::read(path).unwrap() == built, "founding/genesis.json differs from what the generator builds");
+    let file: Value = serde_json::from_slice(&built).unwrap();
+    let now = parse_date(file["now"].as_str().unwrap()).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let objects = Objects { entries: vec![env_bytes(&case["entry"])], ..Objects::default() };
+        let verdict = verify_history(&objects, &Persisted::default(), now);
+        let got = match verdict.stop {
+            None if verdict.state.is_none() => "nothing read".to_owned(),
+            None => "ok".to_owned(),
+            Some(Stop::Held { .. }) => "held".to_owned(),
+            Some(Stop::Failed { failure, .. }) => failure.code(),
+            Some(Stop::Fork { .. }) => "fork".to_owned(),
+        };
+        assert_eq!(got, case["expect"], "{}", case["why"]);
+    }
+}
+
 /// Every file of every pinned suite, and the list itself, by SHA-256.
 fn digests(format: &Value) -> BTreeMap<String, String> {
     let root = repo();
@@ -435,13 +559,6 @@ fn blockers(format: &Value) -> Vec<String> {
     for (kind, what) in entries["retiringInPart"].as_object().unwrap() {
         out.push(format!("retiring part of {kind}: {what}"));
     }
-    let markers = format["markers"].as_object().unwrap();
-    out.extend(
-        markers
-            .iter()
-            .filter(|(_, c)| *c == "retiring")
-            .map(|(m, _)| format!("retiring marker: {m}")),
-    );
     out
 }
 

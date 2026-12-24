@@ -244,6 +244,24 @@ pub fn canonical_body(bytes: &[u8], bound: usize) -> Result<Value> {
     Ok(value)
 }
 
+/// Every number in `value` is whole and at most 2^53 − 1 either way, so that every reader holds
+/// it exactly and spells it the same.
+pub(crate) fn numbers_are_whole(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => {
+            n.as_i64().is_some_and(|n| n.unsigned_abs() <= bounds::MAX_INTEGER)
+        }
+        Value::Array(items) => items.iter().all(numbers_are_whole),
+        Value::Object(fields) => fields.values().all(numbers_are_whole),
+        _ => true,
+    }
+}
+
+/// The entry `seq` of a branch, the first being 1.
+pub(crate) fn nth<T>(branch: &[T], seq: u64) -> Option<&T> {
+    usize::try_from(seq.checked_sub(1)?).ok().and_then(|at| branch.get(at))
+}
+
 /// Lowercase hex SHA-256 of exact bytes (§2.2).
 pub fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
