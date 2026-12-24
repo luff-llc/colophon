@@ -269,6 +269,14 @@ export const RATE = {
   account: { entries: [64, 4_096], bytes: [4 * MIB, 256 * MIB] },
 };
 const DAY = 86_400_000;
+/**
+ * How much of the library's day may be used once such an entry is in, in eighths. No key can fill the day and hold off
+ * what is done against it. A cancellation has all of it while something waits. */
+export const EIGHTHS = {
+  act: 4, admit: 4, leave: 4, renew: 4, cancelNothing: 4, end: 5, proposeRecovery: 5, propose: 6, amend: 8, cancel: 8, enact: 8,
+};
+const eighthsOf = (s, { kind, operation }) => kind === "renew" ? EIGHTHS.renew : kind !== "law" ? undefined
+  : EIGHTHS[operation === "cancel" && s.proposals.size === 0 ? "cancelNothing" : operation];
 
 /** A genesis that holds what this version does not know asks for a newer reader: nothing goes on without it. */
 function open(v, required, later) {
@@ -293,11 +301,14 @@ function readPolicy(policy, later) {
 }
 
 /** The entries of the last 24 hours, this one among them, within what the policy allows. */
-function charged(s, e, together) {
+function charged(s, e) {
+  const eighths = eighthsOf(s, e.body);
+  const together = eighths !== undefined;
   const day = [...s.day.filter((d) => d.issued > e.issued - DAY), { by: e.body.by, issued: e.issued, size: e.raw.length, together }];
-  const within = (some, most) => some.length <= most.entries && some.reduce((n, d) => n + d.size, 0) <= most.bytes;
+  const within = (some, most, part = 8) => some.length <= Math.floor(most.entries * part / 8) &&
+    some.reduce((n, d) => n + d.size, 0) <= Math.floor(most.bytes * part / 8);
   need(within(day.filter((d) => d.by === e.body.by), s.rate.signer), "the signer's day is full");
-  need(!together || within(day.filter((d) => d.together), s.rate.account), "the library's day is full");
+  need(!together || within(day.filter((d) => d.together), s.rate.account, eighths), "the library's day is full");
   return day;
 }
 
@@ -932,8 +943,6 @@ function applyLaw(s, e, evidence, now) {
   need(everyday || (e.body.revision === s.law.revision && b.revision === s.law.revision), "revision");
   if (!act)
     need(seenHolds(world, statement.seen) && statement.seen.some((p) => p.account === s.library), "seen");
-  if (b.access !== undefined || b.retained !== undefined) throw new NotRead("record access");
-
   const keys = new Map(s.keys);
   const points = new Set(s.points);
   need(Array.isArray(b.keys), "keys");
@@ -944,6 +953,8 @@ function applyLaw(s, e, evidence, now) {
     keys.set(c.id, c.value);
   }
   const signers = votes(source, keys);
+  // Only who signed it makes this reader give up.
+  if (b.access !== undefined || b.retained !== undefined) throw new NotRead("record access");
   newKeys(s, brought, b);
   const owned = readOwned(s, b.accounts, b.founded, evidence.libraries);
   let admitted;
@@ -1064,8 +1075,6 @@ function applyTogether(s, e, statement, world, evidence, now) {
   need(Array.isArray(b.keys) && b.keys.length === 0, "it brings no keys");
   const allHere = () => need([...statement.seen.map((p) => p.account), ...(parts?.map((p) => p.target) ?? [target])]
     .every((account) => account === s.library || Object.hasOwn(s.owned, account)), "an account whose law is not in this history");
-  if (b.retained !== undefined) throw new NotRead("record access");
-  const removed = readRemoved(b.removed);
   const seen = visible(world, statement.seen);
   if (leave) {
     need(b.revision === s.law.revision, "revision");
@@ -1073,9 +1082,13 @@ function applyTogether(s, e, statement, world, evidence, now) {
     const theirs = [...s.members.values()].map((m) =>
       [m.id, { key: { form: "raw", signing: m.point.toString("base64") } }]);
     const signers = votes(e, new Map([...theirs, ...s.keys]));
+    if (b.retained !== undefined) throw new NotRead("record access");
+    const removed = readRemoved(b.removed);
     allHere();
     allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, true), "domain or seen");
     const g = own(seen, target)?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
+    // A grant that anyone holds is nobody's to end, whatever laws the statement says it saw.
+    allowed(!g || !speaks(world, [], g.holder), "anyone holds it");
     // As if every rule said yes, so none can keep anyone in; and rules alone leave nothing,
     // even where they would hold it through an account the statement leaves out.
     const rules = Object.values(world).flatMap(rulesIn).map(voiceOf);
@@ -1281,7 +1294,7 @@ function apply(s, e, evidence, now) {
     if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
     throw new Stopped(`entry kind ${e.body.kind}`);
   }
-  const day = charged(s, e, ["law", "renew"].includes(e.body.kind));
+  const day = charged(s, e);
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
   return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued };
 }
