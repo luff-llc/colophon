@@ -124,7 +124,12 @@ class RelayHome(val base: String,
         dir.deleteRecursively()
     }
 
-    fun setClock(ms: Long) { clock.writeText(ms.toString()) }
+    /** Swapped in whole: the relay reads the file at any moment, and stops if it finds it empty. */
+    @Synchronized fun setClock(ms: Long) {
+        val next = File(dir, "clock.next")
+        next.writeText(ms.toString())
+        Files.move(next.toPath(), clock.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    }
     /** Sets the relay's clock: to the injected clock when there is one, else to now. */
     fun touch() = setClock(clockSource?.invoke() ?: System.currentTimeMillis())
     /** One scheduler pass of the relay (its test hook: a `tick` line on stdin), on its clock, finished when it answers. */
