@@ -3794,12 +3794,12 @@ fn parse_owner_request(line: &str) -> CliResult<(String, Value, bool)> {
 }
 
 /// Whether the key asks as another owner, who decides with the others: its descriptor names the
-/// key itself as its `holder`. A device's own key names the device's member there instead. The
-/// key's proof covers the descriptor, so nobody on the way can turn it into a key that decides
-/// alone.
+/// key itself as its `holder`. A phone asking to be a key of its own person's library names
+/// itself, the device, there. The key's proof covers the descriptor, so nobody on the way can
+/// turn one into the other.
 pub(crate) fn asks_to_share(controller: &Value) -> bool {
     colophon_core::v05::descriptor::Controller::parse(controller.clone(), "controller")
-        .is_ok_and(|c| controller["holder"] == json!(c.id()))
+        .is_ok_and(|c| controller["holder"].as_str() == Some(c.id().as_str()))
 }
 
 /// The key a request asks to add, with the device's proof that it holds it (`proof`, over
@@ -4429,6 +4429,22 @@ mod tests {
         assert_eq!(names, ["listening.podcasts", "reading.books"]);
         let with = json!([{"namespace": "listening.podcasts"}, {"namespace": "library.devices"}]);
         assert_eq!(super::drop_undeclared_device_notes(terms.clone(), &with), terms);
+    }
+
+    #[test]
+    fn only_a_key_that_names_itself_as_its_holder_asks_to_share() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let key = crate::state::KeyFile::generate().unwrap();
+        let me = crate::host::identity_of(&key).unwrap();
+        let p = me.public();
+        let mut asks = serde_json::json!({"label": "Phone", "roles": ["approve", "control"],
+            "key": {"form": "raw", "signing": STANDARD.encode(&p.signing), "agreement": STANDARD.encode(&p.agreement)}});
+        assert!(!super::asks_to_share(&asks));
+        // The app names the device the key is on, so that the key goes when the device does.
+        asks["holder"] = serde_json::json!("0123456789abcdef0123456789abcdef");
+        assert!(!super::asks_to_share(&asks));
+        asks["holder"] = serde_json::json!(me.id());
+        assert!(super::asks_to_share(&asks));
     }
 
     #[test]

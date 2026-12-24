@@ -276,7 +276,7 @@ fn the_hosts_open_this_library_from_before_v1() {
     let made = json!({"account": account, "owner": keys(10, &owner), "member": keys(11, &member), "records": records});
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../conformance/0.5/host-library.json"
+        "/tests/host-library.json"
     );
     if std::env::var_os("COLOPHON_WRITE_HOSTS").is_some() {
         std::fs::write(path, serde_json::to_string_pretty(&made).unwrap() + "\n").unwrap();
@@ -284,6 +284,6 @@ fn the_hosts_open_this_library_from_before_v1() {
     let kept: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(
         kept, made,
-        "conformance/0.5/host-library.json: COLOPHON_WRITE_HOSTS=1 writes it again"
+        "tests/host-library.json: COLOPHON_WRITE_HOSTS=1 writes it again"
     );
 }

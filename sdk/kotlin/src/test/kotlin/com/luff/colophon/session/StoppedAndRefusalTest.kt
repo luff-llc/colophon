@@ -65,7 +65,7 @@ private class FixtureKeys(fixture: Map<String, Any?>) : AsyncKeyProvider {
  * can be stopped. Its member may write `notes`.
  */
 private fun earlier(homes: List<HomeConfiguration> = listOf(), files: Map<String, ByteArray>? = null): Device {
-    val fixture = assertNotNull(Json.obj(File(System.getProperty("colophon.repo") ?: "../..", "conformance/0.5/host-library.json").readText()))
+    val fixture = assertNotNull(Json.obj(File(System.getProperty("colophon.repo") ?: "../..", "crates/colophon-ffi/tests/host-library.json").readText()))
     val records = assertNotNull(fixture.obj("records")).mapValues { Base64.getDecoder().decode(it.value as String) }
     return Device(medium = MemoryMedium(files ?: records), homes = homes, keys = FixtureKeys(assertNotNull(fixture.obj("member"))),
         ownerKey = FixtureKeys(assertNotNull(fixture.obj("owner"))))

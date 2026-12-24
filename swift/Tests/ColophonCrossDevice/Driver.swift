@@ -120,7 +120,7 @@ private struct Transport: HomeTransport {
                     }
                 }, "faults": s.homeFaults.map { String(describing: $0.fault) }, "refusals": await audit.refused,
                 "remoteRefusals": s.homeIssues.compactMap { if case .remoteCallRefused(let code, _) = $0.problem { return code }; return nil },
-                "pending": s.notices.pending.map { ["digest": $0.digest, "vetoable": $0.vetoable] as [String: Any] }]
+                "waiting": s.notices.waiting.map(\.id)]
     }
     func run(_ c: [String: Any]) async throws -> Any {
         func text(_ key: String) -> String { c[key] as! String }

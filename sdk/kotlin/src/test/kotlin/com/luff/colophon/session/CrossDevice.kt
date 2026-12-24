@@ -86,7 +86,7 @@ private class CrossDriver {
             "error" to s.lastError, "issues" to s.homeIssues.map { when (val p = it.problem) { is HomeProblem.CallRefused -> p.code; is HomeProblem.RemoteCallRefused -> p.code; else -> p.toString() } },
             "faults" to s.homeFaults.map { it.fault.toString() }, "refusals" to synchronized(refused) { refused.toList() },
             "remoteRefusals" to s.homeIssues.mapNotNull { (it.problem as? HomeProblem.RemoteCallRefused)?.code },
-            "pending" to s.notices.pending.map { mapOf("digest" to it.digest, "vetoable" to it.vetoable) })
+            "waiting" to s.notices.waiting.map { it.id })
     }
     @Suppress("UNCHECKED_CAST")
     suspend fun run(c: Map<String, Any?>): Any? {
