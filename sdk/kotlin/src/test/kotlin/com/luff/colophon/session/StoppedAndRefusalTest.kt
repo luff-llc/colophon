@@ -305,7 +305,8 @@ class HomeRefusalTest {
                     assertEquals(last, device.session.state.value.lastSyncedMs)
                     assertEquals(count + 1, w.sent.get(), "one request, no further contact before the retry deadline")
                 }
-                offset.addAndGet(60_000)
+                // A busy answer is waited out with up to a quarter more, spread per device.
+                offset.addAndGet(75_001)
             }
         } finally { device.close(); w.relay.stop() }
     }
