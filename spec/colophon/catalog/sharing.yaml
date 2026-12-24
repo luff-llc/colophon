@@ -159,7 +159,17 @@
         "source": [],
         "tests": []
       }
-    }
+    },
+    "acceptance": [
+      {
+        "given": "An open library whose device key may change books",
+        "when": "Taupe adds a book it doesn't open books for",
+        "then": "The book is in the library and Taupe's own session, context and collections are the same"
+      }
+    ],
+    "notes": [
+      "The collection is read before the write: the same device key writes there from its other apps, and a change is signed after the last one it made."
+    ]
   },
   {
     "id": "sharing.record-ref",
