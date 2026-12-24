@@ -3,7 +3,7 @@ use crate::commands::Reply;
 use crate::dir::{list_members, select_member, unusable_members, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
-use crate::upgrade::{file_digest, merge_text, note_merge, try_merge};
+use crate::upgrade::{behind_text, file_digest, merge_text, note_merge, only_for_good, try_merge};
 use crate::owner::{
     create_import_destination, library_expiry, split_home, COMBINE_IMPORTER, DEVICE,
 };
@@ -298,6 +298,22 @@ pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<
     Ok(Sources { keys: source, left_out, ended })
 }
 
+/// The other copies of a key's library kept here, as they are, and the names of those that can't be read.
+fn other_copies(env: &Env, key: &MemberDir) -> CliResult<(Vec<Session>, Vec<String>)> {
+    let mut left_out = unusable_members(&env.root, &key.account)?;
+    let mut copies = Vec::new();
+    for dir in list_members(&env.root)?.into_iter().filter(|dir| dir.account == key.account && dir.name != key.name) {
+        let name = dir.name.clone();
+        match Session::open_snapshot(env, dir) {
+            Ok(session) => copies.push(session),
+            // It was never let in, so it has written nothing.
+            Err(CliError::Standing { .. }) => {}
+            Err(_) => left_out.push(name),
+        }
+    }
+    Ok((copies, left_out))
+}
+
 /// A bare library ID selects its device. A key selector always selects that exact replica.
 fn record_key(env: &Env, selector: &str) -> CliResult<MemberDir> {
     if is_lower_hex(selector, 64) {
@@ -408,7 +424,12 @@ fn bring_in(
         }
     }
     // Tried first, in memory: what it would do to the records of both is in the review.
-    let (mut result, tried) = try_merge(&source, &mut into.trial(env)?)?;
+    let (others, left_out) = other_copies(env, &source.dir)?;
+    let copies: Vec<_> = others.iter().map(|s| s.engine.account()).collect();
+    let (mut result, tried) = try_merge(&source, &copies, &mut into.trial(env)?)?;
+    if !left_out.is_empty() {
+        result["keysLeftOut"] = json!(left_out);
+    }
     result["from"] = json!(source.dir.account);
     result["into"] = json!(into.dir.account);
     let subject = json!([snapshot(&source), snapshot(into)]);
@@ -416,8 +437,8 @@ fn bring_in(
         CliError::refused("conflict", &format!("{fetched} files the preview could not read are on this computer now. Preview this step again"))
     })?;
     if !approved {
-        let text = tried.is_some().then(|| merge_text(&result)).filter(|text| !text.is_empty())
-            .map(|text| format!("Bringing this in would change more than it adds.{text}\nTo go on: --yes --review {}",
+        let text = Some(format!("{}{}", behind_text(&result), merge_text(&result))).filter(|text| !text.is_empty())
+            .map(|text| format!("Not everything is brought in as it is there.{text}\nTo go on: --yes --review {}",
                 result["review"].as_str().unwrap_or_default()));
         return Ok(Reply { value: result, text, exit: 0 });
     }
@@ -445,8 +466,9 @@ fn bring_in(
     }
     result["ok"] = json!(whole);
     let text = format!(
-        "{}{}",
+        "{}{}{}",
         if whole { "Brought in." } else { "Brought in, and the kept library is NOT as the preview showed." },
+        behind_text(&result),
         merge_text(&result),
     );
     Ok(Reply { value: result, text: Some(text), exit: i32::from(!whole) })
@@ -463,7 +485,7 @@ fn close_aside(
             "give the full ID of a different source library".into(),
         ));
     }
-    let mut source = open_sources(env, id, review.is_none())?.keys;
+    let Sources { keys: mut source, left_out, ended } = open_sources(env, id, review.is_none())?;
     // Check every source namespace through the device that reads its records.
     // Other local keys only supply signatures required by the source's own law.
     let newest = source.iter().map(|s| s.engine.account().head().0).max();
@@ -485,6 +507,21 @@ fn close_aside(
         from.engine.check_final_sync_reads()?;
         into.engine.check_final_sync_reads()?;
         account.check_aside_copies(into.engine.account())?;
+        // It can't be opened again, so nothing that is only on this computer may be in it.
+        if !left_out.is_empty() {
+            return Err(CliError::refused("unavailable", &format!(
+                "these keys of the source library kept here could not be read or synced, and may hold changes of \
+                 their own: {}", left_out.join(", "),
+            )));
+        }
+        let copies: Vec<_> = source.iter().chain(ended.iter().map(|(s, _)| s)).map(|s| s.engine.account()).collect();
+        let held = account.held_back(&[account], &copies, &[]);
+        if !only_for_good(&held) {
+            return Err(CliError::refused("unavailable", &format!(
+                "some records of the source library are stored here and not in effect in it ({}): sync its keys first",
+                held.iter().map(|(why, n)| format!("{n} {why}")).collect::<Vec<_>>().join(", "),
+            )));
+        }
     }
     let mut result = json!({
         "from": id, "into": into.dir.account, "keptLabel": into.engine.account().library_label(),

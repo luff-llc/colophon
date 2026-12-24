@@ -490,6 +490,13 @@ here. The bring-in is tried in memory first, so nothing is saved or sent before 
 and it is refused when a change would have no effect here. It exits 0 when the kept library reads
 as the preview said.
 
+What the source key does not bring along is named in the preview and again at the end: parts it
+can't read (`unread`), changes of kinds it can't read (`unreadKinds`), records that are stored here
+and not in effect or are only in another key's copy (`held`), and unanswered suggestions. `copy`
+names the same, and refuses a key that can't read every kind of change in a part. `--close` refuses
+while something of the source is only on this computer, or when a change that was brought in no
+longer takes effect in the kept library.
+
 Parts that no key here can read are listed as `unread`. A rehearsal goes on without them and
 does not exit 0; the move itself refuses until a key here can read them. The same goes for a
 key kept here that could not be opened or synced (`keysLeftOut`), files whose bytes are not

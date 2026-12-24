@@ -78,6 +78,24 @@ impl MergeCheck {
     }
 }
 
+/// What a library holds that one of its keys does not bring along, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftBehind {
+    /// Parts it can't read, or not whole.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
+    /// Changes of a kind it can't read, in the parts it does read.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unread_kinds: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Records stored here and not in effect, by why ([`Account::held_back`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub held: BTreeMap<String, usize>,
+    /// Suggestions nobody has answered.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unanswered_suggestions: usize,
+}
+
 /// The whole comparison.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -241,6 +259,26 @@ impl Account {
         out
     }
 
+    /// What this key does not bring along when it alone is read. `copies` are the other copies of its
+    /// library kept here.
+    pub fn left_behind(&self, copies: &[&Account]) -> Result<LeftBehind> {
+        let unread = self.unread(&[self]);
+        Ok(LeftBehind {
+            unread_kinds: self.unread_kinds()?,
+            held: self.held_back(&[self], copies, &unread),
+            unanswered_suggestions: self.unanswered_proposals(&[self]),
+            unread,
+        })
+    }
+
+    /// Whether `into` still has the parts, kinds and policy that a new library made now would have.
+    pub fn founds_alike(&self, into: &Account) -> bool {
+        let parts = |account: &Account| account.d.auth.namespaces().iter()
+            .map(|ns| (ns.clone(), account.d.auth.kinds(ns).map(|kinds| json!(kinds.documents()))))
+            .collect::<BTreeMap<_, _>>();
+        parts(self) == parts(into) && self.policy_to_carry() == into.policy_to_carry()
+    }
+
     /// Every namespace this replica reads, to compare with [`Self::check_merge`] later.
     pub fn before_merge(&self) -> Result<BTreeMap<String, NamespaceBefore>> {
         self.d.auth.namespaces().iter()
@@ -252,7 +290,7 @@ impl Account {
     }
 
     /// The operations of a namespace that it refuses, or holds without an effect.
-    fn idle(&self, ns: &str) -> Result<BTreeSet<String>> {
+    pub(super) fn idle(&self, ns: &str) -> Result<BTreeSet<String>> {
         Ok(self.ask_state(ns, |state| {
             let mut idle = state.refused();
             idle.extend(state.without_effect());
@@ -527,7 +565,7 @@ fn by_column(items: &Value) -> Value {
             .map(|((_, name), value)| (name.as_str().unwrap_or_default().to_owned(), value.clone()))
             .collect();
         let rest = row.as_array().and_then(|row| row.get(3..)).unwrap_or_default();
-        (row[0].as_str().unwrap_or_default().to_owned(), json!({"value": fields, "rest": rest}))
+        (row[0].as_str().unwrap_or_default().to_owned(), json!({"id": row[0], "value": fields, "rest": rest}))
     }).collect::<serde_json::Map<_, _>>().into()
 }
 
@@ -757,12 +795,21 @@ impl Same {
     }
 
     fn equal(&self, old: &Value, new: &Value) -> bool {
+        self.equal_in(old, new, !self.within)
+    }
+
+    fn equal_in(&self, old: &Value, new: &Value, whole: bool) -> bool {
         let mut probe = NamespaceCheck::default();
-        self.compare(old, new, &mut vec![], &mut probe);
+        self.compare_in(old, new, whole, &mut vec![], &mut probe);
         probe.differences == 0
     }
 
     fn compare(&self, old: &Value, new: &Value, path: &mut Vec<String>, out: &mut NamespaceCheck) {
+        self.compare_in(old, new, !self.within, path, out);
+    }
+
+    /// `whole` where nothing may be added either: everywhere inside one record.
+    fn compare_in(&self, old: &Value, new: &Value, whole: bool, path: &mut Vec<String>, out: &mut NamespaceCheck) {
         let differs = |out: &mut NamespaceCheck, path: &[String], why: &str| {
             out.differences += 1;
             let place = format!("{}: {why}", path.join("."));
@@ -784,23 +831,23 @@ impl Same {
                 }
             }
             (Value::Object(a), Value::Object(b)) => {
+                let whole = whole || is_record(path, a);
                 let mut b: BTreeMap<String, &Value> = b.iter().map(|(k, v)| (self.old_text(k), v)).collect();
                 for (key, value) in a {
                     path.push(key.clone());
                     match b.remove(key) {
-                        Some(other) => self.compare(value, other, path, out),
+                        Some(other) => self.compare_in(value, other, whole, path, out),
                         None => differs(out, path, "missing"),
                     }
                     path.pop();
                 }
-                let whole = !self.within || is_record(path, a);
                 for key in b.keys().filter(|_| whole) {
                     path.push(key.clone());
                     differs(out, path, "added");
                     path.pop();
                 }
             }
-            (Value::Array(a), Value::Array(b)) if self.within => {
+            (Value::Array(a), Value::Array(b)) if !whole => {
                 if let Some(at) = self.holds(a, b) {
                     path.push(at.to_string());
                     differs(out, path, "gone, changed or in another order");
@@ -813,7 +860,7 @@ impl Same {
                 }
                 // A list kept in ID order reorders under new IDs, so an unequal pair is compared
                 // again in an order both sides share. Any other list must keep its order.
-                if a.iter().zip(b).all(|(x, y)| self.equal(x, y)) {
+                if a.iter().zip(b).all(|(x, y)| self.equal_in(x, y, true)) {
                     return;
                 }
                 let sorted = |rows: &[Value], translate| {
@@ -829,7 +876,7 @@ impl Same {
                 let mut places = Vec::new();
                 for (i, (x, y)) in sorted(a, false).iter().zip(&sorted(b, true)).enumerate() {
                     path.push(i.to_string());
-                    self.compare(&x.2, &y.2, path, out);
+                    self.compare_in(&x.2, &y.2, true, path, out);
                     path.pop();
                     if has_a_clock(&x.2) {
                         places.push((x.1, y.1));

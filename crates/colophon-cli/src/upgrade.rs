@@ -123,6 +123,15 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     };
     let _run = owner_run_lock(&MemberDir::new(&env.root, &mark.library, OWNER)?)?;
     if mark.compared.is_none() {
+        let founded = Session::open_snapshot(env, MemberDir::new(&env.root, &mark.library, OWNER)?)?;
+        if !old.account().founds_alike(founded.engine.account()) {
+            return Err(CliError::refused("conflict", &format!(
+                "the old library's parts, kinds or rules changed since the new one was made with them: delete its \
+                 folder, {}, and preview again to start with another",
+                env.root.join(&mark.library).display(),
+            )));
+        }
+        drop(founded);
         old.fill(env, &mark.library, &mut plan)?;
     }
 
@@ -147,7 +156,8 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
         }
         // Last, and again on a run that finds it missing: the name belongs to the new ID, so the
         // comparison above does not know it.
-        if let (None, Some(name)) = (device.engine.account().names_to_carry().1, old.account().names_to_carry().1) {
+        let name = old.readers().into_iter().find_map(|reader| reader.names_to_carry().1);
+        if let (None, Some(name)) = (device.engine.account().names_to_carry().1, name) {
             // The records are there: a name that does not fit is given by hand.
             if let Err(error) = old.name(env, &mut device, &name) {
                 result["nameNotGiven"] = json!(error.detail());
@@ -243,17 +253,18 @@ fn freshness(key: &Session) -> (u64, usize) {
 /// Bring the second library's records into the rehearsal's, as `combine --bring-in` does.
 fn add(library: &Old, into: &mut Session) -> CliResult<Value> {
     let (other, from) = (&library.keys[0], library.account());
-    let (mut result, check) = try_merge(other, into)?;
-    // What this key cannot read is unknown here, so it can never count as arrived.
-    let unread = from.unread(&[from]);
-    let held = from.held_back(&[from], &library.copies(), &unread);
+    let (mut result, check) = try_merge(other, &library.copies(), into)?;
+    let behind = from.left_behind(&library.copies())?;
     let nothing = |field: &str| result[field].as_object().is_none_or(serde_json::Map::is_empty);
     let whole = check.is_some_and(|Merged { check, .. }| check.kept_whole() && check.differs_from_source.is_empty())
         && result["left"] == 0 && result["filesNotHere"] == 0 && nothing("cantBringHere")
-        && unread.is_empty() && only_for_good(&held) && library.check_reads().is_ok() && from.unanswered_proposals(&[from]) == 0;
+        // What this key can't read is unknown here, so it never counts as arrived.
+        && behind.unread.is_empty() && behind.unread_kinds.is_empty() && behind.unanswered_suggestions == 0
+        && only_for_good(&behind.held) && library.check_reads().is_ok();
     result["from"] = json!(from.id().as_str());
-    result["unread"] = json!(unread);
-    result["held"] = json!(held);
+    // Named also when there is none.
+    result["unread"] = json!(behind.unread);
+    result["held"] = json!(behind.held);
     result["ok"] = json!(whole);
     Ok(result)
 }
@@ -261,11 +272,15 @@ fn add(library: &Old, into: &mut Session) -> CliResult<Value> {
 /// Bring what `into` lacks of another library into it, but the files that are not on this computer, and
 /// say what that did to the records of both. Run on a trial, it shows what a bring-in would do. No check
 /// when nothing could be brought in.
-pub(crate) fn try_merge(other: &Session, into: &mut Session) -> CliResult<(Value, Option<Merged>)> {
+/// `copies` are the other copies of the other library kept here: what only they hold is named.
+pub(crate) fn try_merge(other: &Session, copies: &[&Account], into: &mut Session) -> CliResult<(Value, Option<Merged>)> {
     let from = other.engine.account();
     let spaces = into.member.namespaces.clone();
     let plan = Account::bring_in_plan(from, into.engine.account(), &spaces)?;
     let mut result = json!(plan);
+    if let (Some(result), Value::Object(behind)) = (result.as_object_mut(), json!(from.left_behind(copies)?)) {
+        result.extend(behind);
+    }
     if plan.imports.require_clear().is_err() || !plan.blockers.is_empty() {
         return Ok((result, None));
     }
@@ -320,6 +335,31 @@ pub(crate) fn note_merge(result: &mut Value, check: &MergeCheck) {
     }
 }
 
+/// What a key leaves behind in its library, in words.
+pub(crate) fn behind_text(v: &Value) -> String {
+    let mut out = String::new();
+    for ns in v["unread"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        out.push_str(&format!("\nIts key can't read all of {ns}, so that part is left out."));
+    }
+    for (field, what) in [("unreadKinds", "its key can't read them"), ("cantBringHere", "the kept library can't take them")] {
+        for (ns, kinds) in v[field].as_object().into_iter().flatten() {
+            for (kind, n) in kinds.as_object().into_iter().flatten().filter(|(_, n)| **n != 0) {
+                out.push_str(&format!("\n{ns}: {n} {kind} changes stay behind, because {what}."));
+            }
+        }
+    }
+    for (why, n) in v["held"].as_object().into_iter().flatten() {
+        out.push_str(&format!("\n{n} records are stored here, not in effect in the library they come from, and stay behind ({why})."));
+    }
+    if let Some(n) = v["unansweredSuggestions"].as_u64().filter(|n| *n != 0) {
+        out.push_str(&format!("\n{n} suggestions nobody has answered stay behind."));
+    }
+    for name in v["keysLeftOut"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        out.push_str(&format!("\nThe key {name} kept here could not be read, so its own changes may be missing."));
+    }
+    out
+}
+
 /// What a merge changed, in words.
 pub(crate) fn merge_text(v: &Value) -> String {
     let sum = |field: &str| v[field].as_object().into_iter().flatten().filter_map(|(_, n)| n.as_u64()).sum::<u64>();
@@ -365,7 +405,7 @@ struct Old {
 
 /// Whether nothing is held back but what a removed member wrote too late, which the library
 /// itself never shows.
-fn only_for_good(held: &std::collections::BTreeMap<String, usize>) -> bool {
+pub(crate) fn only_for_good(held: &std::collections::BTreeMap<String, usize>) -> bool {
     held.keys().all(|why| why == "held:revokedBackdated")
 }
 
@@ -778,9 +818,7 @@ fn text(v: &Value) -> String {
             count(&with["filesNotHere"]),
         ));
         out.push_str(&merge_text(with));
-        for ns in with["unread"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            out.push_str(&format!("\nNo key here reads its {ns}."));
-        }
+        out.push_str(&behind_text(with));
         out.push_str(if with["ok"] == true { "\nBoth are whole." } else { "\nThe two are NOT both whole in one library." });
     }
     if let Some(folder) = v["startAgain"].as_str() {

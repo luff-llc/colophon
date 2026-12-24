@@ -26,7 +26,7 @@ pub use super::take_back::TAKE_BACK_LIMIT;
 pub const MAX_BATCH_BYTES: usize = 1024 * 1024;
 const REFUSED_AT_SOURCE: &str = "refused by the source library when it was written";
 /// Why a test copy leaves out what links to an item it can't hold.
-const LINKS_PAST: &str = "links to an item this key can't read";
+pub const LINKS_PAST: &str = "links to an item this key can't read";
 /// Why a test copy leaves a change out.
 pub const WRITER_ONLY: &str = "only its writer may make this change, or it needs a record this key can't read, so a copy leaves it out";
 
@@ -1169,6 +1169,9 @@ pub struct CopyPlan {
     /// What a new library is founded with beside the operations.
     #[serde(skip)]
     pub(super) founded_with: Value,
+    /// What the key a copy is made with does not bring along.
+    #[serde(flatten)]
+    pub left_behind: super::upgrade::LeftBehind,
 }
 
 impl CopyPlan {
@@ -1212,7 +1215,7 @@ impl CopyPlan {
 }
 
 /// A group of operations with the same namespace, kind, level, version and reason.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ImportIssue {
     namespace: String,
     kind: String,
@@ -1223,7 +1226,7 @@ pub struct ImportIssue {
 }
 
 /// Counts and dispositions for a verified source snapshot.
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     /// Number of readable record operations, including import envelopes and proposal answers.
@@ -1291,8 +1294,17 @@ pub(super) struct PreparedImports {
     already_imported: usize,
     conflicts_expected: usize,
     excluded: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Which those are, by namespace and operation ID.
+    excluded_ids: BTreeSet<(String, String)>,
     /// Writes older than one of the same part that an earlier run brought in: they come after it.
     late: BTreeMap<String, usize>,
+}
+
+impl PreparedImports {
+    fn exclude(&mut self, op: &VerifiedOperation) {
+        *self.excluded.entry(op.namespace.clone()).or_default().entry(op.kind.clone()).or_default() += 1;
+        self.excluded_ids.insert((op.namespace.clone(), op.operation_id.clone()));
+    }
 }
 
 /// Refuse to fill a library this tool made out of order: what one change follows would come after it.
@@ -1840,12 +1852,16 @@ impl Account {
         }
         let (mut imports, mut operations) = self.scoped_import_operations()?;
         // Without the kinds this key can't read, a copy could show what was changed or deleted since.
-        let copied: BTreeSet<_> = operations.iter().map(|op| &op.operation_id).collect();
-        for op in self.scan_import(self.read_import_operations(true, None)?, |op| {
-            op.namespace != crate::catalog::DEVICE_DECISIONS.namespace
-        }).1 {
-            if op.omission.is_none() && !copied.contains(&op.operation_id) {
-                ImportReport::issue(&mut imports.operation_blockers, &op, "this key can't read changes of this kind");
+        for (ns, kinds) in self.unread_kinds()? {
+            for (kind, count) in kinds {
+                imports.operation_blockers.push(ImportIssue {
+                    namespace: ns.clone(),
+                    kind,
+                    level: Level::Write,
+                    version: 1,
+                    count,
+                    reasons: BTreeSet::from(["this key can't read changes of this kind".into()]),
+                });
             }
         }
         let conflicts = self.applied(operations.iter(), false).1;
@@ -1864,7 +1880,9 @@ impl Account {
                 break;
             }
         }
-        Ok(self.preview_empty_destination(imports, operations, counts, true))
+        let mut plan = self.preview_empty_destination(imports, operations, counts, true);
+        plan.left_behind = self.left_behind(&[])?;
+        Ok(plan)
     }
 
     /// Distinct records the operations are about, by namespace and category: a record is its
@@ -1894,6 +1912,26 @@ impl Account {
             *counts.entry(ns).or_default().entry(category).or_default() += 1;
         }
         counts
+    }
+
+    /// Changes in the parts this key reads that are of a kind it can't read, by part and kind.
+    pub(super) fn unread_kinds(&self) -> TransferResult<BTreeMap<String, BTreeMap<String, usize>>> {
+        let limits: BTreeMap<_, _> = self.d.auth.member(self.identity().id())
+            .and_then(|member| member.terms.records())
+            .into_iter().flatten()
+            .filter_map(|entry| Some((entry.namespace.as_str(), entry.kinds.as_ref()?)))
+            .collect();
+        let mut out = BTreeMap::<String, BTreeMap<String, usize>>::new();
+        if limits.is_empty() {
+            return Ok(out);
+        }
+        for op in self.scan_import(self.read_import_operations(true, None)?, |_| true).1 {
+            let unread = limits.get(op.namespace.as_str()).is_some_and(|kinds| !kinds.contains(&op.kind));
+            if unread && op.omission.is_none() && op.namespace != crate::catalog::DEVICE_DECISIONS.namespace {
+                *out.entry(op.namespace).or_default().entry(op.kind).or_default() += 1;
+            }
+        }
+        Ok(out)
     }
 
     fn scoped_import_operations(&self) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
@@ -2069,6 +2107,7 @@ impl Account {
             counts,
             imports,
             operations,
+            left_behind: Default::default(),
             source: self.id().as_str().into(),
             founded_with: Value::Null,
         }
@@ -2425,6 +2464,11 @@ impl Account {
         let (report, operations) = self.combine_operations(&[self])?;
         report.require_clear()?;
         let revisions = into.revisions(&operations, false)?;
+        // What has no effect, in the source and in the kept library.
+        let mut idle = BTreeMap::new();
+        for ns in self.d.auth.namespaces().iter().filter(|ns| into.d.folded.contains_key(*ns)) {
+            idle.insert(ns.clone(), (self.idle(ns)?, into.idle(ns)?));
+        }
         for op in operations {
             if let Some(reason) = op.omission {
                 require(
@@ -2436,6 +2480,12 @@ impl Account {
             require(
                 into.import_operation(&op, &revisions)?.is_none(),
                 "the kept library is missing a source operation",
+            )?;
+            let here = output_id(into.id().projection_id(), &op.namespace, &op.import_key(), "0")
+                .map_err(|e| malformed(e.to_string()))?;
+            require(
+                idle.get(&op.namespace).is_none_or(|(from, kept)| from.contains(&op.operation_id) || !kept.contains(&here)),
+                "the kept library has a change of the source that no longer takes effect there",
             )?;
         }
         Ok(())
@@ -2621,7 +2671,30 @@ impl Account {
                 .or_default() += 1;
             admitted
         });
-        let prepared = into.plan_writes(&source, &revisions, ImportMode::BringIn, &mut imports);
+        // What the kept library refuses only once it is tried takes along what links to it, too.
+        let mut gone = BTreeSet::new();
+        let prepared = loop {
+            let mut report = imports.clone();
+            let prepared = into.plan_writes(&source, &revisions, ImportMode::BringIn, &mut report);
+            gone.extend(prepared.excluded_ids.iter().cloned());
+            let linked = |op: &VerifiedOperation| {
+                !prepared.excluded_ids.contains(&(op.namespace.clone(), op.operation_id.clone())) && from.links_to(op, &gone)
+                    && !matches!(into.import_operation(op, &revisions), Ok(None))
+            };
+            let (behind, rest): (Vec<_>, Vec<_>) = source.into_iter().partition(linked);
+            source = rest;
+            if behind.is_empty() {
+                imports = report;
+                break prepared;
+            }
+            for op in behind {
+                if let Some(eligible) = operations.get_mut(&op.namespace).and_then(|kinds| kinds.get_mut(&op.kind)) {
+                    *eligible -= 1;
+                }
+                *cant_bring_here.entry(op.namespace.clone()).or_default().entry(op.kind.clone()).or_default() += 1;
+                gone.insert((op.namespace, op.operation_id));
+            }
+        };
         for (ns, kinds) in prepared.excluded {
             let excluded = cant_bring_here.entry(ns.clone()).or_default();
             for (kind, count) in kinds {
@@ -2766,11 +2839,13 @@ impl Account {
             .enumerate()
         {
             let ns = &op.namespace;
+            // A bring-in may leave a file for later, and compares who keeps it afterwards.
+            let ordered = mode != ImportMode::BringIn || op.kind != "colophon.blobPublish";
             let batch = match self.prepare_import(op, revisions, mode == ImportMode::Copy) {
                 Ok(Some(batch)) => batch,
                 Ok(None) => {
                     out.already_imported += 1;
-                    if let Some(before) = waiting.get(ns.as_str()).filter(|_| op.kind != "colophon.blobPublish") {
+                    if let Some(before) = waiting.get(ns.as_str()).filter(|_| ordered) {
                         out.late.insert(ns.clone(), *before);
                     }
                     continue;
@@ -2781,11 +2856,7 @@ impl Account {
                 }
             };
             if mode == ImportMode::BringIn && !self.permits_bring_in_batch(ns, &batch) {
-                *out.excluded
-                    .entry(ns.clone())
-                    .or_default()
-                    .entry(op.kind.clone())
-                    .or_default() += 1;
+                out.exclude(op);
                 continue;
             }
             if !publications.insert((ns.clone(), batch.key.clone())) {
@@ -2889,11 +2960,7 @@ impl Account {
                         state.validate(kind, &projected.payload, &projected.author, controller)
                     {
                         if mode == ImportMode::BringIn {
-                            *out.excluded
-                                .entry(ns.clone())
-                                .or_default()
-                                .entry(op.kind.clone())
-                                .or_default() += 1;
+                            out.exclude(op);
                         } else {
                             ImportReport::issue(&mut report.operation_blockers, op, &detail);
                         }
@@ -2911,8 +2978,7 @@ impl Account {
                     projection.apply_with_context(&projected, &context, false);
                 }
             }
-            // The first of a file's publications stays, whichever it is.
-            if op.kind != "colophon.blobPublish" {
+            if ordered {
                 *waiting.entry(ns.as_str()).or_insert(0) += 1;
             }
             out.writes.push((ns.clone(), batch));
