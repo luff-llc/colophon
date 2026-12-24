@@ -2900,7 +2900,7 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
         // A way into the vault. The keys and the policy are the law's.
         "keyring" => {
             let old = &s.keyring;
-            let new = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 0)?;
+            let new = Keyring::parse_kept(v.get("keyring").cloned().unwrap_or(Value::Null), 0, true)?;
             new.controllers == old.controllers && new.raw.get("policy") == old.raw.get("policy")
         }
         // A fork is settled by a transition that keeps one side of it, and by nothing else.
@@ -3632,9 +3632,10 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
     };
     let ok = (!s.adopted() || s.permits_at(std::slice::from_ref(&e.by), "vault", e.issued))
         && s.current_principal(&e.by, claim, e.issued).is_ok()
+        // In a 1.0 library the law alone says who may, however late the key came.
         && s.retiring
             .as_ref()
-            .is_some_and(|r| r.current_at_anchor.contains(&e.by));
+            .is_some_and(|r| s.is_v1() || r.current_at_anchor.contains(&e.by));
     if !ok {
         return Err(bad_signature("vault: the signer may not rotate the vault now").into());
     }
@@ -4351,7 +4352,7 @@ fn keyring_entry(
         .cloned()
         .ok_or_else(|| malformed("keyring: keyring"))?;
     let old = &s.keyring;
-    let new = Keyring::parse(new_raw, 0)?;
+    let new = Keyring::parse_kept(new_raw, 0, s.is_v1())?;
     check_keyring_keys(s, &new)?;
     let mut unknown = new.unknown.clone();
     unknown.0.extend(super::prescan("keyring", v).0);
@@ -4537,7 +4538,7 @@ fn keyring_entry(
         )?;
     }
     crate::v05::require(
-        new.controllers.len() <= 56,
+        s.is_v1() || new.controllers.len() <= 56,
         "keyring: more than 56 controllers",
     )
     .map_err(Outcome::from)?;

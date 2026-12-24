@@ -98,6 +98,7 @@ fn lets_in(c: &Case, shares: Value, at: i64) -> Value {
 
 pub fn cases(out: &mut Out) {
     makers(out);
+    after_the_vault(out);
     shares(out);
 }
 
@@ -205,6 +206,25 @@ fn makers(out: &mut Out) {
     made(&mut c, "namespace.add", sg![A], 120);
     made(&mut c, "rekey", sg![A], 130);
     c.write(out, "epoch-by-who-changes-the-law");
+}
+
+/// The library's first key opens its vault. Out of the law, it would open what comes next too.
+fn after_the_vault(out: &mut Out) {
+    let mut c = library(
+        "No new epoch while a key that is out can open the vault",
+        "Once a key that opens the vault is named nowhere in the library's law, no epoch is made and no namespace is added until the library has a new vault. A key that the law still names anywhere, if only to veto, leaves the vault as it was.",
+    );
+    made(&mut c, "namespace.add", sg![A], 120);
+    let mut l = c.next(json!({"use": key(&*B), "sensitive": key(&*B), "amend": key(&*B), "veto": key(&*A)}));
+    l["grants"].as_array_mut().unwrap().retain(|g| g["id"] == "maker");
+    c.amend(&l, sg![A, B], 130);
+    made(&mut c, "rekey", sg![B], 140);
+    l["veto"] = json!("nobody");
+    c.amend(&l, sg![B], 150);
+    c.answer(sg![B], "rekey", 160, true);
+    c.refuse(plain(&c, "rekey", json!({"epochs": [epoch(&c, 3)]}), sg![B], 160), "malformed");
+    c.refuse(plain(&c, "namespace.add", adds(epoch_in(&c, "other", 1)), sg![B], 160), "malformed");
+    c.write(out, "epoch-after-the-vault-key-is-out");
 }
 
 fn shares(out: &mut Out) {
