@@ -28,7 +28,8 @@ import ColophonKitStorage
         let session = try #require(flow.session)
         try await add("First", to: session)
         await session.saveForNextOpen()
-        return (app, flow, session, try #require(session.libraryID))
+        // The flow adds the collections every app reads: that is the scope the rows are sealed for.
+        return (flow.app, flow, session, try #require(session.libraryID))
     }
 
     @Test func theRowsComeBackForTheSameLibraryAndSavedState() async throws {
