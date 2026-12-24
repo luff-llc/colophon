@@ -1638,6 +1638,66 @@ public struct SubscriptionRow: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct ReadingQueue: Codable, Equatable, Sendable {
+    public var revision: String?
+    public var items: [QueuedItem]
+    public var additionalFields: [String: DomainJSON]
+    public init(revision: String? = nil, items: [QueuedItem], additionalFields: [String: DomainJSON] = [:]) {
+        self.revision = revision
+        self.items = items
+        self.additionalFields = additionalFields
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: DomainCodingKey.self)
+        revision = try c.decodeIfPresent(String.self, forKey: .init("revision"))
+        items = try c.decode([QueuedItem].self, forKey: .init("items"))
+        additionalFields = [:]
+        let known: Set<String> = ["revision", "items"]
+        for key in c.allKeys where !known.contains(key.stringValue) {
+            additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
+        }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: DomainCodingKey.self)
+        let known: Set<String> = ["revision", "items"]
+        for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
+        try c.encodeIfPresent(revision, forKey: .init("revision"))
+        try c.encode(items, forKey: .init("items"))
+    }
+}
+
+public struct QueuedItem: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String?
+    public var url: String?
+    public var additionalFields: [String: DomainJSON]
+    public init(id: String, title: String? = nil, url: String? = nil, additionalFields: [String: DomainJSON] = [:]) {
+        self.id = id
+        self.title = title
+        self.url = url
+        self.additionalFields = additionalFields
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: DomainCodingKey.self)
+        id = try c.decode(String.self, forKey: .init("id"))
+        title = try c.decodeIfPresent(String.self, forKey: .init("title"))
+        url = try c.decodeIfPresent(String.self, forKey: .init("url"))
+        additionalFields = [:]
+        let known: Set<String> = ["id", "title", "url"]
+        for key in c.allKeys where !known.contains(key.stringValue) {
+            additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
+        }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: DomainCodingKey.self)
+        let known: Set<String> = ["id", "title", "url"]
+        for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
+        try c.encode(id, forKey: .init("id"))
+        try c.encodeIfPresent(title, forKey: .init("title"))
+        try c.encodeIfPresent(url, forKey: .init("url"))
+    }
+}
+
 public struct Attribution: Codable, Equatable, Sendable {
     public var id: String?
     public var revision: String

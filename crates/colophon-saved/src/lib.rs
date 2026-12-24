@@ -66,6 +66,9 @@ saved_state! {
     feeds: BTreeMap<String, Feed>,
     answers: BTreeMap<String, Value>,
     subscriptions: BTreeMap<String, Value>,
+    // The one listening queue; null until the first `setQueue`, and in a projection stored before the kind existed.
+    #[serde(default)]
+    queue: Value,
     receipts: BTreeMap<String, Value>,
     review: Vec<Value>,
     review_enabled: bool,
@@ -213,6 +216,7 @@ pub fn protected_kind(kind: &str) -> bool {
             | "unfollowFeed"
             | "organizeFeed"
             | "refreshFeed"
+            | "setQueue"
     )
 }
 /// Byte validation hook for host adapters; a descriptor alone never establishes anchor validity.
@@ -307,7 +311,13 @@ impl DomainModule for ReadingSaved {
     }
 
     fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
-        Ok(Box::new(serde_json::from_value::<SavedState>(checkpoint)?))
+        let state = serde_json::from_value::<SavedState>(checkpoint)?;
+        // An older build stored this and passed over operations of a kind this one folds: fold them all again.
+        ensure(
+            !state.unsupported.iter().any(|kind| operation_spec(kind).is_some()),
+            "checkpointPredatesKind",
+        )?;
+        Ok(Box::new(state))
     }
 
     fn identity_category(&self, kind: &str) -> &'static str {
@@ -318,6 +328,7 @@ impl DomainModule for ReadingSaved {
             "retainImages" => "image",
             "keepAnswer" | "setAnswerVisibility" => "answer",
             "setMagazineSubscription" => "subscription",
+            "setQueue" => "queue",
             "captureReading" | "selectReadingCheckpoint" => "checkpoint",
             "reviseAnnotation" | "tagAnnotations" => "annotation",
             "reviseView" => "view",
@@ -347,8 +358,11 @@ impl DomainModule for ReadingSaved {
     fn display_name(&self) -> &'static str {
         "reading"
     }
-    fn contribution_names(&self, _: &str) -> (&'static str, &'static str) {
-        ("link", "links")
+    fn contribution_names(&self, kind: &str) -> (&'static str, &'static str) {
+        match kind {
+            "setQueue" => ("queue update", "queue updates"),
+            _ => ("link", "links"),
+        }
     }
     fn write_phrase(&self, k: &str) -> Option<&'static str> {
         match k {
@@ -356,6 +370,7 @@ impl DomainModule for ReadingSaved {
             "setState" => Some("updated reading progress"),
             "editMetadata" => Some("edited a link"),
             "delete" => Some("removed a link"),
+            "setQueue" => Some("updated the listening queue"),
             _ => operation_spec(k).map(|_| "updated saved reading"),
         }
     }
@@ -370,6 +385,7 @@ impl DomainModule for ReadingSaved {
             ("unfollowFeed", Allowed),
             ("organizeFeed", Allowed),
             ("refreshFeed", Allowed),
+            ("setQueue", Allowed),
             ("delete", Withheld),
             ("retainSource", Withheld),
             ("selectSource", Withheld),
@@ -560,7 +576,7 @@ impl SavedState {
     fn projection(&self) -> Value {
         let mut items: Vec<_> = self.items.values().map(|i| i.value.clone()).collect();
         items.sort_by(|a, b| order(a).cmp(&order(b)));
-        json!({"items":items,"conflicts":self.conflicts,"invalid":self.invalid,"diagnostics":self.diagnostics,"unsupported":self.unsupported,"exportBlocked":!self.pending.is_empty() || !self.unsupported.is_empty(),"pendingCount":self.pending.len(),"sources":self.sources,"sourceMetadata":self.metadata,"images":self.images,"checkpoints":self.checkpoints,"annotations":self.annotations,"feeds":self.feeds,"savedViews":self.views,"reviewHistory":self.review,"answers":self.answers,"visibility":self.visibility,"connections":self.connections,"subscriptions":self.subscriptions,"receipts":self.receipts})
+        json!({"items":items,"conflicts":self.conflicts,"invalid":self.invalid,"diagnostics":self.diagnostics,"unsupported":self.unsupported,"exportBlocked":!self.pending.is_empty() || !self.unsupported.is_empty(),"pendingCount":self.pending.len(),"sources":self.sources,"sourceMetadata":self.metadata,"images":self.images,"checkpoints":self.checkpoints,"annotations":self.annotations,"feeds":self.feeds,"savedViews":self.views,"reviewHistory":self.review,"answers":self.answers,"visibility":self.visibility,"connections":self.connections,"subscriptions":self.subscriptions,"queue":self.queue,"receipts":self.receipts})
     }
     fn alternative(
         &mut self,
@@ -930,6 +946,14 @@ impl SavedState {
                     .entry(publication.into())
                     .or_insert_with(|| json!({}));
                 merge(v, o);
+            }
+            "setQueue" => {
+                let old = self.queue["revision"].clone();
+                if !cas(p, "expect", &old) {
+                    self.alternative(o, "queue", "queue", "stale", p["expect"].clone(), old);
+                    return Ok(());
+                }
+                merge(&mut self.queue, o);
             }
             _ => {}
         }

@@ -224,7 +224,7 @@ Heat is qualitative static analysis.
 The suite already caches some projections: 0.3 should preserve that behavior while removing
 whole-state copies across FFI. Legacy Android/Apple journal is a separate input format.
 
-## Proposed 0.3 design (24 kinds)
+## Proposed 0.3 design (25 kinds)
 
 Clean commands, v1. All payload unknown fields are retained per README; controls never become
 metadata. App/device-only gates remain for content installation, destructive actions, graph
@@ -252,6 +252,7 @@ validates bytes and current authorization. A missing blob is never a blank artic
 | `setAnswerVisibility` | `id,answer:ID,parents:Rev[],hidden:Bool` | DAG of reversible visibility; concurrent choices retained with conflict status. |
 | `reviseConnection` | `id,connection:ID,parents:Rev[],source,target:Endpoint,relation:enum,reason,retracted:Bool` | Immutable revision DAG with concurrent heads retained. An endpoint is `{item,source,annotation?}` for exact evidence or `{kind:"item",item}` for the occurrence itself. |
 | `setMagazineSubscription` | `id,publication:ID,status:enum,plan:enum;accessUntil:Instant?,expect:Rev?` | Per-publication CAS; retain full competing values instead of 0.1 generation tie-winner. No access credential. |
+| `setQueue` | `items:ID[],expect:Rev\|null` | The one listening queue, in order: ≤200 unique item IDs, replaced whole at its exact revision (`null` before the first). A stale order is kept as an alternative (object and component `queue`). An ID may name an item this copy does not have yet. |
 | `retainSourceMetadata` | `id,item,kind:readerMetadata\|externalExcerpt,value:JSON,raw:Blob` | Typed source-only record, immutable raw provenance; item has no original until explicit attach. Value validated with declared model version. |
 | `attachOriginal` | `item,metadata:ID,manifest:SourceManifest,expect:Rev,expectActivity:Rev` | Exact metadata/source/activity; reviewed source transition; no invented annotation anchors. |
 | `retainImages` | `item,source:ID,assets:ImageAsset[],coverage:ImageCoverage,expect:Rev` | Atomic source-head check, immutable source candidates and bounded blobs; unavailable download status separate. |
@@ -330,6 +331,7 @@ values retrieved only by single-record queries. Any head array too large returns
 | `connections(item?:ID,includeRetracted:Bool=false,cursor?,limit?)` | Page `{id,source,target,relation,reasonPreview,retracted,heads,conflicted}` | Connections list/history, touched/ID |
 | `connection(id,revision?:Rev)` | `{current:ConnectionRevision?,heads,headCount,conflicted}` | Full reason, endpoints and extensions. A revision ID or operation ID selects a specific revision. Without a revision, `current` is null when heads conflict. |
 | `subscriptions(publication?:ID,cursor?,limit?)` | Page `{publication,status,plan,accessUntil?,revision,alternativeCount}` | Magazine subscription panels; publication/ID |
+| `queue()` | `{revision,items:[{id,title,url?}]}`, in queue order | Up Next; deleted and unknown items are left out, and stay in the record until the next `setQueue` |
 | `conflicts(object:ID,component?:Text,cursor?,limit?)` | Page `{operation,reason,expected?,found?,candidate,attribution,historical}` | Item/source/view/connection/subscription alternatives and migration diagnostics |
 
 Long content text is read through a host `sourcePassages(source,cursor,limit≤100)` or PDF-page
