@@ -771,7 +771,7 @@ fn create(
         appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
     }
     let (device_dir, device_member) = make_device(
-        &env.root, &mut owner, &account_id, &home, &format!("{label}'s device"),
+        &env.root, &mut owner, &account_id, &home, &device_label(&label),
         &spaces, DEVICE, if copy { deadline.map(|end| end as i64) } else { None }, now,
     )?;
 
@@ -836,6 +836,16 @@ fn create(
         ));
     }
     Ok(ok(value, text))
+}
+
+/// This computer's device beside a key called `label`: at most the 200 bytes a label may have.
+fn device_label(label: &str) -> String {
+    const OF: &str = "'s device";
+    let mut end = label.len().min(200 - OF.len());
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{OF}", &label[..end])
 }
 
 // ---------------------------------------------------------------------------------------------

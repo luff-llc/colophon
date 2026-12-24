@@ -546,7 +546,7 @@ impl Derived {
             (m.request.kind.clone(), m.request.label.clone())
         });
         Some((
-            position,
+            position.clone(),
             OperationView {
                 id: id.clone(),
                 kind: kind.to_string(),
@@ -558,10 +558,12 @@ impl Derived {
                     "person"
                 }
                 .into(),
-                clock: plain
-                    .get("clock")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(j.clock),
+                // A module reads one clock, and it is the place it folds at: what an answer let
+                // in comes after what was there before the answer.
+                clock: match self.auth.kinds(ns) {
+                    None => position.0,
+                    Some(_) => plain.get("clock").and_then(Value::as_u64).unwrap_or(j.clock),
+                },
                 authority: self
                     .auth
                     .kinds(ns)

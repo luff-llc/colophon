@@ -25,6 +25,10 @@ use std::collections::BTreeSet;
 /// In the new library's owner directory: the library it was made from, and how far the move got.
 const MARK: &str = "upgrade";
 
+/// Why a move that is over does not go on.
+const CHANGED: &str = "the old library changed after it was moved and compared, and nothing of that was moved: make \
+    the changes again in the new library, or bring them in with `combine --bring-in`, through a key that may import";
+
 struct Options {
     from: String,
     rehearse: bool,
@@ -75,6 +79,10 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     result["into"] = json!(earlier.as_ref().map(|m| &m.library));
     let until = earlier.as_ref().map(|m| importer_end(env, &m.library)).transpose()?.flatten();
     result["importUntil"] = json!(until.map(format_date));
+    let fingerprint = plan.fingerprint()?;
+    if earlier.as_ref().and_then(|m| m.compared.as_ref()).is_some_and(|before| *before != fingerprint) {
+        result["changedSince"] = json!(true);
+    }
     let subject = json!(old.keys.iter().map(snapshot).collect::<Vec<_>>());
     if !reviewed("upgrade", subject, &mut result, opts.review.as_deref())? {
         return Ok(reply(result, 0));
@@ -95,48 +103,51 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
         )));
     }
     plan.imports.require_clear()?;
-    if until.is_some_and(|end| end <= env.now()) {
-        return Err(CliError::refused(
-            "expired",
-            "the time to bring changes into the new library with this command is over: bring in what \
-             is left with `combine --bring-in`",
-        ));
+    // A move that was compared is over: the new library is in use, and a change made to the old one
+    // since would come after it, whatever it was made before.
+    let compared = earlier.as_ref().and_then(|mark| mark.compared.as_ref());
+    if compared.is_some_and(|before| *before != fingerprint) {
+        return Err(CliError::refused("conflict", CHANGED));
+    }
+    if compared.is_none() && until.is_some_and(|end| end <= env.now()) {
+        return Err(CliError::refused("expired", &format!(
+            "the time to fill the new library is over and it was never found whole: delete its folder, {}, and \
+             preview again to start with another",
+            env.root.join(earlier.as_ref().map_or("", |mark| &mark.library)).display(),
+        )));
     }
     let mark = match earlier {
         Some(mark) => mark,
-        None => Mark { library: old.found(env, false)?, compared: false, name: None },
+        None => Mark { library: old.found(env, false)?, compared: None },
     };
     let _run = owner_run_lock(&MemberDir::new(&env.root, &mark.library, OWNER)?)?;
-    // The new library's own name, given by an earlier run or since. The old one's name record,
-    // when it changed again, takes the place of the whole record.
-    // It is noted first, for a run that is stopped between the two.
-    let named = Session::open_snapshot(env, MemberDir::new(&env.root, &mark.library, DEVICE)?)?
-        .engine.account().names_to_carry().1;
-    let mark = match named {
-        Some(name) => Mark { name: Some(name), ..mark }.store(env, &opts.from)?,
-        None => mark,
-    };
-    old.fill(env, &mark.library, &mut plan)?;
+    if mark.compared.is_none() {
+        old.fill(env, &mark.library, &mut plan)?;
+    }
 
     // Compared through the new library's own device, which has only what the home gave it.
     let mut device = Session::open(env, MemberDir::new(&env.root, &mark.library, DEVICE)?)?;
     paced(env, |env| device.sync_import(env))?;
-    let check = old.compare(device.engine.account(), &BTreeSet::new())?;
-    // Once compared, the new library is in use and its own changes are not differences.
-    let moved = if mark.compared { check.namespaces.values().all(|c| c.missing == 0) } else { check.same };
+    let moved = if mark.compared.is_none() {
+        let check = old.compare(device.engine.account(), &BTreeSet::new())?;
+        result["check"] = json!(check);
+        check.same
+    } else {
+        true
+    };
     result["into"] = json!(mark.library);
-    result["check"] = json!(check);
     result["ok"] = json!(moved);
     if moved {
-        if !mark.compared {
-            Mark { library: mark.library.clone(), compared: true, name: mark.name.clone() }.store(env, &opts.from)?;
+        if mark.compared.is_none() {
+            Mark { library: mark.library.clone(), compared: Some(fingerprint) }.store(env, &opts.from)?;
         }
-        // Last, and again on any later run that finds it missing: the name belongs to the new ID,
-        // so the comparison above does not know it.
-        let name = mark.name.clone().or_else(|| old.account().names_to_carry().1);
-        if let (None, Some(name)) = (device.engine.account().names_to_carry().1, name) {
+        // Last, and again on a run that finds it missing: the name belongs to the new ID, so the
+        // comparison above does not know it.
+        if let (None, Some(name)) = (device.engine.account().names_to_carry().1, old.account().names_to_carry().1) {
             old.name(env, &mut device, &name)?;
         }
+    } else {
+        result["startAgain"] = json!(env.root.join(&mark.library).display().to_string());
     }
     Ok(reply(result, i32::from(!moved)))
 }
@@ -144,13 +155,13 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
 /// Build the new library in a temporary folder, with a transport that refuses every request.
 fn rehearse(env: &mut Env, old: &mut Old, with: Option<&str>) -> CliResult<Reply> {
     let other = with.map(|id| other_library(env, id)).transpose()?;
-    let folder = Folder::new()?;
+    let folder = Folder::new(env)?;
     let done = rehearse_in(env, old, other.as_ref(), &folder);
     folder.remove()?;
     done
 }
 
-fn rehearse_in(env: &Env, old: &mut Old, other: Option<&(Session, Vec<String>)>, folder: &Folder) -> CliResult<Reply> {
+fn rehearse_in(env: &Env, old: &mut Old, other: Option<&Old>, folder: &Folder) -> CliResult<Reply> {
     let now = env.now();
     let mut away = Env {
         root: folder.path.clone(),
@@ -185,14 +196,14 @@ fn rehearse_in(env: &Env, old: &mut Old, other: Option<&(Session, Vec<String>)>,
     let check = old.compare(new.engine.account(), &absent)?;
     let mut same = check.same && again == 0 && absent.is_empty() && old.require_whole().is_ok() && old.unread().is_empty();
     result["check"] = json!(check);
-    if let Some((other, left_out)) = other {
+    if let Some(other) = other {
         let mut added = add(other, &mut new)?;
-        added["keysLeftOut"] = json!(left_out);
+        added["keysLeftOut"] = json!(other.left_out);
         // Everything of the first library is still there beside the second one's records.
         let kept = old.compare(new.engine.account(), &absent)?;
         added["missingAfter"] = json!(kept.namespaces.values().map(|c| c.missing).sum::<usize>());
         added["refusedAfter"] = json!(kept.namespaces.values().map(|c| c.refused).sum::<usize>());
-        added["ok"] = json!(added["ok"] == true && added["missingAfter"] == 0 && added["refusedAfter"] == 0 && left_out.is_empty());
+        added["ok"] = json!(added["ok"] == true && added["missingAfter"] == 0 && added["refusedAfter"] == 0 && other.left_out.is_empty());
         same &= added["ok"] == true;
         result["with"] = added;
     }
@@ -201,17 +212,18 @@ fn rehearse_in(env: &Env, old: &mut Old, other: Option<&(Session, Vec<String>)>,
 }
 
 /// The second library, through the latest copy here that reads most of it.
-fn other_library(env: &mut Env, id: &str) -> CliResult<(Session, Vec<String>)> {
-    let Sources { keys, left_out, .. } = open_sources(env, id, true)?;
-    let key = keys.into_iter()
-        .max_by_key(|s| {
-            // The latest copy first: an older one reads all of a library that has since grown.
-            let account = s.engine.account();
-            let (head, records) = freshness(s);
-            (head, std::cmp::Reverse(account.unread(&[account]).len()), records)
-        })
-        .ok_or_else(|| CliError::Usage("no key of the second library is kept here".into()))?;
-    Ok((key, left_out))
+fn other_library(env: &mut Env, id: &str) -> CliResult<Old> {
+    let Sources { mut keys, left_out, ended } = open_sources(env, id, true)?;
+    // The latest copy first: an older one reads all of a library that has since grown.
+    keys.sort_by_key(|s| {
+        let account = s.engine.account();
+        let (head, records) = freshness(s);
+        std::cmp::Reverse((head, std::cmp::Reverse(account.unread(&[account]).len()), records))
+    });
+    if keys.is_empty() {
+        return Err(CliError::Usage("no key of the second library is kept here".into()));
+    }
+    Ok(Old { keys, left_out, ended })
 }
 
 /// How much of its library a key's local copy holds. A key with access may never have synced.
@@ -221,8 +233,8 @@ fn freshness(key: &Session) -> (u64, usize) {
 }
 
 /// Bring the second library's records into the rehearsal's, as `combine --bring-in` does.
-fn add(other: &Session, into: &mut Session) -> CliResult<Value> {
-    let from = other.engine.account();
+fn add(library: &Old, into: &mut Session) -> CliResult<Value> {
+    let (other, from) = (&library.keys[0], library.account());
     let spaces = into.member.namespaces.clone();
     let plan = Account::bring_in_plan(from, into.engine.account(), &spaces)?;
     let mut result = json!(plan);
@@ -240,24 +252,25 @@ fn add(other: &Session, into: &mut Session) -> CliResult<Value> {
     let before = into.engine.account().readable_states()?;
     for (ns, batch) in Account::bring_in_batches(from, into.engine.account(), &spaces)? {
         if let Some(digest) = batch.children.iter().find_map(file_digest) {
-            if !files.contains_key(digest) {
+            let file = (ns.clone(), digest.to_owned());
+            if !files.contains_key(&file) {
                 match other.engine.read_blob(&ns, digest)? {
-                    BlobRead::Available(bytes) => { files.insert(digest.to_owned(), bytes); }
-                    _ => { absent.insert(digest.to_owned()); }
+                    BlobRead::Available(bytes) => { files.insert(file.clone(), bytes); }
+                    _ => { absent.insert(file.clone()); }
                 }
             }
-            if absent.contains(digest) {
+            if absent.contains(&file) {
                 continue;
             }
         }
         here.push((ns, batch));
     }
-    into.publish_imports(here, |_, digest| {
-        files.get(digest).cloned().ok_or_else(|| CliError::local("a file is not on this computer"))
+    into.publish_imports(here, |ns, digest| {
+        files.get(&(ns.to_owned(), digest.to_owned())).cloned().ok_or_else(|| CliError::local("a file is not on this computer"))
     })?;
     let left = Account::bring_in_batches(from, into.engine.account(), &spaces)?
         .iter()
-        .filter(|(_, b)| !b.children.iter().filter_map(file_digest).any(|d| absent.contains(d)))
+        .filter(|(ns, b)| !b.children.iter().filter_map(file_digest).any(|d| absent.contains(&(ns.clone(), d.to_owned()))))
         .count();
     // What the first library's own records read as must not change by the second one's arrival.
     let after = into.engine.account().readable_states()?;
@@ -265,7 +278,7 @@ fn add(other: &Session, into: &mut Session) -> CliResult<Value> {
         .map(|(ns, before)| (ns, changed_records(before, &after[ns])))
         .filter(|(_, n)| *n != 0)
         .collect();
-    let held = from.held_back(&[from], &unread);
+    let held = from.held_back(&[from], &library.copies(), &unread);
     result["filesNotHere"] = json!(absent.len());
     result["left"] = json!(left);
     result["changedRecords"] = json!(changed);
@@ -289,8 +302,8 @@ struct Old {
     keys: Vec<Session>,
     /// Keys kept here that could not be read or synced now.
     left_out: Vec<String>,
-    /// Keys kept here that may no longer act, or not yet, and why.
-    ended: Vec<(String, String)>,
+    /// Keys kept here that may not act in the library now, and why.
+    ended: Vec<(Session, String)>,
 }
 
 /// Whether nothing is held back but what a removed member wrote too late, which the library
@@ -328,8 +341,13 @@ impl Old {
         self.keys.iter().map(|s| s.engine.account()).collect()
     }
 
+    /// Every copy kept here, also of a key that may not act now.
+    fn copies(&self) -> Vec<&Account> {
+        self.keys.iter().chain(self.ended.iter().map(|(s, _)| s)).map(|s| s.engine.account()).collect()
+    }
+
     fn held(&self) -> std::collections::BTreeMap<String, usize> {
-        self.account().held_back(&self.readers(), &self.unread())
+        self.account().held_back(&self.readers(), &self.copies(), &self.unread())
     }
 
     /// Refuse while something of the library that is stored here, or on a key kept here, would
@@ -345,7 +363,8 @@ impl Old {
         let held = self.held();
         if !only_for_good(&held) {
             return Err(CliError::refused("unavailable", &format!(
-                "some records are stored here but not verified yet ({}): sync, then preview again",
+                "some records are stored here and not in effect in the copy a move reads ({}): sync every key kept \
+                 here, then preview again. What only a key that has ended holds goes with its folder",
                 held.iter().map(|(why, n)| format!("{n} {why}")).collect::<Vec<_>>().join(", "),
             )));
         }
@@ -376,7 +395,8 @@ impl Old {
         });
         result["unread"] = json!(self.unread());
         result["keysLeftOut"] = json!(self.left_out);
-        result["keysEnded"] = json!(self.ended.iter().cloned().collect::<std::collections::BTreeMap<_, _>>());
+        result["keysEnded"] = json!(self.ended.iter()
+            .map(|(s, why)| (&s.dir.name, why)).collect::<std::collections::BTreeMap<_, _>>());
         result["held"] = json!(self.held());
         result["unansweredSuggestions"] = json!(account.unanswered_proposals());
         let here: BTreeSet<&str> = self.keys.iter().map(Session::id).collect();
@@ -419,7 +439,7 @@ impl Old {
                 expires: None,
                 policy: Some(account.policy_to_carry()),
                 homeless,
-                note: (!homeless).then(|| (MARK, Mark::bytes(account.id().as_str(), false, None))),
+                note: (!homeless).then(|| (MARK, Mark::bytes(account.id().as_str(), None))),
             },
         )?;
         made.value["account"].as_str().map(str::to_owned)
@@ -436,14 +456,6 @@ impl Old {
             paced(env, |env| owner.sync_import(env))?;
             drop(owner);
             paced(env, |env| into.sync_import(env))?;
-        }
-        let late = into.engine.account().upgrade_late(plan)?;
-        if !late.is_empty() {
-            return Err(CliError::refused("conflict", &format!(
-                "the old library has older changes to records that the new one already has newer changes \
-                 for ({}). Nothing was moved now: make those changes again in the new library",
-                late.iter().map(|(ns, n)| format!("{n} in {ns}")).collect::<Vec<_>>().join(", "),
-            )));
         }
         let batches = into.engine.account().upgrade_batches(plan)?;
         into.publish_imports(batches, |ns, digest| {
@@ -505,9 +517,8 @@ fn paced_file(env: &mut Env, key: &mut Session, ns: &str, digest: &str) -> CliRe
 /// that library is whole here; one left half made before that holds no records and is not used.
 struct Mark {
     library: String,
-    compared: bool,
-    /// The name the new library was given, which the old one's record may take the place of.
-    name: Option<String>,
+    /// What the old library held when the two were compared and found the same.
+    compared: Option<String>,
 }
 
 impl Mark {
@@ -519,8 +530,7 @@ impl Mark {
             if value["from"] == from {
                 return Ok(Some(Self {
                     library: dir.account.clone(),
-                    compared: value["compared"] == true,
-                    name: value["name"].as_str().map(str::to_owned),
+                    compared: value["compared"].as_str().map(str::to_owned),
                 }));
             }
         }
@@ -530,12 +540,12 @@ impl Mark {
     fn store(self, env: &Env, from: &str) -> CliResult<Self> {
         MemberDir::new(&env.root, &self.library, OWNER)?
             .open(false)?
-            .write_atomic(MARK, &Self::bytes(from, self.compared, self.name.as_deref()))?;
+            .write_atomic(MARK, &Self::bytes(from, self.compared.as_deref()))?;
         Ok(self)
     }
 
-    fn bytes(from: &str, compared: bool, name: Option<&str>) -> Vec<u8> {
-        json!({"from": from, "compared": compared, "name": name}).to_string().into_bytes()
+    fn bytes(from: &str, compared: Option<&str>) -> Vec<u8> {
+        json!({"from": from, "compared": compared}).to_string().into_bytes()
     }
 }
 
@@ -550,11 +560,14 @@ impl Folder {
     /// In each of these folders and in no other.
     const RUNNING: &'static str = "rehearsal";
 
-    fn new() -> CliResult<Self> {
+    fn new(env: &mut Env) -> CliResult<Self> {
         let temp = std::env::temp_dir().canonicalize().map_err(|e| CliError::local(e.to_string()))?;
         for entry in std::fs::read_dir(&temp).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with(Self::PREFIX) && Self::is_left_over(&entry) {
-                let _ = std::fs::remove_dir_all(entry.path());
+            if Self::is_left_over(&entry) {
+                if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                    env.say(&format!("A stopped rehearsal's copy could not be deleted, remove it yourself: {}: {error}",
+                        entry.path().display()));
+                }
             }
         }
         let path = temp.join(format!("{}{}", Self::PREFIX, hex(&fresh()?[..16])));
@@ -567,7 +580,8 @@ impl Folder {
 
     /// Whether a rehearsal made this folder and is no longer running.
     fn is_left_over(entry: &std::fs::DirEntry) -> bool {
-        entry.file_type().is_ok_and(|kind| kind.is_dir())
+        entry.file_name().to_str().and_then(|name| name.strip_prefix(Self::PREFIX)).is_some_and(|id| is_lower_hex(id, 32))
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
             && Dir::root(&entry.path()).is_ok_and(|dir| dir.has(Self::RUNNING)
                 && dir.lock(Self::RUNNING).is_ok_and(|file| file.try_lock().is_ok()))
     }
@@ -624,7 +638,7 @@ fn text(v: &Value) -> String {
     }
     for (name, why) in v["keysEnded"].as_object().into_iter().flatten() {
         out.push_str(&format!(
-            "\nThe key {name} kept here can't act in the old library ({}): what only its folder holds stays behind.",
+            "\nThe key {name} kept here can't act in the old library ({}): what it never sent is counted below.",
             why.as_str().unwrap_or_default(),
         ));
     }
@@ -663,6 +677,10 @@ fn text(v: &Value) -> String {
             (false, false) => "\nThe new library is NOT the same yet. The old one is unchanged: keep using it.",
         });
     } else if let Some(review) = v["review"].as_str() {
+        if v["changedSince"] == true {
+            out.push_str(&format!("\nThis can't go on: {CHANGED}."));
+            return out;
+        }
         out.push_str(&format!("\nNothing changed yet. To go on: --yes --review {review}"));
     }
     let with = &v["with"];
@@ -684,6 +702,9 @@ fn text(v: &Value) -> String {
             out.push_str(&format!(" No key here reads its {ns}."));
         }
         out.push_str(if with["ok"] == true { " Both are whole." } else { " NOT everything arrived." });
+    }
+    if let Some(folder) = v["startAgain"].as_str() {
+        out.push_str(&format!("\nIf it stays so, delete {folder} and preview again to start with another new library."));
     }
     if let Some(id) = v["into"].as_str() {
         out.push_str(&format!("\nNew library: {id}"));

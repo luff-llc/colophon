@@ -4,7 +4,7 @@
 //! comparison: after the imports, every namespace of the new library must hold the same state
 //! as the old one. The two are folded independently, so the comparison allows only what a new
 //! library must change: operation IDs and the clocks that order them.
-use super::imports::{blob_kind, output_id, CopyPlan, ImportBatch, Revisions, VerifiedOperation, BATCH_KIND};
+use super::imports::{output_id, CopyPlan, ImportBatch, Revisions, VerifiedOperation};
 use super::Account;
 use crate::v05::account::imports::{ImportMode, ImportReport};
 use crate::v05::descriptor::{HistoryAccess, MemberRule};
@@ -80,9 +80,16 @@ fn records_of(read: &Value) -> BTreeMap<(String, String), &Value> {
 /// records came in.
 pub fn changed_records(before: &Value, after: &Value) -> usize {
     let (before, after) = (records_of(before), records_of(after));
-    let set_aside = |field: &str| field == "invalid" || field.split('/').next() == Some("conflicts");
+    // A conflict that came with a record only the other library had was one there too.
+    let known: HashSet<&str> = before.keys().map(|(_, id)| id.as_str()).collect();
+    let about_known = |key: &(String, String), row: &Value| match key.0.split_once('/') {
+        Some(("conflicts", of)) => known.contains(of),
+        None if key.0 == "conflicts" => known.contains(key.1.as_str()) || row.as_object().into_iter().flatten()
+            .any(|(_, v)| v.as_str().is_some_and(|v| known.contains(v))),
+        _ => key.0 == "invalid",
+    };
     let added = after.iter()
-        .filter(|(key, _)| set_aside(&key.0) && !before.contains_key(key))
+        .filter(|(key, row)| !before.contains_key(key) && about_known(key, row))
         .map(|(key, value)| (key.clone(), *value));
     before.iter()
         .filter(|(key, value)| after.get(key) != Some(value))
@@ -168,130 +175,85 @@ impl Account {
             .count()
     }
 
-    /// Records of this library that are stored in any copy here and are not in effect, by why: a
-    /// move leaves them out. `held:revokedBackdated` is for good, and the library shows none of
-    /// them either; anything else may still take effect once this computer has what it lacks.
-    /// `otherCopy` are in effect in one copy and not in the one the move reads.
-    pub fn held_back(&self, readers: &[&Account], without: &[String]) -> BTreeMap<String, usize> {
+    /// Records of this library that are stored in any copy here and that a move leaves out, by why.
+    /// `held:revokedBackdated` is for good, and the library shows none of them either; anything else
+    /// may still take effect once this computer has what it lacks. `otherCopy` are stored in one of
+    /// `copies` and not in the one the move reads, as what a key never sent.
+    pub fn held_back(&self, readers: &[&Account], copies: &[&Account], without: &[String]) -> BTreeMap<String, usize> {
         use crate::v05::{live::LiveVerdict, records::Outcome};
-        let counts = |ns: &str| ns != crate::catalog::DEVICE_DECISIONS.namespace
-            && !without.iter().any(|w| w == ns);
-        // What each place holds, once: another copy that is up to date may know better.
-        let mut held = BTreeMap::<&str, String>::new();
-        let mut settled = BTreeSet::<&str>::new();
-        let mut admitted = BTreeMap::<&str, &str>::new();
-        for reader in readers {
-            let current = reader.head() == self.head();
-            for record in &reader.d.judgement.records {
-                let ns = record.namespace.as_deref();
-                if ns.is_some_and(|ns| !counts(ns)) {
-                    continue;
-                }
-                match (&record.outcome, ns) {
-                    (Outcome::Held(_) | Outcome::NewerFormat, _) => {
-                        held.insert(&record.path, record.outcome.code());
-                    }
-                    (Outcome::Admitted, Some(ns)) if current => {
-                        settled.insert(&record.path);
-                        admitted.insert(&record.path, ns);
-                    }
-                    _ if current => { settled.insert(&record.path); }
-                    _ => {}
-                }
-            }
-            for (path, verdict) in reader.live_verdicts() {
-                if path.split('/').nth(2).is_some_and(|ns| !counts(ns)) {
-                    continue;
-                }
-                match verdict {
-                    LiveVerdict::Equivocation | LiveVerdict::Quarantined(_) => {
-                        held.insert(path, "live".into());
-                    }
-                    _ if current => { settled.insert(path); }
-                    _ => {}
-                }
-            }
-        }
-        for ns in self.d.auth.namespaces().iter().filter(|ns| counts(ns)) {
+        let mut out = BTreeMap::<String, usize>::new();
+        for ns in self.d.auth.namespaces().iter()
+            .filter(|ns| *ns != crate::catalog::DEVICE_DECISIONS.namespace && !without.contains(ns))
+        {
             let Some(chosen) = readers.iter().find(|r| self.reads_all(r, ns)) else { continue };
-            let here: HashSet<&str> = chosen.d.judgement.records.iter().map(|r| r.path.as_str()).collect();
-            for (path, _) in admitted.iter().filter(|(path, of)| *of == ns && !here.contains(*path)) {
-                held.insert(path, "otherCopy".into());
-                settled.remove(path);
+            let records = |of: &Account| -> Vec<_> {
+                of.d.judgement.records.iter().filter(|r| r.namespace.as_ref() == Some(ns)).cloned().collect()
+            };
+            let mut here = HashSet::new();
+            for record in records(chosen) {
+                here.insert((record.path.clone(), record.digest.clone()));
+                if matches!(record.outcome, Outcome::Held(_) | Outcome::NewerFormat) {
+                    *out.entry(record.outcome.code()).or_default() += 1;
+                }
             }
-        }
-        let mut out = BTreeMap::new();
-        for (_, why) in held.into_iter().filter(|(path, _)| !settled.contains(path)) {
-            *out.entry(why).or_default() += 1;
+            // The newest value of each slot, and what the chosen copy can't judge of the rest.
+            let slot = |path: &str| path.split('/').nth(2) == Some(ns);
+            let newest: HashMap<&str, u64> = chosen.live_heads().iter()
+                .map(|head| (head.path.as_str(), head.generation))
+                .collect();
+            let mut live = BTreeSet::new();
+            for (candidate, (path, verdict)) in chosen.live_held().iter().zip(chosen.live_verdicts()) {
+                here.insert((path.clone(), Some(crate::records::digest(&candidate.bytes))));
+                if slot(path) && matches!(verdict, LiveVerdict::Equivocation | LiveVerdict::Quarantined(_)) {
+                    live.insert((path.clone(), crate::records::digest(&candidate.bytes)));
+                }
+            }
+            let mut elsewhere = BTreeSet::new();
+            for copy in copies.iter().chain(readers) {
+                for record in records(copy) {
+                    // What a copy refuses is not in effect anywhere.
+                    let refused = matches!(record.outcome, Outcome::Refused(_) | Outcome::Invalid(_));
+                    if !refused && !here.contains(&(record.path.clone(), record.digest.clone())) {
+                        elsewhere.insert((record.path.clone(), record.digest.clone()));
+                    }
+                }
+                for (candidate, (path, verdict)) in copy.live_held().iter().zip(copy.live_verdicts()) {
+                    let gone = matches!(verdict,
+                        LiveVerdict::Refused(_) | LiveVerdict::Invalid(_) | LiveVerdict::Superseded | LiveVerdict::Retained);
+                    let digest = crate::records::digest(&candidate.bytes);
+                    if !slot(path) || gone || here.contains(&(path.clone(), Some(digest.clone()))) {
+                        continue;
+                    }
+                    let generation = crate::v05::records::OperationHeader::parse(&candidate.bytes)
+                        .map_or(u64::MAX, |(header, _)| header.clock);
+                    if newest.get(path.as_str()).is_none_or(|newest| generation >= *newest) {
+                        live.insert((path.clone(), digest));
+                    }
+                }
+            }
+            for (why, n) in [("otherCopy", elsewhere.len()), ("live", live.len())] {
+                if n != 0 {
+                    *out.entry(why.into()).or_default() += n;
+                }
+            }
         }
         out
     }
 
-    /// Changes of the old library that this one lacks and that belong before something it
-    /// already has for the same record, by namespace. Imported now, they would count as the
-    /// newest and undo it. What this library has includes what came from any other library.
-    pub fn upgrade_late(&self, plan: &CopyPlan) -> Result<BTreeMap<String, usize>> {
-        /// What an operation changes: a record by its ID, or without one all of its category, as
-        /// the one queue is.
-        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-        enum Target { Record(String), Category(String) }
-        // Nothing, for an item of an append kind: it stands beside the others.
-        let targets = |op: &VerifiedOperation| -> Vec<Target> {
-            let record = op.payload["id"].as_str().map(|id| Target::Record(id.to_owned()));
-            if op.declared {
-                return record.into_iter().collect();
-            }
-            let category = self.modules().module(&op.namespace)
-                .map_or("object", |module| module.identity_category(&op.kind)).to_owned();
-            match record {
-                Some(record) => vec![record, Target::Category(format!("{category}/record"))],
-                None => vec![Target::Category(category)],
-            }
-        };
-        let touches = |later: &BTreeSet<Target>, op: &VerifiedOperation| targets(op).iter().any(|t| match t {
-            Target::Record(_) => later.contains(t),
-            // A change of a whole category meets every change in it; one record's only those.
-            Target::Category(c) => match c.strip_suffix("/record") {
-                Some(category) => later.contains(&Target::Category(category.to_owned())),
-                None => later.contains(t) || later.contains(&Target::Category(format!("{c}/record"))),
-            },
-        });
-        // The names record is kept right by the host: it names libraries by ID.
-        let kept = |op: &VerifiedOperation| op.omission.is_none() && !blob_kind(&op.kind)
-            && op.namespace != crate::v05::names::NAMESPACE;
-
-        let revisions = self.revisions(plan.operations(), false)?;
-        let moved: HashSet<&String> = revisions.pairs().map(|(_, new)| new).collect();
-        // What was written in this library itself since, or came from a third one.
-        let mut later = BTreeMap::<String, BTreeSet<Target>>::new();
-        for op in self.scoped_operations()? {
-            for op in self.imported_children(&op)? {
-                if kept(&op) && op.kind != BATCH_KIND && !moved.contains(&op.operation_id) {
-                    later.entry(op.namespace.clone()).or_default().extend(targets(&op));
-                }
-            }
-        }
-        // Newest first, so each is met by what followed it.
-        let mut late = BTreeMap::new();
-        for op in plan.operations().iter().rev().filter(|op| kept(op)) {
-            let here = self.import_operation(op, &revisions)?.is_none();
-            let later = later.entry(op.namespace.clone()).or_default();
-            if here {
-                later.extend(targets(op));
-            } else if touches(later, op) {
-                *late.entry(op.namespace.clone()).or_default() += 1;
-            }
-        }
-        Ok(late)
-    }
-
-    /// What a `read` of every namespace this replica reads answers, live heads included.
+    /// What a `read` of every namespace this replica reads answers, live heads included, and under
+    /// `files` which records keep which files.
     pub fn readable_states(&self) -> Result<BTreeMap<String, Value>> {
         self.d.auth.namespaces().iter()
             .filter(|ns| self.access(ns).is_none())
             .map(|ns| {
-                let read = self.ask_state(ns, |state| state.read())?;
-                Ok((ns.clone(), read.unwrap_or_default()))
+                let mut read = self.ask_state(ns, |state| state.read())?.unwrap_or_else(|| json!({}));
+                let sidecar = self.namespace_state(ns)?["sidecar"].take();
+                read["files"] = sidecar["references"].as_object().into_iter().flatten()
+                    .flat_map(|(digest, by)| by.as_array().into_iter().flatten()
+                        .map(move |by| (format!("{digest} {by}"), json!({}))))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+                Ok((ns.clone(), read))
             })
             .collect()
     }
@@ -385,7 +347,7 @@ fn check_namespace(
         let new = output_id(into.id().projection_id(), ns, &op.import_key(), "0")
             .map_err(|e| malformed(e.to_string()))?;
         if let Some(clock) = clocks.get(&new) {
-            same.clocks.insert((op.clock, *clock));
+            same.clocks.extend([(op.clock, *clock), (op.position().0, *clock)]);
         }
     }
     same.ids.insert(into.id().as_str().into(), from.id().as_str().into());
@@ -504,9 +466,14 @@ fn in_text_order(rows: &[Value]) -> bool {
     rows.windows(2).all(|w| order(&w[0], &w[1]).is_le())
 }
 
-/// The clock of a shelf entry, `[sort key, item]`.
-fn entry_clock(entry: &Value) -> Option<u64> {
-    clocked(entry.get(0)?.as_str()?).map(|(clock, _)| clock)
+/// Whether a list's entry says when it was written: a shelf entry, `[sort key, item]`, or a row with
+/// a clock in it. A list of those is in an order that counts.
+fn has_a_clock(entry: &Value) -> bool {
+    match entry {
+        Value::Array(rows) => rows.first().and_then(Value::as_str).is_some_and(|key| clocked(key).is_some()),
+        Value::Object(map) => map.get("clock").is_some_and(Value::is_number) || map.values().any(has_a_clock),
+        _ => false,
+    }
 }
 
 impl Same {
@@ -636,7 +603,7 @@ impl Same {
                     path.push(i.to_string());
                     self.compare(&x.2, &y.2, path, out);
                     path.pop();
-                    if entry_clock(&x.2).is_some() {
+                    if has_a_clock(&x.2) {
                         places.push((x.1, y.1));
                     }
                 }
@@ -717,7 +684,7 @@ mod tests {
         assert_eq!(changed_records(&state("One", "a"), &state("One", "b")), 1);
         assert_eq!(changed_records(&state("One", "a"), &state("Two", "a")), 2);
         assert_eq!(changed_records(&state("One", "a"), &json!({})), 3);
-        more["conflicts"] = json!({"n": [{"id": "n", "candidate": "Two"}]});
-        assert_eq!(changed_records(&state("One", "a"), &more), 1);
+        more["conflicts"] = json!({"n": [{"id": "x", "candidate": "Two"}], "new": [{"id": "y"}]});
+        assert_eq!(changed_records(&state("One", "a"), &more), 1, "the other library's own conflict is none here");
     }
 }

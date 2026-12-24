@@ -462,8 +462,8 @@ Parts that no key here can read are listed as `unread`. A rehearsal goes on with
 does not exit 0; the move itself refuses until a key here can read them. The same goes for a
 key kept here that could not be opened or synced (`keysLeftOut`), files whose bytes are not
 here (`filesNotHere`), and records that are stored but not verified yet (`held`). A key kept here
-that has ended or waits for approval is named with the reason (`keysEnded`) and stops nothing:
-what only its folder holds stays behind.
+that has ended is named with the reason (`keysEnded`). What such a key, or any other copy kept
+here, has and the copy that is read does not counts as `held` too, under `otherCopy`.
 
 Then preview and apply with the returned `review`, as for `combine`:
 
@@ -473,10 +473,11 @@ colophon --json upgrade --from "$OLD" --yes --review "$REVIEW"
 ```
 
 It exits 0 only when the new library, as its home returns it, holds the same as the old one.
-After an interruption, or a later change to the old library, preview and apply again: it goes
-on with the same new library and moves only the rest, until `importUntil`, a week after the new
-library was made. A later change to a record that the new library has since changed too is
-refused, not put over the newer one: make it again in the new library. `toDoAgain` lists what cannot move:
+After an interruption, preview and apply again: it goes on with the same new library until
+`importUntil`, a week after that library was made. Once the two were compared and found the same,
+the move is over. A change made to the old library after that is named (`changedSince`) and
+refused: make it again in the new library, or bring it in with `combine --bring-in`, through a key
+that may import. `toDoAgain` lists what cannot move:
 members ask to join again, other keys are added again, and the law and thresholds are set
 again. The old library stays open until you close it with `combine --close`.
 

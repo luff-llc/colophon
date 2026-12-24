@@ -226,9 +226,9 @@ pub(crate) struct Sources {
     pub keys: Vec<Session>,
     /// The names of those that could not be read or synced now.
     pub left_out: Vec<String>,
-    /// Those that may no longer act in the library, or not yet, and why: their folder may still
-    /// hold what was never sent. A key that never joined is not among them.
-    pub ended: Vec<(String, String)>,
+    /// Those the home refuses, or that no longer act in the library, and why. What such a key wrote
+    /// and never sent is only in its own copy.
+    pub ended: Vec<(Session, String)>,
 }
 
 /// The sessions of a library's keys kept here, synced unless this is a preview.
@@ -240,11 +240,12 @@ pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<
         env.say(&format!("Skipping a source key ({name}): its folder can't be used"));
     }
     let mut ended = Vec::new();
-    let mut skip = |env: &mut Env, name: &str, error: &CliError| {
+    let mut skip = |env: &mut Env, name: &str, session: Option<Session>, error: &CliError| {
         env.say(&format!("Skipping a source key ({name}): {}", error.detail()));
-        match error {
-            CliError::Standing { reason, .. } if reason == "notJoined" => {}
-            CliError::Standing { reason, .. } => ended.push((name.to_owned(), reason.clone())),
+        match (error, session) {
+            (CliError::Standing { reason, .. }, Some(session)) => ended.push((session, reason.clone())),
+            // It was never let in, so it has written nothing.
+            (CliError::Standing { .. }, None) => {}
             _ => left_out.push(name.to_owned()),
         }
     };
@@ -258,7 +259,7 @@ pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<
         };
         match opened {
             Ok(session) => source.push(session),
-            Err(error) => skip(env, &name, &error),
+            Err(error) => skip(env, &name, None, &error),
         }
     }
     if !preview
@@ -272,32 +273,26 @@ pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<
         source.sort_by_key(|s| {
             (s.engine.account().combined_into().is_none(), !s.member.controller)
         });
-        source.retain_mut(|session| match session.sync_required(env) {
-            Ok(()) => true,
-            Err(error) => {
-                skip(env, &session.dir.name, &error);
-                false
+        // Sync those `due` says, and set aside the ones that can't.
+        let mut sync = |env: &mut Env, source: &mut Vec<Session>, due: &dyn Fn(&Session) -> bool| {
+            for mut session in std::mem::take(source) {
+                match if due(&session) { session.sync_required(env) } else { Ok(()) } {
+                    Ok(()) => source.push(session),
+                    Err(error) => {
+                        let name = session.dir.name.clone();
+                        skip(env, &name, Some(session), &error);
+                    }
+                }
             }
-        });
+        };
+        sync(env, &mut source, &|_| true);
         if source.iter().filter(|s| !s.member.controller).count() > 1 {
-            source.retain_mut(|session| {
-                session.member.controller
-                    || session
-                        .sync_required(env)
-                        .map_err(|error| skip(env, &session.dir.name, &error))
-                        .is_ok()
-            });
+            sync(env, &mut source, &|session| !session.member.controller);
         }
         // An owner's sync may add an entry, as when someone's access ran out: a key synced
         // before it is behind, and the next preview would not match this one.
         let newest = source.iter().map(|s| s.engine.account().head().0).max();
-        source.retain_mut(|session| {
-            Some(session.engine.account().head().0) == newest
-                || session
-                    .sync_required(env)
-                    .map_err(|error| skip(env, &session.dir.name, &error))
-                    .is_ok()
-        });
+        sync(env, &mut source, &|session| Some(session.engine.account().head().0) != newest);
     }
     Ok(Sources { keys: source, left_out, ended })
 }

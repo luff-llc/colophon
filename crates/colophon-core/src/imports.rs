@@ -897,12 +897,16 @@ impl VerifiedOperation {
             }
         } else if let (Some(module), Some(ids)) = (modules.module(&self.namespace), revisions.ids.get(&self.namespace)) {
             let record = revisions.records.get(&self.namespace);
-            for path in module.revision_fields() {
+            // Only what this operation declares: anything else in it is the writer's own.
+            let schema = module.operation_spec(&self.kind)
+                .map_or(&Value::Null, |spec| &spec.input_schema);
+            for path in module.revision_fields().iter().filter(|path| declares(schema, path)) {
                 point_revisions(&mut payload, path, &|id| ids.get(id));
             }
-            for path in module.record_or_revision_fields() {
+            for (path, of) in module.record_or_revision_fields().iter().filter(|(path, _)| declares(schema, path)) {
+                let of = if of.is_empty() { &self.kind } else { *of };
                 point_revisions(&mut payload, path, &|id| {
-                    ids.get(id).filter(|_| !record.is_some_and(|records| records.contains(id)))
+                    ids.get(id).filter(|_| !record.and_then(|kinds| kinds.get(of)).is_some_and(|ids| ids.contains(id)))
                 });
             }
         }
@@ -930,8 +934,9 @@ pub struct Revisions {
     /// The operations that are records of their own, as an item of an append kind is, and their
     /// kinds: a link names them by operation ID.
     items: BTreeMap<String, BTreeMap<String, String>>,
-    /// The records named by the `id` their payload gives, which does not change.
-    records: BTreeMap<String, BTreeSet<String>>,
+    /// The records named by the `id` their payload gives, which does not change, by the kind of
+    /// operation that names them.
+    records: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
 }
 impl Revisions {
     /// The new ID of the item `id`, when a link means that one: one that names a `kind` means an
@@ -940,7 +945,8 @@ impl Revisions {
         let item = self.items.get(namespace)?.get(id)?;
         let meant = match kind {
             Some(kind) => kind == item,
-            None => !self.records.get(namespace).is_some_and(|records| records.contains(id)),
+            None => !self.records.get(namespace)
+                .is_some_and(|kinds| kinds.values().any(|records| records.contains(id))),
         };
         meant.then(|| self.ids.get(namespace)?.get(id)).flatten()
     }
@@ -951,11 +957,27 @@ impl Revisions {
     }
 }
 
+/// Whether an operation's schema has the field at `path`.
+fn declares(schema: &Value, path: &str) -> bool {
+    let (field, rest) = path.split_once('.').unwrap_or((path, ""));
+    let inner = if field == "*" { &schema["additionalProperties"] } else { &schema["properties"][field] };
+    (inner.is_object() && (rest.is_empty() || declares(inner, rest)))
+        || schema["items"].is_object() && declares(&schema["items"], path)
+        || ["oneOf", "anyOf"].iter()
+            .any(|one| schema[*one].as_array().is_some_and(|all| all.iter().any(|inner| declares(inner, path))))
+}
+
 /// Replace what `new` answers for in the strings at `path`: each entry of a list on the way, and
 /// every field where the path says `*`.
 fn point_revisions<'a>(value: &mut Value, path: &str, new: &impl Fn(&str) -> Option<&'a String>) {
     if let Value::Array(list) = value {
-        return list.iter_mut().for_each(|v| point_revisions(v, path, new));
+        // A set is written in the order of its IDs, so it is put in that order again.
+        let set = path.is_empty() && list.windows(2).all(|w| w[0].as_str() < w[1].as_str());
+        list.iter_mut().for_each(|v| point_revisions(v, path, new));
+        if set {
+            list.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        }
+        return;
     }
     let (field, rest) = path.split_once('.').unwrap_or((path, ""));
     match value {
@@ -1088,6 +1110,14 @@ pub struct CopyPlan {
 }
 
 impl CopyPlan {
+    /// What the plan moves, as one value: equal only while the library it is of has not changed.
+    pub fn fingerprint(&self) -> TransferResult<String> {
+        let rows: Vec<_> = self.operations.iter()
+            .map(|op| json!([op.namespace, op.operation_id, op.signed_body_digest, op.position()]))
+            .collect();
+        Ok(digest(&crate::v05::encoding::canonical(&json!(rows))?))
+    }
+
     pub(super) fn operations(&self) -> &[VerifiedOperation] {
         &self.operations
     }
@@ -1488,7 +1518,8 @@ impl Account {
             let new = output_id(self.id().projection_id(), &op.namespace, &key, "0")
                 .map_err(|e| malformed(e.to_string()))?;
             if let Some(id) = op.payload["id"].as_str() {
-                out.records.entry(op.namespace.clone()).or_default().insert(id.to_owned());
+                out.records.entry(op.namespace.clone()).or_default()
+                    .entry(op.kind.clone()).or_default().insert(id.to_owned());
             } else if op.declared {
                 out.items.entry(op.namespace.clone()).or_default().insert(op.operation_id.clone(), op.kind.clone());
             }
@@ -1604,12 +1635,7 @@ impl Account {
         }
     }
 
-    /// The operations of the parts this member reads.
-    pub(super) fn scoped_operations(&self) -> TransferResult<Vec<VerifiedOperation>> {
-        self.read_import_operations(true, None)
-    }
-
-    pub(super) fn imported_children(&self, op: &VerifiedOperation) -> TransferResult<Vec<VerifiedOperation>> {
+    fn imported_children(&self, op: &VerifiedOperation) -> TransferResult<Vec<VerifiedOperation>> {
         if op.kind != BATCH_KIND || op.omission.is_some() {
             return Ok(vec![op.clone()]);
         }
@@ -1835,7 +1861,8 @@ impl Account {
             let [by_writer, by_copy] = states;
             let already = !op.declared && conflicts(by_writer, &view, &writer);
             (view.author, view.author_label, view.origin) = ("0".repeat(32), String::new(), "person".into());
-            if conflicts(by_copy, &view, &context) && !already {
+            // One that stops being a conflict would take effect in the copy and never did here.
+            if conflicts(by_copy, &view, &context) != already {
                 set_aside.insert(op.operation_id.clone());
             }
         }
@@ -2271,31 +2298,34 @@ impl Account {
         Ok(batches)
     }
 
-    /// The namespaces this member cannot read.
-    fn unread_scope(&self) -> BTreeSet<&str> {
-        self.d.auth.namespaces().iter().map(String::as_str)
-            .filter(|ns| self.scope.as_ref().is_some_and(|scope| !scope.contains(*ns))
-                || self.authorize(ns, crate::v05::terms::Access::Read).is_some()
-                || self.access(ns).is_some())
-            .collect()
-    }
-
-    /// Whether `op` links to an item of an append kind in one of `spaces`. Such an item is named by
-    /// its operation ID, which changes in another library: who can't read it can't say to what.
-    fn links_to_an_item_of(&self, op: &VerifiedOperation, spaces: &BTreeSet<&str>) -> bool {
+    /// Whether `op` links to an item of an append kind that `revisions` does not have. Such an item is
+    /// named by its operation ID, which changes in another library: who can't read it can't say to
+    /// what.
+    fn links_past(&self, op: &VerifiedOperation, revisions: &Revisions) -> bool {
         let Some(kind) = self.d.auth.kinds(&op.namespace).and_then(|kinds| kinds.get(&op.kind)) else {
             return false;
         };
         let found = std::cell::Cell::new(false);
-        kind.point_links(&mut op.payload.clone(), |ns, kind, _| {
+        kind.point_links(&mut op.payload.clone(), |ns, name, id| {
             let ns = ns.unwrap_or(&op.namespace);
             let item = || self.d.auth.kinds(ns)
-                .and_then(|kinds| kinds.get(kind?))
+                .and_then(|kinds| kinds.get(name?))
                 .is_some_and(|kind| kind.merge == crate::v05::kinds::Merge::Append);
-            found.set(found.get() || (spaces.contains(ns) && item()));
+            found.set(found.get() || (item() && revisions.item(ns, name, id).is_none()));
             None
         });
         found.get()
+    }
+
+    /// Whether both libraries read every field of `op` as the same type. A text in one that is a
+    /// link in the other would be changed, or a link left as it is.
+    fn same_fields(&self, into: &Account, op: &VerifiedOperation) -> bool {
+        let fields = |account: &Account| account.d.auth.kinds(&op.namespace)
+            .and_then(|kinds| kinds.get(&op.kind))
+            .map(|kind| op.payload.as_object().into_iter().flatten()
+                .map(|(name, _)| kind.fields.get(name).map(|field| field.ty))
+                .collect::<Vec<_>>());
+        fields(self) == fields(into)
     }
 
     fn prepare_bring_in(
@@ -2353,10 +2383,10 @@ impl Account {
                 .or_default() += issue.count;
             false
         });
-        let unread = from.unread_scope();
         source.retain(|op| {
             let admitted = may_write(&op.namespace, &op.kind)
-                && !from.links_to_an_item_of(op, &unread)
+                && !from.links_past(op, &revisions)
+                && from.same_fields(into, op)
                 && (!may_import
                     || member.is_some_and(|m| m.terms.conditions().is_none())
                     || into.d.auth.kinds(&op.namespace).is_none())
@@ -2786,4 +2816,33 @@ impl Account {
 
 fn conflicts(projection: &crate::domain::ProjectionState) -> usize {
     projection.conflict_count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a field the operation declares holds references, and a set stays in the order of its IDs.
+    #[test]
+    fn a_reference_moves_only_where_its_operation_declares_it() {
+        let schema = json!({"properties": {
+            "expect": {"type": ["string", "null"]},
+            "resolves": {"type": "array", "items": {"type": "string"}},
+            "changes": {"type": "array", "items": {"properties": {"expect": {"type": "string"}}}},
+            "inputs": {"type": "object", "additionalProperties": {"type": "string"}},
+        }});
+        for (path, declared) in [("expect", true), ("resolves", true), ("changes.expect", true),
+            ("inputs.*", true), ("changes.value", false), ("parents", false), ("metadata.expect", false)]
+        {
+            assert_eq!(declares(&schema, path), declared, "{path}");
+        }
+        let ids: BTreeMap<_, _> = [("a", "z"), ("b", "y")].map(|(old, new)| (old.to_owned(), new.to_owned())).into();
+        let mut payload = json!({"title": "a", "expect": "a", "resolves": ["a", "b"], "order": ["b", "a"],
+            "changes": [{"expect": "b", "value": "b"}], "inputs": {"a": "a"}});
+        for path in ["expect", "resolves", "order", "changes.expect", "inputs.*"] {
+            point_revisions(&mut payload, path, &|id| ids.get(id));
+        }
+        assert_eq!(payload, json!({"title": "a", "expect": "z", "resolves": ["y", "z"], "order": ["y", "z"],
+            "changes": [{"expect": "y", "value": "b"}], "inputs": {"a": "z"}}));
+    }
 }

@@ -2136,16 +2136,16 @@ fn records_held_for_a_newer_authority_are_named_before_a_move() {
     let rekeyed = run(&mut f.account, &f.host, action);
     let mut a = member_session(&f, &agent);
     let mut written = write_note(&mut a, &mut f.host, "b", "T");
-    assert!(behind.held_back(&[&behind], &[]).is_empty());
+    assert!(behind.held_back(&[&behind], &[], &[]).is_empty());
     written.entries.clear();
     let now = behind.now_ms();
     merge_done(&mut behind, &written, now);
-    let held = behind.held_back(&[&behind], &[]);
+    let held = behind.held_back(&[&behind], &[], &[]);
     assert_eq!(held.values().sum::<usize>(), 1, "{held:?}");
     assert!(!held.contains_key("held:revokedBackdated"), "{held:?}");
     merge_done(&mut behind, &rekeyed, now);
     // In effect now; that it holds no key to read it with is what `unread` names.
-    assert!(behind.held_back(&[&behind], &behind.unread(&[&behind])).is_empty());
+    assert!(behind.held_back(&[&behind], &[], &behind.unread(&[&behind])).is_empty());
 }
 
 /// A reader with only the key after a change of keys opens none of what was written before it, so

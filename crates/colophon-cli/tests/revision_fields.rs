@@ -41,8 +41,8 @@ fn every_field_that_holds_an_operations_id_is_named() {
         let holds = |path: &&String| names.iter().any(|name| *path == name || path.ends_with(&format!(".{name}")));
         let found: BTreeSet<_> = found.iter().filter(holds).map(String::as_str).collect();
         let named: BTreeSet<_> = module.revision_fields().iter()
-            .chain(module.record_or_revision_fields())
             .copied()
+            .chain(module.record_or_revision_fields().iter().map(|(path, _)| *path))
             .filter(|path| !["expect", "resolves"].contains(path) || found.contains(path))
             .collect();
         assert_eq!(found, named, "{namespace}");

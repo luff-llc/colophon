@@ -115,7 +115,8 @@ pub trait DomainModule: Send + Sync {
 
     /// Like [`Self::revision_fields`], for fields that name either a record by its own `id`, which
     /// a move keeps, or the operation that wrote it. The record comes first, as it does in a read.
-    fn record_or_revision_fields(&self) -> &'static [&'static str] {
+    /// Beside each, the kind of operation that makes such a record; empty is the operation's own.
+    fn record_or_revision_fields(&self) -> &'static [(&'static str, &'static str)] {
         &[]
     }
 
