@@ -2972,7 +2972,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() and 0xFFFF) != 62483) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() and 0xFFFF) != 45303) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() and 0xFFFF) != 13329) {
@@ -5730,8 +5730,8 @@ public interface AccountEngineInterface {
     fun `unlockEpochsBeforeLoad`(`answers`: List<EpochAnswer>): Changes
     
     /**
-     * The key whose device does the library's upkeep in the background: the first that signed its
-     * latest change of law, so two devices never race to record it.
+     * The key whose device does the library's upkeep in the background: of those that may do it,
+     * the one that signed the latest change of law, so two devices never race to record it.
      */
     fun `upkeepFallsTo`(): kotlin.String?
     
@@ -8225,8 +8225,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * The key whose device does the library's upkeep in the background: the first that signed its
-     * latest change of law, so two devices never race to record it.
+     * The key whose device does the library's upkeep in the background: of those that may do it,
+     * the one that signed the latest change of law, so two devices never race to record it.
      */
     @Throws(AccountException::class)override fun `upkeepFallsTo`(): kotlin.String? {
             return FfiConverterOptionalString.lift(
