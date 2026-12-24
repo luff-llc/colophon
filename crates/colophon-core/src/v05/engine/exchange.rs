@@ -724,6 +724,40 @@ impl<S: RecordSource> Engine<S> {
         self.account.begin_home_call(key, &call, request_id)
     }
 
+    /// Prepare the call for a request the host makes itself, outside a pass, to the home at
+    /// `audience` (its base URL): `method`, `path` (empty for the base itself) and exactly `body`,
+    /// signed by this session's own `key`. The purpose is the one the home takes for that request,
+    /// `asOf` an entry the home is known to hold, and [`Engine::finish_write`] judges the call by
+    /// the home's own rule, so registering this key's own notice route needs no service grant.
+    pub fn begin_home_call(
+        &self,
+        audience: &str,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        key: &[u8],
+        request_id: [u8; 32],
+    ) -> Result<crate::v05::account::PendingAction> {
+        self.check_ready()?;
+        self.account.refuse_call_if_stopped()?;
+        let audience = base_of(audience);
+        let acked = self
+            .account
+            .homes()
+            .into_iter()
+            .find(|i| i.endpoints.iter().any(|e| base_of(e) == audience))
+            .and_then(|i| self.exchange.homes.get(&i.id))
+            .map_or(0, |h| h.acked);
+        let call = crate::v05::account::HomeCall {
+            audience,
+            method: method.to_string(),
+            path: path.to_string(),
+            body_sha256: super::hex(&super::sha(body)),
+            as_of: (acked > 0).then_some(acked),
+        };
+        self.account.begin_home_call(key, &call, request_id)
+    }
+
     /// The next request of a pass with `home`, a request that needs its own call, whether one is
     /// outstanding, or that the pass is done. A pass is strictly ordered: authority before
     /// records before live state before blobs. After `Done` the next call starts a new pass.

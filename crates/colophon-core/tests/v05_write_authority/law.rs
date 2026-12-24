@@ -564,6 +564,83 @@ fn delayed_recovery_uses_the_home_recording_and_respects_veto() {
     check_recorded_law_delay(true);
 }
 
+#[test]
+fn every_home_tells_of_a_waiting_change_until_the_time_its_first_recording_gives() {
+    let f = fixture();
+    let (mut chain, _) = account_with_homes(&f, &[(key(40), key(41)), (key(42), key(43))]);
+    let mut slow = chain.state().law_in_force().clone();
+    slow.amend = Validator::Key(f.a.id.clone());
+    slow.amend_delay = 20;
+    adopt(&mut chain, &slow, &[], &[&f.a]);
+    let current = chain.state();
+    let mut wanted = current.law_in_force().clone();
+    wanted.amend = Validator::Key(f.b.id.clone());
+    let statement = authority::statement(&current, &wanted);
+    let proposal = vote(&current, authority::Change::Propose(&wanted), &statement, &[], &f.a);
+    let id = body_digest_of_env(&proposal);
+    let first = current.main_home().unwrap();
+    let (a, b) = if first == key(40).id { (key(40), key(42)) } else { (key(42), key(40)) };
+    let recorded = current.last_issued_ms() + 7;
+    let due = recorded + 20 * SEC;
+    let open = |h: &Key| home::HomeState::new(h.id.clone(), &chain.objects, vec![], recorded).unwrap();
+    let told = |before: &home::HomeState, after: &home::HomeState, now| {
+        home::proposal_notices(before, after, now)
+            .into_iter()
+            .map(|n| (n.object, n.kind, n.deadline))
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![(id.clone(), "proposal", format_date(due))];
+
+    // The home that orders changes counts from its own recording, signed or not yet.
+    let home_a = open(&a);
+    let at_a = home::admit(&home_a, &proposal, &format_date(recorded));
+    assert!(at_a.result.is_ok(), "{:?}", at_a.result);
+    assert_eq!(told(&home_a, &at_a.state, recorded), expected);
+    let signed = receipt(current.account().as_str(), &a, &id, recorded);
+    let finished =
+        home::finish_receipt(&at_a.state, &id, &signed, &format_date(recorded)).unwrap();
+    assert_eq!(told(&home_a, &finished, recorded), expected);
+    assert_eq!(told(&at_a.state, &finished, recorded), vec![], "told once");
+
+    // Another home that hears of it later uses the same time, not its own clock.
+    let home_b = open(&b);
+    let catch_up = |now| {
+        let r = home::admit_with_receipts(
+            &home_b, &proposal, &[], std::slice::from_ref(&signed), &format_date(now));
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        r.state
+    };
+    let later = recorded + 5 * SEC;
+    assert_eq!(told(&home_b, &catch_up(later), later), expected);
+
+    // Once the delay is over, or the same page brings the enactment, nothing waits.
+    let after = recorded + 60 * SEC;
+    let caught_up = catch_up(after);
+    assert_eq!(told(&home_b, &caught_up, after), vec![]);
+    chain.objects.entries.push(proposal.clone());
+    let enact = envelope(&authority::enact_body(&chain.state(), &id, due).unwrap(), None, &[], &[])
+        .unwrap();
+    let covering = head(
+        current.account().as_str(), &a, chain.seq() + 1, &body_digest_of_env(&enact), due + SEC);
+    let covered = home::admit(&caught_up, &covering, &format_date(after));
+    let enacted = home::admit(&covered.state, &enact, &format_date(after));
+    assert!(enacted.result.is_ok(), "{:?}", enacted.result);
+    assert_eq!(told(&home_b, &enacted.state, after), vec![]);
+
+    // So does a cancellation in the same page, however much of the delay is left.
+    let cancel = vote_at(
+        &chain.state(),
+        authority::Change::Cancel,
+        &authority::cancel_statement(&chain.state()),
+        &[],
+        &f.a,
+        recorded + 1,
+    );
+    let cancelled = home::admit(&finished, &cancel, &format_date(recorded + 1));
+    assert!(cancelled.result.is_ok(), "{:?}", cancelled.result);
+    assert_eq!(told(&home_a, &cancelled.state, recorded + 1), vec![]);
+}
+
 fn check_recorded_law_delay(recovery: bool) {
     let f = fixture();
     let (mut chain, h, _) = account_with_home(&f);

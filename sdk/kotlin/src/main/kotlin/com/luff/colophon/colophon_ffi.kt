@@ -1171,6 +1171,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_call(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_home_call(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_link(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_abort(
@@ -1833,6 +1835,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_accept_seed_transfer(`ptr`: Long,`key`: Long,`pairing`: Long,`sealed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_call(`ptr`: Long,`key`: RustBuffer.ByValue,`links`: RustBuffer.ByValue,`audience`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_home_call(`ptr`: Long,`audience`: RustBuffer.ByValue,`method`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_link(`ptr`: Long,`prior`: RustBuffer.ByValue,`toSigning`: RustBuffer.ByValue,`termsJson`: RustBuffer.ByValue,`notBeforeMs`: Long,`expiresMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -2968,6 +2972,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_call() and 0xFFFF) != 12728) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_home_call() and 0xFFFF) != 34467) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_link() and 0xFFFF) != 48167) {
@@ -5726,6 +5733,14 @@ public interface AccountEngineInterface {
     fun `beginCall`(`key`: kotlin.ByteArray, `links`: List<ByteString>, `audience`: kotlin.String, `purpose`: kotlin.String, `argsJson`: kotlin.String, `target`: CallTarget, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * Prepare the call for a request the host itself makes, outside a pass, to the home at base
+     * URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+     * and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+     * ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+     */
+    fun `beginHomeCall`(`audience`: kotlin.String, `method`: kotlin.String, `path`: kotlin.String, `body`: kotlin.ByteArray, `key`: kotlin.ByteArray, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
      * Prepare a link (§12): `prior` the chain so far, `to_signing` the next key, `terms_json`
      * the narrowed terms. No entropy. `finish` returns the link envelope as `artifact`.
      */
@@ -8286,6 +8301,32 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`purpose`),
         FfiConverterString.lower(`argsJson`),
         FfiConverterTypeCallTarget.lower(`target`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Prepare the call for a request the host itself makes, outside a pass, to the home at base
+     * URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+     * and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+     * ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+     */
+    @Throws(AccountException::class)override fun `beginHomeCall`(`audience`: kotlin.String, `method`: kotlin.String, `path`: kotlin.String, `body`: kotlin.ByteArray, `key`: kotlin.ByteArray, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_home_call(
+        it,
+        
+        FfiConverterString.lower(`audience`),
+        FfiConverterString.lower(`method`),
+        FfiConverterString.lower(`path`),
+        FfiConverterByteArray.lower(`body`),
+        FfiConverterByteArray.lower(`key`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
