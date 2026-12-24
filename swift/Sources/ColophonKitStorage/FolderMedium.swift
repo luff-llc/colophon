@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 
 /// The file-backed record medium: a folder in the app's private container, an App Group or iCloud.
 ///
@@ -8,22 +9,26 @@ import Foundation
 /// folder (`.colophon.nosync/`, which iCloud does not sync):
 ///
 /// 1. under an exclusive lock (`flock` on `.colophon.nosync/lock`, inside `NSFileCoordinator` when coordinated),
-///    any batch an earlier process left behind is completed or discarded, and every conflict is checked;
-/// 2. every file of the batch is written (0600) and synchronised in a staging directory `.colophon.nosync/<id>/`;
-/// 3. a batch record naming each path, its staged file, digest and size is written, synchronised and renamed to
-///    `<id>.record`, and the journal directory is synchronised: this is the commit point;
-/// 4. each file moves into place (`linkat` for an immutable record, `renameat` of a fresh link for a live slot,
-///    so the staged copy stays until the end), each parent directory synchronised;
-/// 5. the record is removed, then the staging directory.
+///    any batch an earlier process left behind is completed, and every conflict is checked;
+/// 2. the batch record, every path with its bytes, is written twice (0600) and synchronised in a directory
+///    `.colophon.nosync/<id>/`, and so is each file as it will be moved, after the directory it goes to is made: a full
+///    disk fails here, where nothing is published;
+/// 3. the directory is renamed to `<id>.batch`: this is the commit point. The journal directory is then synchronised, so
+///    that the rename also outlasts a power cut; when that fails, the write says so (`StorageError.recorded`);
+/// 4. each file is moved into place (onto a free path for an immutable record, over the earlier file for a live slot),
+///    and each parent directory is synchronised;
+/// 5. the directory loses its `.batch` name, and is removed.
 ///
-/// On every later open (the first listing, read or write of any process), a record whose staged files are all
-/// present and match their digests is completed; a record that does not is discarded with its staged files;
-/// staging directories without a record (a batch that failed or died before its commit point) are removed.
-/// A failure before the commit point removes the staged files and throws; if that removal fails too, the error
-/// says so and the next open removes them. A failure after the commit point throws `unavailable` and leaves the
-/// record: the next open of any process completes the batch. An immutable file that appears with other bytes while
-/// a recorded batch moves into place (only a writer outside this protocol can do that) is a `conflict`: the
-/// entries this batch linked are unlinked again and the batch is discarded.
+/// **A recorded batch only goes forward.** The next open (the first listing, read or write of any process) puts in place
+/// what isn't yet, from either copy of the record (a staged file that isn't whole is written again). Nothing is taken back. An immutable file that appears with other bytes
+/// after the batch was recorded (only a writer outside this protocol can do that) stays, and the rest goes in. Only when
+/// both copies are lost or damaged can a batch not be completed: its directory is renamed to `<id>.aside` with a fault
+/// in the log, and the library opens. A directory without the `.batch` name never reached the commit point, or is
+/// complete, and is removed.
+///
+/// A failure before the commit point removes the directory and throws; if that removal fails too, the error says so and
+/// the next open removes it. After the commit point `StorageError.recorded` names what of the batch is not stored: every
+/// other write of it is in place, or will be at the next open.
 ///
 /// **Readers never see half a batch.** Listings and reads take the same lock, shared: they wait while a batch
 /// moves into place, and a reader that finds a batch record completes it (exclusively) before it reads.
@@ -570,6 +575,8 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
 
     // MARK: Writing
 
+    private static let log = Logger(subsystem: "works.luff.colophon", category: "storage")
+
     public func write(_ writes: [MediumWrite]) throws {
         for item in writes {
             guard item.bytes.count <= RecordPaths.maximumBytes else { throw StorageError.limitExceeded }
@@ -596,7 +603,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         // Nothing is staged until no write conflicts.
         // A path written twice keeps its last bytes, at the position of its last write. Superseded slots are
         // emptied in place (found through `slot`) and dropped at the end, so this stays linear in the batch.
-        var slots: [(path: String, bytes: Data, replace: Bool)?] = []
+        var slots: [BatchRecord.Entry?] = []
         var slot: [String: Int] = [:]
         var pending: [String: Data] = [:]
         var packed: [Pack]? // listed once per batch, when first needed
@@ -611,134 +618,125 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
             if previous != nil, !RecordPaths.isReplaceable(item.path) { throw StorageError.conflict(item.path) }
             if let index = slot[item.path] { slots[index] = nil }
             slot[item.path] = slots.count
-            slots.append((item.path, item.bytes, RecordPaths.isReplaceable(item.path))); pending[item.path] = item.bytes
+            slots.append(.init(path: item.path, bytes: item.bytes)); pending[item.path] = item.bytes
         }
         let plan = slots.compactMap { $0 }
         guard !plan.isEmpty else { return }
-        let id = UUID().uuidString.lowercased()
-        var record = BatchRecord(entries: [])
+        let record = BatchRecord(id: UUID().uuidString.lowercased(), entries: plan)
+        let staging: DirectoryHandle
         do {
-            guard let staging = try journal.directory(id, create: true) else { throw StorageError.unavailable("Cannot create the batch staging directory") }
-            var entries: [BatchRecord.Entry] = []
-            for (index, item) in plan.enumerated() {
-                let name = String(index)
-                try staging.create(name, bytes: item.bytes)
-                entries.append(BatchRecord.Entry(path: item.path, staged: name, digest: Self.digest(item.bytes), size: item.bytes.count, replace: item.replace))
+            guard let made = try journal.directory(record.id, create: true) else { throw StorageError.unavailable("Cannot create the batch staging directory") }
+            staging = made
+            let encoded = try record.encoded()
+            for (index, copy) in BatchRecord.copies.enumerated() {
+                try staging.create(copy, bytes: encoded)
                 try step(.staged(index))
             }
+            for (index, entry) in plan.enumerated() {
+                // What is in the way there now is looked at once the batch is recorded (`place`).
+                do { _ = try resolveParent(root, entry.path, create: true) } catch StorageError.invalidPath {}
+                try staging.create(Self.staged(index), bytes: entry.bytes)
+            }
+            try step(.staged(BatchRecord.copies.count))
             try staging.sync()
-            record = BatchRecord(entries: entries)
-            let encoded = try JSONEncoder().encode(record)
-            try journal.remove(id + ".record.tmp")
-            try journal.create(id + ".record.tmp", bytes: encoded)
-            guard renameat(journal.fd, id + ".record.tmp", journal.fd, id + ".record") == 0 else { throw FolderFiles.failure(errno, "batch record") }
-            try journal.sync()
+            guard renameat(journal.fd, record.id, journal.fd, record.id + Self.batchSuffix) == 0 else { throw FolderFiles.failure(errno, "batch") }
         } catch {
             // Before the commit point: nothing is published. Remove what was staged.
             do {
                 try step(.rollback)
-                try journal.remove(id + ".record.tmp")
-                try journal.remove(id + ".record")
-                try journal.removeDirectory(id)
+                try journal.removeDirectory(record.id)
             } catch let cleanup {
                 throw StorageError.unavailable("The batch was not published (\(Self.describe(error))), and its staged files could not be removed (\(Self.describe(cleanup))); the next open removes them")
             }
             throw error
         }
-        try step(.recorded)
-        do { try complete(id, record, root: root, journal: journal) }
-        catch StorageError.conflict(let path) { throw StorageError.conflict(path) }
-        catch let pending as DownloadPending { throw pending }
-        catch { throw StorageError.unavailable("The batch is recorded and will be completed on the next open: \(Self.describe(error))") }
+        var missing: [String] = []
+        do {
+            try journal.sync()
+            try step(.recorded)
+            try complete(record, staging, checked: true, root: root, journal: journal, missing: &missing)
+        } catch {
+            throw StorageError.recorded(missing: missing, error is DownloadPending ? "iCloud download pending" : Self.describe(error))
+        }
+        if !missing.isEmpty { throw StorageError.recorded(missing: missing, "another program's file is there") }
     }
 
-    /// Moves every entry of a recorded batch into place, then removes the record and the staging directory.
-    /// Idempotent: an entry already in place with its bytes is left as it is. A conflicting immutable file undoes the
-    /// links this call made, discards the batch and throws `conflict`.
-    private func complete(_ id: String, _ record: BatchRecord, root: DirectoryHandle, journal: DirectoryHandle) throws {
-        guard let staging = try journal.directory(id, create: false) else { throw StorageError.unavailable("The staging directory of batch \(id) is missing") }
-        var linked: [(DirectoryHandle, String)] = []
-        // Each parent directory is synchronised once, after every entry is in place and before the record is removed
-        // (the batch stays recorded until then, so an interrupted batch is completed on the next open).
-        var parents: [String] = []
-        var parentHandles: [String: DirectoryHandle] = [:]
+    private static let batchSuffix = ".batch"
+    private static let asideSuffix = ".aside"
+    /// The name entry `index` of a batch has until it is moved into place.
+    private static func staged(_ index: Int) -> String { "file-\(index)" }
+
+    /// Puts every entry of a recorded batch in place, then retires the batch. Idempotent: an entry already in place with
+    /// its bytes is left as it is. `missing` takes the paths where another writer's file stays. `checked`: this
+    /// process has just written the staged files; an earlier one's are compared with the record first.
+    private func complete(
+        _ record: BatchRecord, _ staging: DirectoryHandle, checked: Bool = false, root: DirectoryHandle, journal: DirectoryHandle, missing: inout [String]
+    ) throws {
+        // Each parent directory is synchronised once, after every entry is in place and before the batch is retired
+        // (it stays recorded until then, so an interrupted batch is completed on the next open).
+        var parents: [String: DirectoryHandle] = [:]
         for (index, entry) in record.entries.enumerated() {
-            let (parentHandle, leaf) = try resolveParent(root, entry.path, create: true)
-            guard let parent = parentHandle else { throw StorageError.unavailable("Cannot create the directory of \(entry.path)") }
-            if entry.replace {
-                let moving = entry.staged + ".move"
-                try staging.remove(moving)
-                guard linkat(staging.fd, entry.staged, staging.fd, moving, 0) == 0 else { throw FolderFiles.failure(errno, entry.path) }
-                guard renameat(staging.fd, moving, parent.fd, leaf) == 0 else { throw FolderFiles.failure(errno, entry.path) }
-            } else if linkat(staging.fd, entry.staged, parent.fd, leaf, 0) == 0 {
-                linked.append((parent, leaf))
-            } else {
-                guard errno == EEXIST else { throw FolderFiles.failure(errno, entry.path) }
-                // Only a verified mismatch is a conflict. A failed read (or a file that
-                // disappeared since linkat) must leave this batch recorded for retry.
-                guard let bytes = try readRecord(parent, leaf, entry.path, maximumBytes: RecordPaths.maximumBytes) else {
-                    throw StorageError.unavailable("Cannot confirm the existing record at \(entry.path)")
-                }
-                guard bytes.count == entry.size, Self.digest(bytes) == entry.digest else {
-                    for (directory, name) in linked.reversed() { try directory.remove(name); try directory.sync() }
-                    try journal.remove(id + ".record")
-                    try journal.sync()
-                    try? journal.removeDirectory(id)
-                    throw StorageError.conflict(entry.path)
-                }
-            }
-            let parentPath = String(entry.path.dropLast(leaf.count))
-            if parentHandles.updateValue(parent, forKey: parentPath) == nil { parents.append(parentPath) }
+            if let (parent, leaf) = try place(entry, Self.staged(index), staging, checked: checked, root: root) { parents[String(entry.path.dropLast(leaf.count))] = parent }
+            else { missing.append(entry.path) }
             try step(.applied(index))
         }
-        for parentPath in parents { try parentHandles[parentPath]?.sync() }
-        try journal.remove(id + ".record")
+        for parent in parents.values { try parent.sync() }
+        guard renameat(journal.fd, record.id + Self.batchSuffix, journal.fd, record.id) == 0 else { throw FolderFiles.failure(errno, "batch") }
         try journal.sync()
         try step(.recordRemoved)
-        // The batch is complete; leftover staged files are garbage the next open removes.
-        try? journal.removeDirectory(id)
+        // The batch is complete; what is left of it is garbage the next open removes.
+        try? journal.removeDirectory(record.id)
     }
 
-    /// Completes or discards every batch an earlier process left, and removes staging that never reached a record.
-    private func recover(_ root: DirectoryHandle, _ journal: DirectoryHandle) throws {
-        let entries = try journal.entries()
-        for entry in entries where entry.name.hasSuffix(".record") && entry.isRegular {
-            let id = String(entry.name.dropLast(7))
-            let bytes = try journal.read(entry.name, maximumBytes: 16 * 1024 * 1024)
-            if let bytes, let record = try? JSONDecoder().decode(BatchRecord.self, from: bytes), record.version == 1,
-               try stagedFilesAreValid(record, id: id, journal: journal) {
-                do { try complete(id, record, root: root, journal: journal) }
-                catch StorageError.conflict { continue } // discarded by `complete`: another writer's bytes are there
-            } else {
-                try journal.removeDirectory(id)
-                try journal.remove(entry.name)
-                try journal.sync()
+    /// Puts one entry in place and returns where; nil when something else is there that a batch never replaces.
+    private func place(
+        _ entry: BatchRecord.Entry, _ staged: String, _ staging: DirectoryHandle, checked: Bool, root: DirectoryHandle
+    ) throws -> (DirectoryHandle, String)? {
+        let replace = RecordPaths.isReplaceable(entry.path)
+        while true {
+            let parent: DirectoryHandle?, leaf: String, held: Data?
+            do {
+                (parent, leaf) = try resolveParent(root, entry.path, create: true)
+                held = try parent.flatMap { try readRecord($0, leaf, entry.path, maximumBytes: RecordPaths.maximumBytes) }
+            } catch StorageError.invalidPath { return nil } // a link, a directory, or a file where a directory belongs
+            catch StorageError.limitExceeded { return nil }
+            guard let parent else { throw StorageError.unavailable("Cannot create the directory of \(entry.path)") }
+            if held == entry.bytes { return (parent, leaf) }
+            if held != nil, !replace { return nil }
+            if !checked, try staging.read(staged, maximumBytes: .max) != entry.bytes {
+                try staging.remove(staged)
+                try staging.create(staged, bytes: entry.bytes)
             }
-        }
-        for entry in try journal.entries() {
-            if entry.isDirectory, !(try journalHasRecord(journal, entry.name)) { try journal.removeDirectory(entry.name) }
-            else if entry.name.hasSuffix(".record.tmp") { try journal.remove(entry.name) }
+            if renameatx_np(staging.fd, staged, parent.fd, leaf, replace ? 0 : UInt32(RENAME_EXCL)) == 0 { return (parent, leaf) }
+            // Another writer's file came first: look at it.
+            guard errno == EEXIST else { throw FolderFiles.failure(errno, entry.path) }
         }
     }
 
-    private func journalHasRecord(_ journal: DirectoryHandle, _ id: String) throws -> Bool {
-        try journal.info(id + ".record") != nil
-    }
-
-    // Missing or corrupt bytes invalidate the batch. An I/O error leaves its validity unknown.
-    private func stagedFilesAreValid(_ record: BatchRecord, id: String, journal: DirectoryHandle) throws -> Bool {
-        guard let staging = try journal.directory(id, create: false) else { return false }
-        for entry in record.entries {
-            guard (try? RecordPaths.validate(entry.path)) != nil, !entry.staged.contains("/"), !entry.staged.hasPrefix("."),
-                  let bytes = try staging.read(entry.staged, maximumBytes: RecordPaths.maximumBytes),
-                  bytes.count == entry.size, Self.digest(bytes) == entry.digest else { return false }
+    /// Completes every batch an earlier process left, and removes what never reached the commit point.
+    private func recover(_ root: DirectoryHandle, _ journal: DirectoryHandle) throws {
+        for entry in try journal.entries() where Self.isLeftover(entry) {
+            guard entry.name.hasSuffix(Self.batchSuffix) else { try journal.removeDirectory(entry.name); continue }
+            let id = String(entry.name.dropLast(Self.batchSuffix.count))
+            guard let staging = try journal.directory(entry.name, create: false) else { continue }
+            guard let record = try BatchRecord.read(staging, id: id) else {
+                Self.log.fault("A storage batch is set aside: neither copy of its record is whole")
+                guard renameat(journal.fd, entry.name, journal.fd, id + Self.asideSuffix) == 0 else { throw FolderFiles.failure(errno, "batch") }
+                try journal.sync()
+                continue
+            }
+            try journal.sync() // the process that recorded it may have stopped before it did
+            var missing: [String] = []
+            try complete(record, staging, root: root, journal: journal, missing: &missing)
+            if !missing.isEmpty { Self.log.error("A storage batch was completed except where another writer's files are") }
         }
-        return true
     }
 
-    /// Anything in the journal besides its lock: a record, a staging directory, a temporary record.
+    /// A batch to complete or staging to remove: neither the lock nor a batch set aside.
+    private static func isLeftover(_ entry: DirectoryHandle.Entry) -> Bool { entry.isDirectory && !entry.name.hasSuffix(asideSuffix) }
+
     private func hasLeftovers(_ journal: DirectoryHandle) throws -> Bool {
-        try journal.entries().contains { $0.name != "lock" }
+        try journal.entries().contains(where: Self.isLeftover)
     }
 
     private func openJournal(_ root: DirectoryHandle) throws -> DirectoryHandle {

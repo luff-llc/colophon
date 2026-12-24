@@ -48,30 +48,6 @@ private final class SnapshotFailingMedium: RecordMedium, @unchecked Sendable {
     func changes() -> AsyncStream<Void> { base.changes() }
 }
 
-/// A store whose next write fails without writing anything. With `unreadable`, the listing that looks the written
-/// paths up again fails once too, so the outcome cannot be told.
-private final class UnverifiableMedium: RecordMedium, @unchecked Sendable {
-    let base = MemoryMedium()
-    private let lock = NSLock()
-    private var armed = false, unreadable = false, failing = false
-    func arm(unreadable: Bool) { lock.withLock { armed = true; self.unreadable = unreadable } }
-    func listing() throws -> [MediumEntry] { try base.listing() }
-    func listing(prefix: String) throws -> [MediumEntry] {
-        if lock.withLock({ let fail = failing; failing = false; return fail }) { throw StorageError.unavailable("the lookup failed") }
-        return try base.listing(prefix: prefix)
-    }
-    func read(_ path: String) throws -> Data { try base.read(path) }
-    func readBlob(_ path: String) throws -> Data { try base.readBlob(path) }
-    func write(_ writes: [MediumWrite]) throws {
-        if lock.withLock({ () -> Bool in
-            guard armed else { return false }
-            armed = false; failing = unreadable; return true
-        }) { throw StorageError.unavailable("the disk went away") }
-        try base.write(writes)
-    }
-    func changes() -> AsyncStream<Void> { base.changes() }
-}
-
 /// A store that, once armed, refuses the write `failing` calls later (0 is the next one) and writes nothing for it.
 private final class CountingMedium: RecordMedium, @unchecked Sendable {
     let base = MemoryMedium()
@@ -209,23 +185,18 @@ private final class CountingMedium: RecordMedium, @unchecked Sendable {
     }
 
 
-    /// A failed store write whose paths are absent when looked up again throws the store's own error; one whose lookup
-    /// fails too is reported as possibly recorded. Either way the next refresh shows nothing was written.
-    @Test(arguments: [false, true]) func aFailedWriteIsSettledByLookingItsPathsUp(unreadable: Bool) async throws {
-        let medium = UnverifiableMedium()
+    /// A store that refuses a write has written nothing: its own error is thrown, and the next refresh shows nothing.
+    @Test func aRefusedWriteThrowsTheStoresError() async throws {
+        let medium = CountingMedium()
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
         let session = ColophonSession(configuration: .init(memberLabel: "Test device", namespaces: ["reading.saved"], location: .medium(medium),
             privateContainer: home, keys: SoftwareKeys(), ownerController: SoftwareKeys(), createWithoutHome: true, deviceSecrets: MemoryDeviceSecrets()))
         await session.create()
         try #require(session.phase == .ready)
-        medium.arm(unreadable: unreadable)
-        do {
+        medium.fail(after: 0)
+        await #expect(throws: StorageError.unavailable("the disk refused the write")) {
             try await session.perform(try link("a"), observed: session.observedRevision)
-            Issue.record("the write was reported as saved")
-        } catch StorageError.unavailable(let reason) {
-            if unreadable { #expect(reason.contains("may have been recorded"), "\(reason)") }
-            else { #expect(reason == "the disk went away", "\(reason)") }
         }
         await session.refresh()
         #expect(session.phase == .ready, "\(session.phase)")

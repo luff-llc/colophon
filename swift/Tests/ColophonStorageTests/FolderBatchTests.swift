@@ -50,10 +50,31 @@ import Testing
         try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(".colophon.nosync").path).filter { $0 != "lock" }.sorted()
     }
 
+    private struct Stop: Error {}
+    private var writes: [MediumWrite] { batch.map { MediumWrite(path: $0.0, bytes: Data($0.1.utf8)) } }
+    private func medium(_ root: URL) -> FolderMedium { FolderMedium(folder: root, coordinated: false) }
+    /// Writes the batch over the earlier state. `meanwhile` runs at `step`, and with `stop` the writer goes no further.
+    /// Returns the folder and the error.
+    private func write(at step: FolderBatchStep, stop: Bool, _ meanwhile: @escaping @Sendable (URL) throws -> Void) throws -> (URL, StorageError?) {
+        let root = try folder(), writer = medium(root)
+        try writer.write(before)
+        writer.batchHook = { if $0 == step { try meanwhile(root); if stop { throw Stop() } } }
+        do { try writer.write(writes); return (root, nil) } catch let error as StorageError { return (root, error) }
+    }
+    /// A file of the one recorded batch.
+    private func recorded(_ root: URL, _ name: String) throws -> URL {
+        let batch = try #require(try journalLeftovers(root).first { $0.hasSuffix(".batch") })
+        return root.appendingPathComponent(".colophon.nosync/\(batch)/\(name)")
+    }
+    private func text(_ root: URL, _ path: String) throws -> String? {
+        let medium = medium(root)
+        return try medium.listing().contains { $0.path == path } ? String(decoding: medium.read(path), as: UTF8.self) : nil
+    }
+
     /// Killed at every step of a batch, the folder reopens (in this process) to the batch entirely absent before the
     /// commit point and entirely present from it on, with nothing left in the journal.
     @Test func aProcessKilledAtEveryStepLeavesTheBatchAllOrNone() throws {
-        let steps = (0..<6).map { "staged:\($0)" } + ["recorded"] + (0..<6).map { "applied:\($0)" } + ["recordRemoved"]
+        let steps = (0..<3).map { "staged:\($0)" } + ["recorded"] + (0..<6).map { "applied:\($0)" } + ["recordRemoved"]
         for step in steps {
             let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
             try FolderMedium(folder: root, coordinated: false).write(before)
@@ -75,6 +96,110 @@ import Testing
             #expect(try reopened.read("authority/00000001.json") == Data("{\"seq\":1}".utf8))
             #expect(try journalLeftovers(root).isEmpty, "\(step): the journal is clean after the reopen")
         }
+    }
+
+    /// Either copy of a batch's record is lost, damaged or another batch's: the next open puts the whole batch in place,
+    /// wherever the writer stopped.
+    @Test func eitherCopyOfTheRecordCompletesTheBatch() throws {
+        let (other, _) = try write(at: .recorded, stop: true) { _ in }
+        defer { try? FileManager.default.removeItem(at: other) }
+        let foreign = try Data(contentsOf: recorded(other, "record"))
+        for step in [FolderBatchStep.recorded] + (0..<6).map({ .applied($0) }) {
+            for copy in BatchRecord.copies {
+                for bytes in [nil, Data("damaged".utf8), foreign] {
+                    let (root, error) = try write(at: step, stop: true) { root in
+                        let file = try recorded(root, copy)
+                        if let bytes { try bytes.write(to: file) } else { try FileManager.default.removeItem(at: file) }
+                    }
+                    defer { try? FileManager.default.removeItem(at: root) }
+                    guard case .recorded(missing: [], _) = error else { Issue.record("\(String(describing: error))"); continue }
+                    for (path, bytes) in batch { #expect(try text(root, path) == bytes, "\(path), \(copy) at \(step)") }
+                    #expect(try journalLeftovers(root).isEmpty)
+                }
+            }
+        }
+    }
+
+    /// Every file is written before the batch is recorded, so that a full disk fails where nothing is published. The next
+    /// open moves them, and writes one again that is lost or damaged.
+    @Test func filesAreWrittenBeforeTheCommitPointAndAgainOnlyWhenDamaged() throws {
+        let files = batch
+        for damage in ["none", "gone", "damaged"] {
+            let (root, error) = try write(at: .recorded, stop: true) { root in
+                let name = try #require(FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(".colophon.nosync").path)
+                    .first { $0.hasSuffix(".batch") })
+                for (index, entry) in files.enumerated() {
+                    let file = root.appendingPathComponent(".colophon.nosync/\(name)/file-\(index)")
+                    #expect(try Data(contentsOf: file) == Data(entry.1.utf8))
+                    if damage == "gone" { try FileManager.default.removeItem(at: file) }
+                    if damage == "damaged" { try Data("damaged".utf8).write(to: file) }
+                }
+            }
+            defer { try? FileManager.default.removeItem(at: root) }
+            #expect(error == .recorded(missing: [], "Stop()"))
+            for (path, bytes) in batch { #expect(try text(root, path) == bytes, "\(path), \(damage)") }
+            #expect(try journalLeftovers(root).isEmpty)
+        }
+        // Failing when the last file is written: nothing is published, now or at the next open.
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let writer = medium(root)
+        try writer.write(before)
+        writer.batchHook = { if $0 == .staged(2) { throw Stop() } }
+        #expect(throws: Stop.self) { try writer.write(writes) }
+        #expect(try journalLeftovers(root).isEmpty)
+        for (path, bytes) in batch { #expect(try text(root, path) != bytes, "\(path)") }
+    }
+
+    /// With both copies lost after the writer stopped, the batch is set aside and the library opens and takes writes. A
+    /// writer that goes on doesn't need them.
+    @Test func aBatchWithoutARecordIsSetAside() throws {
+        for stop in [true, false] {
+            let (root, error) = try write(at: .recorded, stop: stop) { root in
+                for copy in BatchRecord.copies { try Data("damaged".utf8).write(to: recorded(root, copy)) }
+            }
+            defer { try? FileManager.default.removeItem(at: root) }
+            #expect((error == nil) == !stop)
+            #expect(try text(root, "heads/home.json") == (stop ? "{\"head\":1}" : "{\"head\":2}"))
+            #expect(try journalLeftovers(root).map { $0.hasSuffix(".aside") } == (stop ? [true] : []))
+            try medium(root).write([MediumWrite(path: "ops/later.json", bytes: Data("l".utf8))])
+            #expect(try text(root, "ops/later.json") == "l")
+        }
+    }
+
+    /// Another program's file at the path of a permanent record stays, the rest of the recorded batch goes in, and the
+    /// error names just that path. So with a directory there, or a file where the record's directory belongs.
+    @Test(arguments: ["file", "directory", "parent"]) func anotherProgramsFileStaysAndTheRestGoesIn(kind: String) throws {
+        let path = "transitions/aa.json"
+        for stop in [false, true] {
+            let (root, error) = try write(at: .applied(0), stop: stop) { try Self.put(kind, at: $0, path) }
+            defer { try? FileManager.default.removeItem(at: root) }
+            #expect(error == (stop ? .recorded(missing: [], "Stop()") : .recorded(missing: [path], "another program's file is there")))
+            for (other, bytes) in batch where other != path { #expect(try text(root, other) == bytes, "\(other), \(kind)") }
+            #expect(try text(root, kind == "parent" ? "transitions" : path) == (kind == "directory" ? nil : "theirs"))
+            #expect(try journalLeftovers(root).isEmpty)
+        }
+    }
+    private static func put(_ kind: String, at root: URL, _ path: String) throws {
+        let url = root.appendingPathComponent(path)
+        if kind == "parent" {
+            // The batch made this folder before its commit point; another program puts its file there instead.
+            try FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            try Data("theirs".utf8).write(to: url.deletingLastPathComponent())
+            return
+        }
+        try FileManager.default.createDirectory(at: kind == "directory" ? url : url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if kind == "file" { try Data("theirs".utf8).write(to: url) }
+    }
+
+    /// A batch that fails at its very end still names the path where another program's file is.
+    @Test func aFailureAtTheEndDoesNotHideAConflict() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let writer = medium(root)
+        writer.batchHook = { step in
+            if step == .recorded { try Self.put("file", at: root, "transitions/aa.json") }
+            if step == .recordRemoved { throw Stop() }
+        }
+        #expect(throws: StorageError.recorded(missing: ["transitions/aa.json"], "Stop()")) { try writer.write(writes) }
     }
 
     /// A second process lists continuously while this one publishes 40 batches of 8 files: no listing ever holds part
@@ -116,7 +241,7 @@ import Testing
         let medium = FolderMedium(folder: root, coordinated: false)
         try medium.write(before)
         struct Injected: Error {}
-        medium.batchHook = { step in if step == .staged(2) || step == .rollback { throw Injected() } }
+        medium.batchHook = { step in if step == .staged(1) || step == .rollback { throw Injected() } }
         let writes = batch.map { MediumWrite(path: $0.0, bytes: Data($0.1.utf8)) }
         do { try medium.write(writes); Issue.record("the injected failure was not reported") }
         catch StorageError.unavailable(let reason) {
@@ -153,18 +278,17 @@ import Testing
             throw Injected()
         }
         do { try medium.write(batch.map { MediumWrite(path: $0.0, bytes: Data($0.1.utf8)) }); Issue.record("not reported") }
-        catch StorageError.unavailable(let reason) { #expect(reason.contains("completed on the next open"), "\(reason)") }
+        catch StorageError.recorded(let missing, _) { #expect(missing.isEmpty) }
         let other = FolderMedium(folder: root, coordinated: false)
         // The first two links are already visible on disk. A temporary read failure on the
-        // next staged file must block readers without discarding the rest of the commit.
+        // record must block readers without discarding the rest of the commit.
         let leftovers = try journalLeftovers(root)
-        let id = try #require(leftovers.first { $0.hasSuffix(".record") }).dropLast(".record".count)
-        let staged = root.appendingPathComponent(".colophon.nosync/\(id)/2")
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: staged.path)
+        let copies = try BatchRecord.copies.map { try recorded(root, $0).path }
+        for copy in copies { try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: copy) }
         do { _ = try other.listing(); Issue.record("a partial batch was exposed") }
         catch StorageError.unavailable { }
         #expect(try journalLeftovers(root) == leftovers)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
+        for copy in copies { try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy) }
         for (path, text) in batch { #expect(try other.read(path) == Data(text.utf8), "\(path)") }
         #expect(try contender.listing(prefix: "ops/other.json").isEmpty)
         #expect(try journalLeftovers(root).isEmpty)

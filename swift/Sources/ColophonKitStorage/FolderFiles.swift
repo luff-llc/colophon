@@ -21,7 +21,8 @@ final class DirectoryHandle: @unchecked Sendable {
     func directory(_ name: String, create: Bool) throws -> DirectoryHandle? {
         var fd = openat(self.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0, errno == ENOENT, create {
-            if mkdirat(self.fd, name, 0o700) != 0, errno != EEXIST { throw FolderFiles.failure(errno, name) }
+            if mkdirat(self.fd, name, 0o700) == 0 { try sync() } // its name is stored before anything in it counts
+            else if errno != EEXIST { throw FolderFiles.failure(errno, name) }
             fd = openat(self.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         }
         if fd < 0 {
@@ -217,33 +218,57 @@ enum FolderFiles {
     }
 }
 
-/// What one batch publishes, written and synchronised before anything moves into place (the commit point).
+/// One batch: its paths with their bytes. It is written whole and twice in the batch's directory, each time after its
+/// own digest, before anything moves into place, so either file completes the batch without the other.
 struct BatchRecord: Codable, Equatable {
     struct Entry: Codable, Equatable {
         /// The record path, relative to the library folder.
         let path: String
-        /// The staged file's name in the batch's staging directory.
-        let staged: String
-        /// Lowercase hex SHA-256 and size of the staged bytes.
-        let digest: String
-        let size: Int
-        /// Replaced by rename (a live slot), or published by link (immutable).
-        let replace: Bool
+        let bytes: Data
     }
-    var version = 1
+    /// The batch it belongs to, which its directory is named after.
+    let id: String
     let entries: [Entry]
+
+    static let copies = ["record", "record.copy"]
+    private static let digestLength = 64
+
+    func encoded() throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let body = try encoder.encode(self)
+        return Data(FolderMedium.digest(body).utf8) + body
+    }
+
+    /// The record of batch `id` from the first copy that is whole and its own; nil when neither is. A copy that can't be
+    /// read now is an error only when the other doesn't serve: it may be readable later.
+    static func read(_ staging: DirectoryHandle, id: String) throws -> BatchRecord? {
+        var failure: (any Error)?
+        for copy in copies {
+            do {
+                guard let file = try staging.read(copy, maximumBytes: .max), file.count > digestLength else { continue }
+                let body = Data(file.dropFirst(digestLength))
+                guard Data(FolderMedium.digest(body).utf8) == file.prefix(digestLength),
+                      let record = try? PropertyListDecoder().decode(BatchRecord.self, from: body), record.id == id,
+                      record.entries.allSatisfy({ (try? RecordPaths.validate($0.path)) != nil }) else { continue }
+                return record
+            } catch { failure = error }
+        }
+        if let failure { throw failure }
+        return nil
+    }
 }
 
 /// A step of a batch, for the tests' crash and fault hooks.
 package enum FolderBatchStep: Equatable, Sendable {
-    /// The staged file of entry `n` is written and synchronised.
+    /// Copy `n` of the batch record is written and synchronised; the last `n` is for the files to move into place.
     case staged(Int)
-    /// The batch record is durable: the batch now completes on any later open.
+    /// The batch is recorded: it now completes on any later open.
     case recorded
     /// Entry `n` is in place.
     case applied(Int)
-    /// The batch record is removed: the batch is complete.
+    /// The batch is complete, and its directory is garbage.
     case recordRemoved
-    /// Removing a failed batch's staged files (before the commit point).
+    /// Removing a failed batch's directory (before the commit point).
     case rollback
 }

@@ -15,7 +15,7 @@ engine's; the session only chooses what to show and what to call next. The contr
 | Module | What it is |
 | --- | --- |
 | `ColophonFFI` / `ColophonKit` | The XCFramework (built locally, git-ignored) and the generated Swift (committed). Wrappers: `ColophonError` (the typed `AccountError`), `ColophonEngine`, `KeyCustody` (answers the engine's signing steps, PRF requests, unlock inputs and epoch agreements through `AsyncKeyProvider`), `SecretBytes` (secret memory the SDK owns and zeroes) and `withEntropy`. |
-| `ColophonKitStorage` | `RecordMedium`: the synchronous record store the engine reads (`listing()` with versions in one batch, `read`, `readBlob`, `write` all-or-none, `changes()`). `FolderMedium` (private container or iCloud: each `write` is published through a journal in `.colophon.nosync/` (staged and synchronised files, a synchronised batch record as the commit point, then links and renames into place) under an exclusive `flock` inside file coordination, so a batch is all or none across a kill at any step and any process's later open completes or discards it; listings and reads take the same lock shared, so an app extension never lists half a batch; every path is opened component by component with `O_NOFOLLOW` from a directory handle; iCloud placeholders are `unavailable`, never absence) and `MemoryMedium` (tests, with fault injection). |
+| `ColophonKitStorage` | `RecordMedium`: the synchronous record store the engine reads (`listing()` with versions in one batch, `read`, `readBlob`, `write` all-or-none, `changes()`). `FolderMedium` (private container or iCloud: each `write` is published through a journal in `.colophon.nosync/` (two synchronised copies of a batch record that holds every path with its bytes, and every file as it will be moved, so a full disk stops a write before anything is published; one rename as the commit point, then each file moved into place) under an exclusive `flock` inside file coordination, so a batch is all or none across a kill at any step: before the commit point nothing of it is seen, and after it any process's next open completes it from either copy and never takes it back; listings and reads take the same lock shared, so an app extension never lists half a batch; every path is opened component by component with `O_NOFOLLOW` from a directory handle; iCloud placeholders are `downloading`, never absence) and `MemoryMedium` (tests, with fault injection). |
 | `ColophonKeys` | Passkeys (`PasskeyProvider`, `SecurityKeyProvider`) with `authorityOrigins` at registration, the protocol descriptor (`KeyDescriptor.view`), `user.id` per spec §17.4 (`PasskeyProvider.userID(account:)`), Secure Enclave owner keys. |
 | `ColophonSession` | The session, the gate's source, blobs, the in-flight exchange loop, the owner operations. |
 | `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. |
@@ -24,8 +24,9 @@ engine's; the session only chooses what to show and what to call next. The contr
 
 Each folder lock attempt waits up to one second. If the app or an extension still holds
 the lock, the medium throws `StorageError.busy`. Retry on a later refresh. A busy write did
-not start its batch. An unavailable write may already be recorded, so let the session
-reconcile it before repeating the command. The bound applies to lock acquisition only.
+not start its batch. `StorageError.recorded` is the only error after which anything of a batch is
+stored: `missing` names the paths where another program's file stayed, and every other write is in
+place or will be at the next open. The bound applies to lock acquisition only.
 
 Keep medium calls synchronous and short. The SDK holds an expiring process activity
 while locking and releases the lock before requesting an iCloud download. Finish work
@@ -239,7 +240,11 @@ puts it in force itself once it is due. The background loop polls every `recover
 `perform(_:observed:)` refreshes and requires `observed == revision`, then prepares, signs and finishes the action, **writes the stores all
 or none**, and publishes the new state. `.saved(operationID:)` means durable in this device's medium; homes receive it on the next
 exchange. If the disk refuses the stores, the engine is ahead of the disk: it is discarded and reopened from what is really
-stored, and the error is thrown. Reads are `query(namespace:name:arguments:)` and the typed stores of the domain kits.
+stored, and the error is thrown: the change is not stored. A change whose own record the disk took is saved, also when the disk
+failed later or another program's file is at a path beside it. A change from the ingress inbox or the outbox is noted in the
+private container before it is stored, with a hash of its bytes, so after a stop the next drain finds it in the folder and
+doesn't write it again, and never takes another program's file at its path for it.
+Reads are `query(namespace:name:arguments:)` and the typed stores of the domain kits.
 
 **A claimed date.** `perform(_:observed:claimed:)` takes an optional `claimed: Date` (Kotlin: `perform(command, observed,
 claimedMs)`, milliseconds since the Unix epoch; core and bindings: `begin_write_claimed`). When given, the operation's signed

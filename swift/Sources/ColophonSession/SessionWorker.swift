@@ -92,9 +92,12 @@ struct SessionJournalFile: Codable, Sendable {
     var routes: [String: Bool] = [:]
     /// Removal follow-ups the person answered (removed or kept), by activation seq.
     var answeredRemovals: Set<UInt64> = []
-    /// Ingress envelopes already written, by ID, with their operation (an envelope is never signed twice).
-    var ingress: [UUID: String] = [:]
+    /// Queued changes (ingress envelopes and the outbox's), by ID, with the operation last signed for each. It is noted
+    /// before the operation is stored: whether it was is the folder's to say (`stored`).
+    var queued: [UUID: QueuedNote]? = [:]
 }
+/// The path and SHA-256 of the operation signed for a queued change, and when it was signed.
+struct QueuedNote: Codable, Sendable { let path: String; let digest: String; let at: Date }
 
 /// All filesystem, FFI, signing and key ceremonies run off the main actor. The gate serialises complete
 /// operations across suspensions, including a passkey prompt and the persistence of the stores a
@@ -3047,7 +3050,8 @@ actor SessionWorker {
 
     // MARK: Writes and queries
 
-    func write(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil, ingress: IngressEnvelope? = nil, claimed: Date? = nil) async throws -> (WriteReceipt, SessionSnapshot) {
+    func write(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil, ingress: IngressEnvelope? = nil, queued: UUID? = nil,
+               claimed: Date? = nil) async throws -> (WriteReceipt, Result<SessionSnapshot, any Error>) {
         if let claimed, !Self.claimable(claimed, now: now) { throw SessionError.invalidCommand }
         return try await gated {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [command.namespace])
@@ -3055,44 +3059,76 @@ actor SessionWorker {
             if let ingress {
                 guard ingress.libraryID == accountID, ingress.memberID == memberID else { throw SessionError.destinationChanged }
                 try ingress.validate()
-                if let operation = journal.ingress[ingress.id] { return (.saved(operationID: operation), try await build()) }
             }
+            let change = ingress?.id ?? queued
+            if let change, let operation = try stored([change])[change] { return (.saved(operationID: operation), await settled()) }
             let claimedMs = claimed.map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.down)) }
             let written: Written
             do { written = try await sign(command, claimedMs: claimedMs, engine: engine, custody: custody) }
             catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
             observeAuthorityChanges(written.changes, from: engine)
+            note(change, written.stores)
             try await persistWrite(written.stores)
-            let operation = Self.operationID(in: written.stores) ?? ""
-            if let ingress {
-                // Receipts only matter while an envelope can still be drained (they expire within 7 days): keep the newest few thousand.
-                if journal.ingress.count >= 4096 { journal.ingress = Dictionary(uniqueKeysWithValues: Array(journal.ingress.prefix(2048))) }
-                // The write is durable: a journal that cannot be saved must not report it as failed (the envelope would stay
-                // queued and be written again). This process keeps the receipt; a relaunch before the envelope is
-                // acknowledged can still write it again.
-                journal.ingress[ingress.id] = operation; try? saveJournal()
-            }
-            return (.saved(operationID: operation), try await build())
+            return (.saved(operationID: Self.operationID(in: written.stores) ?? ""), await settled())
         }
+    }
+
+    /// The snapshot after a write, over a reopened engine when the one that signed it was discarded. A failure to build it
+    /// never hides that the write is stored.
+    private func settled() async -> Result<SessionSnapshot, any Error> {
+        do { return .success(engine == nil ? try await reconcile() : try await build()) } catch { return .failure(error) }
+    }
+
+    /// Notes the operation signed for a queued change, before it is stored. A journal that can't be saved doesn't hold the
+    /// write up: this process keeps the note, and only a relaunch before the change leaves its queue can write it again.
+    private func note(_ change: UUID?, _ stores: [Store]) {
+        guard let change, let path = Self.operationPath(in: stores), let bytes = stores.last(where: { $0.path == path })?.bytes else { return }
+        var notes = journal.queued ?? [:]
+        // Notes only matter while a change can still be drained: keep the newest few thousand.
+        if notes.count >= 4096 {
+            notes = Dictionary(uniqueKeysWithValues: notes.sorted { $0.value.at > $1.value.at }.prefix(2048).map { ($0.key, $0.value) })
+        }
+        notes[change] = QueuedNote(path: path, digest: Self.hex(Data(SHA256.hash(data: bytes))), at: now)
+        journal.queued = notes; try? saveJournal()
+    }
+
+    /// The operations of those queued changes that an earlier attempt stored, also one that stopped before it could say
+    /// so. The folder completes a recorded batch before it lists, and a listing it can't complete throws. Another program's
+    /// file can be at the path of an operation that was not stored: only its own bytes count.
+    private func stored(_ changes: [UUID]) throws -> [UUID: String] {
+        let noted = changes.compactMap { change in journal.queued?[change].map { (change, $0) } }
+        guard !noted.isEmpty else { return [:] }
+        let medium = try storage(), held = Set(try medium.listing(prefix: "ops/").map(\.path))
+        var stored: [UUID: String] = [:]
+        for (change, note) in noted where held.contains(note.path) {
+            // Read alone, so that a file that can't be read now is an error, not an operation that isn't there.
+            let bytes: Data
+            do { bytes = try medium.read(note.path) } catch StorageError.limitExceeded { continue } // no operation is that big
+            if Self.hex(Data(SHA256.hash(data: bytes))) == note.digest { stored[change] = Self.operationID(at: note.path) ?? "" }
+        }
+        return stored
+    }
+    func storedChanges(_ changes: [UUID]) async throws -> [UUID: String] {
+        try await gated { try loadJournal(); return try stored(changes) }
     }
 
     /// Proposes one command (spec §11.6) in a namespace this member asked to suggest changes to (`proposeNamespaces`):
     /// signed and admitted as a proposal, it waits until a member with write access accepts or declines it.
-    func propose(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil, chat: ChatProposal?) async throws -> (ProposalReceipt, SessionSnapshot) {
+    func propose(_ command: DomainCommand, observed: UInt64, namespaces: [String: UInt64]? = nil, chat: ChatProposal?) async throws -> (ProposalReceipt, Result<SessionSnapshot, any Error>) {
         try await gated {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [command.namespace])
             guard configuration.proposeNamespaces.contains(command.namespace) || configuration.namespaces.contains(command.namespace),
                   command.payload.count <= 256 * 1024 else { throw SessionError.invalidCommand }
             if let chat {
                 let proposal = try await proposeTool(command, chat: chat, engine: engine, custody: custody)
-                return (.paired(proposal), try await build())
+                return (.paired(proposal), await settled())
             }
             let written: Written
             do { written = try await sign(command, claimedMs: nil, engine: engine, custody: custody, propose: true) }
             catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
             observeAuthorityChanges(written.changes, from: engine)
             try await persistWrite(written.stores)
-            return (.operation(Self.operationID(in: written.stores) ?? ""), try await build())
+            return (.operation(Self.operationID(in: written.stores) ?? ""), await settled())
         }
     }
 
@@ -3172,7 +3208,9 @@ actor SessionWorker {
     ///
     /// Once a command is durable its receipt is always returned: the snapshot built after the batch is a `Result`, so a
     /// failure to build it never hides what was written.
-    func write(_ commands: [DomainCommand], observed: UInt64, namespaces: [String: UInt64]? = nil) async throws -> BatchWritten {
+    ///
+    /// `queued`: the ID of each command, for changes that wait in a queue (`note`).
+    func write(_ commands: [DomainCommand], observed: UInt64, namespaces: [String: UInt64]? = nil, queued: [UUID]? = nil) async throws -> BatchWritten {
         guard commands.count <= ColophonSession.maximumBatchCount else { throw SessionError.invalidCommand }
         return try await gated {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: Set(commands.map(\.namespace)))
@@ -3193,16 +3231,25 @@ actor SessionWorker {
                     failure = (index, error); break
                 }
                 observeAuthorityChanges(written.changes, from: engine)
-                do { try await persistWrite(written.stores) }
+                note(queued?[index], written.stores)
+                let beside: (any Error)?
+                do { beside = try await persistWrite(written.stores) }
                 catch {
-                    // `persistWrite` discarded the engine: the command is not known to be stored.
+                    // `persistWrite` discarded the engine: the command is not stored.
                     discarded = true; failure = (index, error); break
                 }
                 receipts.append(.saved(operationID: Self.operationID(in: written.stores) ?? ""))
+                if let beside {
+                    // This command is stored, and the engine that signed it is discarded: the next one is not written, and
+                    // has to be asked for over what the folder holds.
+                    Self.storageLog.error("a record beside a saved change was not stored: \(String(describing: beside), privacy: .private)")
+                    discarded = true
+                    if index + 1 < commands.count { failure = (index + 1, SessionError.staleRevision) }
+                    break
+                }
             }
             if let failure, receipts.isEmpty, !discarded { throw BatchStop(receipts: [], index: failure.index, error: failure.error, snapshot: nil) }
-            let snapshot: Result<SessionSnapshot, any Error>
-            do { snapshot = .success(discarded ? try await reconcile() : try await build()) } catch { snapshot = .failure(error) }
+            let snapshot = await settled()
             if let failure { throw BatchStop(receipts: receipts, index: failure.index, error: failure.error, snapshot: snapshot) }
             return BatchWritten(receipts: receipts, snapshot: snapshot)
         }
@@ -3222,47 +3269,28 @@ actor SessionWorker {
         if engine === target { engine = nil }
     }
 
-    /// Persists a write's stores in one all-or-none batch. A store can throw after its commit point (a folder batch that
-    /// is recorded and completes on the next open): the write is then durable, and reporting it as failed would invite a
-    /// retry that writes it twice. So on a failure each written path is looked up again, which completes such a batch:
-    /// when every one holds exactly these bytes the write stands. Otherwise the engine is discarded, as `persist` does, so
-    /// the next operation reconciles with what the store holds. When a path is absent or holds other bytes nothing was
-    /// written, and the error is thrown. When a lookup itself fails (a file not downloaded yet, a locked device, an I/O
-    /// error) the outcome is unknown, and the error is `StorageError.unavailable` saying the write may have been recorded.
-    private func persistWrite(_ stores: [Store], onAbsent: () -> Void = {}) async throws {
-        guard !stores.isEmpty else { return }
-        do { try storage().write(stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) }); noteOwnWrites(stores) }
+    /// Persists a write's stores in one all-or-none batch. It returns when the operation is stored and throws when it isn't:
+    /// `StorageError.recorded` says what a batch that failed late did not store, and any other error means nothing is.
+    /// When it throws, the engine is discarded, as `persist` does, so the next operation reconciles with what the store
+    /// holds. When another program's file is at the path of a record beside the operation, the engine holds a record the
+    /// store doesn't: it is discarded too, and the store's error is returned.
+    @discardableResult
+    private func persistWrite(_ stores: [Store], onAbsent: () -> Void = {}) async throws -> (any Error)? {
+        guard !stores.isEmpty else { return nil }
+        do { try storage().write(stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) }); noteOwnWrites(stores); return nil }
         catch {
-            // Busy is reported before staging. Reading back would wait on the same lock
-            // and turn a known refusal into an uncertain write.
-            let outcome: ReadBack = (error as? StorageError) == .busy ? .absent : readBack(stores)
-            // Durable: the folder holds exactly these bytes, which the engine wrote.
-            if outcome == .durable { noteOwnWrites(stores); return }
-            await engine?.discard(); engine = nil
-            if outcome == .absent { onAbsent(); throw error }
-            throw StorageError.unavailable("The write may have been recorded; the next refresh settles it (\(error.localizedDescription))")
-        }
-    }
-    private enum ReadBack { case durable, absent, unknown }
-    /// Looks up only the written paths: each one's directory is listed (a missing record reads as an ambiguous
-    /// `unavailable`, a listing tells absent apart), then the present ones are read. Unrelated directories are untouched.
-    private func readBack(_ stores: [Store]) -> ReadBack {
-        guard let medium = try? storage() else { return .unknown }
-        var listed: [String: Set<String>] = [:]
-        for store in stores {
-            let directory = (store.path as NSString).deletingLastPathComponent
-            let prefix = directory.isEmpty ? "" : directory + "/"
-            if listed[prefix] == nil {
-                guard let entries = try? medium.listing(prefix: prefix) else { return .unknown }
-                listed[prefix] = Set(entries.map(\.path))
+            if case StorageError.recorded(let missing, _) = error {
+                if missing.isEmpty { noteOwnWrites(stores); return nil }
+                if let operation = Self.operationPath(in: stores), !missing.contains(operation) {
+                    noteOwnWrites(stores.filter { !missing.contains($0.path) })
+                    await engine?.discard(); engine = nil
+                    return error
+                }
             }
-            if listed[prefix]?.contains(store.path) != true { return .absent }
+            await engine?.discard(); engine = nil
+            onAbsent()
+            throw error
         }
-        for store in stores {
-            guard let bytes = try? medium.read(store.path) else { return .unknown }
-            if bytes != store.bytes { return .absent }
-        }
-        return .durable
     }
 
     /// Reconciles and checks a write may go ahead (inside the gate): the session is ready and what the caller observed is
@@ -3329,12 +3357,13 @@ actor SessionWorker {
     /// `ops/<author>/<namespace>/<clock>-<id>.json`: the operation ID is the part after the clock. A write that relies on
     /// a live head retains that head under `ops/` too, and the engine lists retained records before the new operation,
     /// so the new operation is the last `ops/` store.
-    static func operationID(in stores: [Store]) -> String? {
-        for store in stores.reversed() where store.path.hasPrefix("ops/") {
-            let name = (store.path as NSString).lastPathComponent.replacingOccurrences(of: ".json", with: "")
-            if let dash = name.firstIndex(of: "-") { return String(name[name.index(after: dash)...]) }
-        }
-        return nil
+    static func operationPath(in stores: [Store]) -> String? {
+        stores.last { $0.path.hasPrefix("ops/") && operationID(at: $0.path) != nil }?.path
+    }
+    static func operationID(in stores: [Store]) -> String? { operationPath(in: stores).flatMap(operationID(at:)) }
+    private static func operationID(at path: String) -> String? {
+        let name = (path as NSString).lastPathComponent.replacingOccurrences(of: ".json", with: "")
+        return name.firstIndex(of: "-").map { String(name[name.index(after: $0)...]) }
     }
 
     /// The current judgement includes decided proposals as well as those waiting (§11.6).
@@ -3395,7 +3424,7 @@ actor SessionWorker {
     }
     /// Accepts or declines proposals in one namespace with one `colophon.accept` or `colophon.decline` write (§11.6). An
     /// accepted proposal is then folded as the proposer's write.
-    func resolve(namespace: String, proposals: [String], accept: Bool, observed: UInt64, namespaces: [String: UInt64]? = nil) async throws -> SessionSnapshot {
+    func resolve(namespace: String, proposals: [String], accept: Bool, observed: UInt64, namespaces: [String: UInt64]? = nil) async throws -> Result<SessionSnapshot, any Error> {
         try await gated {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [namespace])
             guard configuration.namespaces.contains(namespace), configuration.access.contains(.write),
@@ -3410,7 +3439,7 @@ actor SessionWorker {
             } catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
             observeAuthorityChanges(written.changes, from: engine)
             try await persistWrite(written.stores)
-            return try await build()
+            return await settled()
         }
     }
 

@@ -306,13 +306,15 @@ import Observation
     /// note written years ago) keeps each item's original date, which rows such as a note's `created` show.
     /// Order stays logical; only that date changes. A claimed date later than now is `SessionError.invalidCommand`.
     @discardableResult public func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil) async throws -> WriteReceipt {
+        try await perform(command, observed: observed, claimed: claimed, queued: nil)
+    }
+    /// `queued`: the ID of a change that waits in the outbox, so a later attempt finds it stored (`storedChanges`).
+    func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil, queued: UUID?) async throws -> WriteReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {
-            let (receipt, snapshot) = try await worker.write(command, observed: observed.revision, namespaces: observed.namespaces, claimed: claimed)
-            guard observed.context == context else { throw SessionError.destinationChanged }
-            apply(snapshot)
-            if homesConfigured { requestSync() }
+            let (receipt, snapshot) = try await worker.write(command, observed: observed.revision, namespaces: observed.namespaces, queued: queued, claimed: claimed)
+            publishAfterWrite(snapshot, lease: observed.context)
             return receipt
         } catch let refusal as SessionRefusal {
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
@@ -334,27 +336,30 @@ import Observation
     /// the engine's clock advances before each command, as between separate writes), a failure of the keys, or a store
     /// that refuses its records. The error is then a `BatchInterruption`: `index` names that command, `error` is what the
     /// single write would have thrown for it, and `receipts` are those of the commands before it, which are durable and
-    /// visible. That command and every one after it are not written, except when the store failed in a way that cannot
-    /// be read back: then `error` is `StorageError.unavailable` saying the command may have been recorded, and the next
-    /// refresh shows whether it was. Once a command is durable its receipt is returned, or carried by the
+    /// visible. That command and every one after it are not written. Once a command is durable its receipt is returned, or carried by the
     /// `BatchInterruption`, whatever happens next: a snapshot that cannot be built afterwards is reported in `lastError`
     /// and followed by a refresh, and a session that moved to another library meanwhile still returns the receipts of the
     /// one it wrote to. An empty batch writes nothing and returns no receipts. Claimed dates are not taken here; write
     /// those with `perform(_:observed:claimed:)`.
     @discardableResult public func perform(_ commands: [DomainCommand], observed: ObservedRevision) async throws -> [WriteReceipt] {
+        try await perform(commands, observed: observed, queued: nil)
+    }
+    /// The operations of those queued changes that are stored already.
+    func storedChanges(_ changes: [UUID]) async throws -> [UUID: String] { try await worker.storedChanges(changes) }
+    func perform(_ commands: [DomainCommand], observed: ObservedRevision, queued: [UUID]?) async throws -> [WriteReceipt] {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         guard commands.count <= Self.maximumBatchCount else { throw SessionError.invalidCommand }
         guard !commands.isEmpty else { return [] }
         do {
-            let written = try await worker.write(commands, observed: observed.revision, namespaces: observed.namespaces)
-            publishAfterBatch(written.snapshot, lease: observed.context)
+            let written = try await worker.write(commands, observed: observed.revision, namespaces: observed.namespaces, queued: queued)
+            publishAfterWrite(written.snapshot, lease: observed.context)
             return written.receipts
         } catch let refusal as SessionRefusal {
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
             throw refusal.error
         } catch let stop as BatchStop {
-            if let snapshot = stop.snapshot { publishAfterBatch(snapshot, lease: observed.context) }
+            if let snapshot = stop.snapshot { publishAfterWrite(snapshot, lease: observed.context) }
             if observed.context == context { handleCommandError(stop.error) }
             throw BatchInterruption(receipts: stop.receipts, index: stop.index, error: stop.error)
         } catch {
@@ -362,10 +367,10 @@ import Observation
             throw error
         }
     }
-    /// After a durable batch: publishes its snapshot and asks for a sync. A snapshot that could not be built is reported
-    /// in `lastError` and a refresh publishes the next one; it never turns the durable batch into a failure. A session that
+    /// After a durable write: publishes its snapshot and asks for a sync. A snapshot that could not be built is reported
+    /// in `lastError` and a refresh publishes the next one; it never turns the durable write into a failure. A session that
     /// moved to another library meanwhile publishes nothing.
-    private func publishAfterBatch(_ snapshot: Result<SessionSnapshot, any Error>, lease: UUID) {
+    private func publishAfterWrite(_ snapshot: Result<SessionSnapshot, any Error>, lease: UUID) {
         guard lease == context else { return }
         switch snapshot {
         case .success(let snapshot): apply(snapshot)
@@ -538,10 +543,8 @@ import Observation
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {
             let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision, namespaces: observed.namespaces, chat: chat)
-            guard observed.context == context else { throw SessionError.destinationChanged }
-            apply(snapshot)
+            publishAfterWrite(snapshot, lease: observed.context)
             suggestionUpdates &+= 1
-            if homesConfigured { requestSync() }
             return receipt
         } catch let refusal as SessionRefusal {
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
@@ -566,10 +569,8 @@ import Observation
         do {
             let snapshot = try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
                                                     observed: observed.revision, namespaces: observed.namespaces)
-            guard observed.context == context else { throw SessionError.destinationChanged }
-            apply(snapshot)
+            publishAfterWrite(snapshot, lease: observed.context)
             suggestionUpdates &+= 1
-            if homesConfigured { requestSync() }
         } catch let refusal as SessionRefusal {
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
             throw refusal.error
@@ -1341,7 +1342,7 @@ import Observation
             do {
                 let (receipt, snapshot) = try await worker.write(envelope.command, observed: revision, ingress: envelope)
                 guard lease == context else { throw SessionError.destinationChanged }
-                apply(snapshot)
+                publishAfterWrite(snapshot, lease: lease)
                 if case .saved = receipt { try await inbox.acknowledge(envelope) }
                 results[envelope.id] = receipt
             } catch let refusal as SessionRefusal {
