@@ -138,6 +138,11 @@
   {"name": "done already", "change": {"kind": "plant", "id": "p1", "set": {"watered": true, "place": "sill"}, "was": {"watered": false}}, "now": {"watered": true, "place": "sill"}, "expect": null},
   {"name": "makes a record", "change": {"kind": "chore", "id": "r1.0", "set": {"title": "Repot"}}, "now": null, "expect": {"id": "r1.0", "title": "Repot"}},
   {"name": "made on another device already", "change": {"kind": "chore", "id": "r1.0", "set": {"title": "Repot"}}, "now": {"title": "Repot"}, "expect": null},
+  {"name": "undone, then wanted after all", "change": {"kind": "plant", "id": "p1", "set": {"watered": true, "place": "sill"}, "was": {"watered": false}}, "now": {"watered": false, "place": ""}, "expect": {"id": "p1", "watered": true, "place": "sill"}},
+  {"name": "put away, brought back, and put away after all", "change": {"kind": "plant", "id": "p1", "set": {"removed": true}, "was": {}}, "now": {"name": "Fern", "removed": false}, "expect": {"id": "p1", "removed": true}},
+  {"name": "an empty value set on purpose reads as not there too", "change": {"kind": "plant", "id": "p1", "set": {"pots": 3}, "was": {}}, "now": {"pots": 0}, "expect": {"id": "p1", "pots": 3}},
+  {"name": "any other value set since stays", "change": {"kind": "plant", "id": "p1", "set": {"pots": 3}, "was": {}}, "now": {"pots": 2}, "expect": null},
+  {"name": "emptied by someone where there was something", "change": {"kind": "plant", "id": "p1", "set": {"place": "sill"}, "was": {"place": "hall"}}, "now": {"place": ""}, "expect": null},
   {"name": "the record is gone", "change": {"kind": "plant", "id": "p1", "set": {"watered": true, "place": "sill"}, "was": {"watered": false}}, "now": null, "expect": null}
  ],
  "stands": [

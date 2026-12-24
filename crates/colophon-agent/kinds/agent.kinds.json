@@ -62,7 +62,7 @@
   },
   {
     "name": "request",
-    "version": 2,
+    "version": 3,
     "merge": "fields",
     "fields": {
       "about": { "type": "ref" },
@@ -86,7 +86,7 @@
     "rules": {
       "transitions": {
         "status": {
-          "": ["new", "working"],
+          "": ["new", "working", "done"],
           "done": [],
           "failed": ["new"],
           "new": ["working", "failed"],

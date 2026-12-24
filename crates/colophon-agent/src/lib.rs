@@ -19,6 +19,10 @@
 //! agent what was welcome. A change an app's own program adds with `quiet` true is made with the rest
 //! and neither shown nor undone. Never take `quiet` from a model.
 //!
+//! A request may begin as `done`: an agent that speaks first writes its offers once, and so does one that has made its
+//! changes already. One with changes still to make begins as `working`: when it stops halfway, a request that is `done`
+//! is never taken up again, and they would stay unmade. Whether a change was made is read from the records, as always.
+//!
 //! A change that could not be made after all, because someone changed the record since or the app's own rules
 //! said no, becomes `refused`. `left` counts every change of the answer that was neither made nor offered:
 //! dropped by [`judge`], or refused later. An app may show the refused ones, but never as done.
@@ -746,7 +750,9 @@ pub fn apply(change: &Value, now: Option<&Value>, remove: &str) -> Option<Value>
                 return None;
             }
             let open: Vec<_> = set.iter().filter(|(f, v)| now.get(*f) != Some(v)).collect();
-            if open.iter().any(|(f, _)| now.get(*f) != was.get(*f)) {
+            // An undo leaves its type's empty value in a field that was not there: that is as good as not there, even if
+            // a person put it there since: nothing tells the two apart until a field can be cleared.
+            if open.iter().any(|(f, v)| now.get(*f) != was.get(*f) && (was.get(*f).is_some() || now.get(*f).cloned() != empty(v))) {
                 return None;
             }
             open.into_iter().map(|(f, v)| (f.clone(), v.clone())).collect()
@@ -776,17 +782,22 @@ pub fn undo(change: &Value, now: &Value, remove: &str) -> Option<Value> {
         .iter()
         .filter(|(f, v)| now.get(*f) == Some(v))
         .filter_map(|(f, v)| {
-            let was = change["was"].get(f).cloned().or(match v {
-                Value::Bool(_) => Some(json!(false)),
-                Value::Number(_) => Some(json!(0)),
-                Value::String(_) => Some(json!("")),
-                Value::Array(_) => Some(json!([])),
-                _ => None,
-            })?;
+            let was = change["was"].get(f).cloned().or_else(|| empty(v))?;
             Some((f.clone(), was))
         })
         .collect();
     named(change, out)
+}
+
+/// The empty value of a value's type, for a field that can't be cleared.
+fn empty(v: &Value) -> Option<Value> {
+    match v {
+        Value::Bool(_) => Some(json!(false)),
+        Value::Number(_) => Some(json!(0)),
+        Value::String(_) => Some(json!("")),
+        Value::Array(_) => Some(json!([])),
+        _ => None,
+    }
 }
 
 fn named(change: &Value, mut fields: Map<String, Value>) -> Option<Value> {
