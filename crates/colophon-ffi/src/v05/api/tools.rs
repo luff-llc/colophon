@@ -18,6 +18,9 @@ use colophon_core::model::Outcome;
 use colophon_core::v05::account::{CallResult, ToolCall};
 use serde_json::{json, Value};
 
+/// How long a request ID is remembered: 30 days, the command line's default.
+const RECEIPTS_MS: i64 = 30 * 86_400_000;
+
 macro_rules! free_fn {
     ($($item:item)*) => {
         $(
@@ -224,7 +227,9 @@ impl AccountEngine {
         })
     }
 
-    /// Prepare a proposal for the authenticated pairing, or replay its receipt.
+    /// Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
+    /// are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
+    /// otherwise refuse every new one. An ID that was forgotten is new again.
     pub fn begin_tool_proposal(
         &self,
         tool: String,
@@ -237,6 +242,8 @@ impl AccountEngine {
         let result = self.run(|e| {
             let seed = seeds32(&entropy, 1)?;
             let input = json(&input_json, "tool input")?;
+            let kept_from = e.account().now_ms().saturating_sub(RECEIPTS_MS);
+            e.prune_tool_receipts(kept_from);
             let call =
                 e.begin_tool_proposal(&tool, input, request_id.as_deref(), &pairing, seed[0])?;
             let call = match call {

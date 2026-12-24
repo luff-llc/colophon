@@ -16,6 +16,7 @@
 //! for the identity and pairings ([`GatewayStore`]): files in a member directory for the CLI, the
 //! app's own protected storage for an app.
 pub mod mcp;
+pub mod sign_in;
 
 use crate::v05::encoding::hex;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -23,6 +24,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
+use sign_in::SignIn;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -478,9 +480,13 @@ impl<'s> Pairings<'s> {
                 let id = p["id"].as_str().unwrap_or_default().to_string();
                 let d = self.read(&format!("decision-{id}")).unwrap_or(Value::Null);
                 let mut v =
-                    json!({"id": id, "name": p["name"], "client": p["client"], "state": state});
+                    json!({"id": id, "name": p["name"], "client": p["client"], "clientId": p["clientId"], "state": state});
                 if state == "pending" {
                     v["code"] = p["code"].clone();
+                    v["redirect"] = p["redirect"].clone();
+                    v["returnsTo"] = json!(sign_in::returns_to(p["redirect"].as_str().unwrap_or_default()));
+                    v["asks"] = p["scopes"].clone();
+                    v["wants"] = p["wants"].clone();
                     v["expires"] = p["expires"]
                         .as_i64()
                         .map_or(Value::Null, |e| json!(format_date(e)));
@@ -505,17 +511,10 @@ impl<'s> Pairings<'s> {
             .find(|p| self.state(p, now) == "pending")
     }
 
-    /// A chat app asks to pair: it gets an ID, a secret to collect its key with, and a code the
-    /// person matches on the device. At most three wait at once.
-    pub fn request(
-        &self,
-        name: &str,
-        client: &str,
-        scopes: &[String],
-        now: i64,
-        rng: &mut Drbg,
-    ) -> GatewayResult<Value> {
-        if !scopes.iter().any(|s| s == READ) {
+    /// A chat app asks to pair: it gets an ID, a secret to collect its key with, and the random value
+    /// that makes the code the person matches ([`sign_in`]). At most three wait at once.
+    pub fn request(&self, asked: &SignIn, now: i64, rng: &mut Drbg) -> GatewayResult<Value> {
+        if !asked.scopes.iter().any(|s| s == READ) {
             return Err(GatewayError::new(
                 "invalidScopes",
                 "the pairing must ask for library.read",
@@ -534,22 +533,23 @@ impl<'s> Pairings<'s> {
         }
         let id = rng.uuid();
         let secret = hex(&rng.block());
-        let code = loop {
-            let r = rng.block();
-            let n = u32::from_le_bytes([r[0], r[1], r[2], r[3]]) % 1_000_000;
-            let d = format!("{n:06}");
-            let c = format!("{}-{}", &d[..3], &d[3..]);
-            if !pending.iter().any(|p| p["code"] == c.as_str()) {
-                break c;
+        let (nonce, digest, code) = loop {
+            let nonce = hex(&rng.block());
+            let digest = asked.digest(&nonce)?;
+            let code = sign_in::code(&digest);
+            if !pending.iter().any(|p| p["code"] == code.as_str()) {
+                break (nonce, digest, code);
             }
         };
         let expires = now + REQUEST_LIFETIME_MS;
-        let p = json!({"id": id, "name": name, "client": client, "scopes": scopes, "code": code,
+        let p = json!({"id": id, "name": asked.name, "client": asked.note, "clientId": asked.client, "redirect": asked.redirect,
+                       "scopes": asked.scopes, "wants": asked.ends, "digest": digest, "code": code,
                        "expires": expires, "secretHash": sha256_hex(&secret)});
         self.store
             .replace(&format!("request-{id}"), p.to_string().as_bytes())?;
+        // No code: the relay makes it from the sign-in it keeps, or a mix-up would not show.
         Ok(
-            json!({"id": id, "secret": secret, "code": code, "state": "pending", "scopes": [READ],
+            json!({"id": id, "secret": secret, "nonce": nonce, "state": "pending", "scopes": [READ],
                   "expiresAt": format_date(expires)}),
         )
     }
@@ -589,7 +589,8 @@ impl<'s> Pairings<'s> {
         } else {
             Allowed::default()
         };
-        let decision = json!({"state": state, "propose": allowed.propose, "save": allowed.save, "ends": ends});
+        let decision = json!({"state": state, "propose": allowed.propose, "save": allowed.save, "ends": ends,
+                              "digest": p["digest"]});
         if !self
             .store
             .insert_new(&format!("decision-{id}"), decision.to_string().as_bytes())?
@@ -704,7 +705,7 @@ impl<'s> Pairings<'s> {
         ) {
             return Ok(None);
         }
-        let public = json!({"id": id, "code": p["code"], "name": p["name"]});
+        let public = json!({"id": id, "digest": p["digest"], "name": p["name"]});
         let with = |state: &str| {
             let mut v = public.clone();
             v["state"] = json!(state);
@@ -715,6 +716,10 @@ impl<'s> Pairings<'s> {
             return Ok(Some(with(state)));
         }
         let d = self.read(&format!("decision-{id}")).unwrap_or(Value::Null);
+        // The approval is for the sign-in the person was shown, and no other.
+        if !p["digest"].is_string() || d["digest"] != p["digest"] {
+            return Ok(Some(with("denied")));
+        }
         let allowed = Allowed::of(&d);
         let mut scopes = vec![READ];
         if allowed.propose {
@@ -918,9 +923,11 @@ pub enum GatewayEvent {
     PairingRequested {
         /// The name the chat app gave.
         name: String,
-        /// The chat app's client ID.
+        /// What the relay says to the person beside the name.
         client: String,
-        /// The code to match.
+        /// The site, or the app's own scheme, the sign-in returns to.
+        returns_to: String,
+        /// The code to match, made here from the sign-in's details.
         code: String,
     },
     /// An approved pairing called the library.
@@ -1359,33 +1366,19 @@ impl GatewayDevice {
             let Ok(b) = serde_json::from_slice::<Value>(&bytes) else {
                 return Routed::Reply(error_reply(400, "invalidBody", "Invalid pairing body."));
             };
-            let name = b["name"].as_str().map(str::trim).unwrap_or_default();
-            let client = b["client"].as_str().unwrap_or("");
-            let scopes: Vec<String> = b["scopes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
-            if name.is_empty()
-                || name.len() > 120
-                || client.len() > 256
-                || scopes.len() > 16
-                || scopes.iter().any(|s| s.len() > 64)
-            {
-                return Routed::Reply(error_reply(
-                    400,
-                    "invalidBody",
-                    "Expected pairing name, client and scopes.",
-                ));
-            }
-            return Routed::Reply(match pairings.request(name, client, &scopes, now, rng) {
+            let asked = match SignIn::read(&b) {
+                Ok(asked) => asked,
+                Err(e) => return Routed::Reply(error_reply(400, &e.reason, &e.detail)),
+            };
+            return Routed::Reply(match pairings.request(&asked, now, rng) {
                 Ok(v) => {
+                    let id = v["id"].as_str().unwrap_or_default();
+                    let code = pairings.read(&format!("request-{id}")).and_then(|p| Some(p["code"].as_str()?.to_string()));
                     events.push(GatewayEvent::PairingRequested {
-                        name: name.to_string(),
-                        client: client.to_string(),
-                        code: v["code"].as_str().unwrap_or_default().to_string(),
+                        returns_to: asked.returns_to().to_string(),
+                        name: asked.name,
+                        client: asked.note,
+                        code: code.unwrap_or_default(),
                     });
                     reply(200, &v)
                 }
@@ -1476,6 +1469,65 @@ mod tests {
         }
     }
 
+    fn sign_in(name: &str, scopes: &[&str]) -> SignIn {
+        SignIn::read(&json!({"name": name, "clientId": "chat.example", "redirect": "https://chat.example/cb",
+                             "challenge": "A".repeat(43), "scopes": scopes})).unwrap()
+    }
+
+    /// The code the relay's page shows: made from the sign-in it keeps and the device's random value.
+    fn code_of(asked: &SignIn, answer: &Value) -> String {
+        sign_in::code(&asked.digest(answer["nonce"].as_str().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn two_sign_ins_that_were_mixed_up_show_two_codes() {
+        let store = Memory::default();
+        let mut rng = Drbg::new([5; 32]);
+        let pairings = Pairings::new(&store);
+        let mine = sign_in("Chat", &[READ]);
+        let theirs = SignIn { redirect: "https://other.example/cb".into(), ..mine.clone() };
+        let p = pairings.request(&theirs, 0, &mut rng).unwrap();
+        let shown = pairings.list(1)[0].clone();
+        assert_eq!(shown["returnsTo"], "other.example");
+        assert_eq!(shown["code"], code_of(&theirs, &p).as_str());
+        assert_ne!(shown["code"], code_of(&mine, &p).as_str());
+        // The approval is kept against what was shown: a request changed after it gives nothing.
+        pairings.decide(&code_of(&theirs, &p), true, &Allowed::default(), 9_000, 1).unwrap();
+        let id = p["id"].as_str().unwrap();
+        let name = format!("request-{id}");
+        let mut kept = pairings.read(&name).unwrap();
+        kept["digest"] = json!(mine.digest(p["nonce"].as_str().unwrap()).unwrap());
+        store.replace(&name, kept.to_string().as_bytes()).unwrap();
+        let got = pairings.collect(id, p["secret"].as_str().unwrap(), 2, &mut rng).unwrap().unwrap();
+        assert_eq!((got["state"].as_str(), got.get("token")), (Some("denied"), None));
+    }
+
+    #[test]
+    fn a_pairing_from_before_the_digest_keeps_working() {
+        let store = Memory::default();
+        let mut rng = Drbg::new([6; 32]);
+        let pairings = Pairings::new(&store);
+        let asked = sign_in("Chat", &[READ]);
+        let p = pairings.request(&asked, 0, &mut rng).unwrap();
+        let (id, secret) = (p["id"].as_str().unwrap(), p["secret"].as_str().unwrap());
+        pairings.decide(&code_of(&asked, &p), true, &Allowed::default(), 9_000, 1).unwrap();
+        let token = pairings.collect(id, secret, 2, &mut rng).unwrap().unwrap()["token"].as_str().unwrap().to_string();
+        // As an earlier version left it: a random code, and no digest in the request or the decision.
+        for name in [format!("request-{id}"), format!("decision-{id}")] {
+            let mut kept = pairings.read(&name).unwrap();
+            for gone in ["digest", "nonce", "redirect", "challenge"] {
+                kept.as_object_mut().unwrap().remove(gone);
+            }
+            store.replace(&name, kept.to_string().as_bytes()).unwrap();
+        }
+        // The token is handed out once and then speaks for itself; the digest is asked for only then.
+        assert_eq!(pairings.authorized(&token, 3).unwrap().id, id);
+        assert_eq!(pairings.list(3)[0]["state"], "approved");
+        let again = pairings.collect(id, secret, 3, &mut rng).unwrap().unwrap();
+        assert!(again.get("token").is_none());
+        assert!(pairings.authorized(&token, 4).is_some());
+    }
+
     struct Echo(Vec<Allowed>);
     impl GatewayTools for Echo {
         fn handle(&mut self, body: &[u8], from: &Paired) -> Handled {
@@ -1547,7 +1599,8 @@ mod tests {
         assert_eq!(ready["app"], "taupe");
         let mut tools = Echo(Vec::new());
 
-        let ask = json!({"name": "Chat", "client": "chat.example", "scopes": [READ]}).to_string();
+        let asking = sign_in("Chat", &[READ]);
+        let ask = json!({"name": "Chat", "clientId": "chat.example", "redirect": asking.redirect, "challenge": asking.challenge, "scopes": [READ]}).to_string();
         let bad = frame(
             1,
             "POST",
@@ -1568,7 +1621,8 @@ mod tests {
         let out = device.receive(&good, 2, &store, &mut tools, [2; 32]);
         let (status, asked) = body_of(&out.frames[0]);
         assert_eq!(status, 200);
-        let code = asked["code"].as_str().unwrap().to_string();
+        assert!(asked.get("code").is_none(), "the relay makes the code itself");
+        let code = code_of(&asking, &asked);
         assert!(
             matches!(&out.events[0], GatewayEvent::PairingRequested { code: c, .. } if *c == code)
         );
@@ -1654,10 +1708,10 @@ mod tests {
         let mut tokens = Vec::new();
         for name in ["a", "b"] {
             let p = pairings
-                .request(name, "c", &[READ.to_string()], 0, &mut rng)
+                .request(&sign_in(name, &[READ]), 0, &mut rng)
                 .unwrap();
             pairings
-                .decide(p["code"].as_str().unwrap(), true, &Allowed::default(), 1_000, 0)
+                .decide(&code_of(&sign_in(name, &[READ]), &p), true, &Allowed::default(), 1_000, 0)
                 .unwrap();
             let got = pairings
                 .collect(
@@ -1719,13 +1773,13 @@ mod tests {
         let pairings = Pairings::new(&store);
         let mut paired = |save: &[&str]| {
             let p = pairings
-                .request("Chat", "c", &[READ.to_string(), SAVE.to_string()], 0, &mut rng)
+                .request(&sign_in("Chat", &[READ, SAVE]), 0, &mut rng)
                 .unwrap();
             let allowed = Allowed {
                 propose: false,
                 save: save.iter().map(|s| s.to_string()).collect(),
             };
-            let code = p["code"].as_str().unwrap();
+            let code = &code_of(&sign_in("Chat", &[READ, SAVE]), &p);
             pairings.decide(code, true, &allowed, 9_000, 0).map_err(|e| {
                 pairings
                     .decide(code, false, &Allowed::default(), 0, 0)
@@ -1770,10 +1824,10 @@ mod tests {
         let pairings = Pairings::new(&store);
         for (end, name) in [(1_000, "short"), (9_000, "long")] {
             let p = pairings
-                .request(name, "c", &[READ.to_string()], 0, &mut rng)
+                .request(&sign_in(name, &[READ]), 0, &mut rng)
                 .unwrap();
             pairings
-                .decide(p["code"].as_str().unwrap(), true, &Allowed::default(), end, 0)
+                .decide(&code_of(&sign_in(name, &[READ]), &p), true, &Allowed::default(), end, 0)
                 .unwrap();
         }
         assert_eq!(pairings.clamp(Some(5_000), 1).unwrap(), 1);
@@ -1883,10 +1937,10 @@ mod tests {
         let identity = Identity::load_or_create(&store, "https://relay.example", &mut rng).unwrap();
         let pairings = Pairings::new(&store);
         let p = pairings
-            .request("Chat", "c", &[READ.to_string()], 0, &mut rng)
+            .request(&sign_in("Chat", &[READ]), 0, &mut rng)
             .unwrap();
         pairings
-            .decide(p["code"].as_str().unwrap(), true, &Allowed::default(), 9_000, 0)
+            .decide(&code_of(&sign_in("Chat", &[READ]), &p), true, &Allowed::default(), 9_000, 0)
             .unwrap();
         let got = pairings
             .collect(
