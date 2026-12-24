@@ -21,7 +21,7 @@ fn eval(keys: &[KeyId], table: &BTreeMap<(AccountId, Level), bool>, v: &Validato
         Validator::Either(x, y) => eval(keys, table, x) || eval(keys, table, y),
         Validator::Anyone => true,
         Validator::Nobody => false,
-        Validator::AtLeast(k, vs) => vs.iter().filter(|v| eval(keys, table, v)).count() >= *k,
+        Validator::AtLeast(k, vs) => vs.iter().filter(|v| eval(keys, table, v)).count() as u64 >= *k,
     }
 }
 

@@ -56,15 +56,15 @@ pub struct Module {
 
 /// A name that can stand in a grant's id and on a command line.
 fn plain_name(s: &str) -> Result<(), FileError> {
-    let ok = !s.is_empty()
-        && s.len() <= 64
+    let ok = s.len() <= 64
+        && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
         && s.bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'.'));
     if ok {
         Ok(())
     } else {
         Err(FileError(format!(
-            "\"{s}\" is not a usable name: lowercase letters, digits, '-' and '.', at most 64"
+            "\"{s}\" is not a usable name: lowercase letters, digits, '-' and '.', starting with a letter or digit, at most 64"
         )))
     }
 }
@@ -230,11 +230,17 @@ pub fn installed(law: &Law) -> Vec<String> {
 }
 
 /// The law with these grants in place of whatever carried this mark: putting a module in, or
-/// upgrading it. Refused if the mark is not one or a grant does not carry it. Lean: `Law.putIn`.
+/// upgrading it. Refused if the mark is not one, a grant does not carry it, or two share an id.
+/// Lean: `Law.putIn`.
 pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Refused> {
     let mut next = without_module(law, mark)?;
     if let Some(g) = grants.iter().find(|g| !g.id.starts_with(mark)) {
         return refuse(format!("grant {} does not carry the mark {mark}", g.id));
+    }
+    let mut ids: Vec<&str> = grants.iter().map(|g| g.id.as_str()).collect();
+    ids.sort_unstable();
+    if ids.windows(2).any(|two| two[0] == two[1]) {
+        return refuse("two of the module's grants share an id");
     }
     next.grants.extend(grants);
     Ok(next)

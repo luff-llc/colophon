@@ -183,8 +183,8 @@ function preview(){
     if (c.amendBefore && !c.amendAfter && !c.amendWaitsOnRule) bits.push("loses the power to change this law");
     return `<li><b>${esc(c.name)}</b>: ${bits.join("; ")}</li>`;
   });
-  $("pv").innerHTML = (items.length ? `<ul class="changes">${items.join("")}</ul>` : r.otherRules ? "" : "<p>No key gains or loses anything.</p>") +
-    (r.otherRules ? "<p>The draft uses other rules, or other settings for one. When an act that waits on a rule is allowed may differ.</p>" : "") +
+  $("pv").innerHTML = (items.length ? `<ul class="changes">${items.join("")}</ul>` : r.rulesMoved.length ? "" : "<p>No key gains or loses anything.</p>") +
+    (r.rulesMoved.length ? `<p>Decided by other rules than before, or other settings: <b>${r.rulesMoved.map(esc).join(", ")}</b>. When a rule says yes may differ.</p>` : "") +
     `<p class="small">Adopting it asks for ${esc(r.adoptionAsks)}.</p>`;
 }
 function log(t){ const li = document.createElement("li"); li.textContent = t; $("log").appendChild(li); }
@@ -193,7 +193,7 @@ function adopt(){
   const t = $("dtarget").value, who = [...selected].map(nameK).join(" + ") || "no key";
   const r = call({op:"amend", world, keys:[...selected], target:t, law});
   if (r.ok){ world = r.world; log(`${who} changed ${nameA(t)}'s law.`); $("pv").innerHTML = "<p>Adopted. Everything on the page now reads the new law.</p>"; refresh(); }
-  else { log(`${who} tried to change ${nameA(t)}'s law: refused, ${r.why}.`); $("pv").innerHTML = `<p class="err">Refused: ${esc(r.why)}.</p>`; }
+  else { log(`${who} tried to change ${nameA(t)}'s law: ${r.unknown ? "cannot tell" : "refused"}, ${r.why}.`); $("pv").innerHTML = `<p class="err">${r.unknown ? "Cannot tell" : "Refused"}: ${esc(r.why)}.</p>`; }
 }
 async function graph(){
   if (!window.mermaid){ $("graph").textContent = "The drawing library did not load; the checker above still works."; return; }

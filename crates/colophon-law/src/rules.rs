@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 
 use crate::file::{canonical, err, FileError};
 use crate::leaving::{may_leave, Departure, LeaveStatement};
-use crate::model::{permits_at, permits_via, speaks, KeyId, Law, Link, Validator, World};
+use crate::model::{permits_at, permits_via, speaks, KeyId, Law, Level, Link, Validator, World};
 
 /// What the names of rules begin with. No key may have such a name. Lean: `rulePrefix`.
 pub const RULE_PREFIX: &str = "rule:";
@@ -299,8 +299,9 @@ pub fn ruled_speaks(w: &World, says: &Says, keys: &[KeyId], v: &Validator) -> An
 }
 
 /// May these keys leave a grant that is held through rules? Whoever would pass if every rule said
-/// yes may go. No rule is run, so none can keep anyone in and every reader agrees; and rules alone
-/// leave nothing. Lean: `ruledLeave`.
+/// yes may go. No rule is run, so none can keep anyone in and every reader agrees. One grant is
+/// different: if its rules together would hold it with no key at all, it is as good as anyone's, so
+/// only keys that hold it without any rule may leave it. Lean: `ruledLeave`.
 pub fn ruled_leave(
     w: &World,
     left: &[Departure],
@@ -311,6 +312,52 @@ pub fn ruled_leave(
     let rules: Vec<KeyId> = w.rules().into_iter().map(|r| r.voice).collect();
     let may = |voices: &[KeyId]| may_leave(w, left, domain, voices, s);
     may(&[keys, &rules].concat()) && (may(keys) || !may(&rules))
+}
+
+/// What is decided by other rules under `next` than under `old`: another rule, other settings, or
+/// the same one standing somewhere else. In words, for a preview: no reader can say from the laws
+/// alone what this changes.
+pub fn rules_moved(old: &Law, next: &Law) -> Vec<String> {
+    type Door = fn(&Law) -> &Validator;
+    type Ways<'a> = Vec<(&'a Validator, Option<u64>)>;
+    fn ways<'a>(law: &'a Law, act: &str) -> Ways<'a> {
+        let level = law.level_of(act);
+        let mut out = vec![(law.validator(level), None)];
+        if level != Level::Amend {
+            let reaching = law.grants.iter().filter(|g| g.covers(level, act));
+            out.extend(reaching.map(|g| (&g.holder, g.expires)));
+        }
+        out
+    }
+    let moved = |of: &dyn Fn(&Law) -> Vec<String>| of(old) != of(next);
+    let asked = |ways: Ways| {
+        let ruled = ways.into_iter().filter(|(v, _)| !v.rules().is_empty());
+        let mut out: Vec<String> = ruled
+            .map(|(v, until)| format!("{} {until:?}", canonical(&crate::file::validator_json(v))))
+            .collect();
+        out.sort();
+        out
+    };
+    let mut acts = old.named_acts();
+    acts.extend(next.named_acts());
+    let mut seen = std::collections::BTreeSet::new();
+    acts.retain(|a| seen.insert(a.clone()));
+    let mut out: Vec<String> = acts
+        .into_iter()
+        .filter(|act| moved(&|law| asked(ways(law, act))))
+        .collect();
+    let doors: [(&str, Door); 4] = [
+        ("any act not listed", |law| law.validator(law.default_level)),
+        ("changing this law", |law| &law.amend),
+        ("cancelling a change", |law| &law.veto),
+        ("recovery", |law| &law.recovery),
+    ];
+    for (name, door) in doors {
+        if moved(&|law| asked(vec![(door(law), None)])) {
+            out.push(name.into());
+        }
+    }
+    out
 }
 
 impl World {

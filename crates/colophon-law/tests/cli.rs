@@ -1,4 +1,6 @@
 //! The `law` command end to end, on a world in a temporary directory.
+// The command is built only with the engine.
+#![cfg(feature = "cedar")]
 
 use std::process::Command;
 

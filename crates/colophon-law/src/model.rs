@@ -76,7 +76,7 @@ pub enum Validator {
     /// at least k of these (Lean `atLeast`, which the model expands to both/either; theorem
     /// `atLeast_counts` says that equals counting, so it is counted here). k = 0 is anyone; k
     /// greater than the list is nobody.
-    AtLeast(usize, Vec<Validator>),
+    AtLeast(u64, Vec<Validator>),
 }
 
 impl Validator {
@@ -170,7 +170,7 @@ impl Validator {
             Validator::Both(x, y) => x.speaks_with(keys, hop) && y.speaks_with(keys, hop),
             Validator::Either(x, y) => x.speaks_with(keys, hop) || y.speaks_with(keys, hop),
             Validator::AtLeast(k, vs) => {
-                vs.iter().filter(|v| v.speaks_with(keys, hop)).count() >= *k
+                vs.iter().filter(|v| v.speaks_with(keys, hop)).count() as u64 >= *k
             }
             Validator::Anyone => true,
             Validator::Nobody => false,
@@ -312,6 +312,14 @@ impl Law {
             })
             .map(|o| o.id.clone())
             .collect()
+    }
+
+    /// Is there a revision left to move to? A file holds none past 2^53 - 1, and a law nobody could
+    /// read back would be worse than a refusal. Every way to change a law asks this first. An
+    /// account starts at revision 0, so only a law written to begin near the end gets there.
+    /// Lean: `LawFile.installed`.
+    pub fn can_change(&self) -> bool {
+        self.revision < crate::file::LARGEST
     }
 
     /// Lean: `Law.install`: what is installed when `new` replaces `self`. The next revision,
@@ -523,6 +531,8 @@ pub enum Refusal {
     NoSuchAccount(AccountId),
     /// the keys do not speak at the amend level of the law in force; this is what it asks for
     NotAtAmendLevel(Validator),
+    /// it has the last revision a file can hold, so nothing changes it any more
+    LastRevision,
 }
 
 /// Change a law. Lean: `amend`. Happens only if the keys speak at the amend level of the law in
@@ -538,6 +548,9 @@ pub fn amend_checked(
         .ok_or_else(|| Refusal::NoSuchAccount(target.to_owned()))?;
     if !speaks(w, keys, &law.amend) {
         return Err(Refusal::NotAtAmendLevel(law.amend.clone()));
+    }
+    if !law.can_change() {
+        return Err(Refusal::LastRevision);
     }
     let installed = law.install(&new_law);
     let mut next = w.clone();
@@ -747,7 +760,7 @@ pub fn enact(w: &World, now: u64, p: &Proposal) -> Option<World> {
 /// proposed against the old one is dead.
 pub fn cancel(w: &World, keys: &[KeyId], target: &str) -> Option<World> {
     let law = w.law(target)?;
-    if speaks(w, keys, &law.amend) || speaks(w, keys, &law.veto) {
+    if law.can_change() && (speaks(w, keys, &law.amend) || speaks(w, keys, &law.veto)) {
         let mut next = w.clone();
         next.accounts.insert(
             target.to_owned(),
@@ -860,7 +873,8 @@ pub fn amend_statement_at(
     digest: &str,
 ) -> Option<World> {
     let law = w.law(&s.target)?;
-    let ok = made_at.saturating_add(law.amend_delay) <= now
+    let ok = law.can_change()
+        && made_at.saturating_add(law.amend_delay) <= now
         && s.domain == domain
         && w.fresh(&s.seen)
         && s.seen.contains(&(s.target.clone(), law.revision))
@@ -1040,7 +1054,8 @@ pub fn propose_recovery(
 /// proposers still speak for recovery. Installs like an amendment; `cancel` kills it.
 pub fn recover(w: &World, now: u64, p: &Proposal) -> Option<World> {
     let law = w.law(&p.target)?;
-    if law.revision == p.revision
+    if law.can_change()
+        && law.revision == p.revision
         && p.made_at
             .checked_add(law.recovery_delay)
             .is_some_and(|t| t <= now)

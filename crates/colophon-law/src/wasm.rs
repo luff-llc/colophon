@@ -12,7 +12,7 @@ use crate::file::{
     law_json, parse_accounts, parse_json, parse_law, read_law, validator_json, FileError,
 };
 use crate::model::{self, AccountId, Because, KeyId, Level, World};
-use crate::rules::{ruled_speaks, settle, Answer};
+use crate::rules::{ruled_speaks, rules_moved, settle, Answer};
 use crate::show::{mermaid, validator_text, Names};
 
 static mut RESULT: Vec<u8> = Vec::new();
@@ -226,16 +226,12 @@ fn handle(text: &str) -> Result<Value, FileError> {
                         "amendWaitsOnRule": a1 == Answer::Unknown}));
                 }
             }
-            let rules = before.law(&t).map(model::Law::rules).unwrap_or_default();
-            let other_rules = {
-                let next = new_law.rules();
-                rules.iter().any(|r| !next.contains(r)) || next.iter().any(|r| !rules.contains(r))
-            };
+            let moved = before.law(&t).map(|old| rules_moved(old, &new_law)).unwrap_or_default();
             let asks = before
                 .law(&t)
                 .map(|l| validator_text(&l.amend, &names))
                 .unwrap_or_default();
-            Ok(json!({"changes": out, "acts": acts, "adoptionAsks": asks, "otherRules": other_rules}))
+            Ok(json!({"changes": out, "acts": acts, "adoptionAsks": asks, "rulesMoved": moved}))
         }
         "amend" => {
             let w = world(&j)?;
@@ -249,13 +245,16 @@ fn handle(text: &str) -> Result<Value, FileError> {
             let ks = keys(&j, "keys")?;
             if let Some(law) = w.law(&t) {
                 if ruled_speaks(&w, &vec![], &ks, &law.amend) == Answer::Unknown {
-                    return Ok(json!({"ok": false, "why": "it turns on a rule, and this page runs no rules"}));
+                    return Ok(json!({"ok": false, "unknown": true, "why": "it turns on a rule, and this page runs no rules"}));
                 }
             }
             match crate::exact::amend(&w, &ks, &t, new_law) {
                 Ok(next) => Ok(json!({"ok": true, "world": world_json(&next)})),
                 Err(model::Refusal::NotAtAmendLevel(v)) => Ok(
                     json!({"ok": false, "why": format!("changing this law asks for {}", validator_text(&v, &names)), "asks": validator_json(&v)}),
+                ),
+                Err(model::Refusal::LastRevision) => Ok(
+                    json!({"ok": false, "why": "this law has the last revision there is, so nothing changes it any more"}),
                 ),
                 Err(model::Refusal::NoSuchAccount(a)) => {
                     Ok(json!({"ok": false, "why": format!("no account {a}")}))

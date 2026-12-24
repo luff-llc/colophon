@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 
 use colophon_law::file::{
-    law_json, open_law, parse_accounts, parse_grant, parse_json, parse_law, parse_link, Reading,
+    law_json, open_law, parse_accounts, parse_grant, parse_json, parse_law, parse_link,
+    resolve_texts, Reading,
 };
 use colophon_law::leaving::{Departure, LeaveStatement};
 use colophon_law::model::{
-    edges_into, requirements, warnings, Law, Reason, Source, Warning, World,
+    edges_into, requirements, warnings, Law, Reason, Source, Validator, Warning, World,
 };
 use colophon_law::modules::installed::{with_module, without_module};
 use colophon_law::modules::Refused;
@@ -81,6 +82,21 @@ fn rule_text(rule: &str) -> String {
     voice.strip_prefix("rule:").expect("a rule").to_owned()
 }
 
+/// A draft may hold a grant copied from a later law, so its stamps are not checked against it.
+fn draft(v: &Value) -> Law {
+    let mut v = v.clone();
+    v["revision"] = json!(9_007_199_254_740_991_u64);
+    parse_law(&v).expect("law reads")
+}
+
+fn installed(old: &Law, new: &Law) -> Value {
+    if old.can_change() {
+        law_json(&old.install(new))
+    } else {
+        Value::Null
+    }
+}
+
 fn answer(world: &World, v: &Value) -> Value {
     let target = v["target"].as_str().unwrap_or_default().to_owned();
     let keys = || texts(&v["keys"]);
@@ -93,7 +109,11 @@ fn answer(world: &World, v: &Value) -> Value {
             let says = says(&v["says"]);
             answer_json(ruled_via(world, now, &says, &keys(), &link, &target, &text(&v["act"])))
         }
-        "ruledAmend" => answer_json(ruled_speaks(world, &says(&v["says"]), &keys(), &law().amend)),
+        "ruledAmend" => {
+            let nobody = Validator::Nobody;
+            let door = world.law(&target).map_or(&nobody, |l| &l.amend);
+            answer_json(ruled_speaks(world, &says(&v["says"]), &keys(), door))
+        }
         "ruledLeave" => {
             let s = &v["statement"];
             let statement = LeaveStatement {
@@ -131,7 +151,15 @@ fn answer(world: &World, v: &Value) -> Value {
             let next = parse_law(&v["law"]).expect("law reads");
             json!(new_keys_proven(world, &target, &next, &texts(&v["proven"])))
         }
-        "install" => law_json(&law().install(&parse_law(&v["law"]).expect("law reads"))),
+        "install" => installed(law(), &draft(&v["law"])),
+        "installOver" => installed(
+            &parse_law(&v["old"]).expect("law reads"),
+            &parse_law(&v["law"]).expect("law reads"),
+        ),
+        "resolve" => {
+            let layers = texts(&v["layers"]);
+            json!(resolve_texts(&layers.iter().map(String::as_str).collect::<Vec<_>>()).is_some())
+        }
         "withModule" => {
             let grants = v["grants"].as_array().expect("grants").iter();
             let grants = grants.map(|g| parse_grant(g).expect("grant reads")).collect();
@@ -163,8 +191,23 @@ fn every_vector_about_rules_and_modules_matches_the_lean_model() {
         .iter()
         .map(|(n, w)| (n.clone(), parse_accounts(w).expect("world reads")))
         .collect();
+    let count = check(include_str!("../conformance/rules.jsonl"), &worlds);
+    assert!(count > 2_000, "expected the full set, read {count}");
+}
+
+/// Questions no one chose, answered by other readers: `node tools/attack.mjs --write FILE` beside the
+/// model writes them, with the world in each line.
+#[test]
+fn random_worlds_and_broken_files_get_the_answers_of_the_other_readers() {
+    if let Some(file) = std::env::var_os("COLOPHON_LAW_ATTACK") {
+        let lines = std::fs::read_to_string(file).expect("the lines");
+        println!("{} lines agree", check(&lines, &BTreeMap::new()));
+    }
+}
+
+fn check(lines: &str, worlds: &BTreeMap<String, World>) -> usize {
     let (mut count, mut wrong) = (0, vec![]);
-    for line in include_str!("../conformance/rules.jsonl").lines() {
+    for line in lines.lines() {
         let v: Value = serde_json::from_str(line).expect("line reads");
         let got = if v["kind"] == "ruleText" {
             json!(rule_text(&text(&v["text"])))
@@ -174,8 +217,15 @@ fn every_vector_about_rules_and_modules_matches_the_lean_model() {
                 Reading::UpdateRequired(_) => "update",
                 Reading::Malformed(_) => "malformed",
             })
+        } else if let Some(laws) = v.get("laws") {
+            answer(&parse_accounts(laws).expect("world reads"), &v)
         } else {
-            answer(&worlds[&text(&v["world"])], &v)
+            answer(
+                worlds
+                    .get(v["world"].as_str().unwrap_or_default())
+                    .unwrap_or(&World::default()),
+                &v,
+            )
         };
         let as_set = v["kind"] == "edges" || v["kind"] == "readers";
         let same = if as_set {
@@ -188,11 +238,11 @@ fn every_vector_about_rules_and_modules_matches_the_lean_model() {
             wrong.push(format!("{line}\n  got {got}"));
         }
     }
-    assert!(count > 2_000, "expected the full set, read {count}");
     assert!(
         wrong.is_empty(),
         "{} of {count}:\n{}",
         wrong.len(),
         wrong[..wrong.len().min(3)].join("\n")
     );
+    count
 }
