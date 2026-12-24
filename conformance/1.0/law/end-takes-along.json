@@ -226,6 +226,6 @@
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",
-  "rule": "Whoever goes out, by an end, by leaving or with the approver that let it in, takes along every grant that nobody else holds: in the library's law and in the laws of accounts it owns, also when it holds the grant as such an account. Naming a key in the law's own rules, or in those of an account the library owns, is the choice of who may change the law: it stands until a change of law says otherwise.",
+  "rule": "Whoever goes out, by an end, by leaving or with the approver that let it in, takes along every grant that nobody else holds: in the library's law and in the laws of accounts it owns, also when it holds the grant as such an account. Naming a key in the law's own rules, or in those of an account the library owns, is the choice of who may change the law: it stands until a change of law says otherwise. A key that the library's own rules name is not out, so its other grants stand too.",
   "title": "A member that is ended loses what only it holds, also as an account"
 }

@@ -1,6 +1,6 @@
 //! How a library starts, and entries a reader is given in an unusual way.
 
-use super::epochs::{adds, epoch, plain};
+use super::epochs::{adds, epoch_in, plain};
 use super::*;
 
 pub fn cases(out: &mut Out) {
@@ -49,6 +49,14 @@ fn given_twice(out: &mut Out) {
     }
     c.installed(good.clone(), &l);
     c.unjudged.extend([good, c.chain.envs[0].clone()]);
+    // An envelope over the genesis with another entry's signature, read before the good one.
+    let genesis = c.chain.envs[0].clone();
+    let bad = (100..200)
+        .map(|at| c.sign(&c.change("amend", &l, sg![A], at))["signature"].clone())
+        .map(|signature| with(&genesis, json!({"signature": signature})))
+        .find(|bad| env_bytes(bad) < env_bytes(&genesis))
+        .unwrap();
+    c.refuse(bad, "badSignature");
     c.write(out, "entry-given-twice");
 }
 
@@ -65,19 +73,24 @@ fn named_like_code(out: &mut Out) {
     c.refuse(c.sign(&e), "malformed");
     c.answer(sg![B], "constructor", 70, false);
     c.answer(sg![A], "constructor", 70, true);
-    let made = with(&epoch(&c, 1), json!({"namespace": "constructor"}));
-    c.epochs.insert("constructor".into(), vec![made["check"].as_str().unwrap().into()]);
-    let mut fields = adds(made);
-    fields["namespaces"][0]["namespace"] = json!("constructor");
-    let env = plain(&c, "namespace.add", fields, sg![A], 80);
-    c.accept(env);
+    // One entry adds a namespace, and the next makes its second epoch.
+    for (n, name) in ["__proto__", "constructor"].into_iter().enumerate() {
+        let at = 80 + 10 * n as i64;
+        let (first, second) = (epoch_in(&c, name, 1), epoch_in(&c, name, 2));
+        let checks = [&first, &second].map(|e| e["check"].as_str().unwrap().to_owned());
+        let env = plain(&c, "namespace.add", adds(first), sg![A], at);
+        c.accept(env);
+        let env = plain(&c, "rekey", json!({"epochs": [second]}), sg![A], at + 5);
+        c.accept(env);
+        c.epochs.insert(name.into(), checks.to_vec());
+    }
     c.write(out, "plain-names");
 }
 
 fn waits_need_a_home(out: &mut Out) {
     let mut c = Case::new(
         "Changes wait only while a home that stays records them",
-        "While amendDelay is above zero the home that orders entries is in, and neither its terms nor its member grant has an end: a wait counts from when that home recorded the change, so without it nothing would ever come due. Every change of law is held to this when it takes effect, and a change that waits when it is proposed too.",
+        "While amendDelay is above zero the home that orders entries is in: a member with a grant home: and its ID, which lists home.carry and home.order. Neither its terms nor its member grant has an end: a wait counts from when that home recorded the change, so without it nothing would ever come due. Every change of law is held to this when it takes effect, and a change that waits when it is proposed too.",
         &A,
     );
     let ends = |mut law: Value, home: &Key| {
@@ -100,6 +113,29 @@ fn waits_need_a_home(out: &mut Out) {
     let (_, _, passing) = c.homed(&slow, with(&serves, json!({"expires": ts(90_000)})));
     c.refuse(lets_in(&c, &law, &passing), "malformed");
     c.refuse(lets_in(&c, &ends(law.clone(), &home), &item), "malformed");
+    let carries = |mut law: Value, home: &Key| {
+        for g in law["grants"].as_array_mut().unwrap() {
+            if g["id"] == format!("home:{}", home.id) {
+                g["acts"] = json!(["home.carry"]);
+            }
+        }
+        law
+    };
+    // One that orders nothing, one that nobody holds as a member, one whose membership takes a
+    // change of law to use, and one whose place is another's.
+    c.refuse(lets_in(&c, &carries(law.clone(), &home), &item), "malformed");
+    let edit = |to: &dyn Fn(&mut Value)| {
+        let mut law = law.clone();
+        law["grants"].as_array_mut().unwrap().iter_mut().for_each(to);
+        law
+    };
+    let held_by_nobody = edit(&|g| if g["id"] == home.id.as_str() { g["holder"] = json!("nobody") });
+    c.refuse(lets_in(&c, &held_by_nobody, &item), "malformed");
+    let mut at_amend = law.clone();
+    at_amend["levels"]["member"] = json!("amend");
+    c.refuse(lets_in(&c, &at_amend, &item), "malformed");
+    let elsewhere = edit(&|g| if g["id"] == format!("home:{}", home.id) { g["id"] = json!("orders") });
+    c.refuse(lets_in(&c, &elsewhere, &item), "malformed");
     // The wait and the home it needs may come together.
     let env = lets_in(&c, &law, &item);
     c.installed(env, &law);
@@ -108,6 +144,23 @@ fn waits_need_a_home(out: &mut Out) {
     let gone = slow["grants"].clone();
     c.refuse(c.sign(&c.change("propose", &ends(c.law.clone(), &home), sg![A], 120)), "malformed");
     c.refuse(c.sign(&c.change("propose", &c.next(json!({"grants": gone})), sg![A], 120)), "malformed");
+    // Another home may take its place, if it is one that stays.
+    let swaps = |c: &Case, terms: Value, edit: &dyn Fn(Value, &Key) -> Value| {
+        let (other, agree) = (derived("v1/other-home"), derived("v1/other-home/agreement"));
+        let service = json!({"endpoints": ["https://other.example/v1"]});
+        let request = request(&c.id(), &other, &agree, "server", terms.clone(), "Home", Some(service));
+        let place = grant(&format!("home:{}", other.id), key(&other), &["home.carry", "home.order"]);
+        let mut grants = gone.clone();
+        grants.as_array_mut().unwrap().extend([place, member_grant(&other)]);
+        let law = edit(c.next(json!({"grants": grants})), &other);
+        let mut e = c.change("propose", &law, sg![A], 120);
+        e.fields["members"] = json!([{"request": request, "terms": terms, "shares": []}]);
+        c.sign(&e)
+    };
+    c.refuse(swaps(&c, serves.clone(), &ends), "malformed");
+    c.refuse(swaps(&c, serves.clone(), &carries), "malformed");
+    c.refuse(swaps(&c, with(&serves, json!({"expires": ts(90_000)})), &|law, _| law), "malformed");
+    c.accept(swaps(&c, serves.clone(), &|law, _| law));
     // Without a wait the home may go.
     let bare = c.next(json!({"grants": gone, "amendDelay": 0}));
     let proposal = c.propose("propose", &bare, sg![A], 120);
