@@ -795,14 +795,20 @@ actor SessionWorker {
     /// Keeps the app's first rows beside the state just stored, when they were read at exactly its revisions. Otherwise
     /// the ones kept before name another state, and the next open doesn't show them.
     private func keepScreen(_ source: OpeningScreenSource?, beside state: SavedState, of engine: ColophonEngine, account: String) async {
-        guard let source, let member = memberID, !locked, let screen = await source(), !screen.revisions.isEmpty,
-              let held = try? await engine.run({ try $0.revisions() }) else { return }
+        guard let source, let member = memberID, !locked else { return }
+        let start = ContinuousClock.now
+        // Logged either way: an opening without its rows is explained by the line of the save before it.
+        guard let screen = await source(), !screen.revisions.isEmpty else { return OpenTiming.note("screen.keep", since: start, detail: "none offered") }
+        guard let held = try? await engine.run({ try $0.revisions() }) else { return }
         let now = Dictionary(held.map { ($0.namespace, $0.revision) }, uniquingKeysWith: { _, last in last })
-        guard screen.revisions.allSatisfy({ now[$0.key] == $0.value }),
-              let key = try? configuration.deviceSecrets.key(for: account),
+        guard screen.revisions.allSatisfy({ now[$0.key] == $0.value }) else {
+            return OpenTiming.note("screen.keep", since: start, detail: "behind: " + screen.revisions.map { "\($0.key) \($0.value) of \(now[$0.key] ?? 0)" }.sorted().joined(separator: ", "))
+        }
+        guard let key = try? configuration.deviceSecrets.key(for: account),
               let sealed = try? OpeningScreenSeal.seal(screen.bytes, for: .init(library: account, member: member,
                   scope: configuration.openedNamespaces, checkpoint: state.checkpoint), key: key) else { return }
         try? await cache.saveScreen(sealed, libraryID: account)
+        OpenTiming.note("screen.keep", since: start, detail: "kept")
     }
     /// Inside the gate.
     private func storeForNextOpen(screen: OpeningScreenSource? = nil) async throws {
