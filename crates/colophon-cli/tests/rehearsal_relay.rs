@@ -102,6 +102,7 @@ fn a_rehearsal_against_the_reference_relay() {
         env: &mut e,
         session,
         synced_ms: None,
+        agent: None, hears: false,
     });
     let mut ask = |v: Value| server.handle(v.to_string().as_bytes()).unwrap();
     ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",

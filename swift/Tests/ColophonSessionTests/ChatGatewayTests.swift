@@ -19,7 +19,8 @@ import Testing
                   requestID: String = "retry", mayPropose: Bool = true, tool: String = "addBook") async throws -> Object {
             let params: Object = ["name": "reading.books__\(tool)", "arguments": input, "_meta": ["colophon/requestId": requestID]]
             let body = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": rpc, "method": "tools/call", "params": params])
-            let reply = await LibraryTools.answer(session: session, body: body, pairing: pairing, mayPropose: mayPropose)
+            let reply = await LibraryTools.answer(session: session, body: body, from: .init(pairing: pairing, name: "Chat",
+                allowed: .init(propose: mayPropose, save: ["reading.books"])))
             let data = try #require(reply)
             let response = try #require(try JSONSerialization.jsonObject(with: data) as? Object)
             #expect(response["id"] as? Int == rpc)
@@ -78,9 +79,9 @@ import Testing
     @Test func theIdentityIsKeptInTheStoreAndReusedNextLaunch() async throws {
         let url = store()
         let relay = try #require(URL(string: "https://relay.example"))
-        let first = try ChatGateway(relay: relay, app: "taupe", store: url) { _, _, _ in nil }
+        let first = try ChatGateway(relay: relay, app: "taupe", store: url) { _, _ in nil }
         let tunnel = try await first.tunnel()
-        let again = try ChatGateway(relay: relay, app: "taupe", store: url) { _, _, _ in nil }
+        let again = try ChatGateway(relay: relay, app: "taupe", store: url) { _, _ in nil }
         let same = try await again.tunnel()
         #expect(tunnel == same)
         #expect(tunnel.count == 32)
@@ -90,17 +91,23 @@ import Testing
         let url = store()
         let relay = try #require(URL(string: "https://relay.example"))
         let other = try #require(URL(string: "https://other.example"))
-        _ = try ChatGateway(relay: relay, app: "taupe", store: url) { _, _, _ in nil }
-        #expect(throws: (any Error).self) { try ChatGateway(relay: other, app: "taupe", store: url) { _, _, _ in nil } }
+        _ = try ChatGateway(relay: relay, app: "taupe", store: url) { _, _ in nil }
+        #expect(throws: (any Error).self) { try ChatGateway(relay: other, app: "taupe", store: url) { _, _ in nil } }
     }
 
     @Test func withNoPairingsThereIsNothingToEnd() async throws {
         let relay = try #require(URL(string: "https://relay.example"))
-        let gateway = try ChatGateway(relay: relay, app: "sepia", store: store()) { _, _, _ in nil }
+        let gateway = try ChatGateway(relay: relay, app: "sepia", store: store()) { _, _ in nil }
         let pairings = try await gateway.pairings()
         #expect(pairings.isEmpty)
         let ended = try await gateway.endPairings(after: nil)
         #expect(ended == 0)
+    }
+
+    @Test func theAgentsRulesAnswerInJSON() throws {
+        let change = #"{"change":{"kind":"plant","id":"p1","set":{"watered":true},"was":{"watered":false}},"now":{"watered":true}}"#
+        #expect(try agentRule(name: "undo", inputJson: change) == #"{"id":"p1","watered":false}"#)
+        #expect(throws: (any Error).self) { try agentRule(name: "sudo", inputJson: "{}") }
     }
 
     @Test func theEntitlementFollowsEveryReadyOnceSet() throws {
