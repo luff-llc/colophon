@@ -3912,6 +3912,13 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
         };
         s.check_immediate_votes(act, &signers, e.issued)?;
     }
+    // Whoever makes an epoch knows its key, so it takes signers who may have it.
+    if s.is_v1()
+        && matches!(e.kind.as_str(), "rekey" | "namespace.add")
+        && !s.signers_may_read(&signers, e.issued)
+    {
+        return Err(bad_signature("a key is made only by who may read with it").into());
+    }
     let (change, rate) = match e.kind.as_str() {
         "grant" => {
             let mut unknown = super::prescan("grant", v);
@@ -3977,6 +3984,12 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             }
             let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued);
             if act == "rekey" {
+                if s.is_v1() && !s.permits_at(&signers, "read", e.issued) {
+                    return Err(bad_signature(
+                        "renew: an owner alone seals only what both may read",
+                    )
+                    .into());
+                }
                 crate::v05::require(
                     s.permits_at(&signers, "read", e.issued)
                         && r.shares.iter().all(|share| {

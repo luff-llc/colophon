@@ -1,13 +1,7 @@
 {
   "format": "1.0",
   "state": "candidate",
-  "open": [
-    {
-      "id": "epoch-key-sharers",
-      "waitsFor": "Write and freeze the 1.0 format",
-      "what": "A signed case for who may make or share an epoch key: a reader that holds the epoch, signing the whole step."
-    }
-  ],
+  "open": [],
   "markers": {
     "colophon-cli/key/1": "local",
     "colophon-cli/key/2": "local",
@@ -341,5 +335,24 @@
       "raw",
       "webauthn"
     ]
+  },
+  "epoch": {
+    "made": [
+      "namespace",
+      "epoch",
+      "seals",
+      "check"
+    ],
+    "share": [
+      "namespace",
+      "epoch",
+      "seals"
+    ],
+    "seal": [
+      "enc",
+      "ciphertext"
+    ],
+    "check": "colophon/epoch-check/1",
+    "info": "colophon/epoch/3"
   }
 }

@@ -1,5 +1,6 @@
 // Runs the JavaScript reader over the law's reference answers and the signed law cases.
 //   node conformance/1.0/verifier/run.mjs
+import { EPOCH, openEpoch } from "./epochs.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
 import { memberGranted, readWritten, sha, verify } from "./history.mjs";
@@ -59,6 +60,8 @@ for (const file of cases) {
       lawDigest: sha(law.canonical(s.law)),
       waiting: [...s.proposals.keys()].sort(),
       owned: s.owned,
+      epochs: Object.keys(s.epochs).length > 0 ? s.epochs : undefined,
+      readers: c.expect.readers?.map((q) => ({ ...q, opens: openEpoch(s, q) !== undefined })),
       members: [...s.members.keys()].filter((id) => memberGranted(s, v.world, id, s.issued)).sort(),
       answers: c.expect.answers.map((q) => ({
         ...q, allowed: law.permits(v.world, q.keys, s.library, q.act, Math.floor(Date.parse(q.at) / 1000)),
@@ -78,6 +81,7 @@ for (const file of cases) {
 }
 const shapes = Object.fromEntries(Object.entries(json("../format.json").statement.shapes));
 expectSame("the statement shapes listed", law.STATEMENTS, shapes);
+expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);
 

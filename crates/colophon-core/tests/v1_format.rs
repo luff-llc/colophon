@@ -23,6 +23,8 @@ use colophon_core::v05::account::imports::Written;
 use colophon_core::v05::encoding::{bounds, parse_date};
 use colophon_core::v05::history::law::{enact_body, VerifiedLibraries};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
+use colophon_core::v05::records::RecordAuthority;
+use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
 use colophon_law::file;
 use kit::*;
@@ -325,6 +327,7 @@ fn answer(case: &Value) -> Value {
             q
         })
         .collect();
+    let readers = case["expect"].get("readers").map(|asked| readers(&objects, now, asked));
     let law = file::law_json(state.law_in_force());
     let mut ended: Vec<_> =
         state.ended_grants().iter().map(|e| (&e.account, &e.grant, e.since)).collect();
@@ -346,7 +349,47 @@ fn answer(case: &Value) -> Value {
         "owned": state.owned_laws_in_force().iter().map(|(id, l)| (id.clone(), file::law_json(l))).collect::<serde_json::Map<_, _>>(),
         "members": members,
         "answers": answers,
+        "epochs": epochs(&verdict.branch, &objects),
+        "readers": readers,
     })
+}
+
+/// Each epoch the branch makes, by what its entry calls its key.
+fn epochs(branch: &[String], objects: &Objects) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let bodies: BTreeMap<String, Value> = objects
+        .entries
+        .iter()
+        .map(|e| body_of(&serde_json::from_slice(e).unwrap()))
+        .map(|body| (sha(&body), serde_json::from_slice(&body).unwrap()))
+        .collect();
+    for made in branch.iter().filter_map(|id| bodies[id]["epochs"].as_array()).flatten() {
+        let name = made["check"].as_str().unwrap().to_owned();
+        out.entry(made["namespace"].as_str().unwrap().to_owned()).or_default().push(name);
+    }
+    out
+}
+
+/// Whether each reader opens the epoch with one of the shares it was sent.
+fn readers(objects: &Objects, now: i64, asked: &Value) -> Vec<Value> {
+    let asked = asked.as_array().unwrap();
+    // A history that stops is not asked who reads.
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let auth = RecordAuthority::from_objects(objects, now).unwrap();
+    let opens = |q: &Value| {
+        let text = |field: &str| q[field].as_str().unwrap().to_owned();
+        let (namespace, epoch, member) = (text("namespace"), q["epoch"].as_u64().unwrap(), text("member"));
+        let agreement = p256::SecretKey::from_slice(&unb64(&text("agreement"))).unwrap();
+        auth.epoch_seal_requests(&namespace, epoch, &member).iter().any(|request| {
+            let peer = p256::PublicKey::from_sec1_bytes(&request.enc).unwrap();
+            let dh = p256::ecdh::diffie_hellman(agreement.to_nonzero_scalar(), peer.as_affine());
+            let dh = EcdhOutput::from_host(dh.raw_secret_bytes().as_slice()).unwrap();
+            auth.open_epoch(&namespace, epoch, &member, &dh).is_ok()
+        })
+    };
+    asked.iter().map(|q| { let mut q = q.clone(); q["opens"] = json!(opens(&q)); q }).collect()
 }
 
 #[test]

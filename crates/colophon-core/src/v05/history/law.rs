@@ -736,10 +736,13 @@ impl State {
     /// library on a device with nothing yet.
     pub(crate) fn controller_may_read(&self, id: &str, at_ms: i64) -> bool {
         let keys = [id.to_owned()];
-        self.signer_directory().contains_key(id)
-            && (self.permits_at(&keys, "read", at_ms)
-                || (self.adopted()
-                    && model::speaks(&self.world(), &keys, &self.law_in_force().amend)))
+        self.signer_directory().contains_key(id) && self.signers_may_read(&keys, at_ms)
+    }
+
+    /// The same of keys that sign together.
+    pub(crate) fn signers_may_read(&self, keys: &[String], at_ms: i64) -> bool {
+        self.permits_at(keys, "read", at_ms)
+            || (self.adopted() && model::speaks(&self.world(), keys, &self.law_in_force().amend))
     }
 
     /// The controller's call permission after standing, expiry and suspension are checked.
