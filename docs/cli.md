@@ -211,7 +211,8 @@ the library changed in between, make it again.
 Alone, each owner still reads and writes, and ends an agent's or a device's access
 (`colophon revoke`). `keys request` without `--owner` adds another computer of the owner who runs
 `keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
-nothing that needs both can change, so give each owner a second key. `keys remove` takes an owner
+nothing that needs both can change unless the library is recovered, so give each owner a second
+key. Either owner alone calls off a change that waits, a recovery included. `keys remove` takes an owner
 out with both signatures, and the rest decide without them. `cosign` asks one other owner: a change
 that needs three signatures, or a passkey's, can't be completed this way. Adding a part to the
 library, and changing its homes, can't be co-signed yet either: do that before the second owner joins.
@@ -226,9 +227,9 @@ A phone or tablet that was let in can open the library but not change its keys. 
    what it may do, and asks before it signs.
 3. There is nothing to paste back: the change is one of the library's law, and the phone sees
    itself as a key when it syncs, so an agent or script finishes this in one run (`--yes`).
-4. With one key, a new key waits the library's recovery delay (3 days by default), so a lost or
-   stolen key can't add keys unseen. The reply says the date (`dueAt` with `--json`). Run the same
-   command again after that date to let the phone open the library on its own.
+4. The key works at once, unless the library's law makes such changes wait (see "Changes that
+   wait"). Then the reply says the date (`dueAt` with `--json`): run the same command again after
+   it to let the phone open the library on its own.
 
 `colophon keys` lists every key: its name, whether it is a device key or a passkey or security key,
 when it was added, whether it can change the library's keys, and the date a waiting change takes
