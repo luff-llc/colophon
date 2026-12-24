@@ -148,7 +148,12 @@ import ColophonKitStorage
         let next = DeviceLibraryFlow(app: app, settings: settings { current($0) })
         await next.start()
         let open = try #require(next.session)
-        let items = String(decoding: try await open.query(namespace: "reading.saved", name: "items", arguments: Data("{}".utf8)), as: UTF8.self)
+        // The library may refresh while it is read: an app asks again then.
+        var items = ""
+        #expect(try await until {
+            do { items = String(decoding: try await open.query(namespace: "reading.saved", name: "items", arguments: Data("{}".utf8)), as: UTF8.self); return true }
+            catch SessionError.staleRevision { return false }
+        })
         #expect(items.contains("First") && items.contains("Second"))
         open.stopSync()
     }

@@ -616,7 +616,8 @@ compared. The whole is at most `maxPayload` bytes; a sender cuts `title` and `fr
 and `text` to 1,000. A reader ignores fields it doesn't know, and treats every string as the library's data.
 
 - A member sends its presence when what is open changes, at most once a second, and again every 20 s while something is
-  open. It sends one without `open` when nothing is any more.
+  open. After it joins it sends it twice more, a second apart: the others drop what comes before the exchange of §S3
+  ("Freshness") has ended. It sends one without `open` when nothing is any more.
 - `text` holds only words already saved in that namespace: whoever may join the cell may read them there.
 - A member sends nothing here, until the person has turned following on for that device. It is off by default.
 - A reader takes a member whose presence is dropped (§S6, §S10) as having closed what it had open.
