@@ -10,6 +10,8 @@ pub fn part(namespace: &str) -> String {
         "reading.saved" => "saved articles",
         "reading.books" => "books",
         "notes" => "notes",
+        "journal" => "journal",
+        "reading.projects" => "reading projects",
         "connections" => "connections",
         "library" => "app settings",
         "library.purchases" => "purchases",
@@ -204,5 +206,7 @@ mod tests {
         assert_eq!(and_list(&["a", "b", "c"]), "a, b and c");
         let can = abilities([("write", "reading.books"), ("read", "notes"), ("write", "reading.saved")]);
         assert_eq!(can, ["change books and saved articles", "read notes"]);
+        assert_eq!(parts(&["journal", "reading.projects"]), "journal and reading projects");
+        assert_eq!(abilities([("read", "journal")]), ["read journal"]);
     }
 }

@@ -928,6 +928,30 @@ mod tests {
         );
     }
 
+    /// Nothing about a journal is offered to an agent by itself: reading is asked for by name, and
+    /// changing it needs every kind spelled out and the flag that says so.
+    #[test]
+    fn an_agent_gets_the_journal_only_when_it_is_named() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for level in ["journal:write", "journal:propose"] {
+            assert!(join_asks(&["--ask", level]).is_err(), "{level}");
+            assert!(join_asks(&["--ask", level, "--kinds", "entry"]).is_err(), "{level}");
+        }
+        let read = join_asks(&["--ask", "journal:read"]).unwrap();
+        assert_eq!(read[0].namespace, "journal");
+        assert_eq!(read[0].kinds, None);
+        let write = join_asks(&[
+            "--ask",
+            "journal:write",
+            "--kinds",
+            "entry,text",
+            "--allow-extra-kinds",
+        ])
+        .unwrap();
+        assert_eq!(write[0].kinds, Some(set(&["entry", "text"])));
+        assert_eq!(write[0].extra, set(&["entry", "text"]));
+    }
+
     #[test]
     fn call_and_query() {
         let a = p(&[

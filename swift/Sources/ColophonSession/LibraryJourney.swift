@@ -166,6 +166,7 @@ public enum LibraryJourneyWords {
         case "notes": one ? "note" : "notes"
         case "reading.books": one ? "book" : "books"
         case "reading.saved": one ? "saved article" : "saved articles"
+        case "journal": one ? "journal entry" : "journal entries"
         case "library": "library settings"
         case "library.devices": "device settings"
         case "connections": "connections"
@@ -175,9 +176,11 @@ public enum LibraryJourneyWords {
         }
     }
 
+    /// The order apps show the collections in; any other follows by name.
+    public static let order = ["listening.podcasts", "reading.books", "reading.saved", "notes", "journal"]
+
     /// "142 podcasts and 30 notes", in the order apps show them.
     public static func counts(_ counts: [String: Int]) -> String {
-        let order = ["listening.podcasts", "reading.books", "reading.saved", "notes"]
         let keys = order.filter { (counts[$0] ?? 0) > 0 } + counts.keys.filter { !order.contains($0) && (counts[$0] ?? 0) > 0 }.sorted()
         let parts = keys.map { "\(counts[$0] ?? 0) \(collection($0, count: counts[$0]))" }
         switch parts.count {
@@ -198,6 +201,8 @@ public enum LibraryJourneyWords {
         case "reading.saved": [("item", "saved article", "saved articles"), ("feed", "feed", "feeds"),
                                ("annotation", "highlight", "highlights")]
         case "notes": [("notebook", "notebook", "notebooks"), ("entry", "entry", "entries"), ("cell", "note", "notes")]
+        case "journal": [("journal", "journal", "journals"), ("entry", "entry", "entries"),
+                         ("media", "photo or recording", "photos and recordings")]
         default: []
         }
         let parts = words.compactMap { category, one, many -> String? in

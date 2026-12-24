@@ -175,6 +175,7 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
         case "reading.saved": "saved items"
         case "notes": "notes"
         case "listening.podcasts": "listening positions"
+        case "journal": "journal items"
         default: kind
         }
     }
@@ -184,7 +185,7 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
         for (label, count) in rows {
             totals[label, default: 0] += count
         }
-        let order = ["books", "saved items", "notes", "listening positions"]
+        let order = ["books", "saved items", "notes", "listening positions", "journal items"]
         let labels = order.filter { totals[$0] != nil } + totals.keys.filter { !order.contains($0) }.sorted()
         return labels.compactMap { label in totals[label].map { Count(label: label, count: $0) } }
     }

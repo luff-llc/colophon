@@ -179,7 +179,7 @@ import os
     /// The app as it opens its own library, in its own container: where the earlier library's records stay.
     var ownApp: DeviceApp { originalApp }
     var app: DeviceApp
-    /// The last change made in a collection this app doesn't open (`add`), until it is sent and closed.
+    /// The last task in a collection this app doesn't open (`add`, `look`), until its session has closed.
     @ObservationIgnored var adding: Task<Void, Never>?
     /// The bring-in whose kept library this app opened in place of its earlier one.
     private var continued: LibraryPair?
@@ -826,7 +826,7 @@ import os
     /// source collection in the app's scope, including items that appeared during the copy.
     private func checkingCatalog(_ plan: CombinePlan, in kept: ColophonSession) async throws -> CombinePlan {
         let scope = broughtInNamespaces
-        let names = LibraryCatalog.defaultNamespaces.map(\.namespace).filter { name in
+        let names = LibraryCatalog.toSetUp(for: scope).map(\.namespace).filter { name in
             scope.contains(name) && plan.items[name]?.values.contains(where: { $0 > 0 }) == true
         }
         guard !names.isEmpty else { return plan }
@@ -1058,7 +1058,7 @@ import os
         }
         // A lookup that failed says nothing about the catalog: only a read that succeeded can call it missing.
         if let declared = try? await kept.worker.declaredNamespaces() {
-            facts.missingCatalog = LibraryCatalog.defaultNamespaces.map(\.namespace).filter { !declared.contains($0) }
+            facts.missingCatalog = LibraryCatalog.toSetUp(for: broughtInNamespaces).map(\.namespace).filter { !declared.contains($0) }
         }
         return facts
     }
@@ -1324,7 +1324,7 @@ import os
         reviewedAside = nil
         let kept = try await openAsideKept(pair.kept)
         let facts = await keptFacts(kept)
-        let additions = LibraryCatalog.defaultNamespaces.filter { reviewed.catalogToSetUp.contains($0.namespace) }
+        let additions = LibraryCatalog.toSetUp(for: broughtInNamespaces).filter { reviewed.catalogToSetUp.contains($0.namespace) }
         guard facts.thisDeviceIsKey, facts.member == member, facts.missingCatalog == reviewed.catalogToSetUp,
               additions.map(\.namespace) == reviewed.catalogToSetUp else { throw SessionError.destinationChanged }
         try await checkAside(pair)
@@ -3230,11 +3230,23 @@ import os
     private var syncedFile: URL { originalApp.privateContainer.appendingPathComponent("library-synced.json") }
 
     /// This device finished a sync of `account` within `recentSyncWindow`, by the record a pass kept.
-    func recentlySynced(_ account: String) -> Bool {
-        guard let bytes = try? AtomicFile.read(syncedFile, maximumBytes: 1024),
-              let record = try? JSONDecoder().decode(SyncedRecord.self, from: bytes), record.account == account else { return false }
-        let age = settings.now().timeIntervalSince(record.at)
+    func recentlySynced(_ account: String) -> Bool { isRecent(Self.lastSync(of: account, in: syncedFile)) }
+
+    func isRecent(_ sync: Date?) -> Bool {
+        guard let sync else { return false }
+        let age = settings.now().timeIntervalSince(sync)
         return age >= 0 && age < Self.recentSyncWindow
+    }
+
+    /// When a sync of `account` last finished, by the record `file` keeps; nil when none did.
+    static func lastSync(of account: String, in file: URL) -> Date? {
+        guard let bytes = try? AtomicFile.read(file, maximumBytes: 1024),
+              let record = try? JSONDecoder().decode(SyncedRecord.self, from: bytes), record.account == account else { return nil }
+        return record.at
+    }
+
+    static func keepSync(of account: String, at: Date, in file: URL) {
+        try? AtomicFile.write(JSONEncoder().encode(SyncedRecord(account: account, at: at)), to: file)
     }
 
     /// Keeps when `session` last finished a sync, so the next launch knows. Its own clock says how long ago that was.
@@ -3244,7 +3256,7 @@ import os
         guard allowsDeviceLibraryActions, self.session === session,
               let account = session.libraryID, let last = session.lastSynced else { return }
         let at = settings.now().addingTimeInterval(min(0, last.timeIntervalSinceNow))
-        try? AtomicFile.write(JSONEncoder().encode(SyncedRecord(account: account, at: at)), to: syncedFile)
+        Self.keepSync(of: account, at: at, in: syncedFile)
         if let pair = asideLibraries, pair.kept == account { replayWaitingChoice(pair) }
     }
 
@@ -3290,7 +3302,7 @@ import os
     }
 
     /// Whether `pass` ends within `limit`.
-    private static func finishes<T: Sendable>(_ pass: Task<T, Never>, within limit: Duration) async -> Bool {
+    static func finishes<T: Sendable>(_ pass: Task<T, Never>, within limit: Duration) async -> Bool {
         let (finished, signal) = AsyncStream.makeStream(of: Bool.self)
         let watcher = Task { _ = await pass.value; signal.yield(true); signal.finish() }
         let timer = Task { try? await Task.sleep(for: limit); signal.yield(false); signal.finish() }

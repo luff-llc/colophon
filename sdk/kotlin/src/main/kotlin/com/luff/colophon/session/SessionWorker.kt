@@ -159,7 +159,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /** Homes [appointHomes] appointed while this session runs, beside the configuration's: the exchange reaches them at once. */
     private val appointedHomes = ArrayList<HomeConfiguration>()
     /** Every home this session may reach: the configuration's, then those appointed since it started. */
-    private val homeConfigurations: List<HomeConfiguration> get() = configuration.homes + appointedHomes
+    internal val homeConfigurations: List<HomeConfiguration> get() = configuration.homes + appointedHomes
     private suspend fun isStopped(engine: ColophonEngine): Boolean = engine.run { it.status() }.stopped != null
 
     // Gate
@@ -1072,7 +1072,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         configuration.recoveryDelay?.let { policy["recoveryDelay"] = it }
         configuration.history?.let { policy["history"] = it.wire }
         configuration.headQuorum?.let { policy["headQuorum"] = it }
-        val params = CreateParams(configuration.memberLabel, configuration.libraryNamespaces.sorted(), controllers, slots, null, null, null, false,
+        val params = CreateParams(configuration.memberLabel, configuration.libraryNamespaces.filter { LibraryCatalog.named(it) == null }.sorted(), controllers, slots, null, null, null, false,
             Json.write(policy), listOf(ownerId), listOf(ownerId), expires)
         val (creation, created) = AccountCreator.create(params, AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), custody, nowMs)
         creation.use {
@@ -1114,6 +1114,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 doActs(owner, custody, ownerId, appoint)
                 expiryHome?.let(appointedHomes::add)
             }
+            // A catalog namespace is declared with its kind documents, never bare at genesis.
+            val catalog = configuration.libraryNamespaces.mapNotNull(LibraryCatalog::named)
+            if (catalog.isNotEmpty()) declare(owner, custody, ownerId, catalog)
             memberId = KeyCustody.keyId(memberKeys)
             accountId = account
             val memberRaw = ownRequestBytes()
@@ -1128,6 +1131,50 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         } finally {
             release(owner)
         }
+    }
+
+    // The shared catalog
+
+    private suspend fun declare(owner: ColophonEngine, custody: KeyCustody, ownerId: String, catalog: List<CatalogNamespace>) {
+        val signers = signers(owner, ownerId, SignerNeed.CONTROL)
+        owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginAddNamespaces(LibraryCatalog.declarations(catalog), signers, it) } }
+    }
+
+    /** Every namespace the verified history declares. */
+    suspend fun declaredNamespaces(): Set<String> = onLane {
+        DeviceRecordsTerms.declaredNames((engine ?: throw SessionError.NotReady()).run { it.namespacesJson() })
+    }
+
+    /** What [ensureCatalog] would write: the namespaces to declare, and those this member may not change yet. */
+    private data class CatalogPlan(val missing: List<CatalogNamespace>, val closed: List<String>)
+    private suspend fun catalogPlan(catalog: List<CatalogNamespace>, engine: ColophonEngine): CatalogPlan? {
+        val member = engine.run { it.members() }.firstOrNull { it.id == memberId && it.revokedAt == null && !it.provisional } ?: return null
+        val grant = member.grant ?: return null
+        // A limit someone set on this member is theirs to lift, never this setup's.
+        if (grant.limited || grant.import || grant.writeBudget != null) return null
+        val declared = DeviceRecordsTerms.declaredNames(engine.run { it.namespacesJson() })
+        val plan = CatalogPlan(catalog.filter { it.namespace !in declared },
+            catalog.map { it.namespace }.filter { it !in grant.namespaces })
+        return plan.takeIf { it.missing.isNotEmpty() || it.closed.isNotEmpty() }
+    }
+
+    /** Null when there is nothing to do, or nothing this device may do without asking the person. */
+    suspend fun ensureCatalog(catalog: List<CatalogNamespace>): SessionSnapshot? = gated {
+        // A passkey or a security key is never asked for housekeeping.
+        if (catalog.isEmpty() || configuration.ownerController.form != SignForm.RAW) return@gated null
+        if (reconcile().phase != SessionPhase.Ready) return@gated null
+        val engine = engine ?: return@gated null
+        val ownerId = ownerId() ?: return@gated null
+        if (engine.run { it.controllers() }.none { it.id == ownerId && ControllerRole.CONTROL in it.roles && !it.suspended && !it.provisional }) return@gated null
+        // A change that waits already may be this one: a second is not proposed on every open.
+        if (catalogPlan(catalog, engine) == null || engine.run(::waitingChanges).isNotEmpty()) return@gated null
+        withOwner(engine) { owner, custody, id ->
+            val plan = catalogPlan(catalog, owner) ?: return@withOwner
+            if (plan.missing.isNotEmpty()) declare(owner, custody, id, plan.missing)
+            if (plan.closed.isNotEmpty()) doActs(owner, custody, id, listOf(mapOf("act" to "member.access", "args" to mapOf(
+                "member" to memberId, "records" to plan.closed.sorted().map { mapOf("access" to "write", "namespace" to it) }))))
+        }
+        reconcile()
     }
 
     // Leave and rejoin

@@ -6,6 +6,8 @@ export { init, glue, isAccountFault, plain, type AccountFault } from './wasm.js'
 export * from './errors.js';
 export { libraryAddress, parseAddress, type LibraryAddress } from './address.js';
 export * from './records.js';
+export { LibraryCatalog, partWords, type CatalogNamespace } from './catalog.js';
+export { LibraryLooks, type LookOutcome, type LookPlace, type LookPlaces } from './look.js';
 export { SecretBytes, withEntropy } from './secrets.js';
 export { MemoryMedium, RecordPaths, type MediumEntry, type MediumWrite, type RecordMedium } from './medium.js';
 export { IndexedDBMedium, IndexedDBPrivateStore, WebCryptoDeviceSecrets, WebCryptoKeyStore, type StoredKeyPairs } from './indexeddb.js';

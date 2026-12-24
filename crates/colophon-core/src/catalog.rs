@@ -1,6 +1,7 @@
 //! The shared kinds catalog (`kinds/` at the repository root): the namespaces every library
 //! declares so that one app's data can point at another's and the person can say which app opens
 //! a kind of data. A library made by the CLI and a library made by an app hold the same set.
+//! A few are known by name only ([`DISPLAY_NAMES`], [`TIERS`], [`JOURNAL`]) and declared when wanted.
 
 use crate::v05::write::records::NamespaceDeclaration;
 
@@ -33,12 +34,22 @@ pub const TIERS: CatalogNamespace = CatalogNamespace {
     kinds_json: include_str!("../../../kinds/library.tiers.kinds.json"),
 };
 
+/// A person's journal: entries, their texts, media and mentions. Declared by name, when the person
+/// starts a journal, and deliberately not among the defaults: the defaults are also added to
+/// libraries that already exist ([`missing`]), and a new declaration in an existing library's rules
+/// can shut out clients made before it.
+pub const JOURNAL: CatalogNamespace = CatalogNamespace {
+    namespace: "journal",
+    kinds_json: include_str!("../../../kinds/journal.kinds.json"),
+};
+
 /// Every catalog namespace.
-pub const ALL: [CatalogNamespace; 7] = [
+pub const ALL: [CatalogNamespace; 8] = [
     CatalogNamespace {
         namespace: "connections",
         kinds_json: include_str!("../../../kinds/connections.kinds.json"),
     },
+    JOURNAL,
     CatalogNamespace {
         namespace: "library",
         kinds_json: include_str!("../../../kinds/library.kinds.json"),
@@ -57,9 +68,11 @@ pub const ALL: [CatalogNamespace; 7] = [
 ];
 
 /// The namespaces a new library declares, the same set the apps' shared flow declares
-/// (`LibraryCatalog.defaultNamespaces` in Swift): every catalog namespace but display names and tiers.
+/// (`LibraryCatalog.defaultNamespaces` in Swift): every catalog namespace but display
+/// names, tiers and the journal.
 pub fn default_namespaces() -> impl Iterator<Item = CatalogNamespace> {
-    ALL.into_iter().filter(|n| *n != DISPLAY_NAMES && *n != TIERS)
+    ALL.into_iter()
+        .filter(|n| *n != DISPLAY_NAMES && *n != TIERS && *n != JOURNAL)
 }
 
 /// Look up a catalog namespace by name.
@@ -118,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_leave_out_display_names_and_tiers() {
+    fn defaults_leave_out_display_names_tiers_and_the_journal() {
         let names: Vec<_> = default_namespaces().map(|n| n.namespace).collect();
         assert_eq!(
             names,
@@ -130,6 +143,34 @@ mod tests {
                 "reading.projects"
             ]
         );
+    }
+
+    /// The journal is there to be asked for by name, and is never added to a library unasked: a
+    /// declaration added to an existing library's rules can shut out older clients.
+    #[test]
+    fn the_journal_is_available_by_name_and_never_a_default() {
+        assert_eq!(namespace("journal"), Some(JOURNAL));
+        assert!(default_namespaces().all(|n| n != JOURNAL));
+        let nothing = serde_json::json!([]);
+        assert!(missing(&nothing).iter().all(|n| *n != JOURNAL));
+        let names: Vec<_> = JOURNAL
+            .kinds()
+            .iter()
+            .map(|k| k["name"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["entry", "journal", "media", "mention", "passed", "template", "text"]
+        );
+    }
+
+    /// The file on disk is already in the order a declaration stores, so the copies in the other
+    /// SDKs can be compared with it as they are.
+    #[test]
+    fn the_journal_file_is_a_declaration_as_it_stands() {
+        let file: serde_json::Value = serde_json::from_str(JOURNAL.kinds_json).unwrap();
+        assert_eq!(file, serde_json::Value::Array(JOURNAL.kinds()));
+        crate::v05::kinds::Kinds::parse(JOURNAL.kinds()).unwrap();
     }
 
     #[test]

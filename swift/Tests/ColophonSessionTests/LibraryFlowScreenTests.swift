@@ -65,6 +65,24 @@ import Testing
         #expect(update.primary?.action == .update && !update.controls.contains { $0.action == .leave })
     }
 
+    /// The journal has its own words, and whoever is asked to let something read it is told that it is private.
+    @Test func theJournalIsNamedAndSaidToBePrivate() {
+        #expect(LibraryFlowWords.part("journal") == "journal")
+        #expect(LibraryFlowWords.partNote("notes") == nil)
+        let note = LibraryFlowWords.partNote("journal")
+        #expect(note == "Your journal is private. No other app or agent reads it unless you allow it.")
+        let asking = DeviceAsking(id: "x", name: "Helper", reads: ["journal", "notes"], changes: ["journal"])
+        let lines = words.letIn(asking).lines
+        #expect(lines.contains("It will read journal and notes."))
+        #expect(lines.filter { $0 == note }.count == 1)
+        let other = words.letIn(DeviceAsking(id: "y", name: "Helper", reads: ["notes"], changes: []))
+        #expect(!other.lines.contains { $0 == note })
+
+        #expect(LibraryJourneyWords.counts(["journal": 1, "notes": 2]) == "2 notes and 1 journal entry")
+        let things = LibraryJourneyWords.things("journal", ["journal": 1, "entry": 12, "media": 3, "text": 20])
+        #expect(things == "1 journal, 12 entries, 3 photos and recordings")
+    }
+
     /// Each full screen is a title, one or two sentences and a primary button: never an error with Retry.
     @Test func everyFullScreenIsAFewSentencesAndAButton() throws {
         let unread = UnreadChoice(pair: LibraryPair(source: "a", kept: "b"), unread: .earlier, unreadName: "Reader’s library",

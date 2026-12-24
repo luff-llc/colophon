@@ -54,7 +54,7 @@ public actor ChatGateway {
         public enum PaidBy: Sendable, Equatable { case app, home }
         /// Until when it is paid, when known.
         public let until: Date?
-        /// The kinds of data paid for (`podcasts`, `books`, `saved`, `notes`).
+        /// The kinds of data paid for (`podcasts`, `books`, `saved`, `notes`, `journal`).
         public let kinds: [String]
         /// Whether chat apps can read now.
         public var serves: Bool { state == .covered || state == .free }

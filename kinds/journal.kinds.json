@@ -1,0 +1,117 @@
+[
+  {
+    "name": "entry",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "at": { "type": "timestamp" },
+      "day": { "type": "string", "max": 10 },
+      "edited": { "type": "timestamp" },
+      "excerpt": { "type": "string", "max": 1200 },
+      "favorite": { "type": "boolean" },
+      "feeling": { "type": "integer" },
+      "feelings": { "type": "list", "of": "string", "max": 32 },
+      "journal": { "type": "string", "max": 256 },
+      "place": { "type": "json", "max": 1000 },
+      "prompt": { "type": "string", "max": 1000 },
+      "removed": { "type": "boolean" },
+      "tags": { "type": "list", "of": "string", "max": 100 },
+      "text": { "type": "id" },
+      "title": { "type": "string", "max": 500 },
+      "words": { "type": "integer" },
+      "zone": { "type": "string", "max": 64 }
+    },
+    "required": ["at", "day"],
+    "maxBytes": 24576
+  },
+  {
+    "name": "journal",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "archived": { "type": "boolean" },
+      "name": { "type": "string", "max": 200 },
+      "position": { "type": "integer" },
+      "symbol": { "type": "string", "max": 64 },
+      "tone": { "type": "integer" }
+    },
+    "required": ["name"],
+    "maxBytes": 4096
+  },
+  {
+    "name": "media",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "blob": { "type": "json", "max": 1000 },
+      "caption": { "type": "string", "max": 2000 },
+      "entry": { "type": "id" },
+      "height": { "type": "integer" },
+      "milliseconds": { "type": "integer" },
+      "name": { "type": "string", "max": 500 },
+      "position": { "type": "integer" },
+      "removed": { "type": "boolean" },
+      "role": { "type": "string", "max": 16 },
+      "taken": { "type": "timestamp" },
+      "transcript": { "type": "string", "max": 100000 },
+      "width": { "type": "integer" }
+    },
+    "required": ["blob", "entry", "role"],
+    "maxBytes": 131072
+  },
+  {
+    "name": "mention",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "action": { "type": "string", "max": 32 },
+      "at": { "type": "timestamp" },
+      "by": { "type": "string", "max": 300 },
+      "entry": { "type": "id" },
+      "item": { "type": "ref" },
+      "label": { "type": "string", "max": 500 },
+      "position": { "type": "integer" },
+      "quote": { "type": "string", "max": 4000 },
+      "removed": { "type": "boolean" }
+    },
+    "required": ["entry", "item", "label"],
+    "maxBytes": 16384
+  },
+  {
+    "name": "passed",
+    "version": 1,
+    "merge": "replace",
+    "fields": {
+      "at": { "type": "timestamp" }
+    },
+    "required": ["at"],
+    "maxBytes": 1024
+  },
+  {
+    "name": "template",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "body": { "type": "string", "max": 20000 },
+      "name": { "type": "string", "max": 200 },
+      "position": { "type": "integer" },
+      "removed": { "type": "boolean" }
+    },
+    "required": ["name"],
+    "maxBytes": 32768
+  },
+  {
+    "name": "text",
+    "version": 1,
+    "merge": "replace",
+    "fields": {
+      "after": { "type": "list", "of": "id", "max": 100 },
+      "at": { "type": "timestamp" },
+      "body": { "type": "string", "max": 240000 },
+      "entry": { "type": "id" },
+      "title": { "type": "string", "max": 500 }
+    },
+    "required": ["body", "entry"],
+    "maxBytes": 262144
+  }
+]

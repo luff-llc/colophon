@@ -811,7 +811,7 @@ export function validKinds(kinds) {
 /**
  * The kind of data a namespace holds, for a paid slot's limit (the same map as the relay's
  * chat-app gateways): `listening.*` podcasts; `reading.books` and `reading.projects` books;
- * `reading.saved` saved; `notes`, `marks`, `connections` (and below) notes. `library` and
+ * `reading.saved` saved; `journal` (and below) journal; `notes`, `marks`, `connections` (and below) notes. `library` and
  * `library.*` (the catalog, defaults, purchases) every paid library may write: null. Anything
  * else is `other`, covered only by `*`.
  */
@@ -820,6 +820,7 @@ export function kindOfNamespace(ns) {
   if (ns === 'listening' || ns.startsWith('listening.')) return 'podcasts';
   if (ns === 'reading.books' || ns === 'reading.projects') return 'books';
   if (ns === 'reading.saved') return 'saved';
+  if (ns === 'journal' || ns.startsWith('journal.')) return 'journal';
   if (['notes', 'marks', 'connections'].some((p) => ns === p || ns.startsWith(`${p}.`))) return 'notes';
   return 'other';
 }

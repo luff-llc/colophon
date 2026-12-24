@@ -58,13 +58,16 @@
       "kotlin": {
         "status": "partial",
         "source": [
-          "sdk/kotlin/src/main/kotlin/com/luff/colophon/colophon_ffi.kt"
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/colophon_ffi.kt",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/SessionWorker.kt#ensureCatalog"
         ],
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
+        "status": "partial",
+        "source": [
+          "js/src/session/worker.ts#ensureCatalog"
+        ],
         "tests": []
       },
       "cli": {
@@ -81,7 +84,7 @@
       }
     ],
     "notes": [
-      "Spec: spec/colophon-0.5.md section 9.4a. Swift uses it only for the shared catalog so far; Kotlin has the generated binding only. The approve card row and `colophon widen` are planned in the 0.6.0 train.",
+      "Spec: spec/colophon-0.5.md section 9.4a. Swift, Kotlin and JavaScript use it only for the shared catalog so far. The approve card row and `colophon widen` are planned in the 0.6.0 train.",
       "A home must run a widen-aware build before a library uses widen."
     ]
   },
@@ -169,6 +172,103 @@
     ],
     "notes": [
       "The collection is read before the write: the same device key writes there from its other apps, and a change is signed after the last one it made."
+    ]
+  },
+  {
+    "id": "sharing.look-elsewhere",
+    "title": "Read a collection the app doesn't open, once",
+    "summary": "An app that suggests something from what the person did elsewhere reads a few records of another collection. It opens that collection beside its own library, in a folder or databases of its own, reads once and closes it. Access widens only when the person just agreed, to read only, and only where a key of the library is at hand; a browser never holds one.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "An app looks into a collection it doesn't open",
+        "result": "It gets what it read; the app's own session and records are unchanged"
+      },
+      {
+        "trigger": "The device may not read that collection",
+        "result": "Nothing changes, and the app is told whether the person can allow it on this device"
+      },
+      {
+        "trigger": "The home doesn't answer",
+        "result": "An earlier look's copy answers; with none, the look fails rather than saying nothing is there"
+      }
+    ],
+    "states": [
+      "looked",
+      "needs access",
+      "unavailable",
+      "failed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "the collection looked into"
+      ],
+      "writes": [
+        "member.access, to read, when the person agrees"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "sharing.widen-access"
+    ],
+    "impact": "medium",
+    "platforms": {
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Looking.swift#look"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#lookingAsksBeforeItWidensAccess"
+        ]
+      },
+      "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryLooking.kt#look"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryLookingTest.kt#oneReadBesideTheOpenLibrary"
+        ]
+      },
+      "js": {
+        "status": "implemented",
+        "source": [
+          "js/src/session/look.ts#look"
+        ],
+        "tests": [
+          "js/test05/look.test.ts#one read beside the open library, only once the person let this browser"
+        ]
+      },
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "An open library whose device may read the journal",
+        "when": "An app that doesn't open the journal looks into it",
+        "then": "It reads the journal's records, and its own session and records are the same"
+      }
+    ],
+    "notes": [
+      "On Android and the web each app keeps only its own records, so in a library without a home a look answers unavailable."
     ]
   },
   {

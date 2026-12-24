@@ -146,6 +146,20 @@ class LibraryFlowWords(
 
     // The Library page
 
+    /** What a person calls a part of the library, mid-sentence ("journal"); a part with no word of its own keeps its name. */
+    fun part(namespace: String): String = when (namespace) {
+        "listening.podcasts" -> "podcasts"
+        "reading.saved" -> "saved articles"
+        "reading.books" -> "books"
+        "reading.projects" -> "reading projects"
+        "notes" -> "notes"
+        "journal" -> "journal"
+        "connections" -> "connections"
+        "library" -> "app settings"
+        "library.purchases" -> "purchases"
+        else -> namespace
+    }
+
     object Page {
         const val title = "Library"
         const val devices = "Devices"

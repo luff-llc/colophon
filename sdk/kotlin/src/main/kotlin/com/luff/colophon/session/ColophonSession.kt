@@ -322,6 +322,26 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun previewAct(act: String, argsJson: String): String = facade { restore(); worker.previewAct(act, argsJson) }
     /** Does one named act of the library's law, signed by the owner key on this device. */
     suspend fun performAct(act: String, argsJson: String) = syncMutex.withLock { owner { worker.performAct(act, argsJson) } }
+    /** The names of every namespace the library declares, from its verified history. */
+    suspend fun declaredNamespaces(): Set<String> = facade { restore(); worker.declaredNamespaces() }
+    /**
+     * Declares each of [catalog] the library lacks and lets this device change it ([LibraryCatalog.journal]). It acts only
+     * on a device that holds the library's own key as a device key, and never lifts a limit set on this device; otherwise
+     * nothing happens, and access is given on the library's access page. Safe to call on every open: it writes only what
+     * is missing. Every device reads the new part's kinds from the library's history, so call it once the person starts
+     * using that part, not before.
+     */
+    suspend fun ensureCatalog(catalog: List<CatalogNamespace>) {
+        var changed = false
+        syncMutex.withLock { facade {
+            restore()
+            val lease = context
+            // Housekeeping, not a command the person gave: a failure goes to the caller and is not shown as `lastError`.
+            val snapshot = worker.ensureCatalog(catalog)
+            if (snapshot != null && lease == context) { apply(snapshot); changed = true }
+        } }
+        if (changed && homesConfigured) requestSync()
+    }
     /**
      * Removes member [memberId] (`device.remove`): what it could read gets a new key, what it wrote stays. Its published
      * work is collected before the owner key signs; the next sync sends the removal.

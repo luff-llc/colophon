@@ -1,3 +1,4 @@
+import { LibraryCatalog, type CatalogNamespace } from './catalog.js';
 import { HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
 import { base64url, descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
@@ -1072,7 +1073,7 @@ export class SessionWorker {
       if (this.configuration.recoveryDelay !== undefined) policy.recoveryDelay = this.configuration.recoveryDelay;
       if (this.configuration.history !== undefined) policy.history = this.configuration.history;
       if (this.configuration.headQuorum !== undefined) policy.headQuorum = this.configuration.headQuorum;
-      const params = new glue.CreateParams(this.configuration.memberLabel, [...this.libraryNamespaces].sort(),
+      const params = new glue.CreateParams(this.configuration.memberLabel, this.libraryNamespaces.filter(n => LibraryCatalog.named(n) === undefined).sort(),
         controllers.map(c => new glue.ControllerSpec(descriptorView(c.key), c.label, [...c.roles], c.key.form === glue.SignForm.Webauthn, undefined, [])),
         slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, undefined, false, JSON.stringify(policy), [ownerId], [ownerId], undefined);
       const identity: Identity = { kind: 'controller', id: ownerId };
@@ -1118,6 +1119,10 @@ export class SessionWorker {
         if (appoint.length > 0) await this.act(owner, custody, ownerId, appoint, waiting);
       }
     }
+    // A catalog namespace is declared with its kind documents, never bare at genesis.
+    const declared = declaredNames(owner);
+    const catalog = this.libraryNamespaces.flatMap(n => declared.has(n) ? [] : LibraryCatalog.named(n) ?? []);
+    if (catalog.length > 0) await this.declare(owner, custody, ownerId, catalog, waiting);
     await this.approveOwnMember(owner, account, ownerId, custody, waiting);
     this.journal.setupPending = false;
     await this.saveJournal();
@@ -1140,6 +1145,44 @@ export class SessionWorker {
       const memberTerms = terms(this.configuration.namespaces, this.access, undefined, undefined, this.configuration.services);
       await this.approveByLaw(owner, custody, ownerId, memberRaw, memberTerms, own, waiting);
     }
+  }
+
+  private async declare(owner: ColophonEngine, custody: KeyCustody, ownerId: string, catalog: readonly CatalogNamespace[], waiting: AbortSignal): Promise<void> {
+    const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
+    const declarations = JSON.stringify([...catalog].sort((a, b) => a.namespace < b.namespace ? -1 : 1).map(c => ({ namespace: c.namespace, kinds: JSON.parse(c.kindsJSON) as unknown })));
+    await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_namespaces(declarations, signers, entropy)), this.persistOn(owner), waiting);
+  }
+  /** What `ensureCatalog` would write: the namespaces to declare, and those this member may not change yet. */
+  private catalogPlan(catalog: readonly CatalogNamespace[], engine: ColophonEngine): { missing: CatalogNamespace[]; closed: string[] } | undefined {
+    const grant = plain<AccountMember[]>(engine.run(e => e.members())).find(m => m.id === this.memberId && m.revokedAt === undefined && !m.provisional)?.grant;
+    // A limit someone set on this member is theirs to lift, never this setup's.
+    if (!grant || grant.limited || grant.import || grant.writeBudget !== undefined) return undefined;
+    const declared = declaredNames(engine);
+    const missing = catalog.filter(c => !declared.has(c.namespace));
+    const closed = catalog.map(c => c.namespace).filter(n => !grant.namespaces.includes(n)).sort();
+    return missing.length > 0 || closed.length > 0 ? { missing, closed } : undefined;
+  }
+  /** Undefined when there is nothing to do, or nothing this device may do without asking the person. */
+  async ensureCatalog(catalog: readonly CatalogNamespace[], signal?: AbortSignal): Promise<SessionSnapshot | undefined> {
+    const controller = this.configuration.ownerController;
+    // A passkey or a security key is never asked for housekeeping.
+    if (catalog.length === 0 || !controller || controller.form === glue.SignForm.Webauthn) return undefined;
+    return this.gated(async () => {
+      if ((await this.reconcile(signal)).phase.kind !== 'ready') return undefined;
+      const engine = this.requireEngine();
+      const own = await this.ownerId();
+      const holds = plain<Controller[]>(engine.run(e => e.controllers())).some(c => c.id === own && c.roles.includes(glue.ControllerRole.Control) && !c.suspended && !c.provisional);
+      // A change that waits already may be this one: a second is not proposed on every open.
+      if (!holds || !this.catalogPlan(catalog, engine) || waitingChanges(engine).length > 0) return undefined;
+      await this.withOwner(signal, async (owner, custody, ownerId, waiting) => {
+        const plan = this.catalogPlan(catalog, owner);
+        if (!plan) return;
+        if (plan.missing.length > 0) await this.declare(owner, custody, ownerId, plan.missing, waiting);
+        if (plan.closed.length > 0) await this.act(owner, custody, ownerId, [{ act: 'member.access',
+          args: { member: this.memberId, records: plan.closed.map(namespace => ({ access: 'write', namespace })) } }], waiting);
+      });
+      return this.reconcile(signal);
+    });
   }
 
   /** Declares namespaces with their kinds and optional member grants. */
@@ -1837,6 +1880,10 @@ function withExclusiveLock<T>(name: string, body: () => Promise<T>): Promise<T> 
   void settled.then(() => { if (processLocks.get(name) === settled) processLocks.delete(name); });
   return run;
 }
+
+/** The names of every namespace the verified history declares. */
+const declaredNames = (engine: ColophonEngine): Set<string> =>
+  new Set((JSON.parse(engine.run(e => e.namespaces_json())) as { namespace: string }[]).map(d => d.namespace));
 
 /**
  * A member's readiness, judged as the core judges a member current (spec §10.1): a member that is missing, revoked,

@@ -28,6 +28,44 @@ import Testing
         }
     }
 
+    /// The journal is declared by the app that keeps one, never by the normal setup of another app.
+    @Test func theJournalIsAskedForByName() throws {
+        let defaults = LibraryCatalog.defaultNamespaces.map(\.namespace)
+        #expect(!defaults.contains("journal"))
+        #expect(LibraryCatalog.namespaces.contains(LibraryCatalog.journal))
+        #expect(LibraryCatalog.journal.kindsJSON == LibraryCatalog.journalKinds)
+        let value = try JSONSerialization.jsonObject(with: Data(LibraryCatalog.journalKinds.utf8))
+        let kinds = try #require(value as? [[String: Any]])
+        let names = kinds.compactMap { $0["name"] as? String }
+        #expect(names == ["entry", "journal", "media", "mention", "passed", "template", "text"])
+
+        #expect(LibraryCatalog.toSetUp(for: ["reading.saved", "library"]) == LibraryCatalog.defaultNamespaces)
+        let kept = LibraryCatalog.toSetUp(for: ["journal"]).map(\.namespace)
+        #expect(Set(kept) == Set(defaults + ["journal"]))
+        #expect(kept.count == defaults.count + 1)
+    }
+
+    /// An app that keeps a journal declares it on a device that holds a key, writes it, and reads it back.
+    @Test func aDeviceWithAKeyDeclaresTheJournal() async throws {
+        let device = Device(namespaces: ["reading.saved", "journal"])
+        await device.session.create()
+        try #require(device.session.phase == .ready)
+        let before = try await device.session.declaredNamespaces()
+        #expect(!before.contains("journal"))
+        try await device.session.ensureCatalog([LibraryCatalog.journal])
+        let after = try await device.session.declaredNamespaces()
+        #expect(after.contains("journal"))
+        struct Entry: Encodable, Sendable { let id: String, at: String, day: String, feelings: [String] }
+        let entry = Entry(id: "e1", at: "2026-12-24T09:00:00Z", day: "2026-12-24", feelings: ["calm"])
+        let command = try DomainCommand(namespace: "journal", kind: "entry", payload: entry)
+        try await device.session.perform(command, observed: device.session.observedRevision)
+        let arguments = Data(#"{"kind":"entry","limit":10}"#.utf8)
+        let listed = try await device.session.query(namespace: "journal", name: "list", arguments: arguments)
+        let answer = try #require(try JSONSerialization.jsonObject(with: listed) as? [String: Any])
+        let items = try #require(answer["items"] as? [[String: Any]])
+        #expect(items.compactMap { $0["id"] as? String } == ["e1"])
+    }
+
     @Test func anApprovalDropsOnlyAnUndeclaredDeviceRecordsNamespace() throws {
         let asked = #"{"records":[{"access":"write","namespace":"library.devices"},{"access":"write","namespace":"reading.saved"}]}"#
         let narrowed = try SessionWorker.droppingUndeclaredDeviceRecords(asked, declared: ["reading.saved"])

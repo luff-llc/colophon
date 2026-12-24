@@ -40,6 +40,27 @@ went wrong (`PASSKEY_CANCELLED`, `NO_PASSKEY_YET`, `PENDING`, `COULD_NOT_FINISH`
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member
 is done from another device or with the passkey.
 
+## Look into a part the app doesn't open
+
+```kotlin
+when (val found = flow.look("journal") { session -> session.query("journal", "list", "{\"kind\":\"entry\",\"limit\":20}") }) {
+    is LookOutcome.Looked -> suggest(found.value)
+    is LookOutcome.NeedsAccess -> offer(found.canAllow)   // after the person agrees: flow.look("journal", allowing = true) { … }
+    LookOutcome.Unavailable, LookOutcome.Failed -> Unit
+}
+```
+
+The part opens beside the app's library, in a session and folder of its own with this app's key, asks the home for at most
+eight seconds unless it did so in the last five minutes, runs the block, and closes. The session refuses writes, looks take
+turns (never call `look` from inside one), and `leave()` deletes what they kept. Access widens only with `allowing = true`,
+to read only, by the library's own key on this device or its passkey (one prompt). Each Android app keeps only its own
+records, so in a library without a home the answer is `Unavailable`.
+
+`session.ensureCatalog(listOf(LibraryCatalog.journal))` declares a catalog namespace by name when the person starts using it.
+It acts only in the app that made the library, whose own key needs no prompt. An app let in by the passkey can't declare it:
+another device with a key does, or `colophon namespace add journal`; until then a request that names `journal` can't be
+approved.
+
 ## Chat apps through the relay
 
 `ChatGateway(relay, app, store, scope, library = libraryId) { body, pairing, mayPropose -> reply }` is the device side

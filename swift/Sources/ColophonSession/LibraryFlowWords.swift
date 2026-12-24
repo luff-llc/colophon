@@ -34,6 +34,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case "reading.saved": "saved articles"
         case "reading.books": "books"
         case "notes": "notes"
+        case "journal": "journal"
         case "connections": "connections"
         case "library": "app settings"
         case "library.purchases": "purchases"
@@ -45,6 +46,18 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
     }
     static func parts(_ namespaces: [String]) -> String { andList(namespaces.map(part)) }
+
+    /// What a person should know about a part before letting anything read it; nil for a part that needs no word.
+    public static func partNote(_ namespace: String) -> String? {
+        switch namespace {
+        case "journal": "Your journal is private. No other app or agent reads it unless you allow it."
+        default: nil
+        }
+    }
+    /// The notes for the parts someone asks for or has, each once.
+    public static func partNotes(_ namespaces: [String]) -> [String] {
+        Set(namespaces).sorted().compactMap(partNote)
+    }
 
     // MARK: Moments in the app (M2, M3, M5)
 
@@ -714,6 +727,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !asking.reads.isEmpty { lines.append("It will read \(Self.parts(asking.reads)).") }
         if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
         if !asking.suggests.isEmpty { lines.append(Self.suggestionLine(asking.suggests)) }
+        lines += Self.partNotes(asking.reads + asking.changes + asking.suggests)
         for scope in asking.operations {
             let part = scope.namespace
             if scope.usual.isEmpty && scope.extra.isEmpty {

@@ -4511,6 +4511,109 @@ fn a_reading_project_holds_references_and_never_deletes() {
     );
 }
 
+// ---------------------------------------------------------------------------------------------
+// journal (kinds/): entries whose words are never rewritten, asked for by name only.
+
+#[test]
+fn a_journal_keeps_every_version_of_the_words_and_is_closed_until_let_in() {
+    let mut f = create(&["notes"]);
+    let seed = f.host.fresh();
+    let action = f
+        .account
+        .begin_add_namespaces(&[catalog("journal")], &[f.d.clone()], seed)
+        .unwrap();
+    run(&mut f.account, &f.host, action);
+    let (device, other) = (f.host.identity(60), f.host.identity(61));
+    admit(
+        &mut f,
+        &device,
+        "Phone",
+        "agent",
+        ns_terms("journal", "write"),
+        ns_terms("journal", "write"),
+    );
+    admit(
+        &mut f,
+        &other,
+        "Helper",
+        "agent",
+        ns_terms("notes", "write"),
+        ns_terms("notes", "write"),
+    );
+    let mut d = member_session(&f, &device);
+    let book = json!({"namespace": "reading.books", "kind": "book", "id": "b1"});
+    let mut wrote = Vec::new();
+    for (kind, value) in [
+        ("journal", json!({"id": "j1", "name": "Mornings", "tone": 2})),
+        (
+            "entry",
+            json!({"id": "e1", "at": "2026-12-20T07:30:00Z", "day": "2026-12-20", "journal": "j1",
+                "text": "t1", "feeling": -1, "feelings": ["tired", "calm"], "tags": ["walks"],
+                "place": {"name": "The harbour", "latitude": 50.25, "longitude": -5.5}}),
+        ),
+        ("text", json!({"id": "t1", "entry": "e1", "body": "A slow walk."})),
+        // Two devices wrote from the same words: both versions stay, and a third settles them.
+        ("text", json!({"id": "t2", "entry": "e1", "body": "A slow walk, in rain.", "after": ["t1"]})),
+        ("text", json!({"id": "t3", "entry": "e1", "body": "A slow walk home.", "after": ["t1"]})),
+        ("text", json!({"id": "t4", "entry": "e1", "body": "A slow walk home, in rain.", "after": ["t2", "t3"]})),
+        ("entry", json!({"id": "e1", "text": "t4"})),
+        (
+            "media",
+            json!({"id": "m1", "entry": "e1", "role": "photo",
+                "blob": {"digest": "00", "size": 3, "mediaType": "image/jpeg"}}),
+        ),
+        ("mention", json!({"id": "n1", "entry": "e1", "item": book, "label": "A book"})),
+        ("template", json!({"id": "p1", "name": "Three good things", "body": "1."})),
+        ("passed", json!({"id": "s1", "at": "2026-12-20T08:00:00Z"})),
+    ] {
+        wrote.extend(write_as(&mut f, &mut d, "journal", kind, value));
+    }
+    // Lists are lists of words, and a mention copies nothing the format does not name.
+    for (kind, value) in [
+        ("entry", json!({"id": "e1", "tags": {"walks": true}})),
+        ("mention", json!({"id": "n1", "item": book, "cover": "x"})),
+    ] {
+        let seed = f.host.fresh();
+        assert!(
+            d.begin_write("journal", kind, value, Level::Write, seed).is_err(),
+            "{kind}"
+        );
+    }
+    let now = f.account.now_ms();
+    f.account
+        .merge(
+            Incoming {
+                objects: Objects::default(),
+                records: wrote,
+            },
+            now,
+        )
+        .unwrap();
+
+    let r = member_session(&f, &device);
+    let query = |name: &str, args: Value| match r.query("journal", name, args).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        unexpected => panic!("{unexpected:?}"),
+    };
+    let texts = query("list", json!({"kind": "text"}));
+    assert_eq!(texts["items"].as_array().map(Vec::len), Some(4), "{texts}");
+    let entry = query("get", json!({"kind": "entry", "id": "e1"})).to_string();
+    assert!(
+        entry.contains("\"t4\"") && entry.contains("tired") && entry.contains("The harbour"),
+        "{entry}"
+    );
+    let found = query("search", json!({"text": "in rain", "kind": "text"}));
+    assert_eq!(found["items"].as_array().map(Vec::len), Some(2), "{found}");
+
+    // A helper let into something else reads none of it.
+    let h = member_session(&f, &other);
+    match h.query("journal", "list", json!({"kind": "entry"})) {
+        Err(_) => {}
+        Ok(colophon_core::model::Outcome::Success { value, .. }) => panic!("read: {value}"),
+        Ok(_) => {}
+    }
+}
+
 #[test]
 fn library_purchases_is_declared_and_a_member_keeps_a_proof() {
     let mut f = create(&["notes"]);

@@ -193,6 +193,148 @@ import ColophonHosts
         #expect(absent == .unavailable)
     }
 
+    private nonisolated static func books(in session: ColophonSession) async throws -> Set<String> {
+        let data = try await session.query(namespace: "reading.books", name: "books", arguments: Data("{}".utf8))
+        let answer = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let rows = try #require(answer["rows"] as? [[String: Any]])
+        return Set(rows.compactMap { $0["title"] as? String })
+    }
+
+    /// One app looks into a collection it doesn't open: it reads what another app wrote there, can change nothing, and
+    /// its own session, context and collections stay the same.
+    @Test func anAppLooksIntoACollectionItDoesNotOpen() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Looker")
+        app.deviceNamespaces = ["reading.saved", "reading.books"]
+        app.libraryNamespaces = ["reading.saved", "reading.books", "notes"]
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let context = session.context
+        let empty = await flow.look(in: "reading.books") { try await Self.books(in: $0) }
+        #expect(empty == .looked([]))
+
+        let book = try DomainCommand(namespace: "reading.books", kind: "addBook",
+                                     payload: ["id": "one", "title": "Middlemarch", "creator": "George Eliot"])
+        let added = await flow.add(book)
+        #expect(added == .added)
+        // It waits for the add's session, which keeps the same folder, to close.
+        let found = await flow.look(in: "reading.books") { try await Self.books(in: $0) }
+        #expect(found == .looked(["Middlemarch"]))
+
+        let second = try DomainCommand(namespace: "reading.books", kind: "addBook",
+                                       payload: ["id": "two", "title": "Emma", "creator": "Jane Austen"])
+        let wrote = await flow.look(in: "reading.books") { side in
+            try await side.perform(second, observed: side.observedRevision)
+            return true
+        }
+        #expect(wrote == .failed)
+        await flow.adding?.value
+        let counts = try await session.worker.operationCounts()
+        #expect(counts["reading.books"] == 1)
+        #expect(session.context == context)
+        #expect(flow.session === session)
+        // Adding works as before after a look.
+        let again = await flow.add(second)
+        #expect(again == .added)
+        await flow.adding?.value
+    }
+
+    /// Without the person's word a look widens nothing. With it, a device that holds a key may read there, and only read.
+    @Test func lookingAsksBeforeItWidensAccess() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Asker")
+        app.libraryNamespaces = ["reading.saved", "notes"]
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let head = try await session.acceptedAuthorityHead().sequence
+        let refused = await flow.look(in: "notes") { _ in true }
+        #expect(refused == .needsAccess(canAllow: true))
+        let absent = await flow.look(in: "example.absent", allowing: true) { _ in true }
+        #expect(absent == .unavailable)
+        await flow.adding?.value
+        await session.refresh()
+        #expect(try await session.acceptedAuthorityHead().sequence == head)
+
+        let allowed = await flow.look(in: "notes", allowing: true) { _ in true }
+        #expect(allowed == .looked(true))
+        let later = await flow.look(in: "notes") { _ in true }
+        #expect(later == .looked(true))
+        await flow.adding?.value
+        await session.refresh()
+        let grant = try #require(session.members.first { $0.id == session.memberID }?.grant)
+        #expect(grant.readable.contains("notes"))
+        #expect(!grant.writable.contains("notes"))
+    }
+
+    /// A collection the app has open is read in the open session; with no library open there is nothing to read.
+    @Test func aLookReadsAnOpenCollectionWhereItIs() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("Opener"), named: "Reader")
+        let early = await flow.look(in: "reading.saved") { _ in true }
+        #expect(early == .unavailable)
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let same = await flow.look(in: "reading.saved") { side in await side === session }
+        #expect(same == .looked(true))
+        #expect(flow.adding == nil)
+        struct Unreadable: Error {}
+        let failed = await flow.look(in: "reading.saved") { _ -> Bool in throw Unreadable() }
+        #expect(failed == .failed)
+    }
+
+    /// With a home: the first look brings the collection up to date and remembers when. After that it answers from what
+    /// this device keeps, also when the home stops answering.
+    @Test func aLookWorksOfflineFromWhatTheDeviceKeeps() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Hosted", folder: true, transport: fixture.home)
+        app.deviceNamespaces = ["reading.saved", "reading.books"]
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        try await fixture.createHostedLibrary(in: app)
+        let online = fixture.flow(app, named: "Reader")
+        await online.start()
+        let session = try #require(online.session)
+        let book = try DomainCommand(namespace: "reading.books", kind: "addBook",
+                                     payload: ["id": "one", "title": "Middlemarch", "creator": "George Eliot"])
+        let added = await online.add(book)
+        #expect(added == .added)
+        let found = await online.look(in: "reading.books") { try await Self.books(in: $0) }
+        #expect(found == .looked(["Middlemarch"]))
+        await online.adding?.value
+        await session.lock()
+
+        var offline = app
+        offline.homeTransport = OfflineHome()
+        let flow = fixture.flow(offline, named: "Reader")
+        await flow.start()
+        defer { flow.session?.stopSync() }
+        await flow.launchSyncSettled()
+        let kept = await flow.look(in: "reading.books") { try await Self.books(in: $0) }
+        #expect(kept == .looked(["Middlemarch"]))
+        await flow.adding?.value
+    }
+
+    /// Nothing of a collection ever reached this device and its home doesn't answer: that is a failed look, not an empty
+    /// collection.
+    @Test func aLookDoesNotCallWhatItCouldNotFetchEmpty() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("First", folder: true)
+        app.deviceNamespaces = ["reading.saved", "reading.books"]
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        try await fixture.createHostedLibrary(in: app)
+        app.homeTransport = OfflineHome()
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        defer { flow.session?.stopSync() }
+        let nothing = await flow.look(in: "reading.books") { try await Self.books(in: $0) }
+        #expect(nothing == .failed)
+        await flow.adding?.value
+    }
+
     @Test func everydayUseKeepsTheKeysWholeAccess() throws {
         let grant = AccountGrant(namespaces: ["listening.podcasts", "notes", "library"], declaredWritable: [], limited: false,
                                  readable: ["listening.podcasts", "notes", "library"], writable: ["listening.podcasts", "library"],

@@ -383,6 +383,14 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
 - Under `fields`, two members can write different fields of one `id` and both read one
   record. Under `append`, every write is its own item with the operation ID as its `id`.
 
+### A journal
+
+`colophon namespace add journal` gives a library its [journal kinds](../kinds/journal.kinds.json). No library has them until
+someone asks: a new declaration changes the library's rules, and an older app or tool that doesn't know the new part can be
+shut out. `read journal list`, `get` and `search` work as for any namespace with its own kinds. Agents are offered nothing here:
+one reads the journal only when it is named (`--ask journal:read`, `access <key> --read journal`), and to ask for changes
+it must also name each kind (`--ask journal:write --kinds entry,text --allow-extra-kinds`).
+
 ### Display names
 
 Install [the names kind](../kinds/library.names.kinds.json) with

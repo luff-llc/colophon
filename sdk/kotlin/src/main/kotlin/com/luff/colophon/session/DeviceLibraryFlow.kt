@@ -231,6 +231,36 @@ class DeviceLibraryFlow(
         }
     }
 
+    private val looking = LibraryLooking(app)
+
+    /**
+     * Reads [namespace] once, a part of the library this app may not open: beside the open session, in a session and a
+     * folder of its own, closed afterwards. It asks the home first, for a few seconds at most, unless it did so in the
+     * last five minutes, and otherwise answers from what an earlier look kept. When the app opens the part itself,
+     * [read] gets the open session.
+     *
+     * [allowing]: the person just agreed that this app may read the part, so a device that can change the library lets it
+     * read, and only read, first (a passkey asks once). Without it, access is never widened.
+     *
+     * Each app on Android keeps only its own records, so in a library without a home there is nothing here to read of a
+     * part the app doesn't open: the answer is [LookOutcome.Unavailable]. [read]'s session refuses writes and must not be
+     * kept. Looks take turns, so [read] must not call [look].
+     */
+    suspend fun <T> look(namespace: String, allowing: Boolean = false, read: suspend (ColophonSession) -> T): LookOutcome<T> =
+        looking.look(namespace, { session }, { facts(it.state.value).canChangeKeys }, if (allowing) ::letRead else null, read)
+
+    /** Lets this app read [part]: one change of law by the library's key. False when the person closed the prompt. */
+    private suspend fun letRead(open: ColophonSession, part: String): Boolean = lock.withLock {
+        if (session !== open) throw SessionError.DestinationChanged()
+        val member = open.memberId ?: throw SessionError.NotReady()
+        try {
+            open.performAct("member.access", Json.write(mapOf("member" to member, "records" to listOf(mapOf("access" to "read", "namespace" to part)))))
+            true
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (generateSequence<Throwable>(e) { it.cause }.any(passkeys::isCancellation)) false else throw e
+        }
+    }
+
     fun dismissNotice() { _notice.value = null }
 
     suspend fun start() = act { launch() }

@@ -36,6 +36,8 @@ describe('kinds', () => {
     assert.equal(kindOfNamespace('reading.saved'), 'saved');
     for (const ns of ['notes', 'notes.pages', 'marks', 'connections']) assert.equal(kindOfNamespace(ns), 'notes');
     for (const ns of ['library', 'library.purchases']) assert.equal(kindOfNamespace(ns), null);
+    for (const ns of ['journal', 'journal.drafts']) assert.equal(kindOfNamespace(ns), 'journal');
+    assert.equal(kindOfNamespace('journals'), 'other');
     assert.equal(kindOfNamespace('games.forme'), 'other');
     assert.equal(kindOfNamespace('listeningx'), 'other');
   });
@@ -51,6 +53,8 @@ describe('kinds', () => {
     assert.equal(kindsAdmit(podcasts, p('ops', 'library')), true);
     assert.equal(kindsAdmit(podcasts, p('state', 'library.purchases')), true);
     assert.equal(kindsAdmit(podcasts, `blobs/${sha('x')}`), true);
+    assert.equal(kindsAdmit(['journal'], p('ops', 'journal')), true);
+    assert.equal(kindsAdmit(['notes'], p('ops', 'journal')), false);
     assert.equal(kindsAdmit(['*'], p('ops', 'games.forme')), true);
     assert.equal(kindsAdmit(undefined, p('ops', 'reading.books')), true);
   });

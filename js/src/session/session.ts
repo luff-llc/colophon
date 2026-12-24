@@ -1,3 +1,4 @@
+import type { CatalogNamespace } from './catalog.js';
 import { KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { base64url, keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
 import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
@@ -309,6 +310,21 @@ export class ColophonSession {
   async declaredNamespaces(): Promise<{ namespace: string; epoch: number; kinds: unknown[] }[]> {
     await this.restore();
     return JSON.parse(this.worker.declaredNamespaces()) as { namespace: string; epoch: number; kinds: unknown[] }[];
+  }
+  /**
+   * Declares each of `catalog` the library lacks and lets this device change it (`LibraryCatalog.journal`). It acts only
+   * where the session holds the library's own key as a raw key, and never lifts a limit set on this device; otherwise
+   * (always, in a browser that joined) nothing happens, and access is given on a device that has the library's key. Safe
+   * to call on every open: it writes only what is missing. Call it once the person starts using that part, not before.
+   */
+  async ensureCatalog(catalog: readonly CatalogNamespace[]): Promise<void> {
+    await this.restore();
+    const lease = this.context;
+    // Housekeeping, not a command the person gave: a failure goes to the caller and is not shown as `lastError`.
+    const snapshot = await this.queueSync(() => this.worker.ensureCatalog(catalog, this.life.signal));
+    if (!snapshot || lease !== this.context) return;
+    this.apply(snapshot);
+    if (this.homesConfigured) this.requestSync();
   }
   /** Leaves locally; does not revoke the member or delete the person's records. */
   async leave(): Promise<void> {

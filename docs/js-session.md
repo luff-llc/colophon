@@ -306,6 +306,20 @@ the same pair of helpers for sessions configured with the namespace. On Swift,
 `ensureCatalog([LibraryCatalog.displayNames])` declares it and gives the owner's device
 an ordinary namespace write grant. The controller link is still a separate authority action.
 
+### Looking into a part the app doesn't open
+
+`library.look('journal', read)` (the handle `mountWebLibrary` gives the app; `LibraryLooks` for a host with its own storage)
+reads another part of the library once and answers `{ outcome, value? }`: `looked`, `needsAccess`, `unavailable` or `failed`.
+The part opens in a session and databases of its own with this browser's key, asks the home for at most eight seconds unless
+it did so in the last five minutes, runs `read`, and closes; looks take turns, and Leave Library deletes their databases. The
+session refuses writes. A look never asks for or widens access: a browser holds only its member key, never a key that can
+change the library, so `canAllow` is always false and the person gives access on a device that has one. In a library without
+a home the answer is `unavailable`, because a browser keeps only its own app's records.
+
+`session.ensureCatalog([LibraryCatalog.journal])` declares a catalog namespace by name with its kind documents, when the
+person starts using it. It acts only for a session that holds the library's own raw key, so in a browser that joined it does
+nothing. `partWords('journal')` is what a person calls a part.
+
 ## Services and calls: provisioning a test rig by grant
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [{ audience, purposes }]` in
