@@ -4558,6 +4558,7 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
     };
     let mut s = open_device(env, wanted)?;
     s.sync_required(env)?;
+    s.require_open()?;
     let remaining = pending(&s)?;
     if !remaining.is_empty() {
         let action = s
@@ -4571,7 +4572,8 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
             return Ok(Reply {
                 value: json!({"ok": false, "namespace": ns, "proposals": remaining,
                     "written": true, "published": null, "sync": error.to_json()}),
-                text: Some(format!("Decision saved on this device. Sync to confirm it. {}", error.detail())),
+                text: Some(format!("Decision saved on this device. {}{}",
+                    if s.successor().is_none() { "Sync to confirm it. " } else { "" }, error.detail())),
                 exit: error.exit_code(),
             });
         }

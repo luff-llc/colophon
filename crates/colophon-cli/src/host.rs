@@ -789,7 +789,7 @@ impl Session {
 
     pub(crate) fn require_open(&self) -> CliResult<()> {
         self.successor().map_or(Ok(()), |into| Err(CliError::refused("notGranted", &format!(
-            "This library is closing into {into} and takes no more changes. This one is only on this computer."
+            "This library is closing into {into} and takes no more changes. What this device had not sent before stays on this computer only."
         ))))
     }
 

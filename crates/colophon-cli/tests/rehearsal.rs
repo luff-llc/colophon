@@ -1751,6 +1751,15 @@ fn a_close_that_was_cut_off_looks_again() {
         let refused = rig.owner(&["combine", "--from", from, "--into", &device, what]).unwrap_err();
         assert!(refused.detail().contains("is closing itself"), "{what}: {}", refused.detail());
     }
+    // Nor can the library it names close before it has: it would never finish.
+    let made = rig.ok(&rig.agent_root, &["create", "--home", ORIGIN, "--namespaces", "notes,reading.saved"]);
+    let third = made["account"].as_str().unwrap();
+    std::fs::rename(rig.agent_root.join(third), rig.owner_root.join(third)).unwrap();
+    let refused = rig.owner(&["combine", "--from", &new, "--into", &format!("{third}/device"), "--close"]).unwrap_err();
+    assert!(refused.detail().contains("has not finished closing into this one"), "{}", refused.detail());
+    // An answer to a suggestion is refused each time, not only the first.
+    let answer = rig.owner(&["--as", &device, "accept", "--namespace", "notes", &"0".repeat(64)]).unwrap_err();
+    assert_eq!(answer.reason(), "notGranted", "{}", answer.detail());
     assert_eq!(step("--close").unwrap().value["combinedInto"]["into"], new);
     let synced = rig.agent(&["--as", "phone", "sync"]).unwrap();
     assert!(synced.text.unwrap().contains("was closed into"));

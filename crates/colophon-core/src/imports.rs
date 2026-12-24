@@ -3216,7 +3216,6 @@ impl Account {
                     return Ok(None);
                 }
             }
-            into.require_keeping()?;
             from.check_close_destination(into)?;
             let source_signer = from.identity().id().to_owned();
             from.check_combine_amend(&source_signer)?;

@@ -434,15 +434,18 @@ impl Account {
     /// Validate the requested destination, including on retries after the successor was stored.
     pub fn check_close_destination(&self, into: &Account) -> Result<()> {
         require(self.id() != into.id(), "choose two different libraries")?;
-        if !self.is_combined_frozen() {
-            into.require_keeping()?;
-        }
         if let Some(successor) = self.combined_into() {
-            return require(
+            require(
                 &successor.into == into.id(),
                 "the source names a different kept library",
+            )?;
+            // What the source still holds could no longer reach the library it names.
+            return require(
+                self.is_combined_frozen() || into.require_keeping().is_ok(),
+                "the source can't finish closing: the library it names to keep its records takes no more changes itself",
             );
         }
+        into.require_keeping()?;
         self.require_writable()?;
         require(
             self.test_copy_expiry().is_some() || into.test_copy_expiry().is_none(),
