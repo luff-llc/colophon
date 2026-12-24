@@ -201,7 +201,9 @@ EvidenceReference source:String annotation:String? anchor:AnnotationAnchor?
 ConnectionRow id:String connection:String? source:Endpoint? target:Endpoint? relation:String? reasonPreview:TextPreview? heads:[String] retracted:Bool? conflicted:Bool? headCount:Int? revision:String?
 Endpoint item:String source:String? annotation:String?
 SubscriptionRow id:String publication:String status:String plan:String accessUntil:String? revision:String alternativeCount:Int author:String authorLabel:String origin:String clock:Int
-''','items:DomainPage<ItemRow> item:ItemDetail readingCounts:ReadingCounts sources:DomainPage<SourceRow> getPosition:PositionValue? annotations:DomainPage<AnnotationRow> annotation:AnnotationDetail annotationHistory:DomainPage<AnnotationRevision> feeds:DomainPage<FeedRow> feedEntries:DomainPage<FeedEntryRow> savedViews:DomainPage<SavedViewRow> savedView:SavedViewDetail reviewQueue:ReviewQueue reviewHistory:DomainPage<ReviewRow> answers:DomainPage<AnswerRow> answer:AnswerDetail connections:DomainPage<ConnectionRow> subscriptions:DomainPage<SubscriptionRow> conflicts:DomainPage<ConflictRow> invalid:DomainPage<DiagnosticRow>')
+ReadingQueue revision:String? items:[QueuedItem]
+QueuedItem id:String title:String? url:String?
+''','items:DomainPage<ItemRow> item:ItemDetail readingCounts:ReadingCounts sources:DomainPage<SourceRow> getPosition:PositionValue? annotations:DomainPage<AnnotationRow> annotation:AnnotationDetail annotationHistory:DomainPage<AnnotationRevision> feeds:DomainPage<FeedRow> feedEntries:DomainPage<FeedEntryRow> savedViews:DomainPage<SavedViewRow> savedView:SavedViewDetail reviewQueue:ReviewQueue reviewHistory:DomainPage<ReviewRow> answers:DomainPage<AnswerRow> answer:AnswerDetail connections:DomainPage<ConnectionRow> subscriptions:DomainPage<SubscriptionRow> queue:ReadingQueue conflicts:DomainPage<ConflictRow> invalid:DomainPage<DiagnosticRow>')
 
 COMMON='''
 Attribution id:String? revision:String author:String authorLabel:String origin:String clock:Int

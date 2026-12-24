@@ -1581,3 +1581,98 @@ fn upgrade_does_not_call_a_different_library_the_same() {
     assert_eq!(rig.owner(&["upgrade", "--from", old, "--yes", "--review", &"0".repeat(64)])
         .unwrap_err().reason(), "conflict");
 }
+
+/// An agent let in to saved items finds an article by its words and reads its text in passages; one that was
+/// not can do neither. A write the library kept aside says so.
+#[test]
+fn an_agent_searches_and_reads_saved_articles() {
+    use colophon_core::v05::records::Level;
+    let rig = Rig::new();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes,reading.saved"]);
+    let library = made["account"].as_str().unwrap();
+    let device = format!("{library}/device");
+    let write = |kind: &str, payload: Value| {
+        rig.owner_ok(&["--as", &device, "write", "reading.saved", kind, &payload.to_string()])
+    };
+    write("capture", json!({"id": "owl", "url": "https://example.com/owl", "title": "A quiet hunter"}));
+    write("capture", json!({"id": "link", "url": "https://example.net/tide", "title": "Reading a tide table"}));
+    // What an app keeps beside a page: the extraction it shows, and the page's own bytes.
+    let metadata = json!({"format": "tawny.article", "version": 1, "item": "owl", "capturedAt": "2026-03-14T12:00:00Z",
+        "charset": "utf-8", "requestedURL": "https://example.com/owl", "redirects": [], "images": [],
+        "finalURL": "https://example.com/2026/owl",
+        "metadata": {"title": "城市里的猫头鹰", "author": "李明", "siteName": "Night Notes", "language": "zh-CN"},
+        "body": {"passages": [{"id": "a1", "text": "夜晚的声音"}, {"id": "b2", "text": "猫头鹰在城市公园里安静地捕猎。Près du café."}],
+            "sections": [{"id": "a1", "level": 2, "passageRange": [0, 2], "title": "夜晚的声音"}]}});
+    {
+        let mut env = rig.env(&rig.owner_root);
+        let dir = colophon_cli::dir::MemberDir::new(&rig.owner_root, library, "device").unwrap();
+        let mut s = colophon_cli::host::Session::open(&env, dir).unwrap();
+        let fresh = || colophon_cli::host::fresh().unwrap();
+        let mut blobs = Vec::new();
+        for (bytes, media) in [(b"<html></html>".to_vec(), "text/html"), (metadata.to_string().into_bytes(), "application/json")] {
+            let mut writer = match s.engine.begin_blob("reading.saved", media.into(), fresh()).unwrap() {
+                colophon_core::model::Outcome::Success { value, .. } => value,
+                colophon_core::model::Outcome::Failure { reason, .. } => panic!("{reason}"),
+            };
+            let chunk = writer.push(&bytes).unwrap();
+            s.store_chunks(&[chunk]).unwrap();
+            let manifest = writer.finish().unwrap();
+            blobs.push(json!(manifest.descriptor));
+            let action = s.engine.account().begin_write("reading.saved", "colophon.blobPublish",
+                json!({"manifest": manifest, "reference": media, "required": true}), Level::Write, fresh()).unwrap().unwrap();
+            s.act(action).unwrap();
+        }
+        let id = colophon_saved::source_id(&json!({"original": blobs[0], "metadata": blobs[1]})).unwrap();
+        let manifest = json!({"id": id, "original": blobs[0], "metadata": blobs[1], "mediaType": "text/html",
+            "origin": {"kind": "web"}, "capturedAt": "2026-03-14T12:00:00Z", "extractionVersion": 1, "coverage": "complete"});
+        let action = s.engine.account().begin_write("reading.saved", "retainSource",
+            json!({"id": id, "item": "owl", "manifest": manifest, "select": true, "expect": null}), Level::Write, fresh()).unwrap().unwrap();
+        s.act(action).unwrap();
+        s.sync(&mut env).unwrap();
+    }
+    let join = |key: &str, access: [&str; 2]| {
+        let asked = rig.agent_ok(&["--as", key, "request", "--account", library, "--home", made["home"].as_str().unwrap(),
+            "--role", "agent", "--label", key, access[0], access[1]]);
+        rig.owner_ok(&["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    };
+    join("reader", ["--write", "reading.saved"]);
+    join("other", ["--read", "notes"]);
+    let ask = |key: &str, tool: &str, input: Value| rig.agent(&["--as", key, "query", tool, "--input", &input.to_string()]);
+    let answer = |tool: &str, input: Value| ask("reader", tool, input).unwrap().value["result"]["value"]["value"].clone();
+
+    let text = answer("reading.saved__text", json!({"item": "owl", "limit": 1}));
+    assert_eq!((&text["title"], &text["byline"], &text["site"]), (&json!("A quiet hunter"), &json!("李明"), &json!("Night Notes")));
+    assert_eq!(text["address"], "https://example.com/2026/owl");
+    assert_eq!(text["passages"], json!([{"id": "a1", "text": "夜晚的声音", "heading": 2}]));
+    let rest = answer("reading.saved__text", json!({"item": "owl", "cursor": text["next"]}));
+    assert_eq!((&rest["passages"][0]["id"], &rest["next"]), (&json!("b2"), &Value::Null));
+    assert_eq!(answer("reading.saved__text", json!({"item": "link"}))["reason"], "noTextSaved");
+    assert_eq!(answer("reading.saved__text", json!({"item": "none"}))["outcome"], "notFound");
+
+    let find = |search: &str| answer("reading.saved__items", json!({"query": {"search": search}}));
+    for (search, id, place) in [("猫头鹰 CAFE", "owl", "text"), ("night", "owl", "site"), ("tide", "link", "title")] {
+        let found = find(search);
+        assert_eq!((&found["rows"][0]["id"], &found["total"]), (&json!(id), &json!(1)), "{search}: {found:#}");
+        assert!(found["rows"][0]["match"]["in"].as_array().unwrap().contains(&json!(place)), "{found:#}");
+    }
+    assert_eq!(find("tide")["searched"], json!({"items": 2, "withText": 1, "textNotOnThisDevice": 0, "textUnreadable": 0}));
+    assert_eq!(find("arctic")["rows"], json!([]));
+    // One match a page: the second page goes on, and both together are every match.
+    let first = answer("reading.saved__items", json!({"query": {"search": "example"}, "limit": 1}));
+    let second = answer("reading.saved__items", json!({"query": {"search": "example"}, "limit": 1, "cursor": first["next"]}));
+    assert_eq!((&second["total"], &second["next"]), (&json!(2), &Value::Null), "{second:#}");
+    assert_ne!(first["rows"][0]["id"], second["rows"][0]["id"]);
+
+    for (tool, input) in [("reading.saved__text", json!({"item": "owl"})), ("reading.saved__items", json!({"query": {"search": "owl"}}))] {
+        assert_eq!(ask("other", tool, input).unwrap_err().reason(), "outOfScope");
+    }
+
+    let call = |tool: &str, input: Value| rig.agent_ok(&["--as", "reader", "call", tool, "--input", &input.to_string()]);
+    let state = answer("reading.saved__item", json!({"id": "link"}))["heads"]["state"].clone();
+    let change = |to: &str| call("reading.saved__setState", json!({"id": "link", "consumption": to, "expect": state}));
+    assert_eq!(change("completed").get("applied"), None);
+    let late = change("inProgress");
+    assert_eq!((&late["applied"], &late["reason"]), (&json!(false), &json!("stale")), "{late:#}");
+    let again = call("reading.saved__capture", json!({"id": "link", "url": "https://example.org/", "title": "Other"}));
+    assert_eq!((&again["applied"], &again["reason"]), (&json!(false), &json!("duplicate")), "{again:#}");
+}

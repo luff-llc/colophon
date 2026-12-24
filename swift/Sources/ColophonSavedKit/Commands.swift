@@ -1496,6 +1496,35 @@ public struct SetMagazineSubscription: SavedDomainCommand {
     }
 }
 
+public struct SetQueue: SavedDomainCommand {
+    public static let kind = "setQueue"
+    public var expect: DomainNullable<String>
+    public var items: [String]
+    public var additionalFields: [String: DomainJSON]
+    public init(expect: DomainNullable<String>, items: [String], additionalFields: [String: DomainJSON] = [:]) {
+        self.expect = expect
+        self.items = items
+        self.additionalFields = additionalFields
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: DomainCodingKey.self)
+        expect = try c.decode(DomainNullable<String>.self, forKey: .init("expect"))
+        items = try c.decode([String].self, forKey: .init("items"))
+        additionalFields = [:]
+        let known: Set<String> = ["expect", "items"]
+        for key in c.allKeys where !known.contains(key.stringValue) {
+            additionalFields[key.stringValue] = try c.decode(DomainJSON.self, forKey: key)
+        }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: DomainCodingKey.self)
+        let known: Set<String> = ["expect", "items"]
+        for (key, value) in additionalFields where !known.contains(key) { try c.encode(value, forKey: .init(key)) }
+        try c.encode(expect, forKey: .init("expect"))
+        try c.encode(items, forKey: .init("items"))
+    }
+}
+
 public enum RetainSourceMetadataKind: String, Codable, Hashable, Sendable {
     case readerMetadata = "readerMetadata"
     case externalExcerpt = "externalExcerpt"

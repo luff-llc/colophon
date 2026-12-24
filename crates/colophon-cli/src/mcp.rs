@@ -48,7 +48,6 @@ use crate::state::MemberFile;
 use crate::host::{Env, Reading, Session, MCP_APP};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::{mcp::pairing_tools, GatewayCall};
-use colophon_core::v05::account::Account;
 use serde_json::Value;
 use std::io::{BufRead, Write};
 
@@ -115,7 +114,7 @@ impl MemberTools<'_> {
                 return refused();
             }
             // Unknown built-in grants still reach the member dispatcher.
-            if !Account::has_tool(&crate::modules(), tool) {
+            if !crate::has_tool(tool) {
                 return Called::Unknown;
             }
         }
