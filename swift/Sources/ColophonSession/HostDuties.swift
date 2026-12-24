@@ -25,7 +25,7 @@ public struct RouteState: Equatable, Sendable {
     }
 }
 
-/// The outcome of submitting a transition, veto or `suspend` to every current home (§17.5): retried until each home has
+/// The outcome of submitting a veto to every current home (§17.5): retried until each home has
 /// acknowledged it, the change settles or 300 s have passed.
 public struct Submission: Equatable, Sendable {
     public enum Kind: String, Equatable, Sendable { case veto }
