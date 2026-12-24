@@ -468,5 +468,17 @@ mod tests {
                 assert!(warnings.contains(what), "{what}: {warnings}");
             }
         }
+        // One account further, and round in a circle.
+        let through_two = |last: Value| {
+            let mut far = through.clone();
+            let mut table = far.accounts["desk"].clone();
+            table.use_ = holder(last);
+            far.accounts.insert("table".into(), table);
+            far.accounts.get_mut("desk").unwrap().use_ = holder(json!({"account": "table", "level": "use"}));
+            let (law, draft) = (&before.accounts["library"], &far.accounts["library"]);
+            preview(&before, &far, law, draft, "library", &names).value["warnings"].to_string()
+        };
+        assert!(through_two(rule.clone()).contains("sensitive"));
+        assert!(!through_two(json!({"account": "desk", "level": "use"})).contains("installed rule"));
     }
 }

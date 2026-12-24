@@ -429,7 +429,7 @@ impl Account {
                 .collect();
             keys.sort();
             keys.dedup();
-            if keys.is_empty() || !st.permits_at(&keys, act, self.now_ms) {
+            if keys.is_empty() || !st.decides_at(&keys, act, self.now_ms)? {
                 return Err(Failure::BadSignature(
                     "no available signers meet the law".into(),
                 ));

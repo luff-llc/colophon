@@ -2416,6 +2416,9 @@ fn a_suspension_or_a_veto_that_turns_on_an_unknown_rule_needs_a_newer_reader() {
     .unwrap();
     let veto = p.begin_veto(&t, &[f.p.clone()]);
     assert_eq!(veto.unwrap_err().code(), "newerFormat");
+    // Nor is a person told that their keys won't do.
+    let signers = p.suggest_signers(&[f.p.clone()], colophon_core::v05::account::SignerChoice::Veto);
+    assert_eq!(signers.unwrap_err().code(), "newerFormat");
 }
 
 #[test]
