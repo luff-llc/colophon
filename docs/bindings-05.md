@@ -81,7 +81,7 @@ nothing and consumes the action; prepare again with fresh entropy. An action fin
 
 The core prepares a `grant` (or a transition's `grant` component) only by spending a confirmed
 pairing for exactly the request's key (spec §9.1, §17.1). No call approves a member from its ID or a
-code made from it. Exactly two pairings approve:
+code made from it. Exactly three pairings approve:
 
 1. **The code (§7.3).** The joining device calls `AccountPairing.join(account, e, nb)` with `e` its
    request's `member.signing` and sends `commitment()`; the approving device calls

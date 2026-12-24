@@ -233,7 +233,6 @@ fn shares(out: &mut Out) {
         let mut c = library(title, SHARES);
         made(&mut c, "namespace.add", sg![A], 120);
         for (shares, code) in [
-            (json!([]), "malformed"),
             (json!([with(&share(&c, 1, false), json!({"check": check(&c, 1)}))]), "malformed"),
             (json!([share(&c, 1, false), share(&c, 2, false)]), "malformed"),
         ] {
@@ -253,6 +252,20 @@ fn shares(out: &mut Out) {
     c.write(out, "share-of-another-key");
 
     shares_the_law_forbids(out, setup("Shares go from who may read alone to who may read"));
+
+    let mut c = library(
+        "A member is let in before it is sent every epoch",
+        "Whoever lets a member in may leave out epochs it may read, as when a long history does not fit in the entry. A later entry sends them.",
+    );
+    made(&mut c, "namespace.add", sg![A], 120);
+    made(&mut c, "rekey", sg![A], 125);
+    let env = lets_in(&c, json!([share(&c, 2, false)]), 130);
+    c.admitted(env, &AGENT_K);
+    let env = plain(&c, "renew", renew(json!([share(&c, 1, false)])), sg![A], 140);
+    c.accept(env);
+    reads(&mut c, 1, true);
+    reads(&mut c, 2, true);
+    c.write(out, "share-the-rest-later");
 
     let mut c = setup("A later share puts a wrong one right");
     let env = plain(&c, "renew", renew(json!([share(&c, 1, false), share(&c, 2, false)])), sg![B], 150);
@@ -319,6 +332,15 @@ fn shares_the_law_forbids(out: &mut Out, mut c: Case) {
         plain(c, "renew", json!({"member": AGENT_K.id, "shares": [share(c, 1, false)]}), signers, at)
     };
     let env = renews(&c, sg![A], 160);
+    c.refuse(env, "malformed");
+    // Any act that ends as one on records does holds a member to those listed.
+    for g in l["grants"].as_array_mut().unwrap() {
+        if g["id"] == AGENT_K.id {
+            g["acts"] = json!(["member", "\n.read"]);
+        }
+    }
+    c.amend(&l, sg![A, B], 163);
+    let env = renews(&c, sg![A], 166);
     c.refuse(env, "malformed");
     for g in l["grants"].as_array_mut().unwrap() {
         if g["id"] == AGENT_K.id {

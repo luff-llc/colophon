@@ -84,6 +84,7 @@ pub fn cases(out: &mut Out) {
         (Box::new(|e| e.fields = json!({"removed": [nothing_kept(&AGENT_K), nothing_kept(&AGENT_K)]})), "malformed"),
         (Box::new(|e| e.fields = keeps(json!({"kept": ["b".repeat(64), "a".repeat(64)]}))), "malformed"),
         (Box::new(|e| e.fields = keeps(json!({"kept": ["a".repeat(63)]}))), "malformed"),
+        (Box::new(|e| e.fields = keeps(json!({"kept": [["a".repeat(64)]]}))), "malformed"),
         (Box::new(|e| e.fields = keeps(json!({"heads": heads(&["b", "a"])}))), "malformed"),
         (Box::new(|e| e.fields = keeps(json!({"heads": heads(&SEVENTEEN)}))), "malformed"),
         (Box::new(|e| e.fields = keeps(json!({"note": "more"}))), "malformed"),

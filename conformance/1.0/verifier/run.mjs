@@ -97,6 +97,7 @@ if (process.argv[2]) {
     judge(`line ${i + 1}, from ${c.name}`, c, (why) => unread.set(why, (unread.get(why) ?? 0) + 1));
   });
   const left = [...unread].sort((a, b) => b[1] - a[1]);
+  if (left.reduce((n, [, k]) => n + k, 0) >= lines.length) wrong.push("no history was judged by both readers");
   console.log(`made: ${lines.length} cases, ${left.reduce((n, [, k]) => n + k, 0)} of them not read here`);
   left.forEach(([why, n]) => console.log(`  ${n}  ${why}`));
   finish();

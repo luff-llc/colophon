@@ -158,6 +158,8 @@ struct SignStage {
     keys: EpochKeys,
     /// A seed made by the action (a rotation), held after it is accepted.
     seed: Option<VaultSeed>,
+    /// The held change this enacts, as long as that loses nothing that came in since.
+    keeps: Option<Keeps>,
 }
 enum Work {
     Batch(PendingBatch, Vec<HeldRecord>),
@@ -237,6 +239,16 @@ pub struct CallTarget {
     pub home_endpoints: Vec<String>,
 }
 
+/// What a change that takes access away says is kept, asked again when it is finished: more
+/// may have come in while someone signed.
+#[derive(Clone)]
+pub(super) enum Keeps {
+    /// What the waiting change says, now put in force.
+    Proposal(String),
+    /// The rows the change itself carries.
+    Listed { removed: Vec<Value>, retained: Vec<Value> },
+}
+
 impl std::fmt::Debug for PendingAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -252,6 +264,12 @@ impl std::fmt::Debug for PendingAction {
 }
 
 impl PendingAction {
+    /// Finish only where the change still keeps everything held here.
+    pub(super) fn only_if(&mut self, keeps: Keeps) {
+        if let Stage::Sign(stage) = &mut self.stage {
+            stage.keeps = Some(keeps);
+        }
+    }
     /// What the action is.
     pub fn info(&self) -> &ActionInfo {
         &self.info
@@ -270,6 +288,10 @@ impl PendingAction {
             Stage::Prf(_) => &[],
             Stage::Sign(s) => &s.steps,
         }
+    }
+    /// Whether the entry to sign has no more than `room` bytes.
+    fn fits(&self, room: u64) -> bool {
+        self.steps().iter().all(|step| step.body().len() as u64 <= room)
     }
     /// The account this action is for.
     pub fn account(&self) -> &AccountId {
@@ -364,6 +386,7 @@ impl Account {
                 steps,
                 keys: EpochKeys::new(),
                 seed: None,
+                keeps: None,
             })),
         }
     }
@@ -544,8 +567,19 @@ impl Account {
         signers: &[String],
         seed: [u8; 32],
     ) -> Result<PendingAction> {
+        self.renew_shares(member, signers, seed, crate::v05::write::records::SHARES_IN_AN_ENTRY)
+    }
+
+    /// [`Account::begin_renew_shares`] with at most `most` shares.
+    fn renew_shares(
+        &self,
+        member: &str,
+        signers: &[String],
+        seed: [u8; 32],
+        most: usize,
+    ) -> Result<PendingAction> {
         self.require_writable()?;
-        let batch = crate::v05::write::records::prepare_renew_shares(
+        let batch = crate::v05::write::records::prepare_some_shares(
             &self.writable_objects(),
             self.now_ms,
             signers,
@@ -553,19 +587,15 @@ impl Account {
             member,
             &self.d.keys,
             seed,
+            most,
         )?;
         Ok(self.batch_action("renew", batch))
     }
 
-    /// Seal every epoch a member may read to it once more, for one that was given a wrong key
-    /// ([`Account::bad_shares`]). Its access and its end stay as they are.
-    pub fn begin_share_again(
-        &self,
-        member: &str,
-        signers: &[String],
-        seed: [u8; 32],
-    ) -> Result<PendingAction> {
-        self.require_writable()?;
+    /// Every epoch a member may read, to seal to it once more where it was given a wrong key
+    /// ([`Account::bad_shares`]): in parts, each an entry of its own that
+    /// [`Account::begin_share_again`] makes. Its access and its end stay as they are.
+    pub fn shares_again(&self, member: &str) -> Result<Vec<Vec<(String, u64)>>> {
         let auth = &self.d.auth;
         let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
         let epochs: Vec<(String, u64)> = m
@@ -582,13 +612,25 @@ impl Account {
             })
             .collect();
         require(!epochs.is_empty(), "the member reads nothing here")?;
+        Ok(epochs.chunks(crate::v05::write::records::SHARES_IN_AN_ENTRY).map(<[_]>::to_vec).collect())
+    }
+
+    /// Seal these epochs to a member once more: one part of [`Account::shares_again`].
+    pub fn begin_share_again(
+        &self,
+        member: &str,
+        epochs: &[(String, u64)],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
         let batch = crate::v05::write::records::prepare_share_again(
             &self.writable_objects(),
             self.now_ms,
             signers,
             self.issue_ms(),
             member,
-            &epochs,
+            epochs,
             &self.d.keys,
             seed,
         )?;
@@ -647,10 +689,32 @@ impl Account {
         Ok(a)
     }
 
+    /// These namespaces in parts, each few enough for one [`Account::begin_rekey`]: an entry
+    /// holds a seal for every reader of every namespace in it.
+    pub fn rekey_parts(&self, namespaces: &[String]) -> Vec<Vec<String>> {
+        let at = self.issue_ms();
+        let mut parts: Vec<Vec<String>> = Vec::new();
+        let mut room = 0;
+        for ns in namespaces {
+            let seals = self.d.auth.recipients(ns, at, None).len();
+            match parts.last_mut().filter(|_| seals <= room) {
+                Some(part) => part.push(ns.clone()),
+                None => {
+                    parts.push(vec![ns.clone()]);
+                    room = crate::v05::write::records::SHARES_IN_AN_ENTRY;
+                }
+            }
+            room = room.saturating_sub(seals);
+        }
+        parts
+    }
+
     /// The next thing a library's own key should do unasked, one action at a time until there is
     /// none: a new epoch where someone who may no longer read still holds the latest
     /// ([`Account::namespaces_to_rekey`]), then the epochs a member is owed. A host calls it
-    /// after each sync as an owner. `None` too when these signers may not, or for now cannot.
+    /// after each sync as an owner. `None` too when these signers may not, or for now cannot: a
+    /// day holds only so many entries, and shares leave half of it free, so that a member can
+    /// still be ended.
     pub fn begin_upkeep(
         &self,
         signers: &[String],
@@ -660,12 +724,27 @@ impl Account {
         if self.require_writable().is_err() || self.d.auth.vault_retiring() {
             return Ok(None);
         }
-        let may = |act: &str| st.permits_at(signers, act, self.issue_ms());
-        let stale = self.namespaces_to_rekey();
-        if !stale.is_empty() && may("rekey") {
-            return self.begin_rekey(&stale, signers, seed).map(Some);
+        let Some(by) = signers.first() else {
+            return Ok(None);
+        };
+        let at = self.issue_ms();
+        let may = |act: &str| st.permits_at(signers, act, at);
+        if may("rekey") {
+            if let Some(part) = self.rekey_parts(&self.namespaces_to_rekey()).first() {
+                let room = st.room_today(by, at, false, 1);
+                let action = self.begin_rekey(part, signers, seed)?;
+                return Ok(Some(action).filter(|action| action.fits(room)));
+            }
         }
-        if !may(st.renew_act(false, signers, self.issue_ms())) {
+        if !may(st.renew_act(false, signers, at)) {
+            return Ok(None);
+        }
+        let room = st.room_today(by, at, true, 2);
+        // Beside the shares an entry holds its header and the member's ID.
+        let most = usize::try_from(room.saturating_sub(1_024)).unwrap_or(usize::MAX)
+            / crate::v05::write::records::SHARE_BYTES;
+        let most = most.min(crate::v05::write::records::SHARES_IN_AN_ENTRY);
+        if most == 0 {
             return Ok(None);
         }
         // Only a device that opened every epoch a member lacks can pass them on.
@@ -677,7 +756,8 @@ impl Account {
             .collect();
         Ok(owed
             .iter()
-            .find_map(|member| self.begin_renew_shares(member, signers, seed).ok()))
+            .find_map(|member| self.renew_shares(member, signers, seed, most).ok())
+            .filter(|action| action.fits(room)))
     }
 
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
@@ -1776,7 +1856,7 @@ impl Account {
             return Err(malformed("the PRF assertions have not been provided"));
         };
         let SignStage {
-            work, keys, seed, ..
+            work, keys, seed, keeps, ..
         } = *stage;
         let mut finished = Finished {
             entries: Vec::new(),
@@ -1787,6 +1867,11 @@ impl Account {
             info,
         };
         let mut extra = Incoming::default();
+        match &keeps {
+            Some(Keeps::Proposal(id)) => self.keeps_all(id)?,
+            Some(Keeps::Listed { removed, retained }) => self.keeps(removed, retained).map(drop)?,
+            None => {}
+        }
         match work {
             Work::Batch(batch, records) => {
                 let r = batch.finish(signatures)?;

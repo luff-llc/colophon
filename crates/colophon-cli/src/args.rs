@@ -58,10 +58,15 @@ keeping a library (in its own --dir):
                       computer, which decides alone as this one does; with --owner another
                       person, and from then on the owners decide together; with --approver only
                       to let others in. Prints the line for `keys add`
-  cosign [<line>] [--yes] [--dry-run]
+  cosign [<line> | -] [--yes | --dry-run]
+  cosign <answer> [--drop-late-writes]
                       where owners decide together, a change prints a line for another owner.
                       Their `cosign <line>` shows the change and prints an answer; `cosign
-                      <answer>` here completes it. Alone, it lists what waits for a signature
+                      <answer>` here completes it. With - the line is read from standard
+                      input, for one longer than an argument may be; with no terminal to ask on
+                      it then needs --yes. --drop-late-writes completes a change without what
+                      someone who loses access by it wrote since. Alone, cosign lists what waits
+                      for a signature
   keys remove <name|ID start> [--yes] [--dry-run]
                       a lost passkey, security key or device key stops opening the library;
                       says when, if the library makes the removal wait
@@ -73,6 +78,10 @@ keeping a library (in its own --dir):
                       Less is held by the library's law: reading taken away gets a new key
                       there, and writing taken away is closed after this computer's device
                       syncs, with the edits received so far
+  access <key> --share-again [--from <part>:<number>]
+                      give a device, app or agent the library's keys once more, when it says
+                      that one is wrong. A day's limit may stop a long history; it then says
+                      the --from to go on with the next day
   changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
                       when each takes effect, and what changed that no key here signed
   changes refuse <id> say no to a waiting change of keys or homes, before its deadline
@@ -217,7 +226,8 @@ commands:
   law cancel | law enact <proposal> [--drop-late-writes] [--yes]
                       call off waiting changes, or finish a waiting change after its delay
                       (`colophon changes` lists them with their dates). If it ends writing,
-                      confirm a check for later edits
+                      confirm a check for later edits; --drop-late-writes finishes it as it
+                      was signed, without them
   mcp                 serve this key's tools over MCP on standard input and output; a key
                       still waiting to be let in gets library_status, which says why
   mcp --relay <origin> [--namespaces a,b]
