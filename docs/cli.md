@@ -726,6 +726,18 @@ first. An idle server makes no calls. A catch-up that fails makes that call an e
 with its reason (`rateLimited` with `retryAfter` when the home asked to wait); a write is
 kept on this computer and sent with the next catch-up (`"published": false`).
 
+### A standing agent
+
+An app can let a person write what they want in their own words, and an agent answers there. The
+rules are in the crate `colophon-agent`, with cases for other languages; the app brings a brief
+(example: `crates/colophon-cli/tests/agent/brief.json`). Give each agent its own key.
+
+```sh
+colophon --dir .garden-agent agent run --brief brief.json --claude --look 6h
+colophon --dir .garden-agent agent run --brief brief.json --url https://agent.example/hook --secret-file hook.secret
+colophon --dir .garden-agent agent mcp --brief brief.json     # the agent comes in by itself
+```
+
 ### Ligature relay
 
 Keep the read-only agent key running on an always-on computer. Relay mode opens one outbound

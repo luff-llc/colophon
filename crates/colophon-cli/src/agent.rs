@@ -192,7 +192,7 @@ fn changes(s: &mut Session, brief: &Brief) -> CliResult<Vec<Value>> {
     let mut out = Vec::new();
     for r in all(s, brief, "request")? {
         let id = r["id"].as_str().unwrap_or_default();
-        for (n, c) in r["changes"].as_object().into_iter().flatten().filter(|(_, c)| c["form"] != "refused") {
+        for (n, c) in r["changes"].as_object().into_iter().flatten().filter(|(_, c)| c["form"] != "refused" && c["quiet"] != true) {
             let mut c = c.clone();
             let name = format!("{id}.{n}");
             if let Some(a) = answers.iter().find(|a| a["id"] == name.as_str()) {
@@ -200,7 +200,7 @@ fn changes(s: &mut Session, brief: &Brief) -> CliResult<Vec<Value>> {
             }
             c["ref"] = json!(name);
             c["request"] = r["id"].clone();
-            c["unasked"] = json!(r.get("text").is_none());
+            c["unasked"] = json!(r.get("text").is_none() && r.get("about").is_none());
             out.push(c);
         }
     }
@@ -260,7 +260,7 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
     for r in all(s, brief, "request")? {
         let late = r["since"].as_str().and_then(parse_date).is_none_or(|t| now - t > LEASE_MS);
         match r["status"].as_str() {
-            _ if r["removed"] == true => {}
+            _ if r["removed"] == true || !brief.is_for(&r) => {}
             Some("done" | "failed") => {}
             // Stopped between the reply and the end: what was decided is carried out.
             Some("working") if r["by"] == me.as_str() && r.get("changes").is_some() => finish(s, brief, &r).map(drop)?,
@@ -396,7 +396,7 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
     s.sync_active(env)?;
     let mut out = json!({"ok": true, "job": id, "changes": changes, "dropped": dropped});
     if judged.unsaid {
-        out["note"] = json!("The reply was left out: it names something that was only offered or dropped. The app tells the person what was done.");
+        out["note"] = json!("Part of the reply was left out: it names something that was only offered or dropped. The app tells the person what was done.");
     }
     Ok(out)
 }
@@ -775,7 +775,7 @@ fn round(
         let mut woken = Map::new();
         for r in all(s, brief, "request")? {
             let id = r["id"].as_str().unwrap_or_default();
-            if r["removed"] == true || !matches!(r["status"].as_str(), None | Some("new")) {
+            if r["removed"] == true || !brief.is_for(&r) || !matches!(r["status"].as_str(), None | Some("new")) {
                 continue;
             }
             // Once for each try: a request that comes back waiting is worth another call.
@@ -841,7 +841,7 @@ fn show(env: &mut Env, wanted: Option<&str>, brief: &Brief) -> CliResult<Reply> 
     let changes = changes(&mut s, brief)?;
     let mut said = String::new();
     for r in &requests {
-        let asked = r["text"].as_str().unwrap_or("(nobody asked)");
+        let asked = r["text"].as_str().unwrap_or(if r.get("about").is_some() { "(about a record)" } else { "(nobody asked)" });
         let came = match (text(r, "stands").as_str(), colophon_agent::outcome(&r["changes"])) {
             ("done", "done") => "done".to_string(),
             ("done", "offered") => "nothing is changed yet, this is suggested".to_string(),
@@ -863,10 +863,12 @@ fn respond(env: &mut Env, wanted: Option<&str>, brief: &Brief, verb: &str, id: &
     let c = c.ok_or_else(|| CliError::refused("notFound", "there is no such change"))?;
     let (kind, record) = (text(&c, "kind"), text(&c, "id"));
     let now = get(&mut s, brief, &kind, &record)?;
-    let standing = c["form"] == "done" && c.get("answer").is_none() || c["answer"] == "accepted";
+    let standing = colophon_agent::stands(&c, now.as_ref(), put_away(brief));
     let (fields, said) = match (verb, standing) {
         ("take", false) => (apply(&c, now.as_ref(), put_away(brief)), "accepted"),
         ("decline", false) => (None, "declined"),
+        // Done by hand meanwhile: nothing to write, and the agent learns it was welcome.
+        ("take", true) => (None, "accepted"),
         ("undo", true) => (now.as_ref().and_then(|now| undo(&c, now, put_away(brief))), "undone"),
         _ => return Err(CliError::refused("answered", "that change does not stand that way now")),
     };

@@ -64,7 +64,7 @@
       "about": { "type": "ref" },
       "at": { "type": "timestamp" },
       "by": { "type": "id" },
-      "changes": { "type": "json", "max": 40960 },
+      "changes": { "type": "json", "max": 200000 },
       "day": { "type": "string", "max": 10 },
       "left": { "type": "integer" },
       "problem": { "type": "string", "max": 32 },
@@ -76,7 +76,7 @@
       "tries": { "type": "integer" }
     },
     "required": ["at", "status"],
-    "maxBytes": 65536,
+    "maxBytes": 262144,
     "rules": {
       "transitions": {
         "status": {

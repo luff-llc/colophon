@@ -114,13 +114,17 @@ fn program() -> String {
 fn check_answer(g: &Garden, id: &str) {
     let r = g.request(id);
     assert_eq!((&r["status"], &r["left"]), (&json!("done"), &json!(2)), "{r}");
-    assert_eq!(r["reply"], "", "the reply names what was only offered, so it is left out");
+    assert_eq!(r["reply"], "Shall I?", "only the question stays: the app says what was done");
     let c = g.changes(Some(id));
     assert_eq!((&c[0]["form"], &c[0]["was"]), (&json!("done"), &json!({"watered": false})), "{c:?}");
     assert_eq!((&c[1]["form"], &c[1]["label"]), (&json!("offer"), &json!("Repot the basil")));
     assert_eq!(c.len(), 2, "a chore with no title and a mixed-up record are dropped: {c:?}");
     assert_eq!(g.record("plant", "p1")["watered"], true);
-    assert_eq!(g.record("plant", "p1")["place"], "hall");
+    // Everything the app holds, not only what was meant to change.
+    assert_eq!(g.record("plant", "p1"), json!({"name": "Fern", "place": "hall", "watered": true}));
+    assert_eq!(g.record("plant", "p2"), json!({"name": "Basil", "place": "kitchen"}));
+    let chores = g.run(&g.owner, &["query", "garden__list", "--input", r#"{"kind": "chore"}"#]);
+    assert_eq!(chores["result"]["value"]["items"], json!([]));
 }
 
 #[test]
@@ -144,6 +148,19 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     assert_eq!(g.record("plant", "p1")["watered"], false);
     g.person("undo", &[&repot]);
     assert_eq!(g.record("chore", &repot)["removed"], true);
+
+    // A request about a record needs no words, and what comes of it is offered. An agent that is not
+    // shown that kind leaves it alone.
+    let about = |id: &str, kind: &str| {
+        json!({"id": id, "at": "2026-12-24T12:00:00Z", "status": "new", "about": {"namespace": "garden", "kind": kind, "id": "x"}})
+    };
+    g.set("request", about("of-allow", "allow"));
+    g.set("request", about("of-plant", "plant"));
+    assert_eq!(run(&[]).unwrap()["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(g.request("of-allow")["status"], "new");
+    let c = g.changes(Some("of-plant"));
+    assert_eq!((c.len(), &c[0]["form"]), (1, &json!("offer")), "{c:?}");
+    g.set("answer", json!({"id": "of-plant.0", "answer": "accepted"}));
 
     // Nobody asked: an offer, once, and only when something changed since the last look.
     let look = |more: &[&str]| run(&[&["--look", "1s"], more].concat()).unwrap()["jobs"].clone();

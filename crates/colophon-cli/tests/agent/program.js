@@ -4,9 +4,10 @@ function answer(job) {
   const [fern, basil] = ["Fern", "Basil"].map((name) => job.records.plant.find((p) => p.name === name));
   const water = (p) => ({ kind: "plant", record: p.id, is: { name: p.name }, set: { watered: true }, label: `${p.name}: watered` });
   if (!job.request) return { reply: "", changes: [{ ...water(basil), why: "You water it every Thursday." }] };
+  if (!job.request.text) return { reply: "", changes: [{ kind: "chore", set: { title: "Look at the plant" }, label: "Look at the plant", quote: "plant" }] };
   if (job.request.text === "be silent") return "nothing";
   return {
-    reply: "The fern is watered. Repot the basil?",
+    reply: "The basil is repotted. Shall I?",
     changes: [
       { ...water(fern), quote: "watered the fern" },
       { kind: "chore", set: { title: "Repot the basil" }, label: "Repot the basil", why: "It has outgrown its pot." },
