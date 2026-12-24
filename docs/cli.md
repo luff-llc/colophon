@@ -479,7 +479,10 @@ under `with`: what arrived, what could not (`cantBringHere`), what both hold, an
 to each other. All that either held must still be there: `changedRecords` counts values of the
 first library that read differently, `differsFromSource` those of the second one, `newConflicts`
 changes that conflict with the other library's, `refused` changes that arrived and are refused, and
-`firstDifferences` says where. A field added to a record that both have counts as a change to it.
+`firstDifferences` says where. A field added to a record that both have counts as a change to it,
+and so does a review choice or an exclusion added to a thread that both have. Reviews of different
+threads do not, nor do cells that each library added to one notebook, as long as each library's own
+cells keep their order.
 `sharedSettings` names settings that only one of the two had made and that hold for both now. A
 record that links to an item left behind is left behind too: the item has another ID in the new
 library. Access tiers (`library.tiers`) are never brought in: set them in the kept library.
@@ -493,7 +496,10 @@ as the preview said.
 
 What the source key does not bring along is named in the preview and again at the end: parts it
 can't read (`unread`), changes of kinds it can't read (`unreadKinds`), records that are stored here
-and not in effect or are only in another key's copy (`held`), and unanswered suggestions. `copy`
+and not in effect or are only in another key's copy (`held`), and unanswered suggestions.
+Another key of the source kept here that can't be read whole is named too (`keysLeftOut`). When the
+source key itself has a file that can't be read, or a value older than one it had before, the
+preview says so under `blockers` and the approval refuses: sync it, then preview again. `copy`
 names the same, and refuses a key that can't read every kind of change in a part. A copy names no
 writers either, so every record in it reads as written by its own device on the day it was made.
 
@@ -526,9 +532,22 @@ reached the old library meanwhile, it can't go in at its place, and the move ask
 with another new library. Once the two were compared and found the same,
 the move is over. A change made to the old library after that is named (`changedSince`) and
 refused: make it again in the new library, or bring it in with `combine --bring-in`, through a key
-that may import. `toDoAgain` lists what cannot move:
-members ask to join again, other keys are added again, and the law and thresholds are set
-again. The old library stays open until you close it with `combine --close`.
+that may import.
+
+`toDoAgain` lists what cannot move, and the text on a terminal says it too:
+
+- Members ask to join again (`members`), also an agent whose key is kept here, and other keys and
+  homes are added again.
+- Accounts of apps and machines are made again (`ownedAccounts`).
+- The law and thresholds are set again.
+- `kinds` are those whose rules name a key's ID as a writer of a field. Keys have other IDs in the
+  new library, so nobody can write that field through the old ID: add the new IDs with
+  `kinds update`.
+- `podcastJobs` are podcast requests that still wait for a named worker. Ask again, naming the
+  worker's new ID.
+- Each device asks again for what it decided for itself (`deviceDecisions`, from `library.devices`).
+
+The old library stays open until you close it with `combine --close`.
 
 ### Ask the owner for temporary access
 

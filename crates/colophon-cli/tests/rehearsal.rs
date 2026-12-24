@@ -1449,14 +1449,16 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
         "--namespaces", "listening.podcasts,notes,reading.books,reading.saved"]);
     let old = made["account"].as_str().unwrap();
     let device = format!("{old}/device");
+    let this = made["device"].as_str().unwrap();
     let kinds = rig.owner_root.with_extension("kinds.json");
     std::fs::write(&kinds, json!([{"name": "task", "version": 1, "merge": "fields", "maxBytes": 400,
-        "required": ["status"], "fields": {"status": {"type": "string"}, "summary": {"type": "string"}}}]).to_string()).unwrap();
+        "required": ["status"], "fields": {"status": {"type": "string"}, "summary": {"type": "string"}}},
+        {"name": "seal", "version": 2, "merge": "fields", "maxBytes": 400, "required": ["text"],
+            "fields": {"text": {"type": "string"}, "sealed": {"type": "string"}}, "rules": {"writers": {"sealed": [this]}}}]).to_string()).unwrap();
     rig.owner_ok(&["namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
     std::fs::remove_file(&kinds).unwrap();
     rig.owner_ok(&["namespace", "add", "library.names", "--kinds",
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../kinds/library.names.kinds.json")]);
-    let this = made["device"].as_str().unwrap();
     let proof = rig.owner_ok(&["members", "link", this, "--project", old]);
     rig.owner_ok(&["members", "link", this, "--proof", proof["proof"].as_str().unwrap()]);
     rig.owner_ok(&["--as", &device, "rename", old, "Private name"]);
@@ -1498,6 +1500,9 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
     // An agent on the same computer writes, and answers a question only an agent may answer.
     let helper = "helper";
     let agent = ask_and_answer(&rig, old, made["home"].as_str().unwrap(), &device, "reading.books");
+    // Another question that it has not answered.
+    podcast("askQuestion", json!({"id": "later", "question": "And then?", "scope": [anchor()], "worker": agent,
+        "expires": format_date(rig.clock.get() + 86_400 * SEC)}));
 
     // A file, and the private name.
     publish_file(&rig, old, "one", &vec![7_u8; 100_000], false);
@@ -1519,7 +1524,8 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
     std::fs::write(abandoned.join("rehearsal"), "").unwrap();
     assert!(std::process::Command::new("chmod").arg("600").arg(abandoned.join("rehearsal")).status().unwrap().success());
     rig.world.borrow_mut().silent = true;
-    let rehearsal = rig.owner(&["upgrade", "--from", old, "--rehearse"]).unwrap().value;
+    let rehearsed = rig.owner(&["upgrade", "--from", old, "--rehearse"]).unwrap();
+    let (rehearsal, said) = (rehearsed.value, rehearsed.text.unwrap());
     rig.world.borrow_mut().silent = false;
     assert!(!abandoned.exists(), "what a stopped rehearsal left is deleted");
     assert!(other.exists(), "a folder no rehearsal made is left alone");
@@ -1528,7 +1534,15 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
     assert_eq!(rehearsal["filesNotHere"], 0);
     assert_eq!(rehearsal["files"], json!({"count": 1, "bytes": 100_000}));
     assert_eq!(rehearsal["unansweredSuggestions"], 1);
-    assert_eq!(rehearsal["check"]["namespaces"]["listening.podcasts"]["operations"], 9);
+    assert_eq!(rehearsal["check"]["namespaces"]["listening.podcasts"]["operations"], 10);
+    // What a new library can't take over is named, in words too.
+    let again = &rehearsal["toDoAgain"];
+    assert_eq!(again["kinds"], json!([{"namespace": "work", "kind": "seal", "fields": ["sealed"]}]));
+    assert_eq!((&again["podcastJobs"], &again["deviceDecisions"]), (&json!([{"kind": "question", "id": "later"}]), &json!(true)));
+    for words in ["join the new library again: Helper", "work: the kind seal names the keys that may write sealed.",
+        "1 podcast requests wait for a worker", "Each device asks again"] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
     assert!(before == tree(&rig.owner_root), "a rehearsal changed the library's folder");
     assert_eq!((sent, 1), (rig.home_ops(), rig.world.borrow().provisioned.len()));
 
@@ -1604,6 +1618,34 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
     rig.owner_ok(&["--as", &importer, "sync"]);
     let bring = ["combine", "--from", &device, "--into", &importer, "--bring-in"];
     let preview = rig.owner_ok(&bring);
+    assert_eq!((&preview["blockers"], &preview["keysLeftOut"]), (&json!([]), &Value::Null), "{preview:#}");
+    // The same on a computer whose copy went back to an older position, and where another key lost a file.
+    let damaged = rig.owner_root.with_extension("damaged");
+    assert!(std::process::Command::new("cp").arg("-a").args([&rig.owner_root, &damaged]).status().unwrap().success());
+    {
+        let dir = colophon_cli::dir::MemberDir::new(&damaged, old, "device").unwrap();
+        let identity = colophon_cli::host::identity_of(&colophon_cli::state::KeyFile::load(&dir).unwrap()).unwrap();
+        let mut s = colophon_cli::host::Session::open(&rig.env(&damaged), dir).unwrap();
+        let mut listened = |seconds: f64| {
+            let live = s.engine.begin_live_write("listening.podcasts", "position",
+                json!({"id": "e", "show": "show", "seconds": seconds}), colophon_cli::host::fresh().unwrap()).unwrap().unwrap();
+            let signed = colophon_cli::host::sign_steps(&identity, std::slice::from_ref(live.step())).unwrap().remove(0);
+            let mut stores = s.engine.finish_live_write(live, signed).unwrap().stores;
+            s.store_chunks(&stores).unwrap();
+            s.persist().unwrap();
+            stores.pop().unwrap()
+        };
+        let (path, older) = listened(400.0);
+        listened(500.0);
+        std::fs::write(damaged.join(old).join("device/replica").join(path), older).unwrap();
+    }
+    let lost = tree(&damaged.join(old).join(helper)).into_keys().find(|path| path.to_string_lossy().contains("/replica/ops/")).unwrap();
+    std::fs::remove_file(lost).unwrap();
+    let stopped = rig.run(&damaged, &bring).unwrap();
+    assert!(stopped.value["blockers"].to_string().contains("older than one it had before"), "{:#}", stopped.value);
+    assert_eq!(stopped.value["keysLeftOut"], json!([helper]));
+    assert!(stopped.text.unwrap().starts_with("Nothing can be brought in as things are."));
+    std::fs::remove_dir_all(&damaged).unwrap();
     rig.owner_ok(&[&bring[..], &["--yes", "--review", preview["review"].as_str().unwrap()]].concat());
     rig.owner_ok(&["--as", &there, "sync"]);
     let books = read(&there, "notes").to_string();
@@ -1766,7 +1808,7 @@ fn a_bring_in_says_what_it_changes_before_it_is_approved() {
     write(&there, "reading.saved", "changeReview", json!({"id": "on", "action": "enable"}));
     let done = with();
     assert_eq!((&done["ok"], &done["changedRecords"]), (&json!(false), &json!({"notes": 1, "work": 6})), "{done:#}");
-    assert_eq!(done["sharedSettings"], json!({"reading.saved": ["review_enabled", "review_revision"]}), "{done:#}");
+    assert_eq!(done["sharedSettings"], json!({"reading.saved": ["review_enabled"]}), "{done:#}");
     let first = done["firstDifferences"].to_string();
     assert!(first.contains("archived: added") && first.contains("required: changed"), "{first}");
 

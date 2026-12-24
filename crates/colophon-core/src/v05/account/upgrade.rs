@@ -35,6 +35,16 @@ pub struct NamespaceCheck {
     #[serde(skip)]
     places: BTreeSet<String>,
 }
+impl NamespaceCheck {
+    fn differs(&mut self, path: &[String], why: &str) {
+        self.differences += 1;
+        let place = format!("{}: {why}", path.join("."));
+        if self.first_differences.len() < SHOWN {
+            self.first_differences.push(place.clone());
+        }
+        self.places.insert(place);
+    }
+}
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
 fn is_zero(n: &usize) -> bool {
@@ -172,6 +182,19 @@ impl Account {
             .flat_map(|ns| readers.iter().find(|r| self.reads_all(r, ns)).copied().unwrap_or(self).proposals(ns))
             .filter(|p| p.state == "pending")
             .count()
+    }
+
+    /// Podcast requests that nobody has answered or cancelled. Each names its worker by an ID that no
+    /// member of a new library has.
+    pub fn waiting_jobs(&self, readers: &[&Account]) -> Result<Vec<Value>> {
+        let ns = "listening.podcasts";
+        let reader = readers.iter().find(|r| self.reads_all(r, ns)).copied().unwrap_or(self);
+        let state = reader.namespace_state(ns)?;
+        let jobs = state["projection"]["Module"]["state"]["jobs"].as_object();
+        Ok(jobs.into_iter().flatten().map(|(_, job)| job)
+            .filter(|job| job["worker"].is_string() && job["responseRevision"].is_null() && job["status"] != "cancelled")
+            .map(|job| json!({"kind": job["kind"], "id": job["id"]}))
+            .collect())
     }
 
     /// Records of this library that are stored in any copy here and that a move leaves out, by why.
@@ -574,6 +597,32 @@ fn comparable(projection: &mut Value) {
     }
 }
 
+/// Drop what one library's change alone moves in a state that two libraries share: the latest review of
+/// all, when a notebook was last touched, and the numbers that place its cells. The order of the cells
+/// stays, as their IDs.
+fn side_by_side(projection: &mut Value) {
+    let Some(state) = projection.pointer_mut("/Module/state").and_then(Value::as_object_mut) else { return };
+    state.remove("review_revision");
+    // Only notebooks have this index, of when each was touched.
+    if state.remove("book_index").is_none() {
+        return;
+    }
+    for (records, fields) in [("books", &["touched", "orderRevision"][..]), ("cells", &["position"])] {
+        for record in state.get_mut(records).and_then(Value::as_object_mut).into_iter().flat_map(|all| all.values_mut()) {
+            if let Some(record) = record.as_object_mut() {
+                record.retain(|field, _| !fields.contains(&field.as_str()));
+            }
+        }
+    }
+    for lists in ["order", "entry_cells"] {
+        for list in state.get_mut(lists).and_then(Value::as_object_mut).into_iter().flat_map(|all| all.values_mut()) {
+            for row in list.as_array_mut().into_iter().flatten() {
+                *row = row[1].take();
+            }
+        }
+    }
+}
+
 /// The saved items, `[columns, rows]`, as each item with its values by name: the columns are those
 /// that any item has.
 fn by_column(items: &Value) -> Value {
@@ -660,7 +709,7 @@ fn settings_made(made: &Value, unset: &Value, fresh: &Value) -> Vec<String> {
         })
         .map(|(name, _)| format!("preferences.{name}"));
     made.as_object().into_iter().flatten()
-        .filter(|(field, value)| !["prefix", "revision"].contains(&field.as_str())
+        .filter(|(field, value)| !["prefix", "revision", "review_revision"].contains(&field.as_str())
             && matches!(value, Value::Bool(_) | Value::String(_))
             && **value != fresh[field.as_str()] && unset[field.as_str()] == fresh[field.as_str()])
         .map(|(field, _)| field.clone())
@@ -780,6 +829,9 @@ impl Same {
         comparable(&mut old);
         comparable(&mut new);
         if self.within {
+            self.review_additions(&old, &new, check);
+            side_by_side(&mut old);
+            side_by_side(&mut new);
             for part in ["/Module/state", "/Module/state/shelf", "/Kinds/state"] {
                 let empty = fresh["projection"].pointer(part);
                 let (Some(old), Some(new)) = (
@@ -793,6 +845,27 @@ impl Same {
             }
         }
         self.compare(&old, &new, &mut vec![], check);
+    }
+
+    /// Name a review choice or an exclusion that the new state has for a thread of the old one, which
+    /// had none for it.
+    fn review_additions(&self, old: &Value, new: &Value, check: &mut NamespaceCheck) {
+        let [old, new] = [old, new].map(|projection| &projection["Module"]["state"]);
+        for field in ["review_choices", "review_excluded"] {
+            let threads = |state: &Value| -> Vec<String> {
+                match &state[field] {
+                    Value::Object(choices) => choices.keys().cloned().collect(),
+                    Value::Array(excluded) => excluded.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+                    _ => vec![],
+                }
+            };
+            let had = threads(old);
+            for thread in threads(new).iter().map(|thread| self.old_text(thread)) {
+                if old["annotations"].get(&thread).is_some() && !had.contains(&thread) {
+                    check.differs(&["Module".into(), "state".into(), field.into(), thread], "added");
+                }
+            }
+        }
     }
 
     /// Whether every entry of `old` has its own equal in `new`, in the same order unless both are
@@ -834,24 +907,16 @@ impl Same {
 
     /// `whole` where nothing may be added either: everywhere inside one record.
     fn compare_in(&self, old: &Value, new: &Value, whole: bool, path: &mut Vec<String>, out: &mut NamespaceCheck) {
-        let differs = |out: &mut NamespaceCheck, path: &[String], why: &str| {
-            out.differences += 1;
-            let place = format!("{}: {why}", path.join("."));
-            if out.first_differences.len() < SHOWN {
-                out.first_differences.push(place.clone());
-            }
-            out.places.insert(place);
-        };
         match (old, new) {
             (Value::String(a), Value::String(b)) => {
                 if !self.same_text(a, b) {
-                    differs(out, path, "changed");
+                    out.differs(path, "changed");
                 }
             }
             (Value::Number(a), Value::Number(b)) => {
                 let clocks = a.as_u64().zip(b.as_u64()).is_some_and(|(a, b)| self.same_clock(a, b));
                 if a != b && !clocks {
-                    differs(out, path, "changed");
+                    out.differs(path, "changed");
                 }
             }
             (Value::Object(a), Value::Object(b)) => {
@@ -861,26 +926,26 @@ impl Same {
                     path.push(key.clone());
                     match b.remove(key) {
                         Some(other) => self.compare_in(value, other, whole, path, out),
-                        None => differs(out, path, "missing"),
+                        None => out.differs(path, "missing"),
                     }
                     path.pop();
                 }
                 for key in b.keys().filter(|_| whole) {
                     path.push(key.clone());
-                    differs(out, path, "added");
+                    out.differs(path, "added");
                     path.pop();
                 }
             }
             (Value::Array(a), Value::Array(b)) if !whole => {
                 if let Some(at) = self.holds(a, b) {
                     path.push(at.to_string());
-                    differs(out, path, "gone, changed or in another order");
+                    out.differs(path, "gone, changed or in another order");
                     path.pop();
                 }
             }
             (Value::Array(a), Value::Array(b)) => {
                 if a.len() != b.len() {
-                    return differs(out, path, "a different number of entries");
+                    return out.differs(path, "a different number of entries");
                 }
                 // A list kept in ID order reorders under new IDs, so an unequal pair is compared
                 // again in an order both sides share. Any other list must keep its order.
@@ -895,7 +960,7 @@ impl Same {
                     rows
                 };
                 if !(in_text_order(a) && in_text_order(b)) {
-                    return differs(out, path, "in another order, or changed");
+                    return out.differs(path, "in another order, or changed");
                 }
                 let mut places = Vec::new();
                 for (i, (x, y)) in sorted(a, false).iter().zip(&sorted(b, true)).enumerate() {
@@ -910,11 +975,11 @@ impl Same {
                 // was added at one clock.
                 places.sort_unstable();
                 if places.windows(2).any(|w| w[0].1 > w[1].1) {
-                    differs(out, path, "in another order");
+                    out.differs(path, "in another order");
                 }
             }
             (a, b) if a == b => {}
-            _ => differs(out, path, "changed"),
+            _ => out.differs(path, "changed"),
         }
     }
 }
@@ -1005,6 +1070,110 @@ mod tests {
         let new = state(json!([["k"], [[0]], {"live": {"added": 0}}]), json!({"live": {"total": 1}}));
         assert_eq!(old, new);
         assert_ne!(old, state(json!([[], [], {}]), json!({"live": {"total": 1}})));
+    }
+
+    /// The state a module makes of `ops`, each its clock, kind and payload.
+    fn folded(module: &dyn colophon_core::domain::DomainModule, ops: &[(u64, &str, Value)]) -> Value {
+        let mut ops = ops.to_vec();
+        ops.sort_by_key(|op| op.0);
+        let mut state = module.new_state();
+        let author = colophon_core::domain::AuthorContext {
+            kind: colophon_core::model::MemberKind::Device, library: String::new(), grant: None,
+        };
+        for (clock, kind, payload) in ops {
+            state.apply(&colophon_core::model::OperationView {
+                id: format!("op{clock}"), kind: kind.into(), author: "me".into(), author_label: "Me".into(),
+                origin: "person".into(), clock, authority: None, created: "2026-11-06T00:00:00Z".into(), payload,
+            }, &author, false);
+        }
+        let state: Value = serde_json::from_str(state.checkpoint().expect("a state").get()).expect("JSON");
+        assert!(state["invalid"].as_array().is_some_and(Vec::is_empty), "{}", state["diagnostics"]);
+        json!({"projection": {"Module": {"state": state}}})
+    }
+
+    /// What one library's state lost or changed inside that of both.
+    fn beside(module: &dyn colophon_core::domain::DomainModule, one: &Value, both: &Value) -> Vec<String> {
+        let mut check = NamespaceCheck::default();
+        let same = Same { within: true, ..Same::default() };
+        same.compare_states("n", one.clone(), both.clone(), &folded(module, &[]), &BTreeSet::new(), &mut check);
+        assert_eq!(check.differences, check.first_differences.len());
+        check.first_differences
+    }
+
+    /// Both libraries had two articles with a note on each, and each reviewed since.
+    #[test]
+    fn reviews_of_two_libraries_differ_only_where_they_are_about_one_thread() {
+        let module = &colophon_saved::ReadingSaved;
+        let blob = |n: u64| json!({"digest": format!("{n:064x}"), "size": 128, "mediaType": "text/plain"});
+        // An article and a note on it, both under one name.
+        let noted = |clock: u64, name: &str| {
+            let mut source = json!({"id": "pending", "metadata": blob(clock), "original": blob(clock + 1), "mediaType": "text/plain",
+                "origin": {"kind": "file"}, "capturedAt": "2026-11-06T00:00:00Z", "extractionVersion": 1, "coverage": "complete"});
+            source["id"] = json!(colophon_saved::source_id(&source).expect("an ID"));
+            let id = source["id"].clone();
+            vec![
+                (clock, "capture", json!({"id": name, "title": "Article"})),
+                (clock + 1, "retainSource", json!({"id": id, "item": name, "manifest": source, "select": true, "expect": null})),
+                (clock + 2, "reviseAnnotation", json!({"id": format!("on-{name}"), "thread": name, "item": name,
+                    "source": id, "parents": [], "action": "create", "text": "A note",
+                    "anchor": {"kind": "text", "passageID": "p", "startUTF16": 0, "lengthUTF16": 4, "quote": "text"}})),
+            ]
+        };
+        let review = |clock: u64, action: &str, thread: &str| {
+            let mut payload = json!({"id": format!("r{clock}"), "action": action});
+            if !thread.is_empty() {
+                payload["thread"] = json!(thread);
+            }
+            if action == "passed" {
+                payload["annotation"] = json!(format!("on-{thread}"));
+            }
+            (clock, "changeReview", payload)
+        };
+        let state = |parts: &[&[(u64, &str, Value)]]| folded(module, &parts.concat());
+        let shared = [noted(10, "both"), noted(20, "also")].concat();
+        let mine = [noted(30, "mine"), vec![review(50, "enable", ""), review(52, "passed", "mine")]].concat();
+        let yours = [noted(40, "yours"), vec![review(51, "enable", ""), review(53, "exclude", "yours")]].concat();
+        let both = state(&[&shared, &mine, &yours]);
+        for one in [&mine, &yours] {
+            assert_eq!(beside(module, &state(&[&shared, one]), &both), [""; 0]);
+        }
+        // What the other library decided about a thread that this one has too.
+        let decided = [review(60, "exclude", "both"), review(61, "passed", "also")];
+        let both = state(&[&shared, &mine, &yours, &decided]);
+        assert_eq!(beside(module, &state(&[&shared, &mine]), &both),
+            ["Module.state.review_choices.also: added", "Module.state.review_excluded.both: added"]);
+        assert_eq!(beside(module, &state(&[&shared, &yours, &decided]), &both), [""; 0]);
+    }
+
+    /// Both libraries had a notebook, and each added cells after the same one.
+    #[test]
+    fn cells_added_in_two_libraries_keep_their_order_without_their_numbers() {
+        let module = &colophon_notes::Notes;
+        let put = |clock: u64, id: &str, after: Value| (clock, "putCell", json!({"id": id, "notebook": "b",
+            "kind": "markdown", "source": id, "after": after, "expect": null}));
+        let shared = vec![
+            (1, "createNotebook", json!({"id": "b", "title": "Book"})),
+            put(2, "one", Value::Null), put(3, "two", json!("one")),
+        ];
+        let mine = [put(4, "z", json!("one")), put(6, "a", json!("z"))];
+        let yours = [put(5, "y", json!("one")), put(7, "c", json!("y"))];
+        let state = |parts: &[&[(u64, &str, Value)]]| folded(module, &parts.concat());
+        let both = state(&[&shared, &mine, &yours]);
+        for one in [&mine, &yours] {
+            let one = state(&[&shared, one]);
+            assert_ne!(one.pointer("/projection/Module/state/order"), both.pointer("/projection/Module/state/order"));
+            assert_eq!(beside(module, &one, &both), [""; 0]);
+        }
+        // A cell that the other library moved stands elsewhere among this one's own.
+        let moved = [(8, "moveCell", json!({"id": "one", "notebook": "b", "after": "two"}))];
+        let both = state(&[&shared, &mine, &yours, &moved]);
+        let named = beside(module, &state(&[&shared, &mine]), &both);
+        assert!(named.len() == 2 && named.iter().any(|at| at.starts_with("Module.state.order.b.")), "{named:?}");
+        assert_eq!(beside(module, &state(&[&shared, &yours, &moved]), &both), [""; 0]);
+        // And one that it wrote anew reads differently.
+        let revised = [(9, "putCell", json!({"id": "two", "notebook": "b", "kind": "markdown", "source": "Other", "expect": "op3"}))];
+        let named = beside(module, &state(&[&shared, &mine]), &state(&[&shared, &mine, &revised]));
+        assert!(named.iter().any(|at| at.starts_with("Module.state.cells.two.")), "{named:?}");
     }
 
     #[test]
