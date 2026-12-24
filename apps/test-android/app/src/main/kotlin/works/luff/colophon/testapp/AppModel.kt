@@ -7,7 +7,6 @@ import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AuthorityObjects
 import com.luff.colophon.ByteString
 import com.luff.colophon.accountVerifyHistory
-import com.luff.colophon.Pending
 import com.luff.colophon.session.KeyPublicPoints
 import com.luff.colophon.session.ScannedRequest
 import com.luff.colophon.session.AsyncKeyProvider
@@ -25,6 +24,7 @@ import com.luff.colophon.session.SessionConfiguration
 import com.luff.colophon.session.SessionError
 import com.luff.colophon.session.SessionPhase
 import com.luff.colophon.session.SessionState
+import com.luff.colophon.session.WaitingChange
 import com.luff.colophon.session.blobData
 import com.luff.colophon.session.putBlob
 import kotlinx.coroutines.CancellationException
@@ -82,6 +82,16 @@ class AppModel(private val app: Context) {
             HomeProblem.StillWaiting -> "a pass could not finish: the engine was still waiting"
             else -> p.toString()
         }
+        /** What a waiting change would do, by the parts it has. */
+        fun describe(c: WaitingChange): String = listOfNotNull(
+            "recovery".takeIf { c.recovery },
+            c.admits.takeIf { it.isNotEmpty() }?.let { "lets in ${it.joinToString { k -> k.label }}" },
+            c.removes.takeIf { it.isNotEmpty() }?.let { "removes ${it.size} member(s)" },
+            c.widens.takeIf { it.isNotEmpty() }?.let { "gives ${it.size} member(s) more" },
+            c.addsKeys.takeIf { it.isNotEmpty() }?.let { "adds key ${it.joinToString { k -> k.label }}" },
+            c.dropsKeys.takeIf { it.isNotEmpty() }?.let { "removes ${it.size} key(s)" },
+            "changes the homes".takeIf { c.homes },
+        ).joinToString().ifEmpty { "changes the rules" }
         fun describe(f: HomeFault): String = with(f.fault) {
             "$kind" + (status?.let { " $it" } ?: "") + (code?.let { " $it" } ?: "") + (why?.let { " ($it)" } ?: "")
         }
@@ -154,7 +164,7 @@ class AppModel(private val app: Context) {
                 if (before?.syncState != now.syncState) record("sync state ${now.syncState}")
                 if (before?.homeFaults != now.homeFaults) record("home faults: ${now.homeFaults.joinToString("; ") { describe(it) }.ifEmpty { "none" }}")
                 if (before?.homeIssues != now.homeIssues) record("home issues: ${now.homeIssues.joinToString("; ") { describe(it.problem) }.ifEmpty { "none" }}")
-                if (before?.notices?.pending?.size != now.notices.pending.size) record("pending changes: ${now.notices.pending.size}")
+                if (before?.notices?.waiting?.size != now.notices.waiting.size) record("pending changes: ${now.notices.waiting.size}")
                 if (before?.members?.size != now.members.size) record("members: ${now.members.size}")
                 if (before?.requests?.size != now.requests.size) record("requests waiting: ${now.requests.size}")
                 if (before?.namespaceRevisions?.get(NotesFold.NAMESPACE) != now.namespaceRevisions[NotesFold.NAMESPACE]) reloadNotes()
@@ -231,7 +241,7 @@ class AppModel(private val app: Context) {
             val now = System.currentTimeMillis()
             val verified = withContext(Dispatchers.Default) {
                 val entries = invite.history.toSortedMap().values.map { ByteString(it) }
-                accountVerifyHistory(AuthorityObjects(entries, listOf(), listOf(), listOf()), now).account
+                accountVerifyHistory(AuthorityObjects(entries, listOf(), listOf()), now).account
             }
             if (verified != invite.account) {
                 countFailure()
@@ -322,9 +332,9 @@ class AppModel(private val app: Context) {
         sync()
     }
 
-    suspend fun veto(pending: Pending) = perform("Veto") {
-        (session ?: throw SessionError.NotReady()).veto(pending.digest)
-        record("vetoed ${pending.digest}")
+    suspend fun cancelChanges() = perform("Cancel changes") {
+        (session ?: throw SessionError.NotReady()).cancelChanges()
+        record("cancelled the waiting changes")
     }
 
     // MARK: Sync

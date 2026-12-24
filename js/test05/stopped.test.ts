@@ -21,7 +21,7 @@ const hex = async (bytes: Uint8Array): Promise<string> =>
 const refusalBody = (result: string): Uint8Array => utf8(JSON.stringify({ result, detail: 'SECRET-BODY-BYTES' }));
 
 type FixtureKey = { private: string; public: string };
-const fixture = JSON.parse(readFileSync(new URL('../../conformance/0.5/host-library.json', import.meta.url).pathname, 'utf8')) as
+const fixture = JSON.parse(readFileSync(new URL('../../crates/colophon-ffi/tests/host-library.json', import.meta.url).pathname, 'utf8')) as
   { records: Record<string, string>; owner: { signing: FixtureKey; agreement: FixtureKey }; member: { signing: FixtureKey; agreement: FixtureKey } };
 const bytesOf = (text: string): Uint8Array => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 async function fixtureKeys(of: 'owner' | 'member'): Promise<WebCryptoKeyProvider> {
