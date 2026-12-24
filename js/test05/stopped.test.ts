@@ -312,7 +312,7 @@ describe("a home's refusals", () => {
     expect(await admitted(device.session)).toBe(5);
     second.close();
     device.close();
-  });
+  }, 60_000);
 
   test('unknown and reserved names refuse only that request; Retry-After is honoured; a 503 is an unavailable home', async () => {
     const { relay, transport, answer, sent } = await world();

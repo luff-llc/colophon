@@ -56,7 +56,7 @@ class ChatGateway @JvmOverloads constructor(
         /** The selection code a chat app uses to find this device. */
         data class SelectionCode(val code: String) : Notice
         /** A chat app asks to pair: the person compares [code] with the one the chat app shows. */
-        data class PairingRequested(val name: String, val client: String, val code: String) : Notice
+        data class PairingRequested(val name: String, val client: String, val returnsTo: String, val code: String) : Notice
         /** A pairing read the library. */
         data class Used(val pairing: String) : Notice
         /** True once the relay answered on a new connection; false when it closed. */
@@ -112,11 +112,19 @@ class ChatGateway @JvmOverloads constructor(
     data class Pairing(
         val id: String,
         val name: String,
+        /** What the relay says to the person beside the name: show it before they approve. */
         val client: String,
+        /** The OAuth client ID. Null for one approved by an earlier version. */
+        val clientId: String?,
         /** "pending" or "approved". */
         val state: String,
-        /** Shown while pending, for the person to match. */
+        /** Shown while pending, for the person to match. This device makes it from the sign-in's own details. */
         val code: String?,
+        /** While pending, the site (or the app's own scheme) the sign-in returns to. Show it with the name, which is
+         * only what the chat app calls itself. It ends with a colon when it is an app's own scheme: say so, since
+         * `chat.example:` reads like a site. Make it as prominent as the code: a sign-in that someone else started
+         * has a matching code too. Say as well that the relay can read what passes through it. */
+        val returnsTo: String?,
         /** When a pending request lapses, as the core formats it (ISO 8601). */
         val expires: String? = null,
         val allowed: Allowed,
@@ -168,8 +176,8 @@ class ChatGateway @JvmOverloads constructor(
         return list.mapNotNull { it as? Map<*, *> }.map {
             Pairing(
                 id = it["id"] as? String ?: "", name = it["name"] as? String ?: "",
-                client = it["client"] as? String ?: "", state = it["state"] as? String ?: "",
-                code = it["code"] as? String, expires = it["expires"] as? String, 
+                client = it["client"] as? String ?: "", clientId = it["clientId"] as? String, state = it["state"] as? String ?: "",
+                code = it["code"] as? String, returnsTo = it["returnsTo"] as? String, expires = it["expires"] as? String, 
                 allowed = Allowed(it["propose"] as? Boolean ?: false, (it["save"] as? List<*>).orEmpty().filterIsInstance<String>().toSet()),
                 ends = it["ends"] as? String, lastUsed = it["lastUsed"] as? String,
             )
@@ -376,7 +384,7 @@ class ChatGateway @JvmOverloads constructor(
             when (n.kind) {
                 GatewayNoticeKind.SELECTION_CODE -> n.code?.let { notices.tryEmit(Notice.SelectionCode(it)) }
                 GatewayNoticeKind.PAIRING_REQUESTED ->
-                    notices.tryEmit(Notice.PairingRequested(n.name ?: "", n.client ?: "", n.code ?: ""))
+                    notices.tryEmit(Notice.PairingRequested(n.name ?: "", n.client ?: "", n.returnsTo ?: "", n.code ?: ""))
                 GatewayNoticeKind.USED -> n.pairing?.let { notices.tryEmit(Notice.Used(it)) }
                 GatewayNoticeKind.CODE_UNAVAILABLE -> notices.tryEmit(Notice.CodeUnavailable)
                 GatewayNoticeKind.ACCESS -> access(n)?.let { notices.tryEmit(Notice.Access(it)) }

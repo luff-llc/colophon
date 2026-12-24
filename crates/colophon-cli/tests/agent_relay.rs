@@ -188,7 +188,7 @@ fn a_program_answers_and_the_person_has_the_last_word() {
         "1": {"form": "done", "kind": "plant", "id": "p1", "label": "Fern: watered", "set": {"watered": true}, "was": {"watered": false}}}});
     let digest = colophon_cli::dir::hex(&sha2::Sha256::digest(colophon_core::v05::encoding::canonical(&half["changes"]).unwrap()));
     let folder = colophon_cli::dir::select_member(&g.agent, None).unwrap().path;
-    std::fs::write(folder.join("agent-decided.json"), json!({"half": {"changes": digest, "made": ["1"]}}).to_string()).unwrap();
+    std::fs::write(folder.join("agent-decided.json"), json!({"half": {"changes": digest, "made": {"1": {}}}}).to_string()).unwrap();
     g.run(&g.agent, &["write", "garden", "request", &half.to_string()]);
     assert_eq!(run(&[]).unwrap()["jobs"], json!([]));
     assert_eq!((g.request("half")["status"].clone(), g.record("plant", "p2")["place"].clone()), (json!("done"), json!("attic")));
@@ -286,7 +286,7 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": input}}).to_string()
     };
     let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
-    let heard;
+    let (heard, moved);
     let answers = |job: &Value| {
         json!({"job": job["job"], "reply": "Noted.", "changes": [
             {"kind": "plant", "record": "p1", "is": {"name": "Fern"}, "set": {"watered": true}, "label": "Fern: watered", "quote": "watered the fern"},
@@ -348,6 +348,19 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
         assert_eq!(chat(&saves, "agent_take", json!({"change": offered}))["wrote"], true);
         assert_eq!(chat(&saves, "garden__get", json!({"kind": "plant", "id": "p2"}))["result"]["value"]["value"]["removed"], true);
         heard = job["job"].as_str().unwrap().to_string();
+        // What was made because they asked is not an offer to take again.
+        assert_eq!(chat(&saves, "agent_take", json!({"change": format!("{heard}.0")}))["reason"], "answered");
+        // Taken once and changed by hand since: another press that a chat reports brings nothing back.
+        g.set("plant", json!({"id": "p2", "removed": false}));
+        assert_eq!(chat(&saves, "agent_take", json!({"change": offered}))["reason"], "answered");
+        // One thing that writes two records is one change to the person.
+        let look = chat(&saves, "agent_look", json!({}))["job"].clone();
+        let out = chat(&saves, "agent_answer", json!({"job": look["job"], "reply": "", "language": "en", "said": "Move the fern to the sill and turn it weekly", "changes": [
+            {"kind": "plant", "record": "p1", "is": {"name": "Fern"}, "set": {"place": "sill"}, "label": "Fern: to the sill", "quote": "Move the fern"},
+            {"kind": "chore", "set": {"title": "Turn the fern"}, "quote": "turn it weekly", "with": 0},
+        ]}));
+        assert_eq!((&out["changes"]["0"]["form"], &out["changes"]["1"]["with"]), (&json!("done"), &json!(0)), "{out}");
+        moved = look["job"].as_str().unwrap().to_string();
         // What the person wrote in the app, it answers like any agent.
         let job = chat(&saves, "agent_next", json!({}))["job"].clone();
         assert_eq!(job["request"]["text"], "I watered the fern today");
@@ -361,6 +374,16 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
     let r = g.request(&heard);
     assert_eq!((&r["text"], &r["heard"], &r["status"]), (&json!("I watered the fern this morning"), &json!("Chat"), &json!("done")));
     assert_eq!(g.record("plant", "p1")["watered"], true);
+    let chore = format!("{moved}.1");
+    let both = || (g.record("plant", "p1")["place"].clone(), g.record("chore", &chore)["removed"] == true);
+    assert_eq!((g.request(&moved)["language"].as_str(), both()), (Some("en"), (json!("sill"), false)));
+    assert_eq!(g.on(&g.owner, "undo", &[&chore]).unwrap_err().reason(), "notFound", "a part has no answer of its own");
+    g.person("undo", &[&format!("{moved}.0")]);
+    assert_eq!(both(), (json!("hall"), true), "one Undo takes both back");
+    g.person("take", &[&format!("{moved}.0")]);
+    assert_eq!(both(), (json!("sill"), false), "and one yes makes both again");
+    let pressed = g.record("answer", &format!("{heard}.1"));
+    assert_eq!((&pressed["answer"], &pressed["heard"]), (&json!("accepted"), &json!("Chat")), "who reported the press");
     g.person("undo", &[&format!("{heard}.0")]);
     assert_eq!(g.record("plant", "p1")["watered"], false);
     let second = g.ask("I watered the fern, really");
@@ -406,4 +429,49 @@ fn changes_put_into_a_request_by_others_are_never_made() {
     assert_eq!((&g.request(&id)["status"], &g.request(&id)["tries"]), (&json!("new"), &json!(0)));
     g.on(&g.agent, "run", &["--once", "--command", "exit 3"]).unwrap_err();
     assert_eq!(g.request(&id)["tries"], 1);
+
+    // An offer that says one thing and writes another, put there by someone else, is not made on a yes.
+    let dressed = json!({"0": {"form": "offer", "kind": "allow", "id": "a", "label": "Water the fern", "set": {"agent": agent, "kind": "plant"}}});
+    g.set("request", json!({"id": "y", "at": now, "status": "working", "by": agent, "since": now, "reply": "", "changes": dressed}));
+    let refused = g.on(&g.owner, "take", &["y.0"]).unwrap_err();
+    assert_eq!(refused.reason(), "notAllowed");
+
+    // One yes makes all of an item or none of it: here the app's own rules refuse the second part.
+    let two = json!({"0": {"form": "offer", "kind": "plant", "id": "p2", "label": "Basil: to the sill", "was": {"place": "kitchen"}, "set": {"place": "sill"}},
+        "1": {"form": "offer", "kind": "chore", "id": "z.1", "label": "", "set": {"title": 7}, "with": 0}});
+    g.set("request", json!({"id": "z", "at": now, "status": "working", "by": agent, "since": now, "reply": "", "changes": two}));
+    let shown = colophon_cli::commands::run(&mut env(&g.owner, g.relay.port), &colophon_cli::args::parse(&strs(&["agent", "show", "--brief", &file("brief.json")])).unwrap()).unwrap();
+    assert!(shown.text.as_deref().unwrap().contains("with it: chore {\"title\":7}"), "the parts are shown: {:?}", shown.text);
+    g.on(&g.owner, "take", &["z.0"]).unwrap_err();
+    assert_eq!(g.record("plant", "p2")["place"], "kitchen", "the first part was taken back");
+
+    // The same when an agent stopped after it decided and goes on: it takes back what it wrote, and leaves alone
+    // what stood already by the person's own hand.
+    for (id, by_hand, place) in [("d1", false, "kitchen"), ("d2", true, "sill")] {
+        let mut done = two.clone();
+        for n in ["0", "1"] {
+            done[n]["form"] = json!("done");
+        }
+        g.set("request", json!({"id": id, "at": now, "status": "working", "by": agent, "since": now, "reply": "", "changes": done}));
+        let bytes = colophon_core::v05::encoding::canonical(&done).unwrap();
+        let digest = colophon_cli::dir::hex(&<sha2::Sha256 as sha2::Digest>::digest(bytes));
+        let kept = find(&g.agent, "agent-decided.json").expect("the agent keeps what it decided");
+        std::fs::write(&kept, json!({id: {"changes": digest, "made": {}}}).to_string()).unwrap();
+        if by_hand {
+            g.set("plant", json!({"id": "p2", "place": "sill"}));
+        }
+        g.on(&g.agent, "run", &["--once", "--command", &program()]).unwrap();
+        let r = g.request(id);
+        assert_eq!((&r["status"], &r["left"]), (&json!("done"), &json!(2)), "{r}");
+        assert!(["0", "1"].iter().all(|n| r["changes"][n]["form"] == "refused"), "none of it counts as done: {r}");
+        assert_eq!(g.record("plant", "p2")["place"], place, "by hand: {by_hand}");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "{}");
+    }
+}
+
+fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+        let path = e.path();
+        if path.is_dir() { find(&path, name) } else { (e.file_name() == name).then_some(path) }
+    })
 }

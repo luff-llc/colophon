@@ -17,13 +17,33 @@
 //!
 //! Whether a change stands is read from the record it changed ([`stands`]); an `answer` only tells the
 //! agent what was welcome. A change an app's own program adds with `quiet` true is made with the rest
-//! and neither shown nor undone.
+//! and neither shown nor undone. Never take `quiet` from a model.
+//!
+//! A change that could not be made after all, because someone changed the record since or the app's own rules
+//! said no, becomes `refused`. `left` counts every change of the answer that was neither made nor offered:
+//! dropped by [`judge`], or refused later. An app may show the refused ones, but never as done.
+//!
+//! A claim counts as a try, also one lost because a computer slept: nobody can tell that from a request that
+//! breaks every agent that takes it. When an answer quotes words that aren't there, a program may ask its
+//! model once more before the change becomes an offer.
 //!
 //! A person may also ask in a chat of the agent's own, outside the app. The agent reports their words, and
 //! they become a request's `text` with `heard`, the name of who reported them. A library can't check such a
 //! report, so it is acted on only where the person allowed that agent to save; otherwise all of it is offered.
+//! An app that shows such a `text` always shows who reported it: they are not words the person wrote there.
+//! A card may show several changes, each with its own tick: one press is then a yes to every change that was
+//! ticked and to nothing else, an `answer` for each. A library can't tell a press from a model that calls the
+//! same tool. So a card's button calls a tool of its own, which the chat app is told to keep from its model
+//! (`_meta.ui.visibility: ["app"]` in MCP Apps); that it does so is again the chat app's word.
 //! Pressing a button on a card that shows one change is the person's yes to that change, exactly as shown: it
 //! is an `answer` of `accepted`, no words are needed, and a press that a chat app reports needs the same permission.
+//! That `answer` carries `heard` too. An offer the person declined, or a change they undid, is taken again only
+//! by them, in the app.
+//!
+//! What the person sees as one thing may write several records: putting a grocery away changes the shopping list and
+//! the kitchen. Its first change stands for all of it, the others say which they go `with`. They are done, offered,
+//! answered and undone as one ([`item`]). One yes makes every part, so an app that offers an item shows its parts, or at
+//! least how many there are.
 //!
 //! When the agent speaks first, that is a `request` with no `text` and no `about`: the same record, so an app shows
 //! both alike. The changes are part of the request, so that a reader sees all of an answer or none.
@@ -38,7 +58,10 @@
 //! 1. A change is **done** when the person asked for it: the answer quotes the words that ask, and
 //!    those words are in the request. Or when a standing [`allow`](kinds) covers it. A quote shows
 //!    that the words were said, not that they mean the change: that is the agent's reading, and why
-//!    everything done can be undone.
+//!    everything done can be undone. In particular it does not show that the words were not denied ("don't put
+//!    milk on the list"), hung on a condition, or meant for more than once: a quote can leave out the "not".
+//!    The model can say so itself: a change with a `condition`, the words it hangs on, is always an offer, and the
+//!    app shows them. That only ever holds a change back. An app whose changes last, such as a rule about what never to suggest, checks for that itself, or offers them.
 //! 2. Everything else is an **offer**, which the person takes or leaves.
 //! 3. Removing something is done when the person asked for it, since it can be undone, and is otherwise
 //!    always an offer, whatever is allowed.
@@ -49,6 +72,9 @@
 //!    few offers stand at a time.
 //! 6. What was done is said by the records ([`outcome`]), never by the model. A sentence of
 //!    the reply that names something only offered, or dropped, is left out, unless it is a question.
+//!
+//! Any member that may write in the section can write an `agent` record, also another's: it says who seems to stand
+//! ready, and gives nobody any access. The person who writes an `allow` names the agent by its ID.
 //!
 //! This crate has no network, clock or storage: hosts bring those. `conformance/agent.json` holds
 //! the same rules as cases, for an implementation in another language.
@@ -77,16 +103,26 @@ You are the standing agent of an app. You get one job at a time as JSON and answ
 the job's `answer` schema. You cannot act: the app checks your answer and makes the changes.\n\
 - `request.text` is what the person said. Do what it asks, and put nothing in their mouth.\n\
 - For each change the person asked for, give `quote`: the exact words of `request.text` that ask for it. A change \
-without a quote is shown to them as an offer. Never quote words that don't ask for that change.\n\
+without a quote is shown to them as an offer. Quote the whole clause, with every \"not\", \"if\" or \"only today\" in it, and never \
+words that don't ask for that change.\n\
+- When they asked for a change only if something holds that you can't know from the records (\"if there's a sale, get \
+sugar\"), still give it with its `quote`, and put the words it hangs on in `condition`: the app offers it. Politeness is no \
+condition (\"if you can\", \"if you don't mind\"). What they say plainly beside it is a change of its own, without one.\n\
 - To change a record, name it by `record`, its id, and by `is`, one or more of its fields copied exactly as they are \
 now. To make a record, leave both out.\n\
 - `set` holds only the fields to write. `label` is a few words the person reads.\n\
+- When one thing the person would tick writes more than one record, the first change has the `label` for all of it, and \
+each of the others has `with`: the first one's place in `changes`, counted from 0. They are done, offered and undone \
+together.\n\
 - `why` says in one sentence why you offer something they didn't ask for. With no `request`, look at what changed and \
 offer only what clearly helps now. No changes is a good answer.\n\
 - `touch` holds the fields you may write and their types. A field named in `remove` puts a record away when true.\n\
 - `earlier` holds changes you made or offered before, and what the person said to them; one with no `answer` still waits \
 for theirs. Don't repeat one.\n\
 - `allowed` holds what you may do without being asked. Everything else unasked is offered.\n\
+- `begun`, when it is there, is what an agent that stopped halfway meant to do for this request. What the records \
+already hold of it was done: don't do that part again.\n\
+- `language` is the language of your reply and labels, as a short code such as `en` or `zh-Hans`.\n\
 - `reply` is only for what the changes don't say: the answer to a question, what you can't do, or what you need to know, \
 in one or two sentences in their language. Never say in it that something was done: the app shows that, and leaves out a \
 sentence, other than a question, that names something you only offer. The reply is often empty.\n\
@@ -175,6 +211,18 @@ impl Brief {
         })
     }
 
+    /// Whether this agent may bring a change: every field it writes, or would put back, is one the brief
+    /// lets it touch. A request is a record, and whoever may write requests can put an offer in one, with a
+    /// `label` that says something else. So this is asked again before an offer is taken or a change undone,
+    /// and an app shows what `set` holds beside the `label`.
+    pub fn covers(&self, change: &Value) -> bool {
+        let Some(fields) = change["kind"].as_str().and_then(|k| self.touch.get(k)) else {
+            return false;
+        };
+        let within = |v: &Value| v.as_object().is_none_or(|m| m.keys().all(|f| fields.contains(f)));
+        change["set"].as_object().is_some_and(|m| !m.is_empty()) && within(&change["set"]) && within(&change["was"])
+    }
+
     /// Whether a request is for this agent: about nothing, or about a record of a kind it is shown,
     /// or, when the brief says what it `takes`, about a record of those kinds.
     pub fn is_for(&self, request: &Value) -> bool {
@@ -213,6 +261,7 @@ pub fn answer_schema(brief: &Brief) -> Value {
         "additionalProperties": false,
         "properties": {
             "reply": text,
+            "language": text,
             "changes": {"type": "array", "items": {
                 "type": "object",
                 "required": ["kind", "set", "label"],
@@ -225,6 +274,8 @@ pub fn answer_schema(brief: &Brief) -> Value {
                     "label": text,
                     "quote": text,
                     "why": text,
+                    "condition": text,
+                    "with": {"type": "integer"},
                 },
             }},
         },
@@ -264,6 +315,8 @@ pub fn job(
         "now": now,
         "instructions": format!("{STANDING}\n\n{}", brief.instructions),
         "request": request.map(|r| pick(r, &["text", "day", "about"])),
+        "begun": request.and_then(|r| r["changes"].as_object()).filter(|m| !m.is_empty())
+            .map(|m| m.values().map(|c| pick(c, &["kind", "id", "label", "set", "was"])).collect::<Vec<_>>()),
         "records": records,
         "earlier": earlier.iter().map(|o| pick(o, &["kind", "id", "form", "label", "set", "why", "answer"])).collect::<Vec<_>>(),
         "allowed": allows.iter().map(|a| pick(a, &["kind", "fields", "make", "until"])).collect::<Vec<_>>(),
@@ -288,6 +341,10 @@ pub struct Ground<'a> {
     /// Every change of an earlier request, each with its `answer` when it has one, and with
     /// `unasked` true when nobody had asked for it.
     pub earlier: &'a [Value],
+    /// The `changes` found in the request, when another agent stopped before it was done: null when there are
+    /// none. Nobody has to trust them. They only keep a field from being changed twice for one request ("we used
+    /// one" would count two): one that already holds what they set is left alone.
+    pub begun: &'a Value,
     /// Now, as the library writes a date (`YYYY-MM-DDTHH:MM:SSZ`).
     pub now: &'a str,
     /// Nothing is done, everything is offered: for an agent reached in a way the person trusts less.
@@ -304,6 +361,8 @@ pub struct Judged {
     /// The request's `changes`, each under its place in the answer. A new record's ID is
     /// `<job>.<place>`, so that taking an offer on two devices makes one record.
     pub changes: Map<String, Value>,
+    /// The language the agent says it answered in, for the words an app puts beside the reply.
+    pub language: Option<String>,
     /// What was dropped: its place in the answer, and why.
     pub dropped: Vec<(usize, &'static str)>,
 }
@@ -313,6 +372,8 @@ pub struct Judged {
 /// Reasons a change is dropped: `malformed`, `tooMany`, `kind` or `field` (outside the brief),
 /// `record` (no such record), `mismatch` (the record does not hold what `is` says), `same` (nothing
 /// would change), `twice` (a second change of one record's field), `why` (unasked and unexplained),
+/// `begun` (an agent that stopped halfway had already changed that field for this request),
+/// `item` (it goes with a change that was dropped, or one of those that go with it was),
 /// `declined`, `undone` (the person took back the same change), `offered` (the same offer stands), `enough` ([`MAX_OPEN_OFFERS`]).
 pub fn judge(brief: &Brief, ground: &Ground<'_>, answer: &Value) -> Result<Judged, &'static str> {
     let map = answer.as_object().ok_or("the answer is not an object")?;
@@ -321,19 +382,23 @@ pub fn judge(brief: &Brief, ground: &Ground<'_>, answer: &Value) -> Result<Judge
     if ground.text.is_some_and(|t| !t.is_empty()) && reply.is_empty() && given.is_empty() {
         return Err("the answer says nothing");
     }
-    let mut out = Judged { reply: cut(reply, 4000), unsaid: false, changes: Map::new(), dropped: vec![] };
-    let mut open =
-        ground.earlier.iter().filter(|o| o["unasked"] == true && o["form"] == "offer" && o.get("answer").is_none()).count();
-    let mut written: BTreeSet<(String, String, String)> = BTreeSet::new();
-    for (n, change) in given.iter().enumerate() {
-        let judged = if n < MAX_CHANGES { one(brief, ground, change, n, &mut open, &mut written) } else { Err("tooMany") };
-        match judged {
-            Ok(change) => {
-                out.changes.insert(n.to_string(), change);
-            }
-            Err(why) => out.dropped.push((n, why)),
+    let mut out = Judged { reply: cut(reply, 4000), unsaid: false, changes: Map::new(), language: None, dropped: vec![] };
+    out.language = map
+        .get("language")
+        .and_then(Value::as_str)
+        .filter(|l| (2..=35).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .map(str::to_string);
+    let mut offered = BTreeSet::new();
+    loop {
+        // What goes together is done only when all of it is. An item with a part that is only offered is judged
+        // again as an offer, so that what holds for offers holds for it: the cap, and a no said before.
+        let mixed = all_of(brief, ground, given, &offered, &mut out);
+        if mixed.is_empty() {
+            break;
         }
+        offered.extend(mixed);
     }
+    out.dropped.sort_unstable();
     let done = |n: usize| out.changes.get(&n.to_string()).is_some_and(|c| c["form"] == "done");
     let undone: Vec<&str> =
         given.iter().enumerate().filter(|(n, _)| !done(*n)).flat_map(|(_, c)| named_things(c)).collect();
@@ -341,6 +406,55 @@ pub fn judge(brief: &Brief, ground: &Ground<'_>, answer: &Value) -> Result<Judge
     out.unsaid = kept.len() < out.reply.len();
     out.reply = kept.trim().to_string();
     Ok(out)
+}
+
+/// Judges every change, those of the items in `offered` as offers. Gives the items that are done in part.
+fn all_of(brief: &Brief, ground: &Ground<'_>, given: &[Value], offered: &BTreeSet<u64>, out: &mut Judged) -> Vec<u64> {
+    (out.changes, out.dropped) = (Map::new(), vec![]);
+    let offering = Ground { offers_only: true, ..*ground };
+    let mut open =
+        ground.earlier.iter().filter(|o| o["unasked"] == true && o["form"] == "offer" && o.get("answer").is_none() && head_of(o).is_none()).count();
+    let mut written: BTreeSet<(String, String, String)> = BTreeSet::new();
+    for (n, change) in given.iter().enumerate() {
+        // A part names a whole earlier change, or it is no part of anything.
+        let head = head_of(change);
+        let lone = head.is_some_and(|h| h.as_u64().and_then(|h| given.get(..n)?.get(h as usize)).is_none_or(|h| head_of(h).is_some()));
+        let ground = if offered.contains(&head.and_then(Value::as_u64).unwrap_or(n as u64)) { &offering } else { ground };
+        let judged = match n {
+            _ if lone => Err("item"),
+            MAX_CHANGES.. => Err("tooMany"),
+            _ => one(brief, ground, change, n, head.is_some(), &mut open, &mut written),
+        };
+        match judged {
+            Ok(mut change) => {
+                if let Some(head) = head {
+                    change["with"] = head.clone();
+                }
+                out.changes.insert(n.to_string(), change);
+            }
+            Err(why) => out.dropped.push((n, why)),
+        }
+    }
+    let mut mixed = vec![];
+    // What goes together is dropped together.
+    for (n, _) in given.iter().enumerate().filter(|(_, c)| head_of(c).is_none()) {
+        let mut places = vec![n];
+        places.extend(given.iter().enumerate().filter(|(_, c)| head_of(c).and_then(Value::as_u64) == Some(n as u64)).map(|(m, _)| m));
+        let kept: Vec<_> = places.iter().filter_map(|n| out.changes.get(&n.to_string())).collect();
+        let done = kept.iter().filter(|c| c["form"] == "done").count();
+        if kept.len() == places.len() {
+            if done > 0 && done < kept.len() {
+                mixed.push(n as u64);
+            }
+            continue;
+        }
+        for n in places {
+            if out.changes.remove(&n.to_string()).is_some() {
+                out.dropped.push((n, "item"));
+            }
+        }
+    }
+    mixed
 }
 
 /// A text's sentences, each with its end and the space before it.
@@ -376,12 +490,14 @@ fn one(
     ground: &Ground<'_>,
     change: &Value,
     n: usize,
+    part: bool,
     open: &mut usize,
     written: &mut BTreeSet<(String, String, String)>,
 ) -> Result<Value, &'static str> {
     let text = |k: &str| change.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let kind = text("kind").ok_or("malformed")?;
-    let label = text("label").ok_or("malformed")?;
+    // One label speaks for an item: its parts need none.
+    let label = text("label").or(part.then_some("")).ok_or("malformed")?;
     let mut set = change.get("set").and_then(Value::as_object).cloned().ok_or("malformed")?;
     let fields = brief.touch.get(kind).ok_or("kind")?;
     if set.keys().any(|f| !fields.contains(f)) {
@@ -404,14 +520,26 @@ fn one(
     if set.is_empty() {
         return Err("same");
     }
+    let begun = ground.begun.as_object().into_iter().flatten().map(|(_, c)| c);
+    for c in begun.filter(|c| c["kind"] == kind && c["id"] == record.as_str()) {
+        let made = |f: &String| {
+            let (meant, now) = (c["set"].get(f), before.as_ref().and_then(|now| now.get(f)));
+            meant.is_some() && meant == now && c["was"].get(f) != meant
+        };
+        if set.keys().any(made) {
+            return Err("begun");
+        }
+    }
     let quote = text("quote").filter(|q| ground.text.is_some_and(|said| says(said, q)));
     let removes = brief.remove.iter().any(|f| set.get(f) == Some(&Value::Bool(true)));
     let allowed = ground.allows.iter().any(|a| covers(a, ground, kind, &set, before.is_none()));
-    let done = !ground.offers_only && (quote.is_some() || allowed && !removes);
+    // The model may hold a change back by itself, never let one through.
+    let condition = text("condition");
+    let done = !ground.offers_only && condition.is_none() && (quote.is_some() || allowed && !removes);
     let why = text("why");
     let asked = ground.text.is_some();
     if !ground.text.is_some_and(|t| !t.is_empty()) {
-        if !asked && why.is_none() {
+        if !asked && !part && why.is_none() {
             return Err("why");
         }
         let same = |o: &&Value| {
@@ -429,7 +557,7 @@ fn one(
         if !asked && !done && ground.earlier.iter().any(|o| same(&o) && o["form"] == "offer" && o.get("answer").is_none()) {
             return Err("offered");
         }
-        if !asked && !done && *open >= MAX_OPEN_OFFERS {
+        if !asked && !part && !done && *open >= MAX_OPEN_OFFERS {
             return Err("enough");
         }
     }
@@ -438,7 +566,7 @@ fn one(
         return Err("twice");
     }
     written.extend(touched);
-    if !asked && !done {
+    if !asked && !part && !done {
         *open += 1;
     }
     let mut out = json!({
@@ -457,6 +585,9 @@ fn one(
     }
     if let Some(w) = why {
         out["why"] = json!(cut(w, 1000));
+    }
+    if let Some(c) = condition {
+        out["condition"] = json!(cut(c, 1000));
     }
     Ok(out)
 }
@@ -528,8 +659,71 @@ pub fn outcome(changes: &Value) -> &'static str {
     }
 }
 
-/// The fields to write to do a change, or to take an offer: none when it is done, or when the
-/// record is no longer what the change was made for. Someone's later edit stays. `now` is the
+/// The change this one goes with, by its place.
+fn head_of(change: &Value) -> Option<&Value> {
+    change.get("with").filter(|w| !w.is_null())
+}
+
+/// What the person ticks as one: the change at `place`, then those that go `with` it. None for a change
+/// that goes with another. One `answer`, under the first one's place, speaks for all of them.
+pub fn item<'a>(changes: &'a Value, place: &str) -> Vec<(&'a str, &'a Value)> {
+    let Some((first, all)) = changes.as_object().and_then(|m| Some((m.get_key_value(place)?, m))) else {
+        return Vec::new();
+    };
+    if head_of(first.1).is_some() {
+        return Vec::new();
+    }
+    let mut out = vec![(first.0.as_str(), first.1)];
+    let at = place.parse::<u64>().ok();
+    let mut parts: Vec<_> = all.iter().filter(|(_, c)| at.is_some() && head_of(c).and_then(Value::as_u64) == at).collect();
+    parts.sort_by_key(|(n, _)| n.parse::<usize>().unwrap_or(usize::MAX));
+    out.extend(parts.into_iter().map(|(n, c)| (n.as_str(), c)));
+    out
+}
+
+/// The writes that make an [`item`], each a kind and its fields: empty when all of it stands, none when a part no
+/// longer fits its record, and then nothing of it is made. A library writes them one after the other, so a
+/// reader may see the first before the last; doing it again makes only what is missing.
+pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, remove: &str) -> Option<Vec<(String, Value)>> {
+    let parts = item(changes, place);
+    if parts.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (_, c) in parts {
+        let (kind, id) = (c["kind"].as_str()?, c["id"].as_str()?);
+        let now = record(kind, id);
+        if !stands(c, now.as_ref(), remove) {
+            // A record that was made and undone is brought back when the person says yes after all.
+            let back = || {
+                let mut now = now.clone().filter(|now| c.get("was").is_none() && now[remove] == true)?;
+                now[remove] = json!(false);
+                stands(c, Some(&now), remove).then(|| named(c, Map::from_iter([(remove.to_string(), json!(false))])))?
+            };
+            out.push((kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?));
+        }
+    }
+    Some(out)
+}
+
+/// The writes that take an [`item`] back, last part first: each part by [`undo`], so what a person changed since
+/// stays theirs. None when the first part doesn't stand: the rest would be left without what it speaks of. A
+/// `quiet` part stays.
+pub fn put_back(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, remove: &str) -> Option<Vec<(String, Value)>> {
+    let standing = |c: &Value| record(c["kind"].as_str()?, c["id"].as_str()?).filter(|now| stands(c, Some(now), remove));
+    let parts = item(changes, place);
+    standing(parts.first()?.1)?;
+    let mut out = Vec::new();
+    for (_, c) in parts.into_iter().rev().filter(|(_, c)| c["quiet"] != true) {
+        if let Some(fields) = standing(c).and_then(|now| undo(c, &now, remove)) {
+            out.push((c["kind"].as_str()?.to_string(), fields));
+        }
+    }
+    Some(out)
+}
+
+/// The fields to write to do one change, or to take an offer (one the brief [covers](Brief::covers)): none
+/// when it is done, or when the record is no longer what the change was made for. Someone's later edit stays. `now` is the
 /// record as it is; `remove` is the brief's first field that puts a record away.
 pub fn apply(change: &Value, now: Option<&Value>, remove: &str) -> Option<Value> {
     let set = change.get("set")?.as_object()?;
@@ -592,10 +786,25 @@ fn named(change: &Value, mut fields: Map<String, Value>) -> Option<Value> {
     Some(Value::Object(fields))
 }
 
+/// Whether an `agent` record says that agent takes such a request: `words` false, it takes none that is only words;
+/// `kinds`, the kinds of record a request may be `about`. One that is `removed` stands no more: an agent that is
+/// switched off for good puts its record away, or the person does. One agent is one program: two that share a
+/// member overwrite each other's record.
+pub fn serves(agent: &Value, request: &Value) -> bool {
+    if agent["removed"] == true {
+        return false;
+    }
+    match request.get("about").filter(|a| !a.is_null()) {
+        None => agent["words"] != false,
+        Some(about) => agent["kinds"].as_array().is_some_and(|k| k.contains(&about["kind"])),
+    }
+}
+
 /// How a request stands, as an app shows it: `new`, `working`, `done`, `failed`, or `noAgent`
-/// when nobody has looked for twice as long as the agent says it takes, or no agent ever stood.
-/// `waited_ms` is how long ago it was asked, when the request says; `looks` is the greatest `looks`
-/// of the `agent` records.
+/// when nobody has looked for twice as long as the agent says it takes, or no agent stands.
+/// `waited_ms` counts from `since`, when the request has one, else from `at`: whoever sets `new` again (a person
+/// who tries again, an agent that gives it back) sets `since`, and `at` keeps the order. `looks` is the greatest
+/// `looks` of the `agent` records that [serve](serves) such a request.
 pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>) -> &'static str {
     match status {
         Some("working") => "working",
@@ -617,8 +826,11 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `kinds` | nothing | the four kind documents |
 /// | `takes` | `brief`, `request` | whether the request is for this agent |
 /// | `job` | `brief`, `id`, `request`, `records`, `kinds`, `earlier`, `allows`, `now` | the job |
-/// | `judge` | `brief`, `records` (by kind, then ID), `ground`, `answer` | `reply`, `unsaid`, `changes`, `dropped` |
+/// | `judge` | `brief`, `records` (by kind, then ID), `ground`, `answer` | `reply`, `unsaid`, `changes`, `dropped`, and `language` when given |
+/// | `serves` | `agent`, `request` | whether an `agent` record says it takes such a request |
+/// | `covers` | `brief`, `change` | whether a kept change is one the agent may bring: ask before taking or undoing it |
 /// | `apply`, `stands`, `undo` | `change`, `now`, `remove` | the fields to write or null; `stands`: whether it does |
+/// | `take`, `putBack` | `changes`, `place`, `records`, `remove` | the writes that make or take back what the person ticks as one, each `{kind, fields}`, or null |
 /// | `outcome` | `changes` | `done`, `offered` or `nothing` |
 /// | `standing` | `status`, `waitedMs`, `looks` | how the request stands |
 ///
@@ -631,6 +843,8 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
     Ok(match name {
         "kinds" => Value::Array(kinds()),
         "takes" => json!(brief()?.is_for(&input["request"])),
+        "covers" => json!(brief()?.covers(&input["change"])),
+        "serves" => json!(serves(&input["agent"], &input["request"])),
         "job" => job(
             &brief()?,
             input["id"].as_str().ok_or("a job needs an \"id\"")?,
@@ -660,14 +874,26 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
                     now: need("now")?,
                     // Saving is said, never assumed.
                     offers_only: g["offersOnly"] != false,
+                    begun: &g["begun"],
                 },
                 &input["answer"],
             )?;
-            json!({"reply": judged.reply, "unsaid": judged.unsaid, "changes": judged.changes, "dropped": judged.dropped})
+            let mut out = json!({"reply": judged.reply, "unsaid": judged.unsaid, "changes": judged.changes, "dropped": judged.dropped});
+            if let Some(language) = judged.language {
+                out["language"] = json!(language);
+            }
+            out
         }
         "apply" => json!(apply(&input["change"], now, remove)),
         "stands" => json!(stands(&input["change"], now, remove)),
         "undo" => json!(now.and_then(|now| undo(&input["change"], now, remove))),
+        "take" | "putBack" => {
+            let plan = if name == "take" { take } else { put_back };
+            let record = |kind: &str, id: &str| input["records"][kind].get(id).filter(|r| r.is_object()).cloned();
+            let place = input["place"].as_str().ok_or("say which \"place\"")?;
+            let writes = plan(&input["changes"], place, &record, remove);
+            json!(writes.map(|w| w.into_iter().map(|(kind, fields)| json!({"kind": kind, "fields": fields})).collect::<Vec<_>>()))
+        }
         "outcome" => json!(outcome(&input["changes"])),
         "standing" => json!(standing(input["status"].as_str(), input["waitedMs"].as_i64(), input["looks"].as_i64())),
         other => return Err(format!("there is no rule \"{other}\"")),
