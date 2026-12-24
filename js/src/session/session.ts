@@ -585,7 +585,7 @@ export class ColophonSession {
     if (this.dueTimer !== undefined || this.life.signal.aborted) return;
     this.dueTimer = setInterval(() => {
       if (this.phase.kind !== 'ready') return;
-      this.worker.recordDue().then(s => this.apply(s), () => {});
+      this.worker.recordDue().then(s => this.apply(s), error => { if (!this.life.signal.aborted) this.handleCommandError(error); });
     }, 60_000);
     // A timer must not keep a Node or Bun process alive.
     (this.dueTimer as { unref?: () => void }).unref?.();

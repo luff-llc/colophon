@@ -205,9 +205,13 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "read" => read_namespace(env, wanted, rest),
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
-            let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
+            let o = Opts::parse(rest, &[], &["--yes", "-y", "--drop-late-writes"])?;
+            let drop_late = o.has("--drop-late-writes");
+            if drop_late && o.positionals.first().is_none_or(|cmd| cmd != "enact") {
+                return Err(usage("--drop-late-writes goes with law enact"));
+            }
             let s = Session::open(env, owner)?;
-            crate::law::write(env, s, device, &o.positionals, o.yes())
+            crate::law::write(env, s, device, &o.positionals, o.yes(), drop_late)
         }
         "law" => {
             // A preview must not publish pending edits before the owner decides.
@@ -1251,17 +1255,17 @@ pub(crate) fn approve_request(
 /// effect, the one command that then finishes it, and how to call it off before then. `what`
 /// names the change ("letting \"Sam's iPhone\" in"). `value` gains `held`, `proposal` and `dueAt`.
 pub(crate) fn held(s: &Session, mut value: Value, what: &str, proposal: &str) -> Reply {
-    let due = s
-        .engine
-        .account()
-        .law_waiting()
-        .into_iter()
-        .find(|w| w.id == proposal)
-        .map(|w| w.due_ms);
+    let waiting = s.engine.account().law_waiting().into_iter().find(|w| w.id == proposal);
+    let due = waiting.as_ref().map(|w| w.due_ms);
     value["held"] = json!(true);
     value["proposal"] = json!(proposal);
     value["dueAt"] = json!(due.map(format_date));
     let (wait, after) = match due.map(crate::words::when) {
+        // The wait counts from when the home recorded the change, a little after it was signed.
+        Some(when) if waiting.is_some_and(|w| !w.recorded) => (
+            format!("Waiting until {when} or shortly after"),
+            format!("Soon after {when}"),
+        ),
         Some(when) => (format!("Waiting until {when}"), format!("After {when}")),
         None => ("Waiting".to_string(), "Once the library's waiting period ends".to_string()),
     };
@@ -3725,16 +3729,15 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Change its access? [y/N] ", "nothing changed")?;
-    let mut proposals = Vec::new();
+    // More access, or access for longer, carries the new terms. With a limit beside it, both are
+    // one change: apart, the second would be judged without the first while changes wait.
+    let mut acts = Vec::new();
     if !widen.is_empty() || renew.is_some() {
-        // More access, or access for longer, is one change of law that carries the new terms.
         let mut args = json!({"member": id, "records": widen});
         if let Some(at) = renew {
             args["expires"] = json!(format_date(at));
         }
-        if let Some(p) = crate::law::do_act(env, &mut s, "member.access", &args)?.proposal {
-            proposals.push(p);
-        }
+        acts.push(("member.access".to_owned(), args));
     }
     if limit {
         let scope: serde_json::Map<String, Value> =
@@ -3743,10 +3746,18 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         if let Some(at) = earlier.or(end_ms.filter(|_| lift_law_end)) {
             args["expires"] = json!(at.div_euclid(1000).max(0));
         }
-        let done = crate::law::do_act_after_final_sync(env, &mut s, device, "member.limit", &args, o.yes())?;
-        if let Some(p) = done.proposal {
-            proposals.push(p);
-        }
+        acts.push(("member.limit".to_owned(), args));
+    }
+    let done = match acts.as_slice() {
+        [(act, args)] if !limit => crate::law::do_act(env, &mut s, act, args)?,
+        acts => crate::law::do_acts_after_final_sync(env, &mut s, device, acts, o.yes())?,
+    };
+    let value = json!({"ok": true, "member": id, "label": label, "changed": true,
+        "access": want.iter().map(|(ns, r)| json!({"namespace": ns, "access": level_name(*r)})).collect::<Vec<_>>(),
+        "expires": after_end.filter(|at| *at != LAST_MS).map(format_date), "narrowed": limit});
+    let what = format!("\"{label}\" may {after}, {}", end_text(after_end));
+    if let Some(p) = &done.proposal {
+        return Ok(self::held(&s, value, &what, p));
     }
     if let Some(reviewed) = &restoring {
         let unconfirmed = || CliError::refused("unavailable",
@@ -3765,13 +3776,6 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         }
     } else {
         s.sync(env)?;
-    }
-    let value = json!({"ok": true, "member": id, "label": label, "changed": true,
-        "access": want.iter().map(|(ns, r)| json!({"namespace": ns, "access": level_name(*r)})).collect::<Vec<_>>(),
-        "expires": after_end.filter(|at| *at != LAST_MS).map(format_date), "narrowed": limit});
-    let what = format!("\"{label}\" may {after}, {}", end_text(after_end));
-    if let Some(p) = proposals.last() {
-        return Ok(self::held(&s, value, &what, p));
     }
     Ok(ok(value, format!("{what} now.")))
 }
@@ -4175,13 +4179,29 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let me = s.id().to_string();
     let mut rows = Vec::new();
     let mut lines = Vec::new();
+    // A key a waiting change adds is not one yet: it opens nothing until then.
+    for w in &pending {
+        for (id, label) in &w.adds_keys {
+            if keys.iter().any(|k| &k.id == id) {
+                continue;
+            }
+            let owner = w.adds_owners.contains(id);
+            let at = format_date(w.due_ms);
+            rows.push(json!({
+                "key": id, "label": label, "changesKeys": false, "willChangeKeys": owner,
+                "thisComputer": *id == me, "hasSlot": false, "waitingUntil": at,
+            }));
+            lines.push(format!(
+                "{}  {label}, waiting: becomes a key {} {at}{}",
+                &id[..id.len().min(8)],
+                if w.recorded { "at" } else { "no sooner than" },
+                if owner { ", and can change keys then" } else { "" },
+            ));
+        }
+    }
     for k in &keys {
         let added = issued.get(&k.added_seq).copied().map(format_date);
         let changes = k.roles.iter().any(|r| r == "control") && !k.suspended;
-        let waiting = pending
-            .iter()
-            .find(|w| w.adds_keys.iter().any(|(id, _)| id == &k.id))
-            .map(|w| format_date(w.due_ms));
         let removing = pending
             .iter()
             .find(|w| w.drops_keys.iter().any(|id| id == &k.id))
@@ -4190,7 +4210,7 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             "key": k.id, "label": k.label, "form": k.form, "roles": k.roles,
             "addedAt": added, "changesKeys": changes, "thisComputer": k.id == me,
             "provisional": k.provisional, "hasSlot": k.has_slot,
-            "waitingUntil": waiting, "removingAt": removing,
+            "waitingUntil": null, "removingAt": removing,
         }));
         let mut line = format!("{}  {} ({})", &k.id[..k.id.len().min(8)], k.label, key_kind(&k.form));
         if k.id == me {
@@ -4200,9 +4220,6 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             line.push_str(&format!(", added {a}"));
         }
         line.push_str(if changes { ", can change keys" } else { ", opens the library only" });
-        if let Some(at) = &waiting {
-            line.push_str(&format!(", waiting: becomes a key at {at}"));
-        }
         if let Some(at) = &removing {
             line.push_str(&format!(", being removed: gone at {at}"));
         }

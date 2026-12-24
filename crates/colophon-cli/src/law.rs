@@ -201,20 +201,22 @@ pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliRes
     named(env, s, act, args, None)
 }
 
-/// [`do_act`] for an act that may end someone's writing (holding a member to less): what it
-/// ends is shown, this computer's device syncs first (asked, or `yes`), and the change is
-/// signed with the edits received so far, as `law do` does.
-pub fn do_act_after_final_sync(
+/// [`do_act`] for acts signed as one change that may end someone's writing (holding a member to
+/// less): what they end is shown, this computer's device syncs first (asked, or `yes`), and the
+/// change is signed with the edits received so far, as `law do` does.
+pub fn do_acts_after_final_sync(
     env: &mut Env,
     s: &mut Session,
     device: MemberDir,
-    act: &str,
-    args: &Value,
+    acts: &[(String, Value)],
     yes: bool,
 ) -> CliResult<Done> {
-    let plan = s.engine.account().act_preview(act, args)?;
+    let plan = s.engine.account().acts_preview(acts)?;
     let sync = sync_before_change(env, s, device, yes, plan)?;
-    named(env, s, act, args, Some(&sync))
+    let ends = s.engine.account().acts_end_reading(acts)?;
+    let me = [s.id().to_owned()];
+    let evidence = s.engine.account().begin_acts(acts, vec![], &me, Some(fresh()?))?;
+    signed(env, s, evidence, ends, Some(&sync))
 }
 
 /// Complete a named act and its read binding before one publication attempt.
@@ -228,6 +230,16 @@ fn named(
     let account = s.engine.account();
     let ends = account.act_ends_reading(act, args)?;
     let evidence = s.act_evidence(act, args)?;
+    signed(env, s, evidence, ends, approval)
+}
+
+fn signed(
+    env: &mut Env,
+    s: &mut Session,
+    evidence: LawEvidence,
+    ends: Vec<String>,
+    approval: Option<&FinalSync>,
+) -> CliResult<Done> {
     let held = matches!(evidence.change(), LawChange::Propose(_));
     let mut done = Done {
         ends,
@@ -324,6 +336,7 @@ pub fn write(
     device: MemberDir,
     rest: &[String],
     yes: bool,
+    drop_late: bool,
 ) -> CliResult<Reply> {
     if let [cmd, act, args] = rest {
         if cmd == "do" {
@@ -380,9 +393,7 @@ pub fn write(
             s.sync_required(env)?;
             (LawChange::Cancel, "cancel", None)
         }
-        [cmd, proposal, flags @ ..]
-            if cmd == "enact" && (flags.is_empty() || flags == ["--drop-late-writes"]) =>
-        {
+        [cmd, proposal] if cmd == "enact" => {
             s.sync_required(env)?;
             let (ends, check_writes) = s.engine.account().proposal_effects(proposal)?;
             // The proposal already fixes the approved records. Check this device
@@ -406,10 +417,10 @@ pub fn write(
             };
             // A member being removed can't hold that off by writing: the owner may go ahead
             // with the change exactly as it was signed, without what came later.
-            let action = if flags.is_empty() {
-                account.begin_law_enact(proposal)?
-            } else {
+            let action = if drop_late {
                 account.begin_law_enact_as_signed(proposal)?
+            } else {
+                account.begin_law_enact(proposal)?
             };
             s.install_law(action, &[], Some(&mut binding))?;
             let rev = publish_law(env, &mut s)?;

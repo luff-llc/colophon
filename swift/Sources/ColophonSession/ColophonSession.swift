@@ -889,10 +889,11 @@ import Observation
         }
         await submitUntilReceipted(digest, kind: .veto, vetoOf: transition)
     }
-    /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself.
-    public func enactChange(_ id: String) async throws {
+    /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself,
+    /// unless the change removes a key and `keeping`, the library's other passkeys, must confirm their new lock.
+    public func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = []) async throws {
         await restore()
-        do { apply(try await worker.enactChange(id)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.enactChange(id, keeping: keys)) } catch { handleCommandError(error); throw error }
         await syncNow()
     }
     /// Calls off every waiting change of law.

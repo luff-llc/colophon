@@ -1581,3 +1581,69 @@ fn upgrade_does_not_call_a_different_library_the_same() {
     assert_eq!(rig.owner(&["upgrade", "--from", old, "--yes", "--review", &"0".repeat(64)])
         .unwrap_err().reason(), "conflict");
 }
+
+/// Under a law that makes changes wait: an edit that gives more in one part and less in another is one change, a
+/// renewal of access that ended is told as waiting, a waiting key is listed, and `law enact` takes its option.
+#[test]
+fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    const HOUR: i64 = 3_600 * SEC;
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "reading.books,notes"]);
+    let account = made["account"].as_str().unwrap().to_string();
+    let joined = rig.agent_ok(&[
+        "--as", "tablet", "request", "--account", &account, "--home", made["home"].as_str().unwrap(),
+        "--role", "device", "--label", "Tablet", "--write", "reading.books,notes",
+    ]);
+    let request = joined["request"].as_str().unwrap();
+    let let_in = rig.owner_ok(&["approve", request, "--read", "reading.books,notes", "--expires", "1d", "--yes"]);
+    let tablet = let_in["approved"].as_str().unwrap().to_string();
+    rig.owner_ok(&["law", "do", "delay.set", r#"{"seconds":3600,"veto":"nobody"}"#, "--yes"]);
+    let access = || {
+        let members = rig.owner_ok(&["members"]);
+        let all = members["members"].as_array().unwrap();
+        let row = all.iter().find(|m| m["member"]["id"] == tablet.as_str()).expect("the tablet");
+        (row["readable"].clone(), row["writable"].clone())
+    };
+    let waiting = || rig.owner_ok(&["changes"])["rules"].as_array().map_or(0, Vec::len);
+
+    let held = rig.owner_ok(&["access", &tablet, "--write", "notes", "--none", "reading.books", "--yes"]);
+    assert_eq!(held["held"], true, "{held}");
+    assert_eq!(waiting(), 1, "one change, not two that compete");
+    assert_eq!(access(), (json!(["notes", "reading.books"]), json!([])));
+    rig.clock.set(rig.clock.get() + HOUR + 60 * SEC);
+    let misplaced = rig.owner(&["law", "cancel", "--drop-late-writes"]).unwrap_err();
+    assert!(misplaced.detail().contains("goes with law enact"), "{misplaced}");
+    rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--drop-late-writes", "--yes"]);
+    assert_eq!(access(), (json!(["notes"]), json!(["notes"])));
+
+    // Its access ends, and is given again: that waits too, which is no failure.
+    rig.clock.set(rig.clock.get() + 25 * HOUR);
+    let held = rig.owner_ok(&["access", &tablet, "--until", "5d", "--yes"]);
+    assert_eq!(held["held"], true, "{held}");
+    rig.clock.set(rig.clock.get() + HOUR + 60 * SEC);
+    rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
+    assert_eq!(access(), (json!(["notes"]), json!(["notes"])));
+
+    let key = colophon_cli::state::KeyFile::generate().unwrap();
+    let phone = colophon_cli::host::identity_of(&key).unwrap();
+    let public = phone.public();
+    let controller = json!({
+        "key": {"form": "raw", "signing": STANDARD.encode(&public.signing),
+                "agreement": STANDARD.encode(&public.agreement)},
+        "label": "Phone", "roles": ["approve", "control", "recover"], "holder": tablet,
+    });
+    let proof = phone.sign(&colophon_core::v05::account::new_key_statement(&account, &controller).unwrap());
+    let request = URL_SAFE_NO_PAD.encode(
+        json!({"keyRequest": 1, "account": account, "controller": controller, "proof": STANDARD.encode(proof)})
+            .to_string(),
+    );
+    let held = rig.owner_ok(&["keys", "add", &request, "--yes"]);
+    assert_eq!(held["held"], true, "{held}");
+    let keys = rig.owner_ok(&["keys"]);
+    let all = keys["keys"].as_array().unwrap();
+    let row = all.iter().find(|k| k["key"] == phone.id().as_str()).expect("the waiting key is listed");
+    assert_eq!((&row["willChangeKeys"], &row["changesKeys"]), (&json!(true), &json!(false)), "{row}");
+    assert!(row["waitingUntil"].is_string(), "{row}");
+}

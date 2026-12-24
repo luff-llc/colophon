@@ -258,7 +258,7 @@ Enactment first syncs the owner replica to find the recorded proposal. If
 the signed proposal ends writing, the CLI asks to sync this device again
 (`--yes` for scripts). Pause playback first. A new playback position or other
 new work in the affected permissions requires cancelling, syncing and proposing
-again. Edits still offline elsewhere stay excluded even if access returns.
+again, or `law enact <proposal> --drop-late-writes`, which leaves that newer work out. Edits still offline elsewhere stay excluded even if access returns.
 
 A single change can name up to 15,405 record digests. The whole authority body
 must also fit in 1 MiB. Narrow fewer permissions at once if the change is too

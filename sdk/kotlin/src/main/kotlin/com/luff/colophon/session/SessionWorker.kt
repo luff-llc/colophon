@@ -727,32 +727,83 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
         return owner.execute(custody, then) { e -> withEntropy(32) { e.beginLaw(change, listOf(), listOf(ownerId), listOf(vote), it) } }
     }
-    /** Named acts (their `{act, args}`) that stand or fall together, persisted, and what they leave owed. */
-    private suspend fun doActs(owner: ColophonEngine, custody: KeyCustody, ownerId: String, acts: List<Map<String, Any?>>) {
-        byLaw(owner, custody, ownerId, Json.write(mapOf("operation" to "do", "acts" to acts)), persistOn(owner))
-        upkeep(owner, custody, ownerId, persistOn(owner))
-    }
-    /** The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and the epochs a reader has not been given. */
-    private suspend fun upkeep(owner: ColophonEngine, custody: KeyCustody, ownerId: String, then: suspend (Written) -> Unit) {
-        while (owner.executeIfAny(custody, then) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } != null) { /* the next one */ }
+    /** Named acts (their `{act, args}`) that stand or fall together, persisted with what they leave owed. */
+    private suspend fun doActs(owner: ColophonEngine, custody: KeyCustody, ownerId: String, acts: List<Map<String, Any?>>) =
+        store(settled(owner, custody, ownerId) { byLaw(owner, custody, ownerId, Json.write(mapOf("operation" to "do", "acts" to acts)), null) }, owner)
+    /**
+     * Makes one [change] on the unlocked owner engine and returns its stores with what it leaves owed, to be written
+     * together: a new vault for every surviving slot where it removed a key, new epochs, and the keys of whoever may now
+     * read. A key that can't be asked here, or a prompt that is dismissed, refuses all of it.
+     */
+    private suspend fun settled(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: suspend () -> Written): List<Store> {
+        suspend fun retiring() = owner.run { it.notices(0uL, emptyList(), emptyList()).vaultRetiring }
+        val retired = retiring()
+        val stores = change().stores.toMutableList()
+        if (retiring()) {
+            val slots = owner.run { it.slots() }
+            if (slots.isNotEmpty() && slotPasskeys(owner).all(custody::holds)) {
+                // The default plans omit PRF slots. Preserve combined slots as one plan each.
+                val plans = slots.map { slot -> SlotPlan(slot.controllers.map { it.id }, slot.label) }
+                stores += owner.execute(custody) { e -> withEntropy(64) { e.beginRotateVault(ownerId, true, plans, it) } }.stores
+            } else if (!retired) throw SessionError.InvalidCommand("Use a device that can confirm the library’s other passkeys to remove this key.")
+        }
+        // The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and
+        // the epochs a reader has not been given.
+        while (true) stores += (owner.executeIfAny(custody) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } ?: break).stores
+        return stores
     }
     private fun waitingChanges(engine: com.luff.colophon.AccountEngine): List<WaitingChange> = WaitingChange.list(engine.lawWaitingJson())
-    /** The changes this device's owner key signed take effect here once their delay has passed. One device does it, so two never race to record the same change. */
-    private suspend fun enactOwnDue(engine: ColophonEngine, then: suspend (Written) -> Unit) {
-        val due = engine.run(::waitingChanges).filter { it.dueMs <= nowMs }
-        if (due.isEmpty()) return
-        val ownerId = ownerId() ?: return
-        for (change in due) if (change.by == ownerId) {
-            try { engine.execute(KeyCustody(mapOf()), then) { it.beginLawEnact(change.id, ByteArray(0)) } }
-            catch (_: AccountException) { /* The delay counts from the home's recording: it is not over yet, or the change can't be made as signed. */ }
+    /**
+     * The changes this device's owner key signed take effect here once their delay has passed, with what they leave owed.
+     * One device does it, so two never race to record the same change. One that would ask a person for a passkey waits for
+     * [enactChange]. Answers whether any took effect.
+     */
+    private suspend fun enactOwnDue(engine: ColophonEngine): Boolean {
+        if (engine.run(::waitingChanges).none { it.dueMs <= nowMs }) return false
+        val ownerId = ownerId() ?: return false
+        if (engine.run { it.controllers() }.firstOrNull { it.id == ownerId }?.form != SignForm.RAW) return false
+        if (engine.run { it.slots() }.none { s -> s.controllers.map { it.id } == listOf(ownerId) }) return false
+        if (enactable(engine, ownerId) { false } == null) return false
+        withOwner { owner, custody, _ -> enactOwnDue(owner, custody, ownerId) { false } }
+        return true
+    }
+    /** The same on an owner engine already unlocked, with the passkeys [holds] names at hand. */
+    private suspend fun enactOwnDue(owner: ColophonEngine, custody: KeyCustody, ownerId: String, holds: (String) -> Boolean) {
+        // Each is judged by the library as the one before left it.
+        while (true) {
+            val change = enactable(owner, ownerId, holds) ?: return
+            store(settled(owner, custody, ownerId) { owner.execute(custody) { it.beginLawEnact(change.id, ByteArray(0)) } }, owner)
         }
     }
-    /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature. */
-    suspend fun enactChange(id: String): SessionSnapshot = gated {
+    /** A due change [ownerId] signed that can take effect now, asking for no passkey but those [holds] names. */
+    private suspend fun enactable(engine: ColophonEngine, ownerId: String, holds: (String) -> Boolean): WaitingChange? =
+        engine.run(::waitingChanges).firstOrNull { change ->
+            change.dueMs <= nowMs && change.by == ownerId && ownerId !in change.dropsKeys &&
+                (change.dropsKeys.isEmpty() || slotPasskeys(engine, change.dropsKeys).all(holds)) &&
+                // Refused: the delay counts from the home's recording, so it may not be over yet; or the change can't be made as signed.
+                try { engine.run { it.beginLawEnact(change.id, ByteArray(0)).close() }; true } catch (_: AccountException) { false }
+        }
+    /** The passkeys a new vault would ask for, once the keys [without] are gone: a slot they are part of goes too. */
+    private suspend fun slotPasskeys(engine: ColophonEngine, without: List<String> = listOf()): List<String> {
+        val passkeys = engine.run { it.controllers() }.filter { it.form == SignForm.WEBAUTHN }.map { it.id }.toSet()
+        return engine.run { it.slots() }.map { s -> s.controllers.map { it.id } }.filter { ids -> ids.none { it in without } }
+            .flatten().filter { it in passkeys }
+    }
+    /** Writes what one owner operation made, all or none. A caller cancelled before this leaves nothing. */
+    private suspend fun store(stores: List<Store>, owner: ColophonEngine) {
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) { persist(stores, owner) }
+    }
+    /**
+     * Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed.
+     * [keeping] are the library's other passkeys and security keys, asked for to rebuild their slots when it removes a key.
+     */
+    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf()): SessionSnapshot = gated {
         if (engine == null) reconcile()
-        withOwner { owner, custody, ownerId ->
-            owner.execute(custody, persistOn(owner)) { it.beginLawEnact(id, ByteArray(0)) }
-            upkeep(owner, custody, ownerId, persistOn(owner))
+        val retained = KeyCustody.of(keeping)
+        withOwner { owner, ownerCustody, ownerId ->
+            val custody = KeyCustody(retained.providers + ownerCustody.providers)
+            store(settled(owner, custody, ownerId) { owner.execute(custody) { it.beginLawEnact(id, ByteArray(0)) } }, owner)
         }
         reconcile()
     }
@@ -811,20 +862,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             suspend fun retiring() = owner.run { it.notices(0uL, emptyList(), emptyList()).vaultRetiring }
             if (removing && retiring()) throw SessionError.InvalidCommand()
             // Stage on the temporary owner so a cancelled prompt leaves the original library intact.
-            val stores = byLaw(owner, custody, ownerId, change, null).stores.toMutableList()
-            if (!held) {
-                if (removing && retiring()) {
-                    // The default plans omit PRF slots. Preserve combined slots as one plan each.
-                    val plans = owner.run { it.slots() }.map { slot ->
-                        SlotPlan(slot.controllers.map { it.id }, slot.label)
-                    }
-                    if (plans.isEmpty()) throw SessionError.InvalidCommand()
-                    stores += owner.execute(custody) { e ->
-                        withEntropy(64) { e.beginRotateVault(ownerId, true, plans, it) }
-                    }.stores
-                }
-                upkeep(owner, custody, ownerId) { stores += it.stores }
-            }
+            val stores = if (held) byLaw(owner, custody, ownerId, change, null).stores
+                else settled(owner, custody, ownerId) { byLaw(owner, custody, ownerId, change, null) }
             currentCoroutineContext().ensureActive()
             checkInputs()
             withContext(NonCancellable) { persist(stores, owner) }
@@ -849,9 +888,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val engine = engine ?: throw SessionError.NotReady()
             val ownerSlots = usableOwnerSlots(engine.run { it.controllers() }, engine.run { it.slots() })
             if (ownerSlots.none { id !in it }) throw SessionError.InvalidCommand("Removing this key would leave no key that changes keys.")
-            engine.run(::waitingChanges).any { id in it.dropsKeys }
+            engine.run(::waitingChanges).firstOrNull { id in it.dropsKeys }
         }
-        if (removing) return gated { reconcile() }
+        if (removing != null) {
+            // Once its wait is over this finishes it, with the passkeys whose lock is made again.
+            return if (removing.dueMs <= nowMs) enactChange(removing.id, keeping) else gated { reconcile() }
+        }
         return performAct("key.remove", Json.write(mapOf("key" to id)), keeping = keeping)
     }
     /** Gives a member already in a new end for its access (`member.access`), signed by the owner key: an access that ended starts again. */
@@ -969,7 +1011,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val outcome = withOwner<HomesAppointment> { owner, ownerCustody, ownerId ->
             val custody = if (adding != null && addedId != null) ownerCustody.merging(addedId, SessionKeys(adding.second)) else ownerCustody
             // Changes of this owner that are due take effect; the others say what they already let in.
-            enactOwnDue(owner, persistOn(owner))
+            enactOwnDue(owner, custody, ownerId, custody::holds)
             val mine = owner.run(::waitingChanges).filter { it.by == ownerId }
             val inFlight = ArrayList<String>()
             // 1. Each home neither current nor pending: its request for this account, checked, and the terms it asks.
@@ -995,7 +1037,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     held != null -> if (held.label != adding.first.label ||
                         (ControllerRole.CONTROL in held.roles) != (ControllerRole.CONTROL in adding.first.roles)) throw SessionError.InvalidCommand()
                     waiting != null -> {
-                        if (waiting.addsKeys.first { it.id == addedId }.label != adding.first.label) throw SessionError.InvalidCommand()
+                        if (waiting.addsKeys.first { it.id == addedId }.label != adding.first.label ||
+                            (addedId in waiting.addsOwners) != (ControllerRole.CONTROL in adding.first.roles)) throw SessionError.InvalidCommand()
                         inFlight.add(waiting.id)
                     }
                     else -> add = adding.first
@@ -1604,8 +1647,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val at = nowMs
         engine.run { it.advance(at) }
         withContext(NonCancellable) { for (written in engine.run { it.recordDue() }) persist(written) }
-        enactOwnDue(engine) { persist(it) }
-        build()
+        if (enactOwnDue(engine)) reconcile() else build()
     }
     /** How many homes hold a verified receipt for `object`, and how many the account names. */
     suspend fun receipts(obj: String, vetoOf: String? = null): Triple<Int, Int, Boolean> = onLane {

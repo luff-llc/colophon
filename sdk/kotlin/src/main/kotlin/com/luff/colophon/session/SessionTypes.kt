@@ -251,6 +251,8 @@ data class WaitingChange(
     val widens: List<String>,
     /** The library's own keys it adds. */
     val addsKeys: List<Key>,
+    /** Those of [addsKeys] that may change the library's rules; the others only let someone in. */
+    val addsOwners: List<String>,
     /** The library's own keys it removes. */
     val dropsKeys: List<String>,
     /** It changes which homes keep the library, or which one orders it. */
@@ -266,7 +268,7 @@ data class WaitingChange(
             fun texts(name: String) = m[name] as List<String>
             fun keys(name: String) = (m[name] as List<List<String>>).map { (id, label) -> Key(id, label) }
             WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), (m["due_ms"] as Number).toLong(),
-                m["recovery"] as Boolean, keys("admits"), texts("removes"), texts("widens"), keys("adds_keys"), texts("drops_keys"),
+                m["recovery"] as Boolean, keys("admits"), texts("removes"), texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("drops_keys"),
                 m["homes"] as Boolean, texts("home_endpoints"))
         }
     }

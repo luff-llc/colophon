@@ -592,6 +592,10 @@ impl Account {
             return self.begin_act(act, args, Vec::new(), signers, seed);
         }
         let (_, carried) = self.act_members(act, args, seed, &mut Vec::new())?;
+        require(
+            !carried.members.is_empty() || !carried.access.is_empty(),
+            "member.access: its terms already give that. Only a key that may change the law lifts the law's limit",
+        )?;
         st.check_admit(act, &carried, signers, self.now_ms.max(st.last_issued_ms()))?;
         self.law_evidence(
             LawChange::Admit(act.to_owned()),
@@ -650,6 +654,10 @@ impl Account {
             }
             let change =
                 named::build(&built.law, st.account().as_str(), act, &args).map_err(refused)?;
+            require(
+                act != "member.access" || !carried.access.is_empty() || change.law != built.law,
+                "member.access: no change",
+            )?;
             built.law = change.law;
             built.carried.accounts.extend(change.created);
             built.carried.founded.extend(change.nonces);
@@ -708,17 +716,17 @@ impl Account {
                             .ok_or_else(|| malformed("member.access: \"expires\" is a date"))?,
                     ),
                 };
-                carried
-                    .access
-                    .push(crate::v05::write::records::member_access(
-                        &self.writable_objects(),
-                        self.now_ms,
-                        member,
-                        records,
-                        expires,
-                        &self.d.keys,
-                        seed,
-                    )?);
+                // What its terms already give is the law's alone to let up: the entry carries the rest.
+                let give = crate::v05::write::records::member_access(
+                    &self.writable_objects(),
+                    self.now_ms,
+                    member,
+                    records,
+                    expires,
+                    &self.d.keys,
+                    seed,
+                )?;
+                carried.access.extend(give);
                 // A member the law holds to less, or lets in for less long, is let up to what
                 // it is given here.
                 let mut module = json!({ "member": member, "scope": {} });

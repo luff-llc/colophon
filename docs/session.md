@@ -190,7 +190,8 @@ that holds its own verified revocation is `denied`, as before.
     done when a current home, or one a waiting change of this owner lets in, names its configured endpoint, whatever member
     the home answers with later; its `request` is called only while none does, and a request that names another account or
     does not name the configured endpoint is refused before anything is signed. The key is done when the library, or a
-    waiting change of this owner, has it: the same key with another label or standing is refused, not skipped. The slot is
+    waiting change of this owner, has it: the same key with another label or standing (`WaitingChange.addsOwners`) is refused,
+    not skipped. The slot is
     done when a slot has exactly the new key as its holder (a combined slot does not count). `insecureHome` for a home that
     is not `https`; `invalidCommand` for a home that is not current and has no `request`, for a request bound elsewhere, and
     for a key already present with another label or standing.
@@ -199,6 +200,9 @@ that holds its own verified revocation is `denied`, as before.
     `HomesAppointment.Done` or `HomesAppointment.Pending(changes)`.
 * **Every other change of keys, homes and access** is one signed change of law too: `performAct(_:arguments:)` takes an act of
   the library's law and its arguments, such as `performAct("home.remove", arguments:)` with `{"home": id}`.
+  * **A change that waited** is put in force by the device that signed it, with everything it leaves owed (new epochs, the
+    keys of whoever may now read, a new vault after a removed key), in one save. One that needs a person to confirm a
+    passkey stays in `notices.waiting` until `enactChange(_:keeping:)` is called with the library's other passkeys.
 
 ## Refresh and the exchange with each home
 

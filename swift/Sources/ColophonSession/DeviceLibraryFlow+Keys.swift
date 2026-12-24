@@ -518,18 +518,20 @@ extension DeviceLibraryFlow {
                     terms[index]["kinds"] = kinds
                 }
             }
-            if ends != had {
-                let renew = ends ?? Self.date(Self.noEndMs)
-                guard let had, renew > had else { throw SessionError.invalidCommand }
+            let renew = ends == had ? nil : ends ?? Self.date(Self.noEndMs)
+            if let renew { guard let had, renew > had else { throw SessionError.invalidCommand } }
+            guard renew != nil || !records.isEmpty else { return }
+            let delay = await session.changeDelay()
+            if records.isEmpty, let renew {
                 try await session.renewAccess(memberID: id, until: renew, reviewed: grant, extendingActive: true)
+            } else {
+                // One change of law: where changes wait, a second one would be judged without the first.
+                var change: [String: Any] = ["member": id, "records": terms]
+                if let renew { change["expires"] = try accountFormatDate(ms: Int64((renew.timeIntervalSince1970 * 1000).rounded())) }
+                try await session.editAccess(arguments: JSONSerialization.data(withJSONObject: change, options: [.sortedKeys]), reviewed: grant)
             }
-            if !records.isEmpty {
-                let arguments = try JSONSerialization.data(withJSONObject: ["member": id, "records": terms], options: [.sortedKeys])
-                let delay = await session.changeDelay()
-                try await session.editAccess(arguments: arguments, reviewed: grant)
-                if delay > 0 {
-                    notice = LibraryNotice(kind: .accessWaiting(name: member.label, until: settings.now().addingTimeInterval(delay)))
-                }
+            if delay > 0 {
+                notice = LibraryNotice(kind: .accessWaiting(name: member.label, until: settings.now().addingTimeInterval(delay)))
             }
             if session.hasConfiguredHomes { await session.syncNow() }
         }

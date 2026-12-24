@@ -82,6 +82,7 @@ public enum GateModel {
             lines.append(ownChange ? NoticeWords.madeHere : "Made by " + name(change.by) + ".")
             lines.append("It takes effect " + LibraryFlowWords.when(DeviceLibraryFlow.date(change.dueMs), now: now) + ".")
             if notices.mayCancelWaiting, !ownChange { lines.append(NoticeWords.stopIt(before: change.dueMs, now: now)) }
+            if notices.mayCancelWaiting, notices.waiting.count > 1 { lines.append(NoticeWords.stopsAll) }
             lines.append(NoticeWords.waiting)
             let controls = notices.mayCancelWaiting ? [GateControl(.cancelChanges, LibraryFlowWords.StopChange.button, "library.notice.cancel.\(change.id.prefix(8))", .destructive)] : []
             let title = ownKey ? NoticeWords.yourKeyWaiting

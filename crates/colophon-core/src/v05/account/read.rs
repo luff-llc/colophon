@@ -162,9 +162,11 @@ pub struct WaitingLaw {
     pub by: String,
     /// When it was signed, ms.
     pub issued_ms: i64,
-    /// The earliest it can take effect, ms: signed plus the law's delay. The home's recording
-    /// may come a little after signing, and the delay counts from that.
+    /// When it can take effect, ms: the ordering home's recording plus the law's delay. Until
+    /// this device holds that recording (`recorded`) it counts from signing, the earliest it can be.
     pub due_ms: i64,
+    /// Whether this device holds the home's recording.
+    pub recorded: bool,
     /// A recovery (it waits the recovery delay).
     pub recovery: bool,
     /// The keys it lets in: `(ID, label)`.
@@ -175,6 +177,8 @@ pub struct WaitingLaw {
     pub widens: Vec<String>,
     /// The library's own keys it adds: `(ID, label)`.
     pub adds_keys: Vec<(String, String)>,
+    /// Those of `adds_keys` that may change the law; the others only let someone in.
+    pub adds_owners: Vec<String>,
     /// The library's own keys it removes.
     pub drops_keys: Vec<String>,
     /// It changes which homes keep the library, or which one orders it.
@@ -1740,7 +1744,12 @@ impl Account {
     pub fn law_waiting(&self) -> Vec<WaitingLaw> {
         let st = self.d.auth.state();
         let law = st.law_in_force();
-        st.waiting_proposals()
+        let waiting = st.waiting_proposals();
+        if waiting.is_empty() {
+            return Vec::new();
+        }
+        let recorded = st.proposals_recorded(&self.d.effective);
+        waiting
             .into_iter()
             .map(|(id, by, issued_ms, v)| {
                 let recovery = v["operation"] == "proposeRecovery";
@@ -1770,7 +1779,7 @@ impl Account {
                         .collect()
                 };
                 let proposed = st.proposed_law(&id).ok().map(|(law, _)| law);
-                let adds_keys = list("keys")
+                let adds_keys: Vec<(String, String)> = list("keys")
                     .iter()
                     .filter_map(|key| {
                         let mut key = key.clone();
@@ -1779,15 +1788,22 @@ impl Account {
                         Some((key.id(), key.label().to_owned()))
                     })
                     .collect();
+                let adds_owners = proposed.as_ref().map_or_else(Vec::new, |next| {
+                    let owners = next.amend.keys();
+                    let added = adds_keys.iter().map(|(id, _)| id.clone());
+                    added.filter(|id| owners.contains(id)).collect()
+                });
                 let drops_keys = proposed.as_ref().map_or_else(Vec::new, |next| {
                     own_keys(law).difference(&own_keys(next)).cloned().collect()
                 });
                 let homes = proposed.is_some_and(|next| moves_homes(law, &next));
+                let recorded_ms = recorded.get(&id).copied();
                 WaitingLaw {
                     id,
                     by,
                     issued_ms,
-                    due_ms: issued_ms.saturating_add(
+                    recorded: recorded_ms.is_some(),
+                    due_ms: recorded_ms.unwrap_or(issued_ms).saturating_add(
                         i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX),
                     ),
                     recovery,
@@ -1795,6 +1811,7 @@ impl Account {
                     removes: ids("removed"),
                     widens: ids("access"),
                     adds_keys,
+                    adds_owners,
                     drops_keys,
                     homes,
                     home_endpoints: requests

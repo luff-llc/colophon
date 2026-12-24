@@ -475,8 +475,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         val d = key.keyDescriptor()
         worker.addController(ControllerSpec(d, label, roles, d.form == SignForm.WEBAUTHN, null, listOf()), key)
     } }
-    /** Puts a waiting change of law in force once it is due (`notices.waiting`). */
-    suspend fun enactChange(id: String) = syncMutex.withLock { owner { worker.enactChange(id) } }
+    /**
+     * Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by
+     * itself, unless the change removes a key and [keeping], the library's other passkeys, must confirm their new lock.
+     */
+    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf()) = syncMutex.withLock { owner { worker.enactChange(id, keeping) } }
     /** Calls off every waiting change of law. */
     suspend fun cancelChanges() = syncMutex.withLock { owner { worker.cancelChanges() } }
     /**

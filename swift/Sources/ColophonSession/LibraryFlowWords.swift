@@ -536,7 +536,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return until <= now ? "Ready to finish adding" : "Waiting: becomes a key \(Self.when(until, now: now))"
         }
         var parts: [String] = []
-        if key.isBeingRemoved { parts.append(key.removingAt.map { "being removed: gone \(Self.when($0, now: now))" } ?? "being removed") }
+        if key.isBeingRemoved { parts.append(key.removingAt.map { $0 <= now ? "being removed: remove it again to finish" : "being removed: gone \(Self.when($0, now: now))" } ?? "being removed") }
         if let made = key.made { parts.append("made \(Self.day(made, now: now))") }
         if let used = key.lastUsed { parts.append("used \(Self.day(used, now: now))") }
         return Self.sentenceCase(parts.joined(separator: " · "))
@@ -621,7 +621,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// Asked before a key on this device stops a change that is waiting to take effect.
     public enum StopChange {
         public static let title = "Stop this change?"
-        public static let message = "It won’t take effect. If you didn’t make it, check your keys and devices afterwards."
+        public static let message = "It won’t take effect, and neither will any other change that is waiting. If you didn’t make it, check your keys and devices afterwards."
         public static let button = "Stop This Change"
     }
 

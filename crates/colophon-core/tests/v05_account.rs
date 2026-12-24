@@ -6689,3 +6689,38 @@ fn while_changes_wait_the_home_that_orders_them_stays_and_has_no_end() {
     change_law(&mut f, LawChange::Amend(ends));
     assert_eq!(law_in_force(&f).amend_delay, 0);
 }
+
+#[test]
+fn access_gives_back_what_only_the_law_held_down() {
+    let (mut f, writer) = with_writer();
+    limit_writer(&mut f, &writer, 48, "read");
+    let give = json!({"member": writer, "records": [{"namespace": "notes", "access": "write"}]});
+    assert!(!do_act(&mut f, "member.access", give.clone()));
+    member_writes(&mut f, &writer, "b2", "Second");
+    assert_eq!(shown(&f), [true, true, false]);
+    // Its terms and the law both give it now.
+    let again = f.account.begin_act("member.access", &give, vec![], std::slice::from_ref(&f.d), None);
+    assert!(again.unwrap_err().detail().contains("no change"));
+}
+
+#[test]
+fn a_waiting_change_is_due_a_wait_after_its_home_recorded_it() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
+    for (n, standing) in [(61, "owner"), (62, "approve")] {
+        let id = f.host.identity(n);
+        let descriptor = f.host.raw_controller(&id, "New phone", &["approve"]);
+        assert!(do_act(&mut f, "device.add", json!({"key": descriptor, "standing": standing})));
+        let waiting = f.account.law_waiting().into_iter().find(|w| w.adds_keys[0].0 == id).unwrap();
+        assert_eq!(waiting.adds_owners.contains(&id), standing == "owner");
+        assert!(!waiting.recorded);
+        assert_eq!(waiting.due_ms, waiting.issued_ms + HOUR);
+        f.account.advance(f.account.now_ms() + 60_000).unwrap();
+        let recorded = f.account.now_ms();
+        record_head(&mut f, &home);
+        let waiting = f.account.law_waiting().into_iter().find(|w| w.id == waiting.id).unwrap();
+        assert!(waiting.recorded);
+        assert_eq!(waiting.due_ms, recorded + HOUR);
+    }
+}

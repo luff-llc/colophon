@@ -67,6 +67,8 @@ data class LibraryKey(
     /** Added by a change still waiting out the library's delay: not a key yet, until [waitingUntilMs]. */
     val isWaiting: Boolean = false,
     val waitingUntilMs: Long? = null,
+    /** In the library, but it can't unlock it yet: `finishWaitingKey` gives it its own way in. */
+    val isUnfinished: Boolean = false,
     /** A removal of this key waits; it stops being a key at [removingAtMs], when known. */
     val isBeingRemoved: Boolean = false,
     val removingAtMs: Long? = null,

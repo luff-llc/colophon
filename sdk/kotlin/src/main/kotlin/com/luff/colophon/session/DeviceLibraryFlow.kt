@@ -6,6 +6,7 @@ import com.luff.colophon.ControllerRole
 import com.luff.colophon.HomeStatus
 import com.luff.colophon.SignForm
 import com.luff.colophon.accountCheckLibraryExpiry
+import com.luff.colophon.accountFormatDate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -652,7 +653,7 @@ class DeviceLibraryFlow(
             devices = devices(sessionState),
             access = access(sessionState),
             homes = homes(sessionState),
-            protection = protection(keys),
+            protection = protection(keys, sessionState),
             canChangeKeys = canChange,
             libraryAddress = sessionState.libraryId?.let { id -> note?.home?.let { LibraryAddress(id, it).toString() } },
             devicesAsking = if (!canChange) listOf() else sessionState.requests.filter { it.kind == AccountMemberKind.DEVICE }
@@ -666,6 +667,7 @@ class DeviceLibraryFlow(
     private fun keys(st: SessionState): List<LibraryKey> {
         val waitingChanges = st.notices.waiting
         val dates = _entryDates.value
+        val waiting = waitingKey()
         val rows = st.libraryKeys.filter { !it.provisional }.map { c ->
             val kind = when {
                 c.form == SignForm.WEBAUTHN -> if (c.key.rp == settings.relyingParty) LibraryKey.Kind.PASSKEY else LibraryKey.Kind.SECURITY_KEY
@@ -673,13 +675,14 @@ class DeviceLibraryFlow(
                 else -> LibraryKey.Kind.OTHER_DEVICE
             }
             val removal = waitingChanges.firstOrNull { c.id in it.dropsKeys }
+            // In the library but without its own way to unlock it: not finished until Finish gives it one.
+            val unfinished = c.id == waiting?.id && !c.hasSlot
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
-                changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended,
+                changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
                 isBeingRemoved = removal != null, removingAtMs = removal?.dueMs)
         }.toMutableList()
         // The key this app is still adding is not one yet: shown as waiting, with its date.
-        val waiting = waitingKey()
         if (waiting != null && rows.none { it.id == waiting.id }) {
             rows.add(LibraryKey(waiting.id, waiting.kind, waiting.name, null, changesKeys = false, isLastOwner = false,
                 isWaiting = true, waitingUntilMs = waitingChanges.addingAt(waiting.id)))
@@ -723,8 +726,10 @@ class DeviceLibraryFlow(
         }.sortedByDescending { it.isMain }
     }
 
-    private fun protection(keys: List<LibraryKey>): LibraryProtection {
-        val owners = keys.filter { it.changesKeys && !it.isWaiting }
+    private fun protection(keys: List<LibraryKey>, st: SessionState): LibraryProtection {
+        // A passkey or security key brings the library back only once it can unlock it alone.
+        val unlocks = st.libraryKeys.filter { it.form != SignForm.WEBAUTHN || it.hasSlot }.map { it.id }.toSet()
+        val owners = keys.filter { it.changesKeys && !it.isWaiting && it.id in unlocks }
         return when {
             owners.any { it.kind == LibraryKey.Kind.PASSKEY } -> LibraryProtection.PASSKEY
             owners.isNotEmpty() && owners.all { it.kind == LibraryKey.Kind.SECURITY_KEY } -> LibraryProtection.SECURITY_KEYS_ONLY
@@ -905,10 +910,14 @@ class DeviceLibraryFlow(
             endsMs != had || had < now -> endsMs
             else -> null
         }
-        if (renew != null) session.renewAccess(id, renew)
-        if (records.isNotEmpty()) {
+        if (renew != null || records.isNotEmpty()) {
             val waitsUntil = delayEnd(session)
-            session.performAct("member.access", Json.write(mapOf("member" to id, "records" to records)))
+            // One change of law: where changes wait, a second one would be judged without the first.
+            val change = buildMap<String, Any?> {
+                put("member", id); put("records", records)
+                if (renew != null) put("expires", accountFormatDate(renew))
+            }
+            session.performAct("member.access", Json.write(change))
             if (waitsUntil != null) _notice.value = LibraryFlowNotice.AccessWaiting(member.label, waitsUntil)
         }
         if (session.homes.isNotEmpty()) session.syncNow()
@@ -947,7 +956,7 @@ class DeviceLibraryFlow(
     /** Removes key [id]; never the last key that changes keys. A removal that waits says until when. */
     suspend fun removeKey(id: String) = act {
         val session = openSession()
-        val key = keys(session.state.value).firstOrNull { it.id == id && !it.isWaiting } ?: throw SessionError.InvalidCommand()
+        val key = keys(session.state.value).firstOrNull { it.id == id && (!it.isWaiting || it.isUnfinished) } ?: throw SessionError.InvalidCommand()
         if (key.isLastOwner) { _notice.value = LibraryFlowNotice.LastKey; return@act }
         removeKeyNow(session, key)
         refreshDates(session)

@@ -814,43 +814,81 @@ export class SessionWorker {
   private formOf(owner: ColophonEngine, id: string): glue.SignForm {
     return plain<Controller[]>(owner.run(e => e.controllers())).find(c => c.id === id)?.form ?? glue.SignForm.Raw;
   }
-  /** One change of law (`law_statement`'s JSON) by the owner key: it signs the statement, then the entry. What the change leaves owed follows. */
+  /** One change of law (`law_statement`'s JSON) by the owner key: it signs the statement, then the entry. What the change leaves owed is stored with it. */
   private async byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: string, change: string, waiting: AbortSignal, check: () => void = () => {}): Promise<void> {
     const vote = await this.vote(custody, ownerId, this.formOf(owner, ownerId), owner.run(e => e.law_statement(change, [], [ownerId])), waiting);
     check();
-    await owner.execute(custody, e => withEntropy(32, entropy => e.begin_law(change, [], [ownerId], [vote], entropy)),
-      written => { check(); return this.persist(written.stores, owner); }, waiting);
-    await this.upkeep(owner, custody, ownerId, waiting);
+    await this.settled(owner, custody, ownerId, waiting, e => withEntropy(32, entropy => e.begin_law(change, [], [ownerId], [vote], entropy)), check);
+  }
+  /**
+   * Makes one change on the unlocked owner engine and stores it in one write with what it leaves owed: a new vault for
+   * every surviving slot where it removed a key, new epochs, and the keys of whoever may now read. A key that can't be
+   * asked here, or a prompt that is dismissed, refuses all of it.
+   */
+  private async settled(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal,
+    change: (engine: glue.AccountEngine) => glue.AccountAction, check: () => void = () => {}): Promise<void> {
+    const stores: Store[] = [];
+    const run = async (begin: (engine: glue.AccountEngine) => glue.AccountAction | undefined): Promise<boolean> => {
+      const written = await owner.execute(custody, begin, undefined, waiting);
+      if (written) stores.push(...written.stores);
+      return written !== undefined;
+    };
+    const retired = this.vaultRetiring(owner);
+    await run(change);
+    if (this.vaultRetiring(owner)) {
+      const slots = plain<SlotInfo[]>(owner.run(e => e.slots()));
+      const asked = slots.filter(s => s.kind !== glue.SlotKind.Sealed).flatMap(s => s.controllers).filter(c => this.formOf(owner, c.id) === glue.SignForm.Webauthn);
+      if (slots.length > 0 && asked.every(c => custody.holds(c.id))) {
+        // The default plan keeps sealed slots only. Name every surviving slot.
+        await run(e => withEntropy(64, entropy => e.begin_rotate_vault(ownerId, true, slots.map(s => new glue.SlotPlan(s.controllers.map(c => c.id), s.label)), entropy)));
+      } else if (!retired) throw new SessionError('invalidCommand', { message: 'Use a device that can confirm the library’s other passkeys to remove this key.' });
+    }
+    while (await run(e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy))));
+    throwIfAborted(waiting);
+    check();
+    await this.persist(stores, owner);
+  }
+  private vaultRetiring(engine: ColophonEngine): boolean {
+    return plain<Notices>(engine.run(e => e.notices(0n, [], []))).vaultRetiring;
   }
   private act(owner: ColophonEngine, custody: KeyCustody, ownerId: string, acts: { act: string; args: unknown }[], waiting: AbortSignal): Promise<void> {
     return this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'do', acts }), waiting);
-  }
-  /** The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and the epochs a reader has not been given. */
-  private async upkeep(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal): Promise<void> {
-    while (await owner.execute(custody, e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)), this.persistOn(owner), waiting));
   }
   /** Lets in the key that signed the request `raw`, spending `pairing`. */
   private async approveByLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: string, raw: Uint8Array, terms: string, pairing: glue.AccountPairing, waiting: AbortSignal): Promise<void> {
     const vote = await this.vote(custody, ownerId, this.formOf(owner, ownerId), owner.run(e => e.approve_statement(raw, terms, [ownerId])), waiting);
     await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(raw, terms, [ownerId], [vote], pairing, entropy)), this.persistOn(owner), waiting);
   }
-  /** The changes this device's owner key signed take effect here once their delay has passed. One device does it, so two never race to record the same change. */
+  /**
+   * The changes this device's owner key signed take effect here once their delay has passed, with what they leave owed.
+   * One device does it, so two never race to record the same change. One that would ask a person for a passkey waits for
+   * `enactChange`.
+   */
   private async enactOwnDue(engine: ColophonEngine): Promise<void> {
     const due = waitingChanges(engine).filter(c => c.dueMs <= this.nowMs);
     const controller = this.configuration.ownerController;
     if (due.length === 0 || !controller) return;
     const ownerId = await keyIdOf(controller).catch(() => undefined);
-    for (const change of due) if (change.by === ownerId) {
-      // Refused: the delay counts from the home's recording, so it may not be over yet; or the change can't be made as signed.
-      await engine.execute(await KeyCustody.of([]), e => e.begin_law_enact(change.id, NOTHING), written => this.persist(written.stores)).catch(() => {});
+    if (ownerId === undefined || this.formOf(engine, ownerId) !== glue.SignForm.Raw) return;
+    for (const change of due) if (change.by === ownerId && this.enactsAlone(engine, change, ownerId)) {
+      await this.withOwner(undefined, (owner, custody, id, waiting) => this.settled(owner, custody, id, waiting, e => e.begin_law_enact(change.id, NOTHING)));
+      // The next one is judged by the library as it is now.
+      await this.reconcile();
+      if (this.engine) engine = this.engine; else return;
     }
   }
-  /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature. */
+  /** Whether a due change can take effect now, by the owner's silent key alone. */
+  private enactsAlone(engine: ColophonEngine, change: WaitingChange, ownerId: string): boolean {
+    const slots = plain<SlotInfo[]>(engine.run(e => e.slots()));
+    if (change.dropsKeys.includes(ownerId) || !slots.some(s => s.controllers.length === 1 && s.controllers[0]!.id === ownerId)) return false;
+    if (change.dropsKeys.length > 0 && slots.some(s => s.kind !== glue.SlotKind.Sealed && !s.controllers.some(c => change.dropsKeys.includes(c.id)))) return false;
+    // Refused: the delay counts from the home's recording, so it may not be over yet; or the change can't be made as signed.
+    try { engine.run(e => e.begin_law_enact(change.id, NOTHING)).free(); return true; } catch (error) { if (isAccountFault(error)) return false; throw error; }
+  }
+  /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed. */
   enactChange(id: string, signal?: AbortSignal): Promise<SessionSnapshot> {
-    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
-      await owner.execute(custody, e => e.begin_law_enact(id, NOTHING), this.persistOn(owner), waiting);
-      await this.upkeep(owner, custody, ownerId, waiting);
-    });
+    return this.ownerOperation(signal, (owner, custody, ownerId, waiting) =>
+      this.settled(owner, custody, ownerId, waiting, e => e.begin_law_enact(id, NOTHING)));
   }
   /** Calls off every waiting change of law, signed by the owner key. */
   cancelChanges(signal?: AbortSignal): Promise<SessionSnapshot> {

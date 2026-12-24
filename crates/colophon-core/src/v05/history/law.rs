@@ -1309,6 +1309,20 @@ impl State {
             .collect()
     }
 
+    /// When the ordering home recorded each waiting change, of those `objects` hold a recording of.
+    pub(crate) fn proposals_recorded(&self, objects: &super::Objects) -> BTreeMap<String, i64> {
+        let pending = Pending::parse(&objects.pending);
+        let heads = HeadSet::parse(&objects.heads);
+        let homes = self.constitution.proposal_homes.iter();
+        homes
+            .filter_map(|(id, home)| {
+                let proposal = self.waiting_proposal(id).ok()?;
+                let at = self.recording_time(&proposal, Some(home), &pending, &heads).ok()?;
+                Some((id.clone(), at))
+            })
+            .collect()
+    }
+
     fn waiting_proposal(&self, id: &str) -> Result<Entry> {
         let bytes = self
             .constitution

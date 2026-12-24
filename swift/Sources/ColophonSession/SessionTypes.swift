@@ -417,6 +417,8 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let widens: [String]
     /// The library's own keys it adds.
     public let addsKeys: [Key]
+    /// Those of `addsKeys` that may change the library's rules; the others only let someone in.
+    public let addsOwners: [String]
     /// The library's own keys it removes.
     public let dropsKeys: [String]
     /// It changes which homes keep the library, or which one orders it.
@@ -424,9 +426,9 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
     public init(id: String, by: String, issuedMs: Int64, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [],
-                widens: [String] = [], addsKeys: [Key] = [], dropsKeys: [String] = [], homes: Bool = false, homeEndpoints: [String] = []) {
+                widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], dropsKeys: [String] = [], homes: Bool = false, homeEndpoints: [String] = []) {
         self.id = id; self.by = by; self.issuedMs = issuedMs; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
-        self.removes = removes; self.widens = widens; self.addsKeys = addsKeys; self.dropsKeys = dropsKeys; self.homes = homes
+        self.removes = removes; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.dropsKeys = dropsKeys; self.homes = homes
         self.homeEndpoints = homeEndpoints
     }
     /// `lawWaitingJson`'s rows.
