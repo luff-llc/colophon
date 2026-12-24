@@ -246,7 +246,6 @@ class LibraryFlowWords(
             a.changes.takeIf { it.isNotEmpty() }?.let { "It could change ${it.joinToString(", ")}." },
             a.suggests.takeIf { it.isNotEmpty() }?.let { "It could suggest changes to ${it.joinToString(", ")}; you approve them." },
             readOnly(a.reads, a.changes, a.suggests).takeIf { it.isNotEmpty() }?.let { "It could read ${it.joinToString(", ")}." },
-            *a.services.map { s -> "It can sign for ${s.audience} — ${if (s.purposes == listOf("*")) "all purposes" else s.purposes.joinToString(", ")}." }.toTypedArray(),
             a.endsMs?.let { "Its access ends ${onDay(it, nowMs)}." } ?: "Its access has no end until you remove it.",
             "Only let it in if you just asked for this on your own device.",
             a.check?.let {

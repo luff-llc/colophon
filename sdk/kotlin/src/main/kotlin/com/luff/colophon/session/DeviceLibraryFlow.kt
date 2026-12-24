@@ -829,7 +829,7 @@ class DeviceLibraryFlow(
             return@withLock null
         }
         _letInProblem.value = null
-        val asking = DeviceAsking(r.id, r.label, kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA, services = r.services)
+        val asking = DeviceAsking(r.id, r.label, kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA)
         pendingApproval = PendingApproval(asking, r, pairing)
         asking
     }
@@ -859,8 +859,8 @@ class DeviceLibraryFlow(
         if (asked != null && (asking.endsMs == null || asking.endsMs > asked)) throw SessionError.InvalidCommand()
         pendingApproval = null
         val expires = asking.endsMs?.let { com.luff.colophon.accountFormatDate(it) }
-        // The services it asked for are on the screen the person allowed ([DeviceAsking.services]), so they are given.
-        session.approve(approval.request, approval.pairing, ServiceGrant(services = null, expires = expires))
+        // The screen doesn't list the services a request asks to sign for, so none is given, with an end or without one.
+        session.approve(approval.request, approval.pairing, ServiceGrant(services = listOf(), expires = expires))
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
         if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
         refreshDates(session)

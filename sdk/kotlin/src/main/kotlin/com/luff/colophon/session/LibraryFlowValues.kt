@@ -136,8 +136,6 @@ data class DeviceAsking(
      * ([DeviceLibraryFlow.confirmCheck], [DeviceLibraryFlow.checksDiffer]) before [DeviceLibraryFlow.allow].
      */
     val comparesCheck: Boolean = false,
-    /** What it asks to sign for. [DeviceLibraryFlow.allow] gives it, so the screen lists it. */
-    val services: List<ServiceTerms> = listOf(),
 ) {
     enum class Kind { DEVICE, APP, AGENT }
 }

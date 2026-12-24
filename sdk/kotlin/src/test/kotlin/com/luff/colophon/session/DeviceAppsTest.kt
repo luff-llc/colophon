@@ -7,6 +7,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -343,21 +344,22 @@ class DeviceAppsTest {
             asking.checkAgain()
             assertIs<LibraryFlowState.Open>(asking.state.value, "${asking.notice.value}")
 
-            // What it asks to sign for is on the screen, and Let In gives it, with an end or without one.
+            // The screen doesn't list what a request asks to sign for, so Let In gives none of it, also with an end.
             val service = ServiceTerms("https://door.test/v1/provision", listOf("home.provision"))
-            val rig = Device(medium = made.first().medium, namespaces = listOf(), services = listOf(service),
-                homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false)
-            try {
-                rig.session.restore()
-                val request = assertNotNull(owner.read(P256.base64url(rig.session.exportRequest()), RequestSource.RELAYED), "${owner.letInProblem.value}")
-                assertEquals(listOf(service), request.services)
-                assertTrue(words.asking(request).lines.any { service.audience in it && "home.provision" in it })
-                owner.confirmCheck(request)
-                owner.allow(request)
-                assertEquals(null, owner.notice.value)
-                settle(rig.session)
-                rig.session.signCall(service.audience, "home.provision", "{}")
-            } finally { rig.close() }
+            for (endsMs in listOf(null, System.currentTimeMillis() + 3_600_000)) {
+                val rig = Device(medium = made.first().medium, services = listOf(service),
+                    homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false)
+                try {
+                    rig.session.restore()
+                    val request = assertNotNull(owner.read(P256.base64url(rig.session.exportRequest()), RequestSource.RELAYED), "${owner.letInProblem.value}")
+                    owner.confirmCheck(request)
+                    owner.allow(request.copy(endsMs = endsMs))
+                    assertEquals(null, owner.notice.value)
+                    settle(rig.session)
+                    assertEquals("refused:outOfScope",
+                        assertFailsWith<com.luff.colophon.AccountException.Refused> { rig.session.signCall(service.audience, "home.provision", "{}") }.code)
+                } finally { rig.close() }
+            }
 
             // A request this app's camera read needs no comparison, and five that nobody confirmed close the hour.
             val (_, third) = ask("Fawn")
