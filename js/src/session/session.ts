@@ -404,9 +404,11 @@ export class ColophonSession {
   /**
    * Puts a waiting change of law in force once it is due (`notices.waiting`). Where it removes a key, the lock that key
    * opened is replaced, so every passkey that stays has to be asked: `keeping` names those the configuration doesn't.
+   * Where it ends someone's writing, it syncs with every home first and is refused if they wrote since the change was
+   * signed. Call it off and make it again to keep that, or pass `asSigned` to leave it out.
    */
-  enactChange(id: string, keeping: readonly AsyncKeyProvider[] = []): Promise<void> {
-    return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, keeping, signal)));
+  enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], asSigned = false): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, keeping, signal, asSigned)));
   }
   /** Calls off every waiting change of law. */
   cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }
@@ -590,9 +592,12 @@ export class ColophonSession {
   /** `record_due` on a schedule: transitions that came due are recorded without waiting for a pass. */
   private startDueLoop(): void {
     if (this.dueTimer !== undefined || this.life.signal.aborted) return;
+    let running = false;
     this.dueTimer = setInterval(() => {
-      if (this.phase.kind !== 'ready') return;
-      this.worker.recordDue().then(s => this.apply(s), error => { if (!this.life.signal.aborted) this.handleCommandError(error); });
+      if (running || this.phase.kind !== 'ready') return;
+      running = true;
+      this.queueSync(() => this.worker.recordDue()).then(s => this.apply(s), error => { if (!this.life.signal.aborted) this.handleCommandError(error); })
+        .finally(() => { running = false; });
     }, 60_000);
     // A timer must not keep a Node or Bun process alive.
     (this.dueTimer as { unref?: () => void }).unref?.();

@@ -478,8 +478,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /**
      * Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by
      * itself, unless the change removes a key and [keeping], the library's other passkeys, must confirm their new lock.
+     * Where it ends someone's writing, it syncs with every home first and is refused if they wrote since the change was
+     * signed. Call it off and make it again to keep that, or pass [asSigned] to leave it out.
      */
-    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf()) = syncMutex.withLock { owner { worker.enactChange(id, keeping) } }
+    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf(), asSigned: Boolean = false) =
+        syncMutex.withLock { owner { worker.enactChange(id, keeping, asSigned) } }
     /** Calls off every waiting change of law. */
     suspend fun cancelChanges() = syncMutex.withLock { owner { worker.cancelChanges() } }
     /**
@@ -658,7 +661,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         dueJob = scope.launch {
             while (isActive) {
                 delay(60_000)
-                if (phase == SessionPhase.Ready) try { apply(worker.recordDue()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                if (phase == SessionPhase.Ready) try { syncMutex.withLock { apply(worker.recordDue()) } } catch (e: CancellationException) { throw e }
+                    // It is tried again; the person can see why it has not happened yet.
+                    catch (e: Exception) { set { copy(lastError = e.message) } }
             }
         }
     }

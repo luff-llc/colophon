@@ -338,7 +338,7 @@ impl Account {
             st.check_wait(law, &carried.members)?;
             if !matches!(change, LawChange::Amend(_)) {
                 let recovery = matches!(change, LawChange::ProposeRecovery(_));
-                st.check_can_come_due(&carried.access, recovery, issued_ms)?;
+                st.check_can_come_due(law, &carried, recovery, issued_ms)?;
             }
             let scopes = self.writing_scopes(law, &carried.accounts);
             if !scopes.is_empty() {

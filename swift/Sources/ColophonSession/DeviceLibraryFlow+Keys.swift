@@ -190,7 +190,7 @@ extension DeviceLibraryFlow {
         let waiting = session.notices.waiting.first { $0.addsKeys.contains { $0.id == held.id } }
         let until = waiting.map { Self.date($0.dueMs) }
         return LibraryPendingKey(name: held.note.label, kind: held.kind, until: until,
-                                 canFinish: waiting == nil || (until.map { $0 <= settings.now() } ?? false))
+                                 canFinish: waiting.map { $0.recorded && Self.date($0.dueMs) <= settings.now() } ?? true)
     }
 
     public var ownKeyIDs: Set<String> {
@@ -455,6 +455,11 @@ extension DeviceLibraryFlow {
         return review
     }
 
+    /// Whether access that ends at `ms` ends when `end` says. The library's rules count in whole seconds.
+    private static func sameEnd(_ ms: Int64?, _ end: Date) -> Bool {
+        abs(date(ms ?? noEndMs).timeIntervalSince(end)) < 1
+    }
+
     public func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result {
         var outcome = LibraryRenewal.Result.reviewAgain
         await manage { session in
@@ -479,9 +484,7 @@ extension DeviceLibraryFlow {
                 return
             }
             let result = try await session.worker.renewalReview(member: review.member)
-            let expected = end.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
-            guard self.session === session, result.sameGrant(as: review),
-                  result.expires == expected else { throw SessionError.staleRevision }
+            guard self.session === session, result.sameGrant(as: review), Self.sameEnd(result.expires, newEnd) else { throw SessionError.staleRevision }
             outcome = .confirmed
         }
         return outcome
@@ -587,7 +590,8 @@ extension DeviceLibraryFlow {
 
     func keySetup(in session: ColophonSession) -> LibraryKeySetup {
         let slotted = Set(session.libraryKeys.filter {
-            $0.hasSlot && !$0.provisional && !$0.suspended && $0.roles.contains(.control)
+            // Its own lock: one it shares with another key doesn't let it open the library alone.
+            session.libraryOwnerSlots.contains([$0.id]) && !$0.provisional && !$0.suspended && $0.roles.contains(.control)
         }.map(\.id))
         let controllers = session.libraryKeys
         return LibraryKeySetup.from(keys(in: session), slotted: slotted, deviceName: thisDeviceRow) { key in

@@ -764,6 +764,7 @@ class DeviceLibraryFlow(
     /** When the waiting change that adds key [id] takes effect, when known. */
     private fun List<WaitingChange>.addingAt(id: String): Long? = firstOrNull { change -> change.addsKeys.any { it.id == id } }?.dueMs
 
+    private val PENDING_KINDS = listOf("passkey", "securitykey")
     private class WaitingKey(val id: String, val name: String, val kind: LibraryKey.Kind)
     private fun waitingKey(): WaitingKey? {
         val o = runCatching { Json.obj(waitingKeyFile.readText()) }.getOrNull() ?: return null
@@ -967,6 +968,11 @@ class DeviceLibraryFlow(
         if (session.homes.isNotEmpty()) session.syncNow()
         if (session.libraryKeys.any { it.id == key.id })
             _notice.value = LibraryFlowNotice.KeyRemovalWaiting(key.name, session.notices.waiting.firstOrNull { key.id in it.dropsKeys }?.dueMs)
+        else if (waitingKey()?.id == key.id) {
+            // It was still being added: nothing is left to finish, and adding one again registers a new one.
+            waitingKeyFile.delete()
+            session.libraryId?.let { account -> for (kind in PENDING_KINDS) File(app.privateDirectory, "library-$kind-$account.pending").delete() }
+        }
     }
 
     // Homes

@@ -1260,6 +1260,8 @@ pub(crate) fn held(s: &Session, mut value: Value, what: &str, proposal: &str) ->
     value["held"] = json!(true);
     value["proposal"] = json!(proposal);
     value["dueAt"] = json!(due.map(format_date));
+    // Until the home recorded the change, that is the earliest it can be.
+    value["recorded"] = json!(waiting.as_ref().is_some_and(|w| w.recorded));
     let (wait, after) = match due.map(crate::words::when) {
         // The wait counts from when the home recorded the change, a little after it was signed.
         Some(when) if waiting.is_some_and(|w| !w.recorded) => (
@@ -1502,6 +1504,12 @@ fn rank(level: &str) -> Option<u8> {
 }
 
 /// `30m`, `12h`, `7d` or `2w` from `now`.
+/// Whether two ends are the same: no end is the last one, and the library's rules count in whole
+/// seconds.
+fn same_end(a: Option<i64>, b: Option<i64>) -> bool {
+    a.unwrap_or(LAST_MS).abs_diff(b.unwrap_or(LAST_MS)) < 1_000
+}
+
 fn expiry(duration: &str, now: i64) -> CliResult<i64> {
     let bad = || usage("--expires is a duration such as 30m, 12h, 7d or 2w");
     let (n, unit) = duration.split_at_checked(duration.len().saturating_sub(1)).ok_or_else(bad)?;
@@ -3769,7 +3777,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         crate::host::apply_law_end(s.engine.account(), &mut current);
         if current.member.id != id
             || effective_scope(&current) != want
-            || current.expires_ms != after_end.filter(|at| *at != LAST_MS)
+            || !same_end(current.expires_ms, after_end)
             || confirmed.records() != reviewed.records()
             || confirmed.services() != reviewed.services()
         {
@@ -4122,13 +4130,16 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     let asked = limits(&built.law);
     let words = asked.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
     if let Some(w) = waiting_for_key(s, id) {
-        // The same request again, its end counted from now as "30d" is, or the same date.
+        // The same request again: its length, counted from when the waiting one was signed, comes
+        // to the same end. Signing came a little after the command began.
         let waits = limits(&account.waiting_law(&w.id)?);
-        let since = u64::try_from((now - w.issued_ms).div_euclid(1_000)).unwrap_or(0) + 1;
+        let length = (end - now).div_euclid(1_000);
+        let slack = (length / 20).clamp(2, 600);
         let same = waits.as_ref().zip(asked).is_some_and(|(have, mut asked)| {
-            let later = asked.expires.zip(have.expires).and_then(|(a, b)| a.checked_sub(b));
+            let signed = w.issued_ms.div_euclid(1_000) + length;
+            let ends = have.expires.and_then(|at| i64::try_from(at).ok());
             asked.expires = have.expires;
-            asked == *have && later.is_some_and(|later| later <= since)
+            asked == *have && ends.is_some_and(|at| (-2..=slack).contains(&(signed - at)))
         });
         if !same {
             return Err(waits_otherwise(label, &w.id));
@@ -4155,19 +4166,19 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     Ok(ok(value, format!("\"{label}\" may let others in now, only to: {words}.")))
 }
 
+/// The entry that gives key `id` its own way to open the library.
+pub(crate) fn own_slot(s: &Session, me: &str, id: &str, label: &str) -> CliResult<colophon_core::v05::account::PendingAction> {
+    let plan = SlotPlan { controllers: vec![id.to_owned()], label: label.to_owned() };
+    Ok(s.engine.account().begin_add_slot_with_signers(&[me.to_owned()], plan, None, fresh()?)?)
+}
+
 /// Gives a key that is in force its own sealed way into the library (its slot), so the device opens the library and
 /// signs for it on its own. Done in the command that made it a key whenever the change took effect at once.
 pub(crate) fn give_key_slot(env: &mut Env, s: &mut Session, me: &str, id: &str, label: &str) -> CliResult<Reply> {
-    let action = s.engine.account().begin_add_slot_with_signers(
-        &[me.to_owned()],
-        SlotPlan {
-            controllers: vec![id.to_owned()],
-            label: label.to_owned(),
-        },
-        None,
-        fresh()?,
-    )?;
-    s.act(action)?;
+    // The change that made it a key usually brought the slot with it.
+    if !s.engine.account().controllers().iter().any(|key| key.id == id && key.has_slot) {
+        s.act(own_slot(s, me, id, label)?)?;
+    }
     s.sync_required(env).map_err(|e| e.with_detail(|detail| {
         format!("{detail}. The key's slot was saved locally. Sync this library and check the key before retrying.")
     }))?;
@@ -4235,7 +4246,7 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             let at = format_date(w.due_ms);
             rows.push(json!({
                 "key": id, "label": label, "changesKeys": false, "willChangeKeys": owner,
-                "thisComputer": *id == me, "hasSlot": false, "waitingUntil": at,
+                "thisComputer": *id == me, "hasSlot": false, "waitingUntil": at, "recorded": w.recorded,
             }));
             lines.push(format!(
                 "{}  {label}, waiting: becomes a key {} {at}{}",
@@ -4251,12 +4262,13 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         let removing = pending
             .iter()
             .find(|w| w.drops_keys.iter().any(|id| id == &k.id))
-            .map(|w| format_date(w.due_ms));
+            .map(|w| (format_date(w.due_ms), w.recorded));
         rows.push(json!({
             "key": k.id, "label": k.label, "form": k.form, "roles": k.roles,
             "addedAt": added, "changesKeys": changes, "thisComputer": k.id == me,
             "provisional": k.provisional, "hasSlot": k.has_slot,
-            "waitingUntil": null, "removingAt": removing,
+            "waitingUntil": null, "removingAt": removing.as_ref().map(|(at, _)| at),
+            "recorded": removing.as_ref().map(|(_, recorded)| recorded),
         }));
         let mut line = format!("{}  {} ({})", &k.id[..k.id.len().min(8)], k.label, key_kind(&k.form));
         if k.id == me {
@@ -4266,8 +4278,9 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             line.push_str(&format!(", added {a}"));
         }
         line.push_str(if changes { ", can change keys" } else { ", opens the library only" });
-        if let Some(at) = &removing {
-            line.push_str(&format!(", being removed: gone at {at}"));
+        if let Some((at, recorded)) = &removing {
+            let when = if *recorded { "at" } else { "no sooner than" };
+            line.push_str(&format!(", being removed: gone {when} {at}"));
         }
         lines.push(line);
     }

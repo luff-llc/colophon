@@ -204,7 +204,15 @@ that holds its own verified revocation is `denied`, as before.
   * **A change that waited** is put in force by the device that signed it, with everything it leaves owed (new epochs, the
     keys of whoever may now read, a new vault after a removed key), in one save. One that needs a person to confirm a
     passkey stays in `notices.waiting` until `enactChange(_:keeping:)` is called with the library's other passkeys. One that
-    gives what this device's key can't open stays there too, for a device whose key can.
+    gives what this device's key can't open stays there too, for a device whose key can (at once, such a change is refused).
+  * **A device key that may change the library** has its own slot from the save that brings it in. A passkey's is made with
+    the person there, by `appointHomes`.
+  * **A change that ends someone's writing** (`endsWriting`) takes in what every home holds before it takes effect. While a
+    home can't be heard it waits. If they wrote since it was signed, it stays waiting: `cancelChanges()` and make it again to
+    keep that, or `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing.
+  * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,
+    the removal takes effect all the same: homes stop serving the member at once, and what is written next stays under the old
+    epoch until a device that may make one syncs. Refusing would leave the member in.
 
 ## Refresh and the exchange with each home
 
@@ -312,7 +320,7 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 * `waiting`: each change of law waiting out the library's delay (`WaitingChange`): the key that signed it, when it is due, whom
   it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges()` calls
   off every waiting change, and `mayCancelWaiting` says whether this device holds a key that may. `enactChange(_:)` puts one in
-  force once it is due; the device that signed it does so by itself. A change is not shown here on the device whose own
+  force once it is due (`recorded`: before a home recorded it, `dueMs` is only the earliest it can be); the device that signed it does so by itself. A change is not shown here on the device whose own
   bring-in it allows.
 * `pending`: transitions of a library from before changes of law, still waiting, with their signers, veto deadline and
   `vetoable`. `veto(_:)` signs a veto, stores it and submits it to every home, retrying until each has receipted it or 300 s

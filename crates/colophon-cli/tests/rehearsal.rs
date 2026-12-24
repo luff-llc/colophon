@@ -664,6 +664,18 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     assert_eq!(restored["readable"], json!(["reading.books", "reading.saved"]));
     assert_eq!(restored["writable"], json!([]));
     assert_eq!(renewed["expires"], format_date(restored["expires_ms"].as_i64().unwrap()));
+
+    // An end in the library's rules counts in whole seconds; renewing that, or with no end, is confirmed all the same.
+    rig.clock.set(rig.clock.get() + 700);
+    rig.owner_ok(&["access", helper, "--until", "1d", "--yes"]);
+    rig.clock.set(rig.clock.get() + 25 * 3_600 * SEC + 300);
+    assert_eq!(current()["readable"], json!([]));
+    rig.owner_ok(&["access", helper, "--until", "2d", "--yes"]);
+    assert_eq!(current()["readable"], json!(["reading.books", "reading.saved"]));
+    rig.clock.set(rig.clock.get() + 49 * 3_600 * SEC);
+    assert_eq!(current()["readable"], json!([]));
+    assert_eq!(rig.owner_ok(&["access", helper, "--until", "never", "--yes"])["expires"], json!(null));
+    assert_eq!(current()["readable"], json!(["reading.books", "reading.saved"]));
 }
 
 #[test]
@@ -1701,6 +1713,7 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     // So does putting the change in force.
     let (desk, request) = asks("Desk", &everything);
     let held = rig.owner_ok(&["keys", "add", &request, "--yes"]);
+    assert_eq!(key_row(&desk).unwrap()["recorded"], held["recorded"]);
     later(&held);
     rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
     assert_eq!(key_row(&desk).unwrap()["hasSlot"], true);
@@ -1717,4 +1730,8 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     for other in [vec!["--unlimited"], [&limits[..], &["60d"]].concat(), [&limits[..], &["10d"]].concat()] {
         assert_eq!(add(&other).unwrap_err().reason(), "conflict", "{other:?}");
     }
+    // Days later it is still that request; one that only happens to end at the same time is another.
+    rig.clock.set(rig.clock.get() + 24 * HOUR);
+    assert_eq!(add(&[&limits[..], &["30d"]].concat()).unwrap().value["proposal"], held["proposal"]);
+    assert_eq!(add(&[&limits[..], &["29d"]].concat()).unwrap_err().reason(), "conflict");
 }

@@ -6814,6 +6814,18 @@ fn a_change_is_only_made_to_wait_if_it_can_take_effect() {
     let f = create_one_controller_no_home();
     assert!(refused(&f, LawChange::Propose(law_in_force(&f))).contains("add a home first"));
 
+    // A home whose time in the law is over records nothing any more.
+    let mut f = create_one_controller_no_home();
+    let home = appoint_home(&mut f);
+    let mut law = law_in_force(&f);
+    let ends = (f.account.now_ms() + HOUR) / 1000;
+    law.grants.iter_mut().find(|g| g.id == home).unwrap().expires = Some(ends as _);
+    change_law(&mut f, LawChange::Amend(law));
+    let same = |f: &Fixture| LawChange::Propose(law_in_force(f));
+    assert!(f.account.begin_law_evidence(same(&f), vec![], std::slice::from_ref(&f.d)).is_ok());
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    assert!(refused(&f, same(&f)).contains("add a home first"));
+
     // More time that would be over before the change could be in force.
     let (mut f, writer) = with_writer();
     appoint_home(&mut f);
@@ -6823,8 +6835,26 @@ fn a_change_is_only_made_to_wait_if_it_can_take_effect() {
         let args = json!({"member": writer, "expires": end});
         f.account.begin_act("member.access", &args, vec![], std::slice::from_ref(&f.d), None)
     };
-    assert!(until(10).unwrap_err().detail().contains("choose a later one"));
+    assert!(until(10).unwrap_err().detail().contains("choose a later end"));
     assert!(until(20).is_ok());
+    // The same of an end in the law, and of a key let in for a while.
+    let id = f.host.identity(63);
+    let limit = |days: i64| {
+        let until = (f.account.now_ms() + days * 24 * HOUR) / 1000;
+        let args = json!({"member": writer, "scope": {"notes": "write"}, "expires": until});
+        f.account.begin_act("member.limit", &args, vec![], std::slice::from_ref(&f.d), None)
+    };
+    assert!(limit(20).is_ok());
+    let admit = |days: i64| {
+        let end = colophon_core::v05::write::format_date(f.account.now_ms() + days * 24 * HOUR);
+        let terms = json!({"records": [{"namespace": "notes", "access": "read"}], "expires": end});
+        let request =
+            request_for(&f, &f.host, &id, "Guest", "agent", terms.clone(), f.account.now_ms());
+        let args = json!({"request": b64(&request.raw), "terms": terms});
+        f.account.begin_act("member.add", &args, vec![], std::slice::from_ref(&f.d), Some([7; 32]))
+    };
+    assert!(admit(10).unwrap_err().detail().contains("choose a later end"));
+    assert!(admit(20).is_ok());
 }
 
 #[test]

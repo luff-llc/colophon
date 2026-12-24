@@ -249,6 +249,8 @@ data class WaitingChange(
     val admits: List<Key>,
     /** The members whose access it ends. */
     val removes: List<String>,
+    /** It ends someone's writing: `enactChange` syncs with every home first, and is refused if they wrote since it was signed. */
+    val endsWriting: Boolean,
     /** The members it gives more. */
     val widens: List<String>,
     /** The library's own keys it adds. */
@@ -270,7 +272,7 @@ data class WaitingChange(
             fun texts(name: String) = m[name] as List<String>
             fun keys(name: String) = (m[name] as List<List<String>>).map { (id, label) -> Key(id, label) }
             WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), m["recorded"] as Boolean, (m["due_ms"] as Number).toLong(),
-                m["recovery"] as Boolean, keys("admits"), texts("removes"), texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("drops_keys"),
+                m["recovery"] as Boolean, keys("admits"), texts("removes"), m["ends_writing"] as Boolean, texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("drops_keys"),
                 m["homes"] as Boolean, texts("home_endpoints"))
         }
     }

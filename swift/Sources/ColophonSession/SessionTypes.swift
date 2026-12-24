@@ -415,6 +415,8 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let admits: [Key]
     /// The members whose access it ends.
     public let removes: [String]
+    /// It ends someone's writing: `enactChange` syncs with every home first, and is refused if they wrote since it was signed.
+    public let endsWriting: Bool
     /// The members it gives more.
     public let widens: [String]
     /// The library's own keys it adds.
@@ -427,10 +429,10 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let homes: Bool
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
-    public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [],
+    public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [], endsWriting: Bool = false,
                 widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], dropsKeys: [String] = [], homes: Bool = false, homeEndpoints: [String] = []) {
         self.id = id; self.by = by; self.issuedMs = issuedMs; self.recorded = recorded; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
-        self.removes = removes; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.dropsKeys = dropsKeys; self.homes = homes
+        self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.dropsKeys = dropsKeys; self.homes = homes
         self.homeEndpoints = homeEndpoints
     }
     /// `lawWaitingJson`'s rows.

@@ -1943,31 +1943,54 @@ impl State {
     }
 
     /// A change that waits is only worth signing if it can take effect: a home has to record it,
-    /// and what it gives must not be over by then.
+    /// and what it gives must not be over by then, by the member's terms or by the law.
     pub(crate) fn check_can_come_due(
         &self,
-        access: &[Value],
+        next: &Law,
+        carried: &Carried,
         recovery: bool,
         issued_ms: i64,
     ) -> Result<()> {
         if !self.is_v1() {
             return Ok(());
         }
+        let home = self.law_recording_home();
         require(
-            self.law_recording_home().is_some(),
+            home.is_some_and(|home| home.expires_ms.is_none_or(|end| end > issued_ms)),
             "a change can wait only while a home records it: add a home first",
         )?;
         let law = self.law_in_force();
         let delay = if recovery { law.recovery_delay } else { law.amend_delay };
-        let due = i64::try_from(delay.saturating_mul(1000))
-            .map_or(i64::MAX, |delay| issued_ms.saturating_add(delay));
-        for item in access {
-            if let Some(ends) = item["expires"].as_str() {
-                require(
-                    crate::v05::encoding::date(ends, "expires")? > due,
-                    "that end comes before the change can take effect: choose a later one",
-                )?;
-            }
+        // The wait counts from the recording, which may come this much later.
+        let due = i64::try_from(delay.saturating_mul(1000)).map_or(i64::MAX, |delay| {
+            issued_ms.saturating_add(RECEIPT_WINDOW).saturating_add(delay)
+        });
+        // The end the member's terms will have, for each member given anything.
+        let mut ends: BTreeMap<String, Option<i64>> = BTreeMap::new();
+        for id in self.members_let_up(next) {
+            let member = self.members.iter().rev().find(|m| m.request.member_id() == id);
+            ends.insert(id, member.and_then(|m| m.expires_ms));
+        }
+        for item in &carried.access {
+            let Some(id) = item["member"].as_str() else { continue };
+            let member = self.members.iter().rev().find(|m| m.request.member_id() == id);
+            let end = match item["expires"].as_str() {
+                Some(end) => Some(crate::v05::encoding::date(end, "expires")?),
+                None => member.and_then(|m| m.expires_ms),
+            };
+            ends.insert(id.to_owned(), end);
+        }
+        for item in &carried.members {
+            let terms = Terms::parse(item["terms"].clone(), TermsKind::Member)?;
+            ends.insert(embedded_request(item)?.member_id(), terms.expires_ms());
+        }
+        for (id, terms) in ends {
+            let grant = colophon_law::modules::grants::member_grant(next, &id);
+            let granted = grant.and_then(|g| g.expires).map(last_ms);
+            require(
+                terms.into_iter().chain(granted).all(|end| end > due),
+                "that access ends before the change can take effect: choose a later end",
+            )?;
         }
         Ok(())
     }

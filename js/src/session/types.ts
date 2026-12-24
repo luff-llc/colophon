@@ -198,6 +198,8 @@ export interface WaitingChange {
   admits: { id: string; label: string }[];
   /** The members whose access it ends. */
   removes: string[];
+  /** It ends someone's writing: `enactChange` syncs with every home first, and is refused if they wrote since it was signed. */
+  endsWriting: boolean;
   /** The members it gives more. */
   widens: string[];
   /** The library's own keys it adds. */
@@ -214,11 +216,11 @@ export interface WaitingChange {
 /** `law_waiting_json`'s rows. */
 export interface WaitingRow {
   id: string; by: string; issued_ms: number; recorded: boolean; due_ms: number; recovery: boolean; admits: [string, string][];
-  removes: string[]; widens: string[]; adds_keys: [string, string][]; adds_owners: string[]; drops_keys: string[]; homes: boolean; home_endpoints: string[];
+  removes: string[]; ends_writing: boolean; widens: string[]; adds_keys: [string, string][]; adds_owners: string[]; drops_keys: string[]; homes: boolean; home_endpoints: string[];
 }
 const named = (rows: [string, string][]): { id: string; label: string }[] => rows.map(([id, label]) => ({ id, label }));
 export const waitingChange = (r: WaitingRow): WaitingChange => ({ id: r.id, by: r.by, issuedMs: BigInt(r.issued_ms), recorded: r.recorded, dueMs: BigInt(r.due_ms),
-  recovery: r.recovery, admits: named(r.admits), removes: r.removes, widens: r.widens, addsKeys: named(r.adds_keys), addsOwners: r.adds_owners, dropsKeys: r.drops_keys, homes: r.homes, homeEndpoints: r.home_endpoints });
+  recovery: r.recovery, admits: named(r.admits), removes: r.removes, endsWriting: r.ends_writing, widens: r.widens, addsKeys: named(r.adds_keys), addsOwners: r.adds_owners, dropsKeys: r.drops_keys, homes: r.homes, homeEndpoints: r.home_endpoints });
 
 /** What a person may be shown about this account that is not content (§17.5, §18). */
 export interface SessionNotices {

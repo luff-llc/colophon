@@ -65,6 +65,38 @@ class WaitingChangesTest {
         } finally { devices.forEach { it.close() }; relay.stop() }
     }
 
+    /** A removal takes in what the homes hold first. It waits while it would lose something, unless the owner says so. */
+    @Test fun aRemovalLosesNothingTheHomesHoldUnlessTheOwnerSaysSo() = runBlocking<Unit> {
+        val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-removal", clockSource = clock)
+        val devices = ArrayList<Device>()
+        try {
+            val owner = Device(homes = listOf(home(relay)), createWithoutHome = false, now = clock).also { devices.add(it) }
+            owner.session.create(); owner.session.stopSync()
+            settle(owner, relay)
+            val phone = Device(medium = MemoryMedium(owner.medium.snapshot().filterKeys { it.startsWith("authority/") }),
+                homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
+            phone.session.restore(); phone.session.stopSync()
+            approveByCode(phone.session, owner.session, """{"records":[{"access":"write","namespace":"notes"}]}""")
+            settle(owner, relay); settle(phone, relay)
+            waitAnHour(owner)
+            owner.session.performAct("device.remove", """{"key":"${phone.session.memberId}"}""")
+            assertTrue(owner.session.notices.waiting.single().endsWriting)
+            settle(owner, relay); settle(phone, relay)
+            // The home has this, and the owner's device does not yet.
+            note(phone.session, "late")
+            settle(phone, relay)
+            now.addAndGet(3_700_000)
+            assertEquals(1, owner.session.worker.recordDue().notices.waiting.size, "the removal would lose it")
+            owner.session.refresh()
+            assertEquals(1, admitted(owner.session, "notes"), "the owner has it now")
+            val id = owner.session.notices.waiting.single().id
+            assertFailsWith<Exception> { owner.session.enactChange(id) }
+            owner.session.enactChange(id, asSigned = true)
+            assertTrue(owner.session.notices.waiting.isEmpty(), "in force as it was signed")
+            assertEquals(0, admitted(owner.session, "notes"), "without what came late")
+        } finally { devices.forEach { it.close() }; relay.stop() }
+    }
+
     /** A removed key's lock is replaced for every key that stays. Where one of those is a passkey, a person confirms it. */
     @Test fun aRemovedKeyTakesItsLockWithIt() = runBlocking<Unit> {
         for (withPasskey in listOf(false, true)) {
@@ -123,6 +155,13 @@ class WaitingChangesTest {
                 owner.session.appointHomes(listOf(), AdditionalController(tablet, "Tablet", listOf(ControllerRole.APPROVE, ControllerRole.CONTROL)))
             }
             assertEquals(pending, owner.session.appointHomes(listOf(), lets))
+            // Nor once it is due: nothing is put in force for another request.
+            settle(owner, relay)
+            now.addAndGet(3_700_000)
+            assertFailsWith<SessionError.InvalidCommand> {
+                owner.session.appointHomes(listOf(), AdditionalController(tablet, "Tablet", listOf(ControllerRole.APPROVE, ControllerRole.CONTROL)))
+            }
+            assertEquals(1, owner.session.notices.waiting.size)
         } finally { owner.close(); relay.stop() }
     }
 }

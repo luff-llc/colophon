@@ -472,9 +472,10 @@ public struct LibraryRenewal: Sendable, Equatable, Decodable {
 
     public var latestEnd: Date? { limit.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
 
+    /// The same access, whatever its end: a renewal moves that, and the library's own limit with it.
     func sameGrant(as other: Self) -> Bool {
         account == other.account && member == other.member && name == other.name && since == other.since
-            && limit == other.limit && records == other.records && services == other.services && remaining == other.remaining
+            && records == other.records && services == other.services && remaining == other.remaining
     }
 }
 

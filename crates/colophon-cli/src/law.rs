@@ -137,7 +137,9 @@ impl Session {
             let owed = s.engine.account().owed_shares().into_iter().filter(|o| !o.provisional);
             owed.map(|o| (o.member, o.namespace, o.epoch)).collect()
         };
-        let (waited, owed_before) = (self.engine.account().law_waiting().len(), owed(self));
+        let owed_before = owed(self);
+        let keys: std::collections::BTreeSet<_> =
+            self.engine.account().controllers().into_iter().map(|c| c.id).collect();
         let mut stores = self.stage_action_with(action, others)?;
         let me = self.id().to_owned();
         let signers = std::slice::from_ref(&me);
@@ -184,10 +186,19 @@ impl Session {
                 .begin_rekey(&ends, signers, fresh()?)?;
             stores.extend(self.stage_action(rekey)?);
         }
-        // A change that waited stays waiting until a key that can also hand out what it gives
-        // puts it in force. Nothing is stored yet.
-        let enacts = self.engine.account().law_waiting().len() < waited;
-        if enacts && binding.is_some() && !owed(self).is_subset(&owed_before) {
+        // A device key that may now change the library opens it alone from the start. Where this key
+        // can't give it that by itself, it gets its slot later.
+        for key in self.engine.account().controllers() {
+            let owns = key.roles.iter().any(|r| r == "control") && key.form == "raw";
+            if !owns || key.has_slot || keys.contains(&key.id) {
+                continue;
+            }
+            if let Ok(slot) = crate::owner::own_slot(self, &me, &key.id, &key.label) {
+                stores.extend(self.stage_action(slot)?);
+            }
+        }
+        // Only a key that can also hand out what a change gives makes it. Nothing is stored yet.
+        if binding.is_some() && !owed(self).is_subset(&owed_before) {
             return Err(CliError::refused(
                 "unavailable",
                 "this key can't open everything the change gives: put it in force with a key that can",
@@ -450,8 +461,8 @@ pub fn write(
                     "the change or its vault rotation is still pending",
                 ));
             }
-            // A key that is in now gets its own way to open the library, as `keys add` gives it
-            // when nothing waits. A passkey's comes from the device that holds it.
+            // Any other key that is in now gets its own way to open the library, as `keys add` gives
+            // it when nothing waits. A passkey's comes from the device that holds it.
             let me = s.id().to_owned();
             for (id, label) in added {
                 let lacks = s.engine.account().controllers().into_iter().any(|c| {

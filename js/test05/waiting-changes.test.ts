@@ -1,7 +1,7 @@
 // Changes that wait out the library's delay: when one takes effect it leaves nothing owed (the reader has the keys, the
 // lock a removed key opened is replaced), and a device that can't store it says so.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { type AdditionalController, glue, init, keyIdOf, MemoryMedium, WebCryptoKeyProvider } from '../src/session/index.js';
+import { type AdditionalController, glue, init, keyIdOf, MemoryMedium, plain, WebCryptoKeyProvider } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { admitted, approveByCode, Device, equal, note, RelayHome, sleep, SoftPasskey } from './support.ts';
@@ -86,6 +86,93 @@ test('a change stays waiting where this device can’t hand out the keys it give
     equal(owner.session.notices.waiting.length, 0, 'a key that can finishes it');
     expect(owner.session.notices.owed).toEqual([]);
   } finally { glue.AccountEngine.prototype.begin_upkeep = upkeep; owner.close(); reader.close(); }
+}, 60_000);
+
+test('a removal that waited takes in what the homes hold first, and stays waiting if the member wrote since', async () => {
+  const { owner, relay, clock, settle, later } = await library();
+  const phone = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes'],
+    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+  try {
+    await phone.session.restore();
+    phone.session.stopSync();
+    await approveByCode(phone.session, owner.session, '{"records":[{"access":"write","namespace":"notes"}]}');
+    await settle(owner); await settle(phone);
+    await note(phone.session, 'early');
+    await settle(phone); await settle(owner);
+    await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
+    const remove = () => owner.session.performAct('device.remove', { key: phone.session.memberId });
+    await remove();
+    equal(owner.session.notices.waiting[0]!.endsWriting, true, 'it ends the phone’s writing');
+    await settle(owner); await settle(phone);
+    // The home has this, and the owner’s device does not yet.
+    await note(phone.session, 'late');
+    await settle(phone);
+    later(3_700_000);
+    equal(await admitted(owner.session), 1, 'not seen yet');
+    equal((await owner.session.worker.recordDue()).notices.waiting.length, 1, 'the removal would lose it');
+    await owner.session.refresh();
+    equal(await admitted(owner.session), 2, 'the owner has it now');
+    await expect(owner.session.enactChange(owner.session.notices.waiting[0]!.id)).rejects.toThrow();
+    // Made again with it, the removal takes effect by itself.
+    await owner.session.cancelChanges();
+    await settle(owner);
+    await remove();
+    await settle(owner);
+    later(3_700_000);
+    equal((await owner.session.worker.recordDue()).notices.waiting.length, 0, 'in force without a tap');
+    await owner.session.refresh();
+    equal(await admitted(owner.session), 2, 'with everything the phone wrote');
+  } finally { owner.close(); phone.close(); }
+}, 60_000);
+
+test('a removal goes through as signed when the owner says so, whatever the member wrote since', async () => {
+  const { owner, relay, clock, settle, later } = await library();
+  const phone = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes'],
+    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+  try {
+    await phone.session.restore();
+    phone.session.stopSync();
+    await approveByCode(phone.session, owner.session, '{"records":[{"access":"write","namespace":"notes"}]}');
+    await settle(owner); await settle(phone);
+    await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
+    await owner.session.performAct('device.remove', { key: phone.session.memberId });
+    await settle(owner); await settle(phone);
+    await note(phone.session, 'late');
+    await settle(phone);
+    later(3_700_000);
+    const id = owner.session.notices.waiting[0]!.id;
+    await expect(owner.session.enactChange(id)).rejects.toThrow();
+    await owner.session.enactChange(id, [], true);
+    equal(owner.session.notices.waiting.length, 0, 'the removal is in force');
+    await settle(owner);
+    equal(await admitted(owner.session), 0, 'without what came late');
+  } finally { owner.close(); phone.close(); }
+}, 60_000);
+
+test('a device key that comes in has its own lock from the same step, and one that only lets others in has none', async () => {
+  for (const waits of [true, false]) {
+    const { owner, settle, later } = await library();
+    try {
+      if (waits) await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
+      const tablet = await WebCryptoKeyProvider.generate();
+      await owner.session.addController(tablet, 'Tablet', [glue.ControllerRole.Approve, glue.ControllerRole.Control]);
+      if (waits) {
+        await settle(owner);
+        later(3_700_000);
+        await owner.session.worker.recordDue();
+      }
+      const own = async (key: WebCryptoKeyProvider): Promise<boolean> => {
+        const id = await keyIdOf(key);
+        const slots = plain<{ controllers: { id: string }[] }[]>(owner.session.worker.engineForTests()!.run(e => e.slots()));
+        return slots.some(s => s.controllers.length === 1 && s.controllers[0]!.id === id);
+      };
+      equal(await own(tablet), true, 'the tablet opens the library alone');
+      if (waits) continue;
+      const approver = await WebCryptoKeyProvider.generate();
+      await owner.session.addController(approver, 'Approver', [glue.ControllerRole.Approve]);
+      equal(await own(approver), false, 'an approver opens nothing');
+    } finally { owner.close(); }
+  }
 }, 60_000);
 
 test('a key removed while changes wait takes its lock with it, by itself and at once', async () => {
