@@ -18,6 +18,7 @@ import https from 'node:https';
 import { isIP } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { isDiskFull } from './disk.js';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
 import { isPublicPeerAddress, kindsAdmit } from './provision.js';
 import { HomeStream } from './stream.js';
@@ -400,7 +401,8 @@ export class HomeSlot {
     this.suspended = Boolean(suspension);
     // Reconcile storage with the state before serving: a crash between a commit and its files
     // (a missing entry, a head file older than the committed head) heals here, not later.
-    await this.materialize(files);
+    // A full disk leaves the store uncertain, healed before the first commit or head served.
+    try { await this.materialize(files); } catch (error) { if (!isDiskFull(error)) throw error; this.note('store', `files could not all be stored: ${error.message}`); }
     this.lastHead = await this.ownHeadMark();
     // Every change-log entry is pushed to the stream with the cursor `/changes` gives it.
     this.slot.onEntry = (index) => this.stream.change(index);
@@ -473,14 +475,21 @@ export class HomeSlot {
   async writeJson(name, value) {
     const staged = path.join(this.slot.root, 'tmp', `${name}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}`);
     const handle = await fsp.open(staged, 'wx', 0o600);
-    try { await handle.writeFile(JSON.stringify(value)); await handle.sync(); } finally { await handle.close(); }
-    await fsp.rename(staged, this.file(name));
+    // A part written before a full disk stopped it is removed, not left to hold the space; the
+    // file it would have replaced is untouched.
+    try { await handle.writeFile(JSON.stringify(value)); await handle.sync(); }
+    catch (error) { await handle.close().catch(() => {}); await fsp.rm(staged, { force: true }); throw error; }
+    await handle.close();
+    try { await fsp.rename(staged, this.file(name)); } catch (error) { await fsp.rm(staged, { force: true }); throw error; }
     // The rename must be durable too: in particular, a refused unknown-format entry's
     // stop has no stored entry to replay if a crash were to lose the checkpoint update.
     await syncDir(this.slot.root);
   }
 
   async commit(state, notices = []) {
+    // Files a commit before could not store (a full disk) are stored before anything else
+    // commits: no state is committed over one whose files are missing.
+    await this.healStore();
     await this.flushNotices();
     if (!state || state === this.state) return;
     if (notices.length) {
@@ -617,13 +626,33 @@ export class HomeSlot {
    * (§14: the home keeps the envelope it stored), and a different file already there is
    * corruption, not something to overwrite. */
   async materialize(files) {
+    try { await this.storeFiles(files); } catch (error) {
+      // The state is committed and some of its files may be missing (a full disk): uncertain
+      // until every file the state lists is stored (healStore), before the next commit and
+      // before a head is served. A different file on disk is damage, not this.
+      if (!error.differs) this.storeUncertain = true;
+      throw error;
+    }
+  }
+
+  /** Store every file the committed state lists, when a store before failed part way. Under the
+   * lock (commit, settle). Throws, still uncertain, while that fails too. */
+  async healStore() {
+    if (!this.storeUncertain) return;
+    const { files } = this.wasm.call({ op: 'objects', state: this.state, now: this.clock() });
+    await this.storeFiles(files);
+    this.storeUncertain = false;
+    this.note('store', '');
+  }
+
+  async storeFiles(files) {
     for (const { path: p, bytes, replace } of files ?? []) {
       const body = unb64(bytes);
       const have = this.slot.current.get(p);
       if (have && have.sha256 === sha(body)) continue;
       if (replace) await this.slot.replaceRequest(p, body);
       else if (!have) await this.slot.putImmutable(p, body);
-      else throw new Error(`Home slot ${this.slot.name}: ${p} on disk differs from the state`);
+      else throw Object.assign(new Error(`Home slot ${this.slot.name}: ${p} on disk differs from the state`), { differs: true });
       if (p === `heads/${this.key.memberId}.json`) {
         const signed = JSON.parse(body);
         const { seq, digest } = JSON.parse(unb64(signed.body)).authority;
@@ -678,6 +707,7 @@ export class HomeSlot {
    * over the history before an entry that is due at T, which would leave the head over that entry
    * unsignable until the clock passes T (heads have strictly increasing `issued`, §13.3). */
   async settle() {
+    await this.healStore(); // never a head over a state whose files are missing
     const now = this.clock();
     // Quiet: the module said nothing can come due over this state before `until` (no recording
     // entry, no head), so nothing is asked of it. A changed state or a clock that went back
@@ -788,6 +818,12 @@ export class HomeSlot {
     if (used + added > max) throw new this.deps.HttpError(507, 'Library history quota exceeded', {}, { result: 'refused:historyQuota' });
   }
 
+  /** A write of `kind` (`data`, `history`) the disk has no room for: 507 `refused:diskFull`
+   * (relay/disk.js), asked before the body is read or the lock taken, so nothing is stored. */
+  async refuseIfDiskLow(kind) {
+    await this.deps.disk?.refuse(kind, this.deps.HttpError);
+  }
+
   /** Under the slot's lock. While the suspension's state on disk is uncertain (a write of it
    * failed part way), data writes stay refused: the state is reconciled first, and a write is
    * answered 503 `unavailable` if that fails too. */
@@ -838,7 +874,9 @@ export class HomeSlot {
       if (on) {
         const staged = path.join(this.slot.root, 'tmp', `${SUSPENSION_FILE}.${randomBytes(12).toString('hex')}`);
         const handle = await fsp.open(staged, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, 0o600);
-        try { await writeAll(handle, JSON.stringify({ suspended: true, at: this.clock() })); await handle.sync(); } finally { await handle.close(); }
+        try { await writeAll(handle, JSON.stringify({ suspended: true, at: this.clock() })); await handle.sync(); }
+        catch (error) { await handle.close().catch(() => {}); await fsp.rm(staged, { force: true }); throw error; }
+        await handle.close();
         try { await fsp.rename(staged, this.file(SUSPENSION_FILE)); } catch (error) { await fsp.rm(staged, { force: true }); throw error; }
       } else {
         await fsp.rm(this.file(SUSPENSION_FILE), { force: true });
@@ -914,7 +952,9 @@ export class HomeSlot {
     for (const e of extra) lines.push(JSON.stringify(e));
     const staged = path.join(this.slot.root, 'tmp', `replay.${randomBytes(12).toString('hex')}`);
     const handle = await fsp.open(staged, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, 0o600);
-    try { await writeAll(handle, lines.map((l) => l + '\n').join('')); await handle.sync(); } finally { await handle.close(); }
+    try { await writeAll(handle, lines.map((l) => l + '\n').join('')); await handle.sync(); }
+    catch (error) { await handle.close().catch(() => {}); await fsp.rm(staged, { force: true }); throw error; }
+    await handle.close();
     try { await fsp.rename(staged, this.file('replay.log')); }
     catch (error) { await fsp.rm(staged, { force: true }); throw error; }
     await syncDir(this.slot.root);
@@ -1116,6 +1156,7 @@ export class HomeSlot {
         await this.access(req, section, rest, null, null, call, null, keyInfo);
         throw new HttpError(401, 'A Colophon write call is required');
       }
+      await this.refuseIfDiskLow('data'); // before the body is read, the lock taken or anything stored
       const body = await readBody(req, rest?.startsWith('blobs/') ? this.limits.blobBytes : this.limits.recordBytes);
       await this.lockedWrite(req, res, url, section, rest, body, call, keyInfo);
       return true;
@@ -1129,6 +1170,9 @@ export class HomeSlot {
       await this.lockedRead(req, res, url, section, rest);
       return true;
     }
+    // The account's history is taken inside the disk's reserve, refused only when even it has
+    // no room (and then the answer says nothing was stored): before the call is reserved.
+    if (writing || ((section === 'authority' || section === 'pending') && method === 'POST')) await this.refuseIfDiskLow('history');
     // Heads (anyone may forward one; the module checks it) record their own effect, or none.
     const effect = writing ? { path: rest, prior: this.slot.current.get(rest)?.sha256 ?? null } : null;
     const allowed = await this.access(req, section ?? '', rest ?? null, effect, null);
@@ -1267,6 +1311,7 @@ export class HomeSlot {
     }
     if (posting) {
       if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
+      await this.refuseIfDiskLow('data');
       body = await readBody(req, ROUTE_BODY_BYTES);
     }
     await this.lock(async () => {
@@ -1315,6 +1360,7 @@ export class HomeSlot {
     let body = Buffer.alloc(0);
     if (posting) {
       if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
+      await this.refuseIfDiskLow('data');
       body = await readBody(req, JOIN_REQUEST_BYTES);
     } else if (!await carriesNoBody(req)) {
       throw new HttpError(400, 'This request takes no body', { connection: 'close' });
