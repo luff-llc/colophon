@@ -170,11 +170,15 @@ fn makers(out: &mut Out) {
         "Who alone changes the law makes keys, though a change must wait",
         MAKES,
     );
+    // Changes wait only where a home records them.
+    let mut own = c.law.clone();
+    own["amend"] = key(&*A);
+    c.amend(&own, sg![A, B], 100);
+    c.home(&A, 105);
     let mut l = c.law.clone();
     l["levels"]["read"] = json!("amend");
-    l["amend"] = key(&*A);
     l["amendDelay"] = json!(100);
-    c.amend(&l, sg![A, B], 110);
+    c.amend(&l, sg![A], 110);
     made(&mut c, "namespace.add", sg![A], 120);
     made(&mut c, "rekey", sg![A], 130);
     c.write(out, "epoch-by-who-changes-the-law");

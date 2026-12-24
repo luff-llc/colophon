@@ -46,6 +46,9 @@ pub(super) struct WriteChange {
     /// The newest approved headers of the member's chains here: each keeps itself and every
     /// header its chain reaches back to, so a long history is named by a few digests.
     pub(super) heads: Vec<String>,
+    /// The permission had run out by itself, at this time, before the change.
+    #[serde(default)]
+    pub(super) until_ms: Option<i64>,
 }
 
 /// A member (§9) and, for a home, its status.

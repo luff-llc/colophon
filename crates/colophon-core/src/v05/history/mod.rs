@@ -163,7 +163,8 @@ pub struct Persisted {
 /// 21: grants end without a change of law.
 /// 22: a member keeps every share it was given, and an epoch names its key.
 /// 23: who was ended without a change of law, until the next one.
-const CHECKPOINT_VERSION: u32 = 23;
+/// 24: writing whose time limit ran out before a change of law keeps what was written in time.
+const CHECKPOINT_VERSION: u32 = 24;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()

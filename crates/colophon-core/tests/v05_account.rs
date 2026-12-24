@@ -6658,4 +6658,105 @@ fn a_clock_a_little_behind_still_ends_a_member_and_makes_the_next_key() {
     run(&mut f.account, &f.host, again);
     let ends = f.account.begin_end_sessions(&reader, &me).unwrap();
     run(&mut f.account, &f.host, ends);
+
+fn limit_writer(f: &mut Fixture, writer: &str, hours: i64, level: &str) {
+    let until = (f.account.now_ms() + hours * HOUR) / 1000;
+    let args = json!({"member": writer, "scope": {"notes": level}, "expires": until});
+    let ends = f.account.act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+    let mut evidence = f
+        .account
+        .begin_act("member.limit", &args, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap();
+    if let Some(ends) = ends.as_array().filter(|ends| !ends.is_empty()) {
+        evidence = evidence.approve_final_sync(ends).unwrap();
+    }
+    sign_law(f, evidence);
+}
+
+/// A writer whose time limit ran out after its second notebook.
+fn with_writer_out_of_time() -> (Fixture, String) {
+    let (mut f, writer) = with_writer();
+    limit_writer(&mut f, &writer, 2, "write");
+    f.account.advance(f.account.now_ms() + HOUR).unwrap();
+    member_writes(&mut f, &writer, "b2", "Second");
+    f.account.advance(f.account.now_ms() + 3 * HOUR).unwrap();
+    assert_eq!(shown(&f), [true, true, false]);
+    (f, writer)
+}
+
+fn shown(f: &Fixture) -> [bool; 3] {
+    ["Plans", "Second", "Third"].map(|title| notebooks(f).contains(title))
+}
+
+#[test]
+fn a_time_limit_given_back_keeps_what_was_written_in_time() {
+    let (mut f, writer) = with_writer_out_of_time();
+    limit_writer(&mut f, &writer, 2, "write");
+    assert_eq!(shown(&f), [true, true, false]);
+    member_writes(&mut f, &writer, "b3", "Third");
+    // An entry that takes the writing away names what stays, from before the first end too.
+    limit_writer(&mut f, &writer, 48, "read");
+    assert_eq!(shown(&f), [true; 3]);
+    limit_writer(&mut f, &writer, 48, "write");
+    assert_eq!(shown(&f), [true; 3]);
+}
+
+#[test]
+fn less_given_after_a_time_limit_ran_out_keeps_what_was_written_in_time() {
+    let (mut f, writer) = with_writer_out_of_time();
+    limit_writer(&mut f, &writer, 2, "write");
+    member_writes(&mut f, &writer, "b3", "Third");
+    f.account.advance(f.account.now_ms() + 3 * HOUR).unwrap();
+    limit_writer(&mut f, &writer, 48, "read");
+    assert_eq!(shown(&f), [true; 3]);
+    limit_writer(&mut f, &writer, 48, "write");
+    assert_eq!(shown(&f), [true; 3]);
+}
+
+#[test]
+fn a_record_dated_back_does_not_pass_the_entry_that_took_the_writing_away() {
+    let (mut f, writer) = with_writer();
+    limit_writer(&mut f, &writer, 2, "write");
+    // Written in time and kept back: the owner has not seen it when it takes the writing away.
+    let mut session = member_session(&f, &writer);
+    let kept_back = write_note(&mut session, &mut f.host, "b2", "Second").records;
+    f.account.advance(f.account.now_ms() + 3 * HOUR).unwrap();
+    limit_writer(&mut f, &writer, 2, "write");
+    limit_writer(&mut f, &writer, 48, "read");
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: kept_back }, now).unwrap();
+    assert_eq!(shown(&f), [true, false, false]);
+}
+
+#[test]
+fn changes_wait_only_where_a_home_records_them() {
+    let f = create_one_controller_no_home();
+    let mut law = law_in_force(&f);
+    law.amend_delay = 3_600;
+    let refused = f.account.begin_law_evidence(LawChange::Amend(law), vec![], std::slice::from_ref(&f.d));
+    assert!(refused.unwrap_err().detail().contains("add a home first"));
+    assert_eq!(law_in_force(&f).amend_delay, 0);
+}
+
+#[test]
+fn while_changes_wait_the_home_that_orders_them_stays_and_has_no_end() {
+    let mut f = create_one_controller_no_home();
+    let home = appoint_home(&mut f);
+    let refused = |f: &Fixture, law: colophon_law::Law| {
+        let change = LawChange::Amend(law);
+        let refused = f.account.begin_law_evidence(change, vec![], std::slice::from_ref(&f.d));
+        refused.unwrap_err().detail().to_owned()
+    };
+    let mut law = law_in_force(&f);
+    law.amend_delay = 3_600;
+    let mut ends = law.clone();
+    let grant = ends.grants.iter_mut().find(|g| g.id == home).unwrap();
+    grant.expires = Some((f.account.now_ms() / 1000 + 86_400) as u64);
+    assert!(refused(&f, ends.clone()).contains("no end date"));
+    let gone = colophon_law::modules::places::home_remove(&law, &home).unwrap();
+    assert!(refused(&f, gone).contains("add a home first"));
+    // Neither is asked of a library whose changes take effect at once.
+    ends.amend_delay = 0;
+    change_law(&mut f, LawChange::Amend(ends));
+    assert_eq!(law_in_force(&f).amend_delay, 0);
 }

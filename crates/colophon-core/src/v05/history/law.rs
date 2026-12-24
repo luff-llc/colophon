@@ -1685,6 +1685,7 @@ impl State {
                             "a change that waits carries no shares: they are owed once it is in force",
                         )?;
                     }
+                    preview.check_wait_has_home(admitted.iter().any(|m| m.terms.serves_home() && m.terms.expires_ms().is_none()))?;
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut next = self.clone();
                     next.prepared = prepared;
@@ -1890,7 +1891,34 @@ impl State {
             }
             next.link_member(proof, entry.seq, entry.issued)?;
         }
+        next.check_wait_has_home(false)?;
         Ok(next)
+    }
+
+    /// The same of a law nobody signed yet, with the members the change lets in.
+    pub(crate) fn check_wait(&self, law: &Law, members: &[Value]) -> Result<()> {
+        let home = |m: &Value| {
+            m["terms"]["serves"].as_array().is_some_and(|s| s.iter().any(|x| x == "home"))
+                && m["terms"].get("expires").is_none_or(Value::is_null)
+        };
+        self.preview_law(law, &BTreeMap::new()).check_wait_has_home(members.iter().any(home))
+    }
+
+    /// A wait counts from when the ordering home recorded the change. With no home, or once that
+    /// home's access has ended, no change would ever come due, not even the one that brings a
+    /// home or ends the wait.
+    fn check_wait_has_home(&self, brings_one: bool) -> Result<()> {
+        if !self.is_v1() || self.law_in_force().amend_delay == 0 || brings_one {
+            return Ok(());
+        }
+        let home = self.law_recording_home();
+        let home = home.ok_or_else(|| {
+            malformed("changes can wait only while a home records them: add a home first")
+        })?;
+        require(
+            home.expires_ms.is_none() && self.member_has_law_grant_at(&home.id, false, i64::MAX),
+            "changes can wait only while a home records them: the home that orders changes may have no end date",
+        )
     }
 }
 

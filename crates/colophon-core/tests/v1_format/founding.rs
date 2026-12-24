@@ -7,6 +7,7 @@ pub fn cases(out: &mut Out) {
     recovers(out);
     given_twice(out);
     named_like_code(out);
+    waits_need_a_home(out);
 }
 
 fn recovers(out: &mut Out) {
@@ -71,4 +72,48 @@ fn named_like_code(out: &mut Out) {
     let env = plain(&c, "namespace.add", fields, sg![A], 80);
     c.accept(env);
     c.write(out, "plain-names");
+}
+
+fn waits_need_a_home(out: &mut Out) {
+    let mut c = Case::new(
+        "Changes wait only while a home that stays records them",
+        "While amendDelay is above zero the home that orders entries is in, and neither its terms nor its member grant has an end: a wait counts from when that home recorded the change, so without it nothing would ever come due. Every change of law is held to this when it takes effect, and a change that waits when it is proposed too.",
+        &A,
+    );
+    let ends = |mut law: Value, home: &Key| {
+        for g in law["grants"].as_array_mut().unwrap() {
+            if g["id"] == home.id.as_str() {
+                g["expires"] = json!(T0_SECONDS + 90_000);
+            }
+        }
+        law
+    };
+    let slow = c.next(json!({"amendDelay": 100}));
+    c.refuse(c.sign(&c.change("amend", &slow, sg![A], 60)), "malformed");
+    let serves = json!({"serves": ["home"]});
+    let (home, law, item) = c.homed(&slow, serves.clone());
+    let lets_in = |c: &Case, law: &Value, item: &Value| {
+        let mut e = c.change("amend", law, sg![A], 60);
+        e.fields["members"] = json!([item]);
+        c.sign(&e)
+    };
+    let (_, _, passing) = c.homed(&slow, with(&serves, json!({"expires": ts(90_000)})));
+    c.refuse(lets_in(&c, &law, &passing), "malformed");
+    c.refuse(lets_in(&c, &ends(law.clone(), &home), &item), "malformed");
+    // The wait and the home it needs may come together.
+    let env = lets_in(&c, &law, &item);
+    c.installed(env, &law);
+    c.members.push(home.id.clone());
+
+    let gone = slow["grants"].clone();
+    c.refuse(c.sign(&c.change("propose", &ends(c.law.clone(), &home), sg![A], 120)), "malformed");
+    c.refuse(c.sign(&c.change("propose", &c.next(json!({"grants": gone})), sg![A], 120)), "malformed");
+    // Without a wait the home may go.
+    let bare = c.next(json!({"grants": gone, "amendDelay": 0}));
+    let proposal = c.propose("propose", &bare, sg![A], 120);
+    c.receipts.push(c.receipt(&home, &proposal, 130));
+    let env = c.enact(&proposal, 230);
+    c.installed(env, &bare);
+    c.members.retain(|id| *id != home.id);
+    c.write(out, "wait-needs-a-home");
 }

@@ -683,7 +683,8 @@ function applyLaw(s, e, evidence, now) {
   if (later) throw later;
   const carried = { keys, brought, points, owned, admitted, removed, links, signed: source.body.seq, entry: e };
   if (operation !== "amend" && !enact) {
-    change(s, b.law, { ...carried, admitted: [], links: [] }); // for what it ends
+    const without = change(s, b.law, { ...carried, admitted: [], links: [] }); // for what it ends
+    if (!admitted.some((m) => m.home && m.ends === undefined)) waitsOnAHome(without);
     const theirs = [...brought, ...admitted].flatMap((c) => c.points).map((p) => p.toString("hex"));
     return { ...s, proposals: new Map(s.proposals).set(e.digest, { entry: e, home: homeOf(s), points: theirs }) };
   }
@@ -693,7 +694,16 @@ function applyLaw(s, e, evidence, now) {
     need(e.issued >= at + (recovery ? s.law.recoveryDelay : s.law.amendDelay) * 1000, "enacted too early");
     if (now < e.issued) throw new Held("not yet");
   } else need(s.law.amendDelay === 0, "this law waits: propose it", "badSignature");
-  return change(s, b.law, carried);
+  return waitsOnAHome(change(s, b.law, carried));
+}
+
+/** Changes wait from when the ordering home records them, so while they wait that home stays: it is in, with no end. */
+function waitsOnAHome(s) {
+  if (s.law.amendDelay === 0) return s;
+  const home = homeOf(s);
+  need(home && home.ends === undefined && lawOf(s).grants.some((g) =>
+    g.id === home.id && g.acts.includes("member") && g.expires === undefined), "a wait without a home that stays");
+  return s;
 }
 
 /** One act of several accounts, or a holder ending its own grant. */
