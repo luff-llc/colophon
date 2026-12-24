@@ -366,7 +366,8 @@ class DeviceAppsTest {
             assertEquals(null, owner.notice.value, "the one on the screen was still there to answer")
             val limits = """"conditions":[{"prefix":["args.slot","ci-"]}],"expires":"2027-01-01T00:00:00Z","records":[{"access":"write","kinds":["note"],"namespace":"notes"}],"writes":5"""
             assertEquals(Json.parse("{$limits}"),
-                owner.shownTerms("""{$limits,"services":[],"depth":1,"serves":["home"],"import":true,"later":1}"""))
+                owner.shownTerms("""{$limits,"services":[],"depth":1,"serves":["home"],"import":true}"""))
+            assertFailsWith<SessionError.InvalidCommand>("it may be a limit") { owner.shownTerms("""{$limits,"later":1}""") }
 
             // The screen doesn't list what a request asks to sign for, so Let In gives none of it, also with an end.
             val service = ServiceTerms("https://door.test/v1/provision", listOf("home.provision"))
@@ -380,6 +381,10 @@ class DeviceAppsTest {
                     owner.allow(request.copy(endsMs = endsMs))
                     assertEquals(null, owner.notice.value)
                     settle(rig.session)
+                    // The access on the screen arrived, with its end.
+                    val given = assertNotNull(session.state.value.members.first { it.id == rig.session.memberId }.grant)
+                    assertEquals(listOf("notes"), given.writable)
+                    assertEquals(endsMs?.let { com.luff.colophon.accountFormatDate(it) }, given.expires)
                     assertEquals("refused:outOfScope",
                         assertFailsWith<com.luff.colophon.AccountException.Refused> { rig.session.signCall(service.audience, "home.provision", "{}") }.code)
                 } finally { rig.close() }

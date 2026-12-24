@@ -879,9 +879,17 @@ class DeviceLibraryFlow(
         refreshDates(session)
     }
 
-    /** What Let In gives of the terms a request asks for: its records and what limits them, nothing the screen doesn't list. */
-    internal fun shownTerms(requestTerms: String): MutableMap<String, Any?> =
-        (Json.obj(requestTerms) ?: throw SessionError.InvalidCommand()).filterKeys { it in setOf("records", "expires", "writes", "conditions") }.toMutableMap()
+    /**
+     * What Let In gives of the terms a request asks for: its records and what limits them, nothing the screen doesn't list.
+     * A term this version doesn't know may be a limit, so a request with one is refused rather than given without it.
+     */
+    internal fun shownTerms(requestTerms: String): MutableMap<String, Any?> {
+        val terms = Json.obj(requestTerms) ?: throw SessionError.InvalidCommand()
+        val given = setOf("records", "expires", "writes", "conditions")
+        val withheld = setOf("services", "depth", "serves", "import")
+        if (terms.keys.any { it !in given && it !in withheld }) throw SessionError.InvalidCommand()
+        return terms.filterKeys { it in given }.toMutableMap()
+    }
 
     /** Turns down the request [read] returned; nothing is signed. */
     suspend fun refuse(asking: DeviceAsking) = act { turnDown(asking) }
