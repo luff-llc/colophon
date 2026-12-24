@@ -905,9 +905,10 @@ function applyLaw(s, e, evidence, now) {
       decided(permitted(s, seen, signers, s.library, statement.act, e.issued), "not permitted");
       throw unread;
     }
-    need(statement.act === "member.add" && admitted.length > 0, "the act that lets members in");
-    need(admitted.every((m) => !m.home), "a home comes in by a change of law");
+    need(statement.act === "member.add", "the act that lets members in");
     decided(permitted(s, seen, signers, s.library, statement.act, e.issued), "not permitted");
+    need(admitted.length > 0, "whom it lets in");
+    need(admitted.every((m) => !m.home), "a home comes in by a change of law");
     const waiting = new Set([...s.proposals.values()].flatMap((p) => p.points));
     need(admitted.every((m) => m.points.every((p) => !waiting.has(p.toString("hex")))), "a key a waiting change brings");
     const members = new Map(s.members);
