@@ -24,6 +24,9 @@ pub(crate) enum Retained {
     Unavailable,
 }
 
+/// The namespace and digest of the newest record of one chain.
+pub(crate) type ChainHead = (String, String);
+
 /// Sorted, distinct digests.
 fn digests_in(values: Vec<Value>) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::with_capacity(values.len());
@@ -156,6 +159,7 @@ impl State {
 
     /// The first boundary after a record's cited sequence decides its interval. A
     /// reopening follows a denied interval. Only a still-open interval uses today's law.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn retained_write<'a>(
         &self,
         id: &str,
@@ -206,7 +210,7 @@ impl State {
 
     /// Every closed permission that names chain heads: the member, its place in the member's
     /// history, and the heads with their namespace.
-    pub(crate) fn retained_heads(&self) -> Vec<(String, usize, Vec<(String, String)>)> {
+    pub(crate) fn retained_heads(&self) -> Vec<(String, usize, Vec<ChainHead>)> {
         let mut out = Vec::new();
         for member in &self.members {
             for (index, change) in member.writing.iter().enumerate() {

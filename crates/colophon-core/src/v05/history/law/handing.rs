@@ -70,6 +70,7 @@ impl State {
 
     /// The limits on `member.add` and `member.access`. `None`: the signers' own standing allows
     /// it. Otherwise the live grant that covers all of `records`, `services` and the end.
+    #[allow(clippy::too_many_arguments)]
     fn handed_under(
         &self,
         act: &str,
