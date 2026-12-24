@@ -1101,3 +1101,48 @@ fn marks_lists_the_current_head_of_each_live_thread_at_its_passage() {
     assert_eq!((n["quote"].as_str(), n["note"].as_str()), (Some("text"), Some("note a")));
     assert_eq!(n["at"], "2026-11-06T00:00:00Z");
 }
+
+/// Two devices each keep and select their own copy of one page while neither has heard of the other. The first in fold
+/// order is selected; the second is a stale change on the item. This is fold output every build must agree on, so apps
+/// work with it as it is: the row says enough to tell this race from a real conflict, and one more write of the same
+/// copy without `select` brings it, and whatever waited on it, back.
+#[test]
+fn two_first_captures_of_one_page_leave_one_recognizable_conflict() {
+    let page = |n: u8| {
+        let mut m = manifest(n, false);
+        m["origin"] = json!({"kind":"web","url":"https://example.org/a"});
+        m
+    };
+    let (first, second) = (page(20), page(30));
+    let mut s = SavedState::default();
+    add(&mut s, 1, "capture", json!({"id":"item","url":"https://example.org/a"}));
+    let keep = |m: &Value| json!({"id":m["id"],"item":"item","manifest":m,"select":true,"expect":null});
+    add(&mut s, 2, "retainSource", keep(&first));
+    add(&mut s, 3, "retainSource", keep(&second));
+
+    let detail = q(&s, "item", json!({"id":"item"}));
+    assert_eq!(detail["selectedSource"], first["id"]);
+    assert_eq!(detail["heads"]["source"], "op2");
+    let versions = |s: &SavedState| q(s, "sources", json!({"item":"item","kind":"versions"}))["total"].clone();
+    assert_eq!(versions(&s), 1);
+    let rows = q(&s, "conflicts", json!({"object":"item"}));
+    assert_eq!(rows["total"], 1);
+    let row = &rows["rows"][0];
+    assert_eq!((&row["component"], &row["reason"]), (&json!("source"), &json!("stale")));
+    assert_eq!((&row["expected"], &row["found"]), (&Value::Null, &json!("op2")));
+    assert_eq!(row["candidate"]["manifest"]["origin"]["url"], "https://example.org/a");
+
+    // A highlight made on the second copy waits: its text is not in the library.
+    let mut mark = annotation("a", json!([]), "create", &second);
+    mark["thread"] = json!("on-second");
+    add(&mut s, 4, "reviseAnnotation", mark);
+    assert_eq!(q(&s, "annotations", json!({"item":"item"}))["total"], 0);
+    let waiting = q(&s, "conflicts", json!({"object":"item"}));
+    assert_eq!(waiting["rows"][1]["reason"], "missingParents");
+
+    add(&mut s, 5, "retainSource", json!({"id":second["id"],"item":"item","manifest":second}));
+    assert_eq!(versions(&s), 2);
+    assert_eq!(q(&s, "annotations", json!({"item":"item"}))["total"], 1);
+    assert_eq!(q(&s, "item", json!({"id":"item"}))["selectedSource"], first["id"]);
+    assert_eq!(q(&s, "conflicts", json!({"object":"item"}))["total"], 1);
+}
