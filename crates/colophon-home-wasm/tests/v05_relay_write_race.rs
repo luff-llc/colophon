@@ -16,7 +16,6 @@ mod support;
 mod support_relay;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use colophon_core::v05::account::RevokeKeep;
 use colophon_core::v05::encoding::{canonical, digest};
 use colophon_core::v05::write::format_date;
 use serde_json::{json, Value};
@@ -148,11 +147,7 @@ fn a_write_waiting_behind_its_writers_revocation_is_judged_after_it_and_refused(
     // The revocation of M is uploaded and pauses holding the lock.
     f.account.advance(now).unwrap();
     let from = entries_json(&f).last().unwrap().0 + 1;
-    let action = f
-        .account
-        .begin_revoke(&m, &RevokeKeep::Nothing, &[f.d.clone()], [9; 32])
-        .unwrap();
-    run(&mut f.account, &f.host, action);
+    act(&mut f, "device.remove", json!({"key": m}));
     let entry = entries_json(&f)
         .into_iter()
         .find(|(s, _)| *s == from)
@@ -301,11 +296,7 @@ fn a_long_poll_ends_empty_when_the_authority_changes_and_serves_no_later_entry()
     // M is revoked while its poll waits.
     f.account.advance(now).unwrap();
     let from = entries_json(&f).last().unwrap().0 + 1;
-    let action = f
-        .account
-        .begin_revoke(&m, &RevokeKeep::Nothing, &[f.d.clone()], [9; 32])
-        .unwrap();
-    run(&mut f.account, &f.host, action);
+    act(&mut f, "device.remove", json!({"key": m}));
     let entry = entries_json(&f)
         .into_iter()
         .find(|(s, _)| *s == from)
@@ -411,11 +402,7 @@ fn a_change_feed_read_is_judged_and_listed_over_one_state() {
     // M's revocation is uploaded meanwhile.
     f.account.advance(now).unwrap();
     let from = entries_json(&f).last().unwrap().0 + 1;
-    let action = f
-        .account
-        .begin_revoke(&m, &RevokeKeep::Nothing, &[f.d.clone()], [9; 32])
-        .unwrap();
-    run(&mut f.account, &f.host, action);
+    act(&mut f, "device.remove", json!({"key": m}));
     let entry = entries_json(&f)
         .into_iter()
         .find(|(s, _)| *s == from)
@@ -509,11 +496,7 @@ fn a_history_file_read_is_judged_and_selected_over_one_state() {
     );
     trace_marker(&rx, &["access records"]);
     f.account.advance(now).unwrap();
-    let action = f
-        .account
-        .begin_revoke(&m, &RevokeKeep::Nothing, &[f.d.clone()], [9; 32])
-        .unwrap();
-    run(&mut f.account, &f.host, action);
+    act(&mut f, "device.remove", json!({"key": m}));
     let entry = entries_json(&f)
         .into_iter()
         .find(|(s, _)| *s == from)

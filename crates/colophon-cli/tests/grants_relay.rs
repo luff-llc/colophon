@@ -252,7 +252,11 @@ fn two_owners_decide_together() {
     let request = line(&asked, "request");
     // Nobody on the way can turn the request into one for a key that decides alone.
     let mut v: Value = serde_json::from_slice(&decode(&request)).unwrap();
-    v.as_object_mut().unwrap().remove("together");
+    v["controller"]
+        .as_object_mut()
+        .unwrap()
+        .remove("holder")
+        .unwrap();
     assert!(refused(&one, p, &["keys", "add", &encode(&v), "--yes"]).starts_with("notGranted"));
     let added = run(&one, p, &["keys", "add", &request, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
@@ -309,7 +313,8 @@ fn two_owners_decide_together() {
         "request", "--account", &account, "--home", &home, "--label", "Late", "--read", "notes",
     ]);
     let late = line(&run(&one, p, &["approve", &line(&asked, "request"), "--yes"]), "cosign");
-    run(&two, p, &["revoke", "Agent two"]);
+    let half = run(&two, p, &["revoke", "Agent two"]);
+    both(&line(&half, "cosign"), &two, &one);
     assert!(refused(&two, p, &["cosign", &late, "--yes"]).contains("make it again"));
     assert_eq!(run(&one, p, &["cosign"])["waiting"].as_array().unwrap().len(), 0);
 

@@ -3727,13 +3727,8 @@ import os
             // The proof that this device holds the key it asks to add. The change of law that lets the key in carries
             // it, so `colophon keys add` refuses a request without it, and any proof by another key.
             let proof = try await app.keychain.ownerKeys.sign(body: try accountNewKeyStatement(account: account, controllerJson: controller))
-                .base64EncodedString()
-            // And over the whole request, that this is the owner's own key: nobody on the way can turn a request to
-            // decide together with the owners into this one. `colophon keys add` refuses a request without it.
-            let signature = try await app.keychain.ownerKeys.sign(
-                body: Data("colophon/key-request/2\n\(account)\n\(proof)\nalone".utf8))
             let request = try JSONSerialization.data(withJSONObject: ["keyRequest": 1, "account": account, "controller": object,
-                                                                      "proof": proof, "signature": signature.base64EncodedString()],
+                                                                      "proof": proof.base64EncodedString()],
                                                      options: [.sortedKeys])
             return SessionWorker.base64url(request)
         } catch {

@@ -88,7 +88,11 @@ pub fn pair_write(member: &str, earlier: &str, kept: &str, decisions: &Decisions
     if let Some(closed) = &decisions.closed {
         fields["closed"] = json!(closed);
     }
-    DeviceWrite { kind: "pair".into(), id: pair_id(member, earlier, kept), fields }
+    DeviceWrite {
+        kind: "pair".into(),
+        id: pair_id(member, earlier, kept),
+        fields,
+    }
 }
 
 /// The record that holds the passkey nudge for this device.
@@ -97,7 +101,11 @@ pub fn nudge_write(member: &str, nudge: &Nudge) -> DeviceWrite {
     if let Some(last) = nudge.last_ms {
         fields["lastMs"] = json!(last);
     }
-    DeviceWrite { kind: "nudge".into(), id: nudge_id(member), fields }
+    DeviceWrite {
+        kind: "nudge".into(),
+        id: nudge_id(member),
+        fields,
+    }
 }
 
 fn own<'a>(records: &'a [DeviceRecord], member: &str, id: &str) -> Option<&'a DeviceRecord> {
@@ -106,7 +114,9 @@ fn own<'a>(records: &'a [DeviceRecord], member: &str, id: &str) -> Option<&'a De
 
 /// This device's decisions for the pair `earlier` to `kept`, from records it authored. None recorded: defaults.
 pub fn decisions(records: &[DeviceRecord], member: &str, earlier: &str, kept: &str) -> Decisions {
-    let Some(record) = own(records, member, &pair_id(member, earlier, kept)) else { return Decisions::default() };
+    let Some(record) = own(records, member, &pair_id(member, earlier, kept)) else {
+        return Decisions::default();
+    };
     let f = &record.fields;
     if f["earlier"].as_str() != Some(earlier) {
         return Decisions::default();
@@ -127,6 +137,9 @@ pub fn decisions(records: &[DeviceRecord], member: &str, earlier: &str, kept: &s
 /// This device's passkey nudge, from the record it authored.
 pub fn nudge(records: &[DeviceRecord], member: &str) -> Nudge {
     own(records, member, &nudge_id(member))
-        .map(|r| Nudge { count: r.fields["count"].as_u64().unwrap_or(0), last_ms: r.fields["lastMs"].as_u64() })
+        .map(|r| Nudge {
+            count: r.fields["count"].as_u64().unwrap_or(0),
+            last_ms: r.fields["lastMs"].as_u64(),
+        })
         .unwrap_or_default()
 }

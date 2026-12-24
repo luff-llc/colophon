@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 
 const FIELDS: [&str; 16] = [
     "account", "seq", "head", "change", "law", "keys", "issued", "accounts", "members", "access",
-    "removed", "retained", "by", "founded", "proofs", "links",
+    "removed", "retained", "by", "founded", "links", "proofs",
 ];
 
 impl LawEvidence {
@@ -152,12 +152,12 @@ impl Account {
         for (id, v) in o.get("accounts").and_then(Value::as_object).ok_or_else(bad)? {
             accounts.insert(id.clone(), law(v)?);
         }
-        let object = |name: &str| o.get(name).and_then(Value::as_object).ok_or_else(bad);
-        let founded = object("founded")?
-            .iter()
-            .map(|(id, nonce)| Ok((id.clone(), nonce.as_str().ok_or_else(bad)?.to_owned())))
-            .collect::<Result<_>>()?;
-        let proofs = object("proofs")?.iter().map(|(id, v)| (id.clone(), v.clone())).collect();
+        let texts = |name: &str| o.get(name).and_then(Value::as_object).ok_or_else(bad);
+        let mut founded = std::collections::BTreeMap::new();
+        for (id, nonce) in texts("founded")? {
+            founded.insert(id.clone(), nonce.as_str().ok_or_else(bad)?.to_owned());
+        }
+        let proofs = texts("proofs")?.iter().map(|(id, v)| (id.clone(), v.clone())).collect();
         Ok(LawEvidence {
             library: self.id().as_str().to_owned(),
             prove: st.proves_new_keys(),
@@ -170,12 +170,12 @@ impl Account {
             carried: authority::Carried {
                 accounts,
                 founded,
-                proofs,
                 members: list("members")?,
                 access: list("access")?,
                 links: list("links")?,
                 removed: list("removed")?,
                 retained: list("retained")?,
+                proofs,
             },
             approved: true,
             copies: Vec::new(),

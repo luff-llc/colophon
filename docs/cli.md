@@ -195,8 +195,7 @@ colophon keys request "$address" --label 'Robin' --owner     # on Robin's comput
 colophon keys add "$line"                                    # where the library was made
 ```
 
-From then on letting anyone in, giving more access and changing the rules need each owner's
-signature. Such a command signs its half and prints a line; nothing has changed yet.
+From then on letting anyone in, giving more access and changing the rules need each owner's signature. Such a command signs its half and prints a line; nothing has changed yet.
 
 ```sh
 colophon approve "$request"             # yours: prints `colophon cosign <line>`
@@ -208,8 +207,7 @@ colophon cosign "$answer"               # yours: completes it
 starts with one line for you. The change is read against each computer's own copy of the library; if
 the library changed in between, make it again.
 
-Alone, each owner still reads and writes, and ends an agent's or a device's access
-(`colophon revoke`). `keys request` without `--owner` adds another computer of the owner who runs
+Alone, each owner still reads and writes, and ends an agent's or a device's access with `colophon revoke`. `keys request` without `--owner` adds another computer of the owner who runs
 `keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
 nothing that needs both can change unless the library is recovered, so give each owner a second
 key. Either owner alone calls off a change that waits, a recovery included. `keys remove` takes an owner

@@ -390,7 +390,10 @@ fn a_live_record_replaced_after_the_listing_opens_with_the_newer_value() {
         assert!(r.is_usable());
         assert!(r.stale_live().is_empty());
         assert_eq!(r.account().live_heads().len(), 1);
-        assert_eq!(r.account().live_heads()[0].generation, second_generation(&second));
+        assert_eq!(
+            r.account().live_heads()[0].generation,
+            second_generation(&second)
+        );
         r.refresh(s.src.listing()).unwrap();
     }
 }
@@ -925,7 +928,14 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     let mut f = create(&[NOTES, BOOKS]);
     let writer_only = f.host.identity(63);
     let write = terms_for(&[(NOTES, "write")]);
-    admit(&mut f, &writer_only, "Other writer", "app", write.clone(), write);
+    admit(
+        &mut f,
+        &writer_only,
+        "Other writer",
+        "app",
+        write.clone(),
+        write,
+    );
     let home = appoint_home(&mut f);
     let importer = f.host.identity(40);
     let now = f.account.now_ms();
@@ -968,7 +978,10 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
             ..Default::default()
         },
     );
-    assert!(f.account.record_due().unwrap().is_empty(), "new import access must wait");
+    assert!(
+        f.account.record_due().unwrap().is_empty(),
+        "new import access must wait"
+    );
     f.account.advance(now + 2 * HOUR).unwrap();
     let rec = f.account.record_due().unwrap();
     assert_eq!(rec.len(), 1, "the activation is recorded when due");
@@ -999,32 +1012,59 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     let mut e = member_engine(&f, &host, &src, &importer, now + 3 * HOUR);
     let mut left = create_v(&[NOTES], 1);
     let writer = left.host.identity(62);
-    let terms = terms_for(&[(NOTES,"write")]);
+    let terms = terms_for(&[(NOTES, "write")]);
     admit(&mut left, &writer, "Writer", "device", terms.clone(), terms);
-    let mut member = member_session(&left,&writer);
+    let mut member = member_session(&left, &writer);
     let seed = left.host.fresh();
-    let write = member.begin_write(NOTES,"createNotebook",json!({"id":"imported","title":"Imported"}),
-        colophon_core::v05::records::Level::Write,seed).unwrap().unwrap();
-    let written = run(&mut member,&left.host,write);
+    let write = member
+        .begin_write(
+            NOTES,
+            "createNotebook",
+            json!({"id":"imported","title":"Imported"}),
+            colophon_core::v05::records::Level::Write,
+            seed,
+        )
+        .unwrap()
+        .unwrap();
+    let written = run(&mut member, &left.host, write);
     let now = left.account.now_ms();
-    merge_done(&mut left.account,&written,now);
+    merge_done(&mut left.account, &written, now);
     let records = left.account.admitted_operations().unwrap();
-    assert_eq!(records.len(),1);
+    assert_eq!(records.len(), 1);
     let spaces = vec![NOTES.to_owned()];
     let ordinary = member_engine(&f, &host, &src, &writer_only, now + 3 * HOUR);
     assert!(matches!(
-        colophon_core::v05::account::Account::bring_in_batches(&member, ordinary.account(), &spaces),
-        Err(colophon_core::v05::Failure::Refused(colophon_core::v05::Reason::NotGranted))
+        colophon_core::v05::account::Account::bring_in_batches(
+            &member,
+            ordinary.account(),
+            &spaces
+        ),
+        Err(colophon_core::v05::Failure::Refused(
+            colophon_core::v05::Reason::NotGranted
+        ))
     ));
-    let (_, batch) = colophon_core::v05::account::Account::bring_in_batches(&member, e.account(), &spaces)
-        .unwrap().pop().expect("existing import access can bring in the note immediately");
+    let (_, batch) =
+        colophon_core::v05::account::Account::bring_in_batches(&member, e.account(), &spaces)
+            .unwrap()
+            .pop()
+            .expect("existing import access can bring in the note immediately");
     let seed = host.fresh();
     let action = e.begin_import(NOTES, &batch, seed).unwrap().unwrap();
     engine_finish(&mut e, &host, &src, action);
-    let reopened = member_engine(&f,&host,&src,&importer,now + 3 * HOUR);
-    assert!(reopened.account().import_operation(&records[0], &mut Default::default()).unwrap().is_none());
-    let plan = colophon_core::v05::account::Account::combine_plan(&left.account,&[&member],reopened.account(),&[]).unwrap();
-    assert_eq!(plan.already_imported,1);
+    let reopened = member_engine(&f, &host, &src, &importer, now + 3 * HOUR);
+    assert!(reopened
+        .account()
+        .import_operation(&records[0], &mut Default::default())
+        .unwrap()
+        .is_none());
+    let plan = colophon_core::v05::account::Account::combine_plan(
+        &left.account,
+        &[&member],
+        reopened.account(),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(plan.already_imported, 1);
     let mut third = create_v(&[NOTES], 2);
     mark_test_copy(&mut third);
     let inner = reopened.account().copy_plan().unwrap();
@@ -1041,20 +1081,46 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     );
 
     // Undo one source. A local record and an import from a second source survive a cold replay.
-    engine_write(&mut e, &mut host, &src, NOTES, "createNotebook",
-        json!({"id":"local-notebook","title":"Local notebook"}));
+    engine_write(
+        &mut e,
+        &mut host,
+        &src,
+        NOTES,
+        "createNotebook",
+        json!({"id":"local-notebook","title":"Local notebook"}),
+    );
     let mut other = create_v(&[NOTES], 3);
     let other_writer = other.host.identity(61);
     let terms = terms_for(&[(NOTES, "write")]);
-    admit(&mut other, &other_writer, "Writer", "device", terms.clone(), terms);
+    admit(
+        &mut other,
+        &other_writer,
+        "Writer",
+        "device",
+        terms.clone(),
+        terms,
+    );
     let mut other_reader = member_session(&other, &other_writer);
-    let action = other_reader.begin_write(NOTES, "createNotebook",
-        json!({"id":"other-notebook","title":"Other notebook"}),
-        colophon_core::v05::records::Level::Write, other.host.fresh()).unwrap().unwrap();
+    let action = other_reader
+        .begin_write(
+            NOTES,
+            "createNotebook",
+            json!({"id":"other-notebook","title":"Other notebook"}),
+            colophon_core::v05::records::Level::Write,
+            other.host.fresh(),
+        )
+        .unwrap()
+        .unwrap();
     run(&mut other_reader, &other.host, action);
-    let (_, other_batch) = colophon_core::v05::account::Account::bring_in_batches(
-        &other_reader, e.account(), &spaces).unwrap().pop().unwrap();
-    let action = e.begin_import(NOTES, &other_batch, host.fresh()).unwrap().unwrap();
+    let (_, other_batch) =
+        colophon_core::v05::account::Account::bring_in_batches(&other_reader, e.account(), &spaces)
+            .unwrap()
+            .pop()
+            .unwrap();
+    let action = e
+        .begin_import(NOTES, &other_batch, host.fresh())
+        .unwrap()
+        .unwrap();
     engine_finish(&mut e, &host, &src, action);
 
     let left_id = left.account.id().as_str();
@@ -1065,11 +1131,19 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     assert_eq!(same_counts, counts);
     assert_ne!(other_token, token, "review belongs to the signer");
     let generic = app.begin_write(
-        NOTES, "colophon.takeBack", json!({"sourceLibrary": left_id}),
-        colophon_core::v05::records::Level::Write, host.fresh(),
+        NOTES,
+        "colophon.takeBack",
+        json!({"sourceLibrary": left_id}),
+        colophon_core::v05::records::Level::Write,
+        host.fresh(),
     );
-    assert!(matches!(generic, Err(colophon_core::v05::Failure::Malformed(reason)) if reason.contains("reviewed take-back")));
-    let action = app.begin_take_back(NOTES, left_id, host.fresh()).unwrap().unwrap();
+    assert!(
+        matches!(generic, Err(colophon_core::v05::Failure::Malformed(reason)) if reason.contains("reviewed take-back"))
+    );
+    let action = app
+        .begin_take_back(NOTES, left_id, host.fresh())
+        .unwrap()
+        .unwrap();
     engine_finish(&mut app, &host, &src, action);
     let reopened = member_engine(&f, &host, &src, &importer, now + 3 * HOUR);
     for kept in [&app, &reopened] {
@@ -1077,10 +1151,23 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
         assert!(kept.account().has_import(NOTES, &other_batch).unwrap());
         assert!(!kept.account().has_import(NOTES, &batch).unwrap());
         let Outcome::Success { value, .. } = kept.query(NOTES, "notebooks", json!({})).unwrap()
-            else { panic!("notebooks unavailable") };
+        else {
+            panic!("notebooks unavailable")
+        };
         let rows = value.to_string();
-        assert!(rows.contains("local-notebook") && rows.contains("other-notebook") && !rows.contains("imported"), "{rows}");
-        assert!(kept.account().copy_plan().unwrap().imports.operation_blockers.is_empty());
+        assert!(
+            rows.contains("local-notebook")
+                && rows.contains("other-notebook")
+                && !rows.contains("imported"),
+            "{rows}"
+        );
+        assert!(kept
+            .account()
+            .copy_plan()
+            .unwrap()
+            .imports
+            .operation_blockers
+            .is_empty());
     }
 
     // A local note is admitted independently but becomes a parent conflict
@@ -1089,33 +1176,74 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     let mut books = create_v(&[BOOKS], 4);
     let author = books.host.identity(65);
     let terms = terms_for(&[(BOOKS, "write")]);
-    admit(&mut books, &author, "Reader", "device", terms.clone(), terms);
+    admit(
+        &mut books,
+        &author,
+        "Reader",
+        "device",
+        terms.clone(),
+        terms,
+    );
     let mut reader = member_session(&books, &author);
-    let action = reader.begin_write(BOOKS, "addBook",
-        json!({"id":"dune","title":"Dune","creator":"Frank Herbert"}),
-        Level::Write, books.host.fresh()).unwrap().unwrap();
+    let action = reader
+        .begin_write(
+            BOOKS,
+            "addBook",
+            json!({"id":"dune","title":"Dune","creator":"Frank Herbert"}),
+            Level::Write,
+            books.host.fresh(),
+        )
+        .unwrap()
+        .unwrap();
     run(&mut reader, &books.host, action);
     let mut kept = reopened;
     let (_, book) = Account::bring_in_batches(&reader, kept.account(), &[BOOKS.to_owned()])
-        .unwrap().pop().unwrap();
-    let action = kept.begin_import(BOOKS, &book, host.fresh()).unwrap().unwrap();
+        .unwrap()
+        .pop()
+        .unwrap();
+    let action = kept
+        .begin_import(BOOKS, &book, host.fresh())
+        .unwrap()
+        .unwrap();
     engine_finish(&mut kept, &host, &src, action);
     let source = books.account.id().as_str();
     let review = kept.account().take_back_review(source).unwrap();
     assert_eq!(review.0[BOOKS], 1);
-    engine_write(&mut kept, &mut host, &src, BOOKS, "addBook",
-        json!({"id":"emma","title":"Emma","creator":"Jane Austen"}));
+    engine_write(
+        &mut kept,
+        &mut host,
+        &src,
+        BOOKS,
+        "addBook",
+        json!({"id":"emma","title":"Emma","creator":"Jane Austen"}),
+    );
     let updated = kept.account().take_back_review(source).unwrap();
     assert_eq!(updated.0, review.0);
     assert_ne!(updated.1, review.1, "a kept edit invalidates the review");
-    engine_write(&mut kept, &mut host, &src, BOOKS, "addNote",
-        json!({"id":"local-note","book":book.children[0].payload["id"],"text":"Keep this"}));
+    engine_write(
+        &mut kept,
+        &mut host,
+        &src,
+        BOOKS,
+        "addNote",
+        json!({"id":"local-note","book":book.children[0].payload["id"],"text":"Keep this"}),
+    );
     let cold = member_engine(&f, &host, &src, &importer, now + 3 * HOUR);
     for account in [&kept, &cold] {
-        assert!(matches!(account.account().take_back_plan(source), Err(Failure::Unavailable(_))));
-        assert!(matches!(account.begin_take_back(BOOKS, source, host.fresh()), Err(Failure::Unavailable(_))));
-        let Outcome::Success { value, .. } = account.query(BOOKS, "note", json!({"id":"local-note"})).unwrap()
-            else { panic!("the kept note must remain readable") };
+        assert!(matches!(
+            account.account().take_back_plan(source),
+            Err(Failure::Unavailable(_))
+        ));
+        assert!(matches!(
+            account.begin_take_back(BOOKS, source, host.fresh()),
+            Err(Failure::Unavailable(_))
+        ));
+        let Outcome::Success { value, .. } = account
+            .query(BOOKS, "note", json!({"id":"local-note"}))
+            .unwrap()
+        else {
+            panic!("the kept note must remain readable")
+        };
         assert_eq!(value["value"]["text"], "Keep this");
     }
 }
@@ -1124,11 +1252,14 @@ fn mark_test_copy(copy: &mut Fixture) {
     use colophon_core::v05::account::LawChange;
     use colophon_core::v05::write::SignatureResult;
     let law = copy.account.test_copy_law((T0 + HOUR) as u64).unwrap();
-    let evidence = copy.account.begin_law_evidence(
-        LawChange::Amend(law), vec![], std::slice::from_ref(&copy.d),
-    ).unwrap();
+    let evidence = copy
+        .account
+        .begin_law_evidence(LawChange::Amend(law), vec![], std::slice::from_ref(&copy.d))
+        .unwrap();
     let sig = SignatureResult {
-        signature: copy.host.ids[&copy.d].sign(&evidence.statement_bytes()).to_vec(),
+        signature: copy.host.ids[&copy.d]
+            .sign(&evidence.statement_bytes())
+            .to_vec(),
         assertion: None,
     };
     let action = copy.account.begin_law(evidence, vec![sig]).unwrap();
@@ -1174,51 +1305,100 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
     merge_done(&mut source.account, &written, T0);
     let agent = source.host.identity(43);
     let terms = terms_for(&[(NOTES, "propose")]);
-    admit(&mut source, &agent, "Proposer", "agent", terms.clone(), terms);
+    admit(
+        &mut source,
+        &agent,
+        "Proposer",
+        "agent",
+        terms.clone(),
+        terms,
+    );
     let mut proposer = member_session(&source, &agent);
     for id in ["accepted", "pending", "declined"] {
-        let action = proposer.begin_propose(NOTES, "createNotebook",
-            json!({"id":id,"title":id}), source.host.fresh()).unwrap().unwrap();
+        let action = proposer
+            .begin_propose(
+                NOTES,
+                "createNotebook",
+                json!({"id":id,"title":id}),
+                source.host.fresh(),
+            )
+            .unwrap()
+            .unwrap();
         let written = run(&mut proposer, &source.host, action);
         merge_done(&mut source.account, &written, T0);
     }
     let mut session = member_session(&source, &writer);
     for (title, accept) in [("accepted", true), ("declined", false)] {
-        let id = session.proposals(NOTES).into_iter()
-            .find(|proposal| proposal.payload["id"] == title).unwrap().id;
-        let action = session.begin_resolution(NOTES, accept, &[id], source.host.fresh()).unwrap();
+        let id = session
+            .proposals(NOTES)
+            .into_iter()
+            .find(|proposal| proposal.payload["id"] == title)
+            .unwrap()
+            .id;
+        let action = session
+            .begin_resolution(NOTES, accept, &[id], source.host.fresh())
+            .unwrap();
         let written = run(&mut session, &source.host, action);
         merge_done(&mut source.account, &written, T0);
     }
     let source_store = MemSource::new();
     source_store.store_account(&source.account);
     let mut source_engine = member_engine(&source, &source.host, &source_store, &writer, T0);
-    let Outcome::Success { value: mut blob, .. } = source_engine.begin_blob(
-        NOTES, "text/plain".into(), source.host.fresh(),
-    ).unwrap() else { panic!("source writer cannot seal a blob") };
+    let Outcome::Success {
+        value: mut blob, ..
+    } = source_engine
+        .begin_blob(NOTES, "text/plain".into(), source.host.fresh())
+        .unwrap()
+    else {
+        panic!("source writer cannot seal a blob")
+    };
     let (path, chunk) = blob.push(b"portable blob").unwrap();
     source_store.put(&path, chunk);
     let manifest = blob.finish().unwrap();
-    let action = source_engine.begin_write(NOTES, "colophon.blobPublish", json!({
-        "reference":"notebook:a", "required":true, "manifest":manifest,
-    }), colophon_core::v05::records::Level::Write, source.host.fresh()).unwrap().unwrap();
+    let action = source_engine
+        .begin_write(
+            NOTES,
+            "colophon.blobPublish",
+            json!({
+                "reference":"notebook:a", "required":true, "manifest":manifest,
+            }),
+            colophon_core::v05::records::Level::Write,
+            source.host.fresh(),
+        )
+        .unwrap()
+        .unwrap();
     engine_finish(&mut source_engine, &source.host, &source_store, action);
-    source.account.merge(colophon_core::v05::account::Incoming {
-        objects: Default::default(),
-        records: source_engine.account().records().to_vec(),
-    }, T0).unwrap();
+    source
+        .account
+        .merge(
+            colophon_core::v05::account::Incoming {
+                objects: Default::default(),
+                records: source_engine.account().records().to_vec(),
+            },
+            T0,
+        )
+        .unwrap();
     let from = member_session(&source, &reader);
     let before = (from.head(), from.records().len(), from.law_revision());
     let plan = from.copy_plan().unwrap();
-    assert_eq!(json!(plan.counts), json!({"notes":{"createNotebook":4,
-        "colophon.accept":1,"colophon.decline":1,"colophon.blobPublish":1}}));
+    assert_eq!(
+        json!(plan.counts),
+        json!({"notes":{"createNotebook":4,
+        "colophon.accept":1,"colophon.decline":1,"colophon.blobPublish":1}})
+    );
     let report = json!(&plan);
     assert_eq!(report["sourceOperations"], 7);
     assert!(report["not copied: authority history"].as_u64().unwrap() > 0);
     assert!(report["operationBlockers"].as_array().unwrap().is_empty());
-    assert!(report["notices"].to_string().contains("accepted proposal copied as a write"));
-    assert!(report["notices"].to_string().contains("pending proposal has no accepted result"));
-    assert!(report["notices"].to_string().contains("declined proposal has no accepted result"));
+    assert!(report["notices"]
+        .to_string()
+        .contains("accepted proposal copied as a write"));
+    assert!(report["notices"]
+        .to_string()
+        .contains("pending proposal has no accepted result"));
+    assert!(report["notices"]
+        .to_string()
+        .contains("declined proposal has no accepted result"));
     let mut copy = create(&[NOTES]);
     assert!(copy.account.copy_run(&plan).is_err());
     mark_test_copy(&mut copy);
@@ -1263,16 +1443,26 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         assert!(!body.contains(from.id().as_str()) && !body.contains(&writer));
         if batch.children[0].kind == "colophon.blobPublish" {
             let BlobRead::Available(bytes) = source_engine.read_blob(NOTES, &digest).unwrap()
-                else { panic!("source blob is missing") };
-            let Outcome::Success { value: mut blob, .. } = destination.begin_blob(
-                NOTES, "text/plain".into(), copy.host.fresh(),
-            ).unwrap() else { panic!("destination writer cannot seal a blob") };
+            else {
+                panic!("source blob is missing")
+            };
+            let Outcome::Success {
+                value: mut blob, ..
+            } = destination
+                .begin_blob(NOTES, "text/plain".into(), copy.host.fresh())
+                .unwrap()
+            else {
+                panic!("destination writer cannot seal a blob")
+            };
             let (path, chunk) = blob.push(&bytes).unwrap();
             assert_ne!(path, manifest.chunks[0].path);
             store.put(&path, chunk);
             batch.children[0].payload["manifest"] = json!(blob.finish().unwrap());
         }
-        let action = destination.begin_import(NOTES, &batch, copy.host.fresh()).unwrap().unwrap();
+        let action = destination
+            .begin_import(NOTES, &batch, copy.host.fresh())
+            .unwrap()
+            .unwrap();
         engine_finish(&mut destination, &copy.host, &store, action);
         assert!(destination.account().has_import(NOTES, &batch).unwrap());
     }
@@ -1281,7 +1471,9 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
     ));
     assert!(destination.account().copy_run(&plan).unwrap().is_empty());
     let Outcome::Success { value, .. } = destination.query(NOTES, "notebooks", json!({})).unwrap()
-        else { panic!("notebooks unavailable") };
+    else {
+        panic!("notebooks unavailable")
+    };
     assert!(value.to_string().contains("accepted"));
     assert!(!value.to_string().contains("pending") && !value.to_string().contains("declined"));
     assert_eq!(
@@ -1290,19 +1482,35 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
     );
     let mut writer_session = member_session(&source, &writer);
     for _ in 0..2 {
-        let action = writer_session.begin_write(NOTES, "futureKind", json!({}),
-            colophon_core::v05::records::Level::Write, source.host.fresh()).unwrap().unwrap();
+        let action = writer_session
+            .begin_write(
+                NOTES,
+                "futureKind",
+                json!({}),
+                colophon_core::v05::records::Level::Write,
+                source.host.fresh(),
+            )
+            .unwrap()
+            .unwrap();
         let written = run(&mut writer_session, &source.host, action);
         merge_done(&mut source.account, &written, T0);
     }
     let blocked = member_session(&source, &reader).copy_plan().unwrap();
     let report = json!(&blocked);
     assert_eq!(report["sourceOperations"], 9);
-    assert_eq!(report["operationBlockers"], json!([{
-        "namespace":"notes","kind":"futureKind","level":"write","version":1,"count":2,
-        "reasons":["the kept library needs a supported source kind and version"]
-    }]));
-    assert!(destination.account().copy_run(&blocked).unwrap_err().detail().contains("futureKind"));
+    assert_eq!(
+        report["operationBlockers"],
+        json!([{
+            "namespace":"notes","kind":"futureKind","level":"write","version":1,"count":2,
+            "reasons":["the kept library needs a supported source kind and version"]
+        }])
+    );
+    assert!(destination
+        .account()
+        .copy_run(&blocked)
+        .unwrap_err()
+        .detail()
+        .contains("futureKind"));
     copy.account.advance(T0 + HOUR).unwrap();
     assert!(copy.account.copy_run(&plan).is_err());
 }
@@ -1388,7 +1596,10 @@ fn a_tool_call_through_the_engine_is_held_to_the_budget_scope_before_it_reserves
     // The complete scope may call it, and the engine holds what it stores.
     let mut full = s.engine(&capped);
     let seed = s.host.fresh();
-    let pending = match full.begin_tool_call(&tool, follow, Some("r-1"), seed).unwrap() {
+    let pending = match full
+        .begin_tool_call(&tool, follow, Some("r-1"), seed)
+        .unwrap()
+    {
         Outcome::Success {
             value: colophon_core::v05::account::ToolCall::Sign(p),
             ..
@@ -1418,11 +1629,10 @@ fn a_blob_opens_in_a_namespace_declared_with_kinds() {
         .unwrap();
     std::mem::swap(&mut s.f.host, &mut s.host);
     let seed = s.f.host.fresh();
-    let action = s
-        .f
-        .account
-        .begin_add_namespaces(&[declaration], &[s.f.d.clone()], seed)
-        .unwrap();
+    let action =
+        s.f.account
+            .begin_add_namespaces(&[declaration], &[s.f.d.clone()], seed)
+            .unwrap();
     run(&mut s.f.account, &s.f.host, action);
     std::mem::swap(&mut s.f.host, &mut s.host);
     s.src.store_account(&s.f.account);

@@ -769,6 +769,17 @@ impl Session {
         Ok(out)
     }
 
+    /// Whether anything was due.
+    fn upkeep(&mut self) -> CliResult<bool> {
+        let me = [self.id().to_owned()];
+        let mut done = false;
+        while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?)? {
+            self.act(action)?;
+            done = true;
+        }
+        Ok(done)
+    }
+
     /// Open the parts of the library this key may use that it did not open yet: a member's from
     /// its grant as it now stands, an owner's every declared part.
     fn open_new_parts(&mut self, env: &Env) -> CliResult<bool> {
@@ -811,17 +822,6 @@ impl Session {
         self.member = member;
         self.engine = engine;
         Ok(true)
-    }
-
-    /// Whether anything was due.
-    fn upkeep(&mut self) -> CliResult<bool> {
-        let me = [self.id().to_owned()];
-        let mut done = false;
-        while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?)? {
-            self.act(action)?;
-            done = true;
-        }
-        Ok(done)
     }
 
     fn exchange(&mut self, env: &mut Env) -> CliResult<Synced> {

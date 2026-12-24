@@ -3788,38 +3788,23 @@ fn parse_owner_request(line: &str) -> CliResult<(String, Value, bool)> {
         .filter(|a| colophon_core::v05::encoding::is_lower_hex(a, 64))
         .ok_or_else(bad)?
         .to_string();
-    Ok((account, v["controller"].clone(), v["together"] == true))
+    let controller = v["controller"].clone();
+    let together = asks_to_share(&controller);
+    Ok((account, controller, together))
 }
 
-/// What a key signs over its whole request: its proof in it, and whether it asks as another owner
-/// who decides with the others (`together`) or as the owner's own. The proof alone can't say, and
-/// a request that doesn't say is refused, so nobody on the way can turn one into the other.
-pub fn key_request_statement(account: &str, proof: &str, together: bool) -> Vec<u8> {
-    let asks = if together { "together" } else { "alone" };
-    format!("colophon/key-request/2\n{account}\n{proof}\n{asks}").into_bytes()
-}
-
-/// A key's request, signed; `sign` is the asking key's.
-pub fn key_request(account: &str, controller: &Value, together: bool, sign: impl Fn(&[u8]) -> [u8; 64]) -> CliResult<Value> {
-    let proof = STANDARD.encode(sign(&colophon_core::v05::account::new_key_statement(account, controller)?));
-    let signature = STANDARD.encode(sign(&key_request_statement(account, &proof, together)));
-    let mut request = json!({"keyRequest": 1, "account": account, "controller": controller,
-                             "proof": proof, "signature": signature});
-    if together {
-        request["together"] = json!(true);
-    }
-    Ok(request)
-}
-
-/// [`key_request`] as the one line a person passes on.
-pub fn key_request_line(account: &str, controller: &Value, together: bool, sign: impl Fn(&[u8]) -> [u8; 64]) -> CliResult<String> {
-    Ok(URL_SAFE_NO_PAD.encode(key_request(account, controller, together, sign)?.to_string()))
+/// Whether the key asks as another owner, who decides with the others: its descriptor names the
+/// key itself as its `holder`. A device's own key names the device's member there instead. The
+/// key's proof covers the descriptor, so nobody on the way can turn it into a key that decides
+/// alone.
+pub(crate) fn asks_to_share(controller: &Value) -> bool {
+    colophon_core::v05::descriptor::Controller::parse(controller.clone(), "controller")
+        .is_ok_and(|c| controller["holder"] == json!(c.id()))
 }
 
 /// The key a request asks to add, with the device's proof that it holds it (`proof`, over
 /// `new_key_statement`): what the change of law carries. `None`: the request has no proof. One
-/// that is there and is not that key's own is refused, and so is a request the key did not sign
-/// whole (`signature`, over `key_request_statement`).
+/// that is there and is not that key's own is refused.
 pub fn key_request_proven(line: &str) -> CliResult<Option<Value>> {
     let bad = || usage("that is not a key request: copy it from the device's Library page");
     let bytes = URL_SAFE_NO_PAD
@@ -3827,21 +3812,16 @@ pub fn key_request_proven(line: &str) -> CliResult<Option<Value>> {
         .map_err(|_| bad())?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
     let Some(proof) = v.get("proof") else { return Ok(None) };
-    let account = v["account"].as_str().unwrap_or("");
     let mut key = v["controller"].clone();
     key.as_object_mut().ok_or_else(bad)?.insert("proof".into(), proof.clone());
-    let refused = || {
-        CliError::refused(
-            "notGranted",
-            "that key request isn't signed by the key it asks to add: nothing changed. Update the app on \
-             the device, then make a new request (Library > Make This Device a Key)",
-        )
-    };
-    colophon_core::v05::account::read_offered_key(account, &key).map_err(|_| refused())?;
-    let decoded = |v: &Value| v.as_str().and_then(|s| STANDARD.decode(s).ok()).ok_or_else(refused);
-    let body = key_request_statement(account, proof.as_str().ok_or_else(refused)?, v["together"] == true);
-    colophon_core::v05::signature::verify_raw(&decoded(&v["controller"]["key"]["signing"])?, &body, &decoded(&v["signature"])?)
-        .map_err(|_| refused())?;
+    colophon_core::v05::account::read_offered_key(v["account"].as_str().unwrap_or(""), &key)
+        .map_err(|_| {
+            CliError::refused(
+                "notGranted",
+                "that key request isn't signed by the key it asks to add: nothing changed. Make a new request \
+                 on the device (Library > Make This Device a Key)",
+            )
+        })?;
     Ok(Some(key))
 }
 
@@ -3996,8 +3976,8 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     env.say(&match (together, shared) {
         (true, _) => format!(
             "\"{label}\" asks to be an owner of library {account} beside you.\n  Its key: {id}\nFrom then on the \
-             owners decide together: letting anyone in, giving more access and changing the rules need each \
-             owner's signature. Each still reads and writes, and can end an agent's or a device's access, alone. \
+             owners decide together: letting anyone in, changing or ending access and changing the rules need \
+             each owner's signature. Each still reads and writes, and can end an agent's or a device's access, alone. \
              If an owner loses their only key, nobody can ever change these things again{}: give each \
              owner a second key.",
             if recovers { ", unless the library is recovered" } else { "" }

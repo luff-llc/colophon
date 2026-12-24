@@ -47,7 +47,10 @@ fn build() -> Out {
     cases_freeze_calls::part(&mut out);
     cases_freeze_home::part(&mut out);
     let honest = self_check(&out);
-    eprintln!("{} files built; {honest} call/link signatures verified", out.len());
+    eprintln!(
+        "{} files built; {honest} call/link signatures verified",
+        out.len()
+    );
     out
 }
 
@@ -132,9 +135,7 @@ fn strays(out: &Out, dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     walk(dir, dir, &mut found);
     found.retain(|rel| {
-        rel != "README.md"
-            && !rel.starts_with("probes/swift-der/")
-            && !out.contains_key(rel)
+        rel != "README.md" && !rel.starts_with("probes/swift-der/") && !out.contains_key(rel)
     });
     found.sort();
     found

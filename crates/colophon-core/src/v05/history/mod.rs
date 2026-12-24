@@ -17,8 +17,8 @@ pub mod work;
 mod stage1_tests;
 
 pub use state::{
-    check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus, MemberRecord,
-    NotCurrent, Principal, State, Suspension,
+    check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus,
+    MemberRecord, NotCurrent, Principal, State, Suspension,
 };
 pub(crate) use state::{check_pending_veto_with, check_transition, TCheck};
 
@@ -237,7 +237,10 @@ impl Persisted {
     }
 
     pub(crate) fn required_version(&self) -> Option<String> {
-        self.checkpoint.as_ref()?.required_version.clone()
+        self.checkpoint
+            .as_ref()?
+            .required_version
+            .clone()
             .filter(|version| newer_release(version))
     }
 
@@ -311,7 +314,13 @@ impl Persisted {
     }
 
     /// Pair a verifier result with the exact objects and clock it used.
-    fn from_verdict(all: Objects, previous: &Self, now_ms: i64, verdict: Verdict, resumed: bool) -> Self {
+    fn from_verdict(
+        all: Objects,
+        previous: &Self,
+        now_ms: i64,
+        verdict: Verdict,
+        resumed: bool,
+    ) -> Self {
         let high_water = previous
             .high_water
             .clone()
@@ -441,11 +450,15 @@ impl Persisted {
         else {
             return Self::checkpoint(objects, &Self::default(), now_ms);
         };
-        let marks = saved.get("head_marks").cloned()
+        let marks = saved
+            .get("head_marks")
+            .cloned()
             .and_then(|m| serde_json::from_value::<BTreeMap<String, (u64, String)>>(m).ok())
             .filter(|m| check_head_marks(m).is_ok())
             .unwrap_or_default();
-        let floor = saved.get("stop_floor").cloned()
+        let floor = saved
+            .get("stop_floor")
+            .cloned()
             .and_then(|f| serde_json::from_value::<Option<(u64, Option<u64>)>>(f).ok())
             .flatten();
         let previous = Self {
@@ -502,7 +515,9 @@ impl Persisted {
     /// folded here and there are no receipts or competing heads to reconsider.
     fn can_append_home_entry(&self, now_ms: i64) -> bool {
         resume_point(&Objects::default(), self, now_ms).is_some()
-            && self.objects().is_some_and(|o| o.heads.is_empty() && o.pending.is_empty())
+            && self
+                .objects()
+                .is_some_and(|o| o.heads.is_empty() && o.pending.is_empty())
     }
 
     /// Run the normal candidate fold over just the new entry. The caller has
@@ -767,11 +782,18 @@ pub(crate) fn newer_release(version: &str) -> bool {
         }
         parts.next().is_none().then_some(numbers)
     }
-    let running = env!("CARGO_PKG_VERSION").split('+').next().unwrap_or_default();
-    let (base, prerelease) = running.split_once('-').map_or((running, false), |(base, _)| (base, true));
-    triplet(version).zip(triplet(base)).is_some_and(|(required, current)| {
-        required > current || (required == current && prerelease)
-    })
+    let running = env!("CARGO_PKG_VERSION")
+        .split('+')
+        .next()
+        .unwrap_or_default();
+    let (base, prerelease) = running
+        .split_once('-')
+        .map_or((running, false), |(base, _)| (base, true));
+    triplet(version)
+        .zip(triplet(base))
+        .is_some_and(|(required, current)| {
+            required > current || (required == current && prerelease)
+        })
 }
 
 /// The marker of a library founded before 1.0, on every entry but its law entries.
@@ -1405,11 +1427,15 @@ mod tests {
         let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
         let bytes = saved.to_bytes().unwrap();
         assert!(resumes_unchanged(&Objects::default(), &saved, NOW));
-        let warm = verify_history(&Objects::default(), &saved, NOW).state.unwrap();
+        let warm = verify_history(&Objects::default(), &saved, NOW)
+            .state
+            .unwrap();
         assert!(warm.prepared.len() > 0);
         let restored = Persisted::from_bytes(&bytes).unwrap();
         assert!(!restored.folded_here);
-        let cold = verify_history(&Objects::default(), &restored, NOW).state.unwrap();
+        let cold = verify_history(&Objects::default(), &restored, NOW)
+            .state
+            .unwrap();
         assert_eq!(cold.prepared.len(), 0);
         assert_eq!(restored.to_bytes().unwrap(), bytes);
         assert_eq!(
@@ -1433,7 +1459,8 @@ mod tests {
         let state = verify_history(&objects, &Persisted::default(), now)
             .state
             .unwrap();
-        let home = home::HomeState::new(state.primary_home().unwrap(), &objects, vec![], now).unwrap();
+        let home =
+            home::HomeState::new(state.primary_home().unwrap(), &objects, vec![], now).unwrap();
         let retained = home.persisted().unwrap();
         assert!(retained.can_append_home_entry(now));
         let prefix = resume_point(&Objects::default(), &retained, now).unwrap();
@@ -1636,7 +1663,8 @@ mod tests {
     fn a_checkpoint_without_a_constitution_is_folded_again() {
         let objects = vector("f2-unknown-kind-single-approve");
         let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
-        let mut old: serde_json::Value = serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
         old["version"] = serde_json::json!(11);
         let state = old["state"].as_object_mut().unwrap();
         assert!(state.remove("constitution").is_some());
@@ -1781,7 +1809,14 @@ mod tests {
         assert_eq!(cp.stopped(), None);
         let resumed = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
         let late = verify_history(&all, &resumed, NOW);
-        let accepted = resumed.checkpoint.as_ref().unwrap().state.as_ref().unwrap().history();
+        let accepted = resumed
+            .checkpoint
+            .as_ref()
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .history();
         assert!(!late.branch.starts_with(accepted));
         late.check_home_replay(accepted).unwrap();
         let full = verify_history(&all, &Persisted::default(), NOW);

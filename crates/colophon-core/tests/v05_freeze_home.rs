@@ -89,14 +89,23 @@ fn authenticated_unknown_entry_is_set_aside_and_never_stops_the_home() {
     let a = admit(&home, &entry, &format_date(NOW));
     let refused = a.result.unwrap_err();
     assert_eq!(refused.code(), "newerFormat");
-    assert_eq!(refused, colophon_core::v05::history::home::Refusal::UnreadableEntry {
-        kind: "later".into(),
-        version: None,
-    });
+    assert_eq!(
+        refused,
+        colophon_core::v05::history::home::Refusal::UnreadableEntry {
+            kind: "later".into(),
+            version: None,
+        }
+    );
     assert!(a.receipts.is_empty());
     assert_ne!(a.state.to_bytes().unwrap(), home.to_bytes().unwrap());
     let late = NOW + 301_000;
-    assert_eq!(admit(&home, &entry, &format_date(late)).result.unwrap_err().code(), "refused:late");
+    assert_eq!(
+        admit(&home, &entry, &format_date(late))
+            .result
+            .unwrap_err()
+            .code(),
+        "refused:late"
+    );
     let home = HomeState::from_bytes(&a.state.to_bytes().unwrap()).unwrap();
     assert_eq!(home.persisted().unwrap().stop_floor(), None);
     assert!(!home.is_stopped(NOW).unwrap());
@@ -130,20 +139,38 @@ fn authenticated_unknown_entry_is_set_aside_and_never_stops_the_home() {
         members: Vec::new(),
     };
     f.account.advance(NOW).unwrap();
-    let action = f.account.begin_add_namespaces(&[declaration],
-        std::slice::from_ref(&f.d), f.host.fresh()).unwrap();
+    let action = f
+        .account
+        .begin_add_namespaces(&[declaration], std::slice::from_ref(&f.d), f.host.fresh())
+        .unwrap();
     let done = support::run(&mut f.account, &f.host, action);
     let recognized = &done.entries[0].1;
-    assert_eq!(admit(&home, recognized, &format_date(late)).result.unwrap_err().code(), "refused:late");
-    let mut checkpoint: serde_json::Value = serde_json::from_slice(&home.to_bytes().unwrap()).unwrap();
+    assert_eq!(
+        admit(&home, recognized, &format_date(late))
+            .result
+            .unwrap_err()
+            .code(),
+        "refused:late"
+    );
+    let mut checkpoint: serde_json::Value =
+        serde_json::from_slice(&home.to_bytes().unwrap()).unwrap();
     let facts = checkpoint["facts"].as_object_mut().unwrap();
-    let old = facts.remove(&format!("authority:{}", object_digest(&entry))).unwrap();
+    let old = facts
+        .remove(&format!("authority:{}", object_digest(&entry)))
+        .unwrap();
     assert_eq!(old["first_seen_ms"], NOW);
     facts.insert(format!("authority:{}", object_digest(recognized)), old);
     let upgraded = HomeState::from_bytes(&serde_json::to_vec(&checkpoint).unwrap()).unwrap();
     let accepted = admit(&upgraded, recognized, &format_date(late));
     assert_eq!(accepted.result, Ok(()));
-    assert!(accepted.state.persisted().unwrap().objects().unwrap().entries.contains(recognized));
+    assert!(accepted
+        .state
+        .persisted()
+        .unwrap()
+        .objects()
+        .unwrap()
+        .entries
+        .contains(recognized));
 }
 
 fn setup() -> Stopped {

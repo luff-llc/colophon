@@ -260,11 +260,18 @@ fn another_device_asks_to_become_a_key() {
         "key": {"form": "raw", "signing": STANDARD.encode(&pk.signing),
                 "agreement": STANDARD.encode(&pk.agreement)},
         "label": "Phone", "roles": ["approve", "control", "recover"],
+        // The phone's own member, as the app names it: this is no other person's key.
+        "holder": "ab".repeat(16),
     });
     let unsigned = URL_SAFE_NO_PAD
         .encode(json!({"keyRequest": 1, "account": account, "controller": controller}).to_string());
+    let proof_body = colophon_core::v05::account::new_key_statement(&account, &controller).unwrap();
     let signed_by = |who: &colophon_core::v05::vault::SoftwareIdentity| {
-        colophon_cli::owner::key_request_line(&account, &controller, false, |b| who.sign(b)).unwrap()
+        URL_SAFE_NO_PAD.encode(
+            json!({"keyRequest": 1, "account": account, "controller": controller,
+                   "proof": STANDARD.encode(who.sign(&proof_body))})
+            .to_string(),
+        )
     };
     let request = signed_by(&phone);
 

@@ -28,9 +28,7 @@ use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{Changes, Identity, Incoming};
 use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
-use crate::v05::history::{
-    entry_format_version, parse_entry, Claim, Objects, Principal,
-};
+use crate::v05::history::{entry_format_version, parse_entry, Claim, Objects, Principal};
 use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
@@ -943,7 +941,10 @@ impl<S: RecordSource> Engine<S> {
                 if let Some(base) = peer.endpoints.first().map(|e| base_of(e)) {
                     self.enqueue(
                         home,
-                        Tag::PeerHead { peer: peer.id, base },
+                        Tag::PeerHead {
+                            peer: peer.id,
+                            base,
+                        },
                         Method::Get,
                         "/head".into(),
                         vec![],
@@ -1192,7 +1193,6 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
-
     /// Homes whose receipt of `object` the account holds and verifies (a current home's own
     /// signature on exactly that object, inside its window), plus those whose answer the engine
     /// verified itself: what §17.5 asks the host to show.
@@ -1276,7 +1276,11 @@ impl<S: RecordSource> Engine<S> {
 
     fn plan_push(&mut self, home: &str, endpoint: &str, blobs: bool) -> Result<()> {
         let remote = self.home_mut(home).remote.clone();
-        let prefix = if blobs { None } else { self.refused_authority_prefix(home) };
+        let prefix = if blobs {
+            None
+        } else {
+            self.refused_authority_prefix(home)
+        };
         let chunks = if blobs {
             self.admitted_chunk_paths()?
         } else {
@@ -1343,7 +1347,8 @@ impl<S: RecordSource> Engine<S> {
     fn refused_authority_prefix(&self, home: &str) -> Option<crate::v05::history::State> {
         let h = &self.exchange.homes[home];
         let auth = self.account.record_authority();
-        if auth.state().adopted() && h.acked < auth.authority_seq()
+        if auth.state().adopted()
+            && h.acked < auth.authority_seq()
             && (h.authority_refused || h.deferred_authority.is_some())
         {
             self.account.authority_prefix(h.acked)
@@ -1362,7 +1367,10 @@ impl<S: RecordSource> Engine<S> {
         (h.authority_refused || h.deferred_authority.is_some())
             && OperationHeader::parse(bytes).is_ok_and(|(header, _)| {
                 self.account.record_authority().needs_authority(
-                    &header, self.account.epoch_keys(), h.acked, prefix,
+                    &header,
+                    self.account.epoch_keys(),
+                    h.acked,
+                    prefix,
                 )
             })
     }
@@ -1712,7 +1720,11 @@ impl<S: RecordSource> Engine<S> {
         let Some(last) = branch.len().checked_sub(1) else {
             return;
         };
-        if self.ix.have.contains_key(&format!("authority/{:08}.json", last + 1)) {
+        if self
+            .ix
+            .have
+            .contains_key(&format!("authority/{:08}.json", last + 1))
+        {
             return;
         }
         let held: BTreeMap<String, Vec<u8>> = self
@@ -1810,7 +1822,10 @@ impl<S: RecordSource> Engine<S> {
                 if let Some(code) = refusal_result(&response.body) {
                     report.faults.push(Fault::Refused {
                         home: home.into(),
-                        what: item.as_ref().map(|i| format!("{} {}", i.1.as_str(), i.2)).unwrap_or_default(),
+                        what: item
+                            .as_ref()
+                            .map(|i| format!("{} {}", i.1.as_str(), i.2))
+                            .unwrap_or_default(),
                         code,
                     });
                     return Ok(report);
@@ -2072,15 +2087,18 @@ impl<S: RecordSource> Engine<S> {
         report: &mut Report,
     ) -> Result<()> {
         if matches!(r.status, 200 | 404) {
-            let version = header(r, "Colophon-Version").filter(|v| v.len() <= 64)
+            let version = header(r, "Colophon-Version")
+                .filter(|v| v.len() <= 64)
                 .and_then(|v| semver::Version::parse(v).ok());
             let h = self.home_mut(home);
             if let Some(deferred) = &mut h.deferred_authority {
-                let baseline = h.advertised_version.as_deref()
+                let baseline = h
+                    .advertised_version
+                    .as_deref()
                     .and_then(|v| semver::Version::parse(v).ok());
-                if let Some(newer) = version.filter(|v| {
-                    baseline.is_some_and(|old| v.cmp_precedence(&old).is_gt())
-                }) {
+                if let Some(newer) =
+                    version.filter(|v| baseline.is_some_and(|old| v.cmp_precedence(&old).is_gt()))
+                {
                     // Keep the higher version across refusals during a rolling upgrade.
                     h.advertised_version = Some(newer.to_string());
                     deferred.delay_seconds = 0;
@@ -2165,7 +2183,8 @@ impl<S: RecordSource> Engine<S> {
             ..Default::default()
         };
         self.merge_objects(o, report, home)?;
-        let ahead = report.changes.heads.refused[refused_before.min(report.changes.heads.refused.len())..]
+        let ahead = report.changes.heads.refused
+            [refused_before.min(report.changes.heads.refused.len())..]
             .iter()
             .any(|(_, c)| c == "unavailable");
         if ahead {
@@ -2216,7 +2235,8 @@ impl<S: RecordSource> Engine<S> {
             // A signed entry may displace a recording (§8.6). Check its slot
             // even on a page containing no recording, but never stage it.
             let slot = slots.entry(e.seq).or_insert_with(BTreeMap::new);
-            if e.env.primary.is_none() && matches!(e.kind.as_str(), "activate" | "vetoed" | "final") {
+            if e.env.primary.is_none() && matches!(e.kind.as_str(), "activate" | "vetoed" | "final")
+            {
                 slot.insert(e.env.digest.clone(), i);
             }
             present.insert(e.env.digest);
@@ -2227,8 +2247,17 @@ impl<S: RecordSource> Engine<S> {
         let st = self.account.record_authority().state();
         let now_ms = self.account.now_ms();
         let homes = st.current_home_keys(now_ms);
-        let ctx = HeadContext { account: st.account(), history: st.history(), homes: &homes, now_ms };
-        let heads: Vec<_> = self.account.objects().heads.iter()
+        let ctx = HeadContext {
+            account: st.account(),
+            history: st.history(),
+            homes: &homes,
+            now_ms,
+        };
+        let heads: Vec<_> = self
+            .account
+            .objects()
+            .heads
+            .iter()
             .filter_map(|bytes| verify_head_ahead(bytes, ctx).ok())
             .filter(|h| slots.contains_key(&h.seq()))
             .collect();
@@ -2236,18 +2265,26 @@ impl<S: RecordSource> Engine<S> {
         // Claims are by sequence. A fork page can have several predecessors
         // there. Restore all claimed candidates and let history check ancestry.
         for (digest, bytes) in &staged.bodies {
-            if heads.iter().any(|h| h.seq() == staged.seq && h.digest() == digest)
+            if heads
+                .iter()
+                .any(|h| h.seq() == staged.seq && h.digest() == digest)
                 && present.insert(digest.clone())
             {
                 page.entries.push(bytes.clone());
             }
         }
-        let missing: BTreeMap<_, _> = heads.iter()
+        let missing: BTreeMap<_, _> = heads
+            .iter()
             .filter(|h| !present.contains(h.digest()))
             .map(|h| (h.seq(), h.by()))
             .collect();
-        let Some((&first, _)) = missing.first_key_value() else { return Ok(None) };
-        let Some(seq) = self.account.first_unresolved(page, missing.keys().copied())? else {
+        let Some((&first, _)) = missing.first_key_value() else {
+            return Ok(None);
+        };
+        let Some(seq) = self
+            .account
+            .first_unresolved(page, missing.keys().copied())?
+        else {
             return Ok(None);
         };
         if staged.seq != seq {
@@ -2255,25 +2292,40 @@ impl<S: RecordSource> Engine<S> {
             staged.bodies.clear();
         }
         let home = missing[&seq].to_owned();
-        let claims: BTreeSet<_> = heads.iter().filter(|h| h.seq() == seq).map(|h| h.digest()).collect();
+        let claims: BTreeSet<_> = heads
+            .iter()
+            .filter(|h| h.seq() == seq)
+            .map(|h| h.digest())
+            .collect();
         let fault = if claims.len() > PAGE {
-            Fault::NoProgress { home, feed: "authority recording limit".into() }
+            Fault::NoProgress {
+                home,
+                feed: "authority recording limit".into(),
+            }
         } else {
             staged.bodies.retain(|d, _| claims.contains(d.as_str()));
             for (digest, &i) in &slots[&seq] {
                 if claims.contains(digest.as_str()) {
-                    staged.bodies.entry(digest.clone()).or_insert_with(|| page.entries[i].clone());
+                    staged
+                        .bodies
+                        .entry(digest.clone())
+                        .or_insert_with(|| page.entries[i].clone());
                 }
             }
             Fault::HeadAhead { home }
         };
-        page.entries.retain(|b| parse_entry(b).is_ok_and(|e| e.seq < seq));
+        page.entries
+            .retain(|b| parse_entry(b).is_ok_and(|e| e.seq < seq));
         // Keep gathering the first unresolved recording, even if truncation
         // removed the activation needed to admit an earlier resolved slot.
         if seq > first
-            && self.account.first_unresolved(page, missing.range(..seq).map(|(&s, _)| s))?.is_some()
+            && self
+                .account
+                .first_unresolved(page, missing.range(..seq).map(|(&s, _)| s))?
+                .is_some()
         {
-            page.entries.retain(|b| parse_entry(b).is_ok_and(|e| e.seq < first));
+            page.entries
+                .retain(|b| parse_entry(b).is_ok_and(|e| e.seq < first));
         }
         Ok(Some(fault))
     }
@@ -2313,10 +2365,7 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
-        let (entries, receipts) = match (
-            authority_entries(&v),
-            receipt_envelopes(&v["receipts"]),
-        ) {
+        let (entries, receipts) = match (authority_entries(&v), receipt_envelopes(&v["receipts"])) {
             (Ok(e), Ok(r)) => (e, r),
             (Err(why), _) | (_, Err(why)) => {
                 bad(
@@ -2330,7 +2379,11 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
-        let mut page = Objects { entries, pending: receipts, ..Default::default() };
+        let mut page = Objects {
+            entries,
+            pending: receipts,
+            ..Default::default()
+        };
         let missing = self.complete_recordings(&mut page)?;
         let before = self.account.head();
         let held_before = self.account.objects().entries.len();
@@ -2431,7 +2484,8 @@ impl<S: RecordSource> Engine<S> {
             let h = self.home_mut(home);
             // Every later authority batch needs this batch. Record uploads are checked separately
             // against the acknowledged prefix, so they can still run.
-            h.queue.retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
+            h.queue
+                .retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
             h.authority_refused = true;
         }
         match r.status {
@@ -2454,7 +2508,10 @@ impl<S: RecordSource> Engine<S> {
                 let verified = self.account.head().0;
                 let h = self.home_mut(home);
                 h.acked = h.acked.max(last.min(verified));
-                if h.deferred_authority.as_ref().is_some_and(|d| h.acked >= d.seq) {
+                if h.deferred_authority
+                    .as_ref()
+                    .is_some_and(|d| h.acked >= d.seq)
+                {
                     h.deferred_authority = None;
                 }
             }
@@ -2508,9 +2565,10 @@ impl<S: RecordSource> Engine<S> {
                 let entry = self.refused_authority(home, r).map(|(entry, _)| entry);
                 report.faults.push(Fault::Refused {
                     home: home.into(),
-                    what: entry.map_or_else(|| "authority".into(), |entry| {
-                        format!("authority entry {} ({})", entry.seq, entry.kind)
-                    }),
+                    what: entry.map_or_else(
+                        || "authority".into(),
+                        |entry| format!("authority entry {} ({})", entry.seq, entry.kind),
+                    ),
                     code,
                 });
             }
@@ -2527,7 +2585,11 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
-    fn refused_authority(&mut self, home: &str, r: &Response) -> Option<(crate::v05::history::Entry, bool)> {
+    fn refused_authority(
+        &mut self,
+        home: &str,
+        r: &Response,
+    ) -> Option<(crate::v05::history::Entry, bool)> {
         let (_, _, _, body, _) = self.home_mut(home).last_item.as_ref()?;
         let body: Value = serde_json::from_slice(body).ok()?;
         let entries = body.get("entries")?.as_array()?;
@@ -2552,7 +2614,9 @@ impl<S: RecordSource> Engine<S> {
             if acknowledged_prefix {
                 h.acked = h.acked.max(entry.seq.saturating_sub(1).min(verified));
             }
-            let previous = h.deferred_authority.as_ref()
+            let previous = h
+                .deferred_authority
+                .as_ref()
                 .filter(|d| d.digest == entry.env.digest)
                 .map_or(0, |d| d.delay_seconds);
             let delay_seconds = previous.saturating_mul(2).clamp(5, 3600);
@@ -2567,18 +2631,27 @@ impl<S: RecordSource> Engine<S> {
                 required_version: version.map(str::to_owned),
             });
         }
-        report.faults.push(self.authority_deferred_fault(home, version));
+        report
+            .faults
+            .push(self.authority_deferred_fault(home, version));
     }
 
     fn authority_deferred_fault(&self, home: &str, version: Option<&str>) -> Fault {
-        let release = version.map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v} or later"));
-        let endpoint = self.account.homes().into_iter()
+        let release = version.map_or_else(
+            || "a newer Colophon".into(),
+            |v| format!("Colophon {v} or later"),
+        );
+        let endpoint = self
+            .account
+            .homes()
+            .into_iter()
             .find(|h| h.id == home)
             .and_then(|h| h.endpoints.into_iter().next())
             .unwrap_or_else(|| home.to_string());
-        let origin = endpoint.find("://").and_then(|i| {
-            endpoint[i + 3..].find('/').map(|n| &endpoint[..i + 3 + n])
-        }).unwrap_or(&endpoint);
+        let origin = endpoint
+            .find("://")
+            .and_then(|i| endpoint[i + 3..].find('/').map(|n| &endpoint[..i + 3 + n]))
+            .unwrap_or(&endpoint);
         Fault::AuthorityDeferred {
             home: home.into(),
             detail: format!("Home {origin} needs {release} to read the refused entry. This device will retry the upload."),
@@ -3602,14 +3675,15 @@ fn refusal_result(body: &[u8]) -> Option<String> {
     let reason = r.strip_prefix("refused:")?;
     let mut chars = reason.chars();
     let first = chars.next()?;
-    (reason.len() <= 48
-        && first.is_ascii_lowercase()
-        && chars.all(|c| c.is_ascii_alphanumeric()))
-    .then(|| r.to_string())
+    (reason.len() <= 48 && first.is_ascii_lowercase() && chars.all(|c| c.is_ascii_alphanumeric()))
+        .then(|| r.to_string())
 }
 
 fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
-    response.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
+    response
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.trim())
 }
 
@@ -3632,12 +3706,19 @@ mod intake_tests {
             body: Vec::new(),
         };
         assert_eq!(authority_retry_after(&response("172800")), 86_400);
-        assert_eq!(authority_retry_after(&response("999999999999999999999")), 86_400);
+        assert_eq!(
+            authority_retry_after(&response("999999999999999999999")),
+            86_400
+        );
         assert_eq!(authority_retry_after(&response("120")), 120);
         assert_eq!(authority_retry_after(&response("-1")), 0);
         let deferred = DeferredAuthority {
-            seq: 3, digest: String::new(), refused_at: 100, retry_at: 200,
-            delay_seconds: 5, required_version: None,
+            seq: 3,
+            digest: String::new(),
+            refused_at: 100,
+            retry_at: 200,
+            delay_seconds: 5,
+            required_version: None,
         };
         assert!(!deferred.waiting(99));
         assert!(deferred.waiting(100));

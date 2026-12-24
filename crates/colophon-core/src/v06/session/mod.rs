@@ -31,17 +31,17 @@
 pub mod clock;
 pub mod codec;
 pub mod endpoint;
+mod hooks;
 pub mod io;
 pub mod keys;
-mod hooks;
 pub mod types;
 pub mod wire;
 
 pub use clock::{sample, Sample, Samples};
 pub use io::{Command, Event, Input, Output, Via};
 pub use types::{
-    Body, Bytes, Claim, Fixes, Fold, Frame, Heard, Id, MemberId, Persisted, Policy, Seen,
-    TakeRule, MAX_ECHO, MAX_INT, MAX_TERM,
+    Body, Bytes, Claim, Fixes, Fold, Frame, Heard, Id, MemberId, Persisted, Policy, Seen, TakeRule,
+    MAX_ECHO, MAX_INT, MAX_TERM,
 };
 
 use serde::Serialize;
@@ -245,7 +245,9 @@ type Out = Vec<Output>;
 /// `holderTimeoutMs`; before, always `askTimeoutMs`).
 fn backoff(interval: u64, policy: &Policy, fixes: Fixes) -> u64 {
     if fixes.reopen_challenge {
-        interval.saturating_mul(2).min(policy.holder_timeout_ms.max(policy.ask_timeout_ms))
+        interval
+            .saturating_mul(2)
+            .min(policy.holder_timeout_ms.max(policy.ask_timeout_ms))
     } else {
         policy.ask_timeout_ms
     }
@@ -334,7 +336,8 @@ impl Session {
         self.deferred.remove(member);
         self.answered.remove(member);
         // Revision 17: no echo of an earlier `fresh` reopens any of its keys.
-        self.closed_after.insert(member.to_owned(), self.fresh_count);
+        self.closed_after
+            .insert(member.to_owned(), self.fresh_count);
     }
     /// Every `(member, key)` with an open window or a candidate (revision 17).
     pub fn known_keys(&self) -> BTreeSet<(MemberId, String)> {
@@ -347,7 +350,8 @@ impl Session {
     /// Whether this member holds anything for `member`'s session key `key`: an open window
     /// or a candidate (revision 17). The codec keeps keys only while this holds.
     pub fn knows_key(&self, member: &str, key: &str) -> bool {
-        self.windows.contains_key(&(member.to_owned(), key.to_owned()))
+        self.windows
+            .contains_key(&(member.to_owned(), key.to_owned()))
             || self
                 .candidates
                 .get(member)
@@ -400,17 +404,32 @@ impl Session {
             }
         }
         for m in self.deferred.keys() {
-            let due = self.probed.get(m).map_or(0, |t| t.saturating_add(p.ask_timeout_ms));
+            let due = self
+                .probed
+                .get(m)
+                .map_or(0, |t| t.saturating_add(p.ask_timeout_ms));
             // The global cap may push it a little later; ask again then.
-            let oldest = self.probe_times.front().map_or(0, |t| t.saturating_add(1_000));
-            at(due.max(if self.probe_times.len() >= PROBES_PER_SECOND { oldest } else { 0 }));
+            let oldest = self
+                .probe_times
+                .front()
+                .map_or(0, |t| t.saturating_add(1_000));
+            at(due.max(if self.probe_times.len() >= PROBES_PER_SECOND {
+                oldest
+            } else {
+                0
+            }));
         }
         if self.sends_as_holder() {
-            at(self.last_sent_all.map_or(0, |t| t.saturating_add(p.beat_ms)));
+            at(self
+                .last_sent_all
+                .map_or(0, |t| t.saturating_add(p.beat_ms)));
             return d;
         }
         if self.link_up && self.holder().is_some_and(|h| h != self.me) && !self.lapse_reported {
-            at(self.last_heard_holder.max(self.link_since).saturating_add(p.holder_timeout_ms));
+            at(self
+                .last_heard_holder
+                .max(self.link_since)
+                .saturating_add(p.holder_timeout_ms));
         }
         if let Some(w) = &self.want {
             if !self.is_holder() && self.may_take() && self.term_left() {
@@ -433,18 +452,26 @@ impl Session {
     }
     /// Revisions 4–6 hold a kept want back for askTimeoutMs after the lapse hello.
     fn lapsed_since_ok(&self) -> bool {
-        !self.want.as_ref().is_some_and(|w| w.evidence_only && self.fixes.evidence_refresh)
+        !self
+            .want
+            .as_ref()
+            .is_some_and(|w| w.evidence_only && self.fixes.evidence_refresh)
     }
 
     /// Whether a frame from `member` under carrier `key` and number `n` would pass the §S3
     /// window check now (an open window at or below `n`). For harnesses.
     pub fn window_admits(&self, member: &str, key: &str, n: u64) -> bool {
-        self.windows.get(&(member.to_string(), key.to_string())).is_some_and(|floor| n >= *floor)
+        self.windows
+            .get(&(member.to_string(), key.to_string()))
+            .is_some_and(|floor| n >= *floor)
     }
 
     /// As an [`Input::Entitled`] given before anything else: the host's entitled set at
     /// start-up. For harnesses and hosts that know the set when they build the machine.
-    pub fn with_entitled<I: IntoIterator<Item = S>, S: Into<MemberId>>(mut self, writers: I) -> Self {
+    pub fn with_entitled<I: IntoIterator<Item = S>, S: Into<MemberId>>(
+        mut self,
+        writers: I,
+    ) -> Self {
         self.entitled = Some(writers.into_iter().map(Into::into).collect());
         self
     }
@@ -594,7 +621,15 @@ impl Session {
         self.tail.hash(h);
         self.ordered.hash(h);
         for p in &self.sent_passes {
-            (&p.claim, &p.next, p.seq, &p.snapshot, age(p.last), p.interval).hash(h);
+            (
+                &p.claim,
+                &p.next,
+                p.seq,
+                &p.snapshot,
+                age(p.last),
+                p.interval,
+            )
+                .hash(h);
         }
         self.asks.hash(h);
         self.evidence.as_ref().map(|(f, t)| (f, age(*t))).hash(h);
@@ -730,7 +765,8 @@ impl Session {
                     self.link_up = false;
                     self.link_down_since = Some(start);
                 } else {
-                    self.link_down_since = Some(self.link_down_since.map_or(start, |d| d.min(start)));
+                    self.link_down_since =
+                        Some(self.link_down_since.map_or(start, |d| d.min(start)));
                 }
                 if ended {
                     self.on_link_up(now, &mut out);
@@ -814,7 +850,8 @@ impl Session {
         let mut b = [0u8; 16];
         b.copy_from_slice(&d.finalize()[..16]);
         let id = Id(b);
-        self.own_fresh.push_back((id, self.fresh_now, self.fresh_count));
+        self.own_fresh
+            .push_back((id, self.fresh_now, self.fresh_count));
         while self.own_fresh.len() > OWN_FRESH {
             self.own_fresh.pop_front();
         }
@@ -898,7 +935,8 @@ impl Session {
     /// Revision 3's hearsay test for renewing (kept for `Fixes::REV3` and earlier).
     fn present(&self, member: &str, now: u64) -> bool {
         if self.fixes.renew_needs_contact
-            && (!self.link_up || now.saturating_sub(self.link_since) < self.policy.holder_timeout_ms)
+            && (!self.link_up
+                || now.saturating_sub(self.link_since) < self.policy.holder_timeout_ms)
         {
             return true;
         }
@@ -1095,7 +1133,14 @@ impl Session {
             self.state = s;
         }
         self.become_holder(claim.clone(), now, out);
-        self.send(out, None, false, Body::Take { claim: claim.clone() });
+        self.send(
+            out,
+            None,
+            false,
+            Body::Take {
+                claim: claim.clone(),
+            },
+        );
         self.send_state(out, None, now);
         Self::event(
             out,
@@ -1447,7 +1492,9 @@ impl Session {
         }
         let alive = !self.fixes.liveness_holder_frames
             || (f.body.is_holder_frame()
-                && f.body.claim().is_none_or(|c| self.accepted.as_ref() == Some(c)));
+                && f.body
+                    .claim()
+                    .is_none_or(|c| self.accepted.as_ref() == Some(c)));
         if alive && self.holder() == Some(from.as_str()) {
             self.last_heard_holder = now;
             self.lapse_reported = false;
@@ -1470,7 +1517,9 @@ impl Session {
         // §S5: resend the pass. Revision 15: on any frame from the asker, at most once per
         // askTimeoutMs, until it acknowledges; before, when it speaks under an older claim.
         let acked = match &f.body {
-            Body::Ack { passed: Some(c), .. } => Some(c.clone()),
+            Body::Ack {
+                passed: Some(c), ..
+            } => Some(c.clone()),
             _ => None,
         };
         let pass_ack = self.fixes.pass_ack;
@@ -1681,7 +1730,11 @@ impl Session {
                     if self.fixes.sender_checks && self.holder() != Some(from.as_str()) {
                         return;
                     }
-                    if self.pending_yielded.as_ref().is_some_and(|p| p.held == yielded) {
+                    if self
+                        .pending_yielded
+                        .as_ref()
+                        .is_some_and(|p| p.held == yielded)
+                    {
                         self.pending_yielded = None;
                     }
                 }
@@ -1704,7 +1757,11 @@ impl Session {
                 );
             }
             Body::Pong { t, echo, hold } => {
-                let Some(i) = self.pending_pings.iter().position(|(peer, t)| peer == &from && *t == echo) else {
+                let Some(i) = self
+                    .pending_pings
+                    .iter()
+                    .position(|(peer, t)| peer == &from && *t == echo)
+                else {
                     return;
                 };
                 self.pending_pings.remove(i);
@@ -1758,7 +1815,10 @@ impl Session {
         // to each other (finding R1h).
         if !self.in_evidence
             && fe.to.is_none()
-            && matches!(fe.body, Body::State { .. } | Body::Beat { .. } | Body::Msg { .. })
+            && matches!(
+                fe.body,
+                Body::State { .. } | Body::Beat { .. } | Body::Msg { .. }
+            )
             && fe.body.claim() == self.accepted.as_ref()
             && fe.body.claim().is_some_and(|c| c.holder == fe.from)
         {
@@ -1830,11 +1890,20 @@ impl Session {
     /// §S3 evidence without a window: only the claim, under §S4 rules 1–4, and the holder
     /// counts as heard at receipt; `seq`, `snapshot` and `payload` are ignored.
     fn claim_only(&mut self, f: Frame, writer: bool, now: u64, out: &mut Out) {
-        if !self.joined || f.from == self.me || !writer || !f.body.in_range(self.policy.max_payload) {
+        if !self.joined || f.from == self.me || !writer || !f.body.in_range(self.policy.max_payload)
+        {
             return;
         }
-        let holding = matches!(f.body, Body::State { .. } | Body::Beat { .. } | Body::Msg { .. });
-        let Some(c) = f.body.claim().cloned().filter(|c| holding && c.holder == f.from) else {
+        let holding = matches!(
+            f.body,
+            Body::State { .. } | Body::Beat { .. } | Body::Msg { .. }
+        );
+        let Some(c) = f
+            .body
+            .claim()
+            .cloned()
+            .filter(|c| holding && c.holder == f.from)
+        else {
             return;
         };
         self.consider(&c, &f.from, now, out);
@@ -1964,13 +2033,14 @@ impl Session {
         if s.claim == mine {
             match s.seq {
                 Some(q) if q >= self.seq => {}
-                Some(q) if self.tail.front().is_some_and(|(first, _)| *first <= q.saturating_add(1)) => {
-                    let missing: Vec<_> = self
+                Some(q)
+                    if self
                         .tail
-                        .iter()
-                        .filter(|(n, _)| *n > q)
-                        .cloned()
-                        .collect();
+                        .front()
+                        .is_some_and(|(first, _)| *first <= q.saturating_add(1)) =>
+                {
+                    let missing: Vec<_> =
+                        self.tail.iter().filter(|(n, _)| *n > q).cloned().collect();
                     for (n, h) in missing {
                         self.send(
                             out,
@@ -1998,7 +2068,8 @@ impl Session {
                 heard == Some(Heard::Lapsed)
                     && (!self.fixes.renew_guard
                         || (self.link_up
-                            && now.saturating_sub(self.link_since) >= self.policy.holder_timeout_ms))
+                            && now.saturating_sub(self.link_since)
+                                >= self.policy.holder_timeout_ms))
             } else {
                 !self.present(&s.claim.holder, now)
             };
@@ -2256,7 +2327,15 @@ impl Session {
             {
                 if let Some(claim) = self.accepted.clone() {
                     self.last_sent_all = Some(now);
-                    self.send(out, None, true, Body::Beat { claim, seq: self.seq });
+                    self.send(
+                        out,
+                        None,
+                        true,
+                        Body::Beat {
+                            claim,
+                            seq: self.seq,
+                        },
+                    );
                 }
             }
             return;
@@ -2370,7 +2449,15 @@ impl Session {
                     // R3: persist the tombstone before the `bye` reveals it.
                     self.persist(out);
                 }
-                self.send(out, None, false, Body::Bye { claim, leaving: true });
+                self.send(
+                    out,
+                    None,
+                    false,
+                    Body::Bye {
+                        claim,
+                        leaving: true,
+                    },
+                );
                 self.joined = false;
                 self.pending_pings.clear();
                 self.want = None;
@@ -2386,7 +2473,15 @@ impl Session {
                 self.gate = None;
                 self.took_wanting = false;
                 self.persist(out);
-                self.send(out, None, false, Body::Bye { claim, leaving: false });
+                self.send(
+                    out,
+                    None,
+                    false,
+                    Body::Bye {
+                        claim,
+                        leaving: false,
+                    },
+                );
             }
             Command::Ask => {
                 if !self.may_take() {
@@ -2399,7 +2494,7 @@ impl Session {
                 let mut w = Want {
                     asked_at: None,
                     declined: false,
-                        heard_since: false,
+                    heard_since: false,
                     evidence_only: false,
                     kept: false,
                     snapshot: None,

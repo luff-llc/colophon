@@ -116,17 +116,23 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     let shown = run(&owner, p, &["law", "show"]);
     assert!(shown["law"]["grants"].to_string().contains("agent:reader"), "{shown}");
     let gone = r#"{"name": "reader"}"#;
-    // Taking the reader away is named, so the host starts a new key for those notes.
+    // Taking the reader away is named. Its key never came in, so it holds nothing a new epoch
+    // would close.
     assert_eq!(
         run(&owner, p, &["law", "try", "agent.remove", gone])["endsReading"],
         json!(["notes"])
     );
     let removed = run(&owner, p, &["law", "do", "agent.remove", gone]);
-    assert_eq!(removed["rekeyed"], json!(true), "{removed}");
+    assert_eq!(removed["rekeyed"], json!(false), "{removed}");
     let shown = run(&owner, p, &["law", "show"]);
     assert!(!shown["law"]["grants"].to_string().contains("agent:reader"), "{shown}");
 
-    // Removing the same reader by adopting the earlier draft also rotates the notes key.
+    // Nor does adopting the earlier draft, which removes the same reader, change the notes key.
+    let reads = || {
+        run(&owner, p, &["law", "show"])["law"]["grants"]
+            .to_string()
+            .contains("agent:reader")
+    };
     let notes_epoch = || {
         let controller = dir::select_member(&owner, Some("owner")).unwrap();
         let session = colophon_cli::host::Session::open(&env(&owner, p), controller).unwrap();
@@ -135,19 +141,22 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     run(&owner, p, &["law", "do", "agent.add", agent]);
     let epoch = notes_epoch();
     run(&owner, p, &["law", "adopt", file.to_str().unwrap()]);
-    assert_eq!(notes_epoch(), epoch + 1);
+    assert_eq!(notes_epoch(), epoch);
+    assert!(!reads());
 
-    // The very same draft, held this time, changes keys only at enactment.
+    // The very same draft, held this time, takes the reader away only at enactment.
     run(&owner, p, &["law", "do", "agent.add", agent]);
     let epoch = notes_epoch();
     let held = run(&owner, p, &["law", "propose", file.to_str().unwrap()]);
     assert_eq!(notes_epoch(), epoch);
+    assert!(reads());
     run(
         &owner,
         p,
         &["law", "enact", held["proposal"].as_str().unwrap()],
     );
-    assert_eq!(notes_epoch(), epoch + 1);
+    assert_eq!(notes_epoch(), epoch);
+    assert!(!reads());
 
     // An app is an account the library owns. This machine's device key runs it, and from then
     // on writes only what the library grants the app.

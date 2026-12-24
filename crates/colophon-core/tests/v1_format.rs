@@ -40,7 +40,11 @@ fn writes(what: &str) -> bool {
     std::env::var("COLOPHON_WRITE_V1").as_deref() == Ok(what)
 }
 fn strings(v: &Value) -> BTreeSet<String> {
-    v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_owned()).collect()
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_owned())
+        .collect()
 }
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -76,7 +80,10 @@ fn markers_in(text: &str, out: &mut BTreeSet<String>) {
         let end = rest
             .find(|c: char| !(c.is_ascii_alphanumeric() || "./-_".contains(c)))
             .unwrap_or(rest.len());
-        let mut parts: Vec<&str> = rest[..end].trim_end_matches(['.', '/']).split('/').collect();
+        let mut parts: Vec<&str> = rest[..end]
+            .trim_end_matches(['.', '/'])
+            .split('/')
+            .collect();
         if parts.len() < 2 || parts[0].contains(['.', '_']) {
             continue;
         }
@@ -95,8 +102,12 @@ fn the_list_names_every_version_marker_the_source_has() {
         markers_in(&text, &mut found);
     }
     let format = format();
-    let listed: BTreeSet<String> =
-        format["markers"].as_object().unwrap().keys().cloned().collect();
+    let listed: BTreeSet<String> = format["markers"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
     let missing: Vec<_> = found.difference(&listed).collect();
     let gone: Vec<_> = listed.difference(&found).collect();
     assert!(
@@ -105,7 +116,8 @@ fn the_list_names_every_version_marker_the_source_has() {
     );
     for (name, class) in format["markers"].as_object().unwrap() {
         assert!(
-            ["signed", "derived", "carried", "local", "retiring"].contains(&class.as_str().unwrap()),
+            ["signed", "derived", "carried", "local", "retiring"]
+                .contains(&class.as_str().unwrap()),
             "{name}: unknown class {class}"
         );
     }
@@ -121,10 +133,24 @@ fn reads_kind(genesis: &Chain, kind: &str) -> bool {
         entries: chain.envs.iter().map(env_bytes).collect(),
         ..Objects::default()
     };
-    let verdict = verify_history(&objects, &Persisted::default(), parse_date(&ts(120)).unwrap());
+    let verdict = verify_history(
+        &objects,
+        &Persisted::default(),
+        parse_date(&ts(120)).unwrap(),
+    );
     // A kind only an earlier library may hold is refused by name.
-    let left = verdict.set_aside.values().any(|why| why.detail().contains("a 1.0 library does this"));
-    !left && !matches!(verdict.stop, Some(Stop::Failed { failure: Failure::NewerFormat(_), .. }))
+    let left = verdict
+        .set_aside
+        .values()
+        .any(|why| why.detail().contains("a 1.0 library does this"));
+    !left
+        && !matches!(
+            verdict.stop,
+            Some(Stop::Failed {
+                failure: Failure::NewerFormat(_),
+                ..
+            })
+        )
 }
 
 #[test]
@@ -143,10 +169,15 @@ fn an_imported_record_names_its_first_writer_as_the_cases_say() {
 fn the_reader_knows_exactly_the_entry_kinds_listed() {
     let format = format();
     let entries = &format["entries"];
-    let listed: BTreeSet<String> =
-        strings(&entries["staying"]).union(&strings(&entries["retiring"])).cloned().collect();
+    let listed: BTreeSet<String> = strings(&entries["staying"])
+        .union(&strings(&entries["retiring"]))
+        .cloned()
+        .collect();
     for part in entries["retiringInPart"].as_object().unwrap().keys() {
-        assert!(strings(&entries["staying"]).contains(part), "{part} stays in part");
+        assert!(
+            strings(&entries["staying"]).contains(part),
+            "{part} stays in part"
+        );
     }
     // Every word the source quotes is tried as a kind, so a kind the list forgot is found.
     let mut words = listed.clone();
@@ -159,11 +190,19 @@ fn the_reader_knows_exactly_the_entry_kinds_listed() {
         }
     }
     let mut genesis_chain = Chain::new();
-    let ring = keyring(vec![ctrl(&*A, &["approve", "control"], None, json!({}))], Kr::default());
+    let ring = keyring(
+        vec![ctrl(&*A, &["approve", "control"], None, json!({}))],
+        Kr::default(),
+    );
     cases::found(&mut genesis_chain, &ring, &A);
-    let read: BTreeSet<String> =
-        words.into_iter().filter(|w| reads_kind(&genesis_chain, w)).collect();
-    assert_eq!(read, listed, "left: kinds the reader has a rule for; right: kinds listed");
+    let read: BTreeSet<String> = words
+        .into_iter()
+        .filter(|w| reads_kind(&genesis_chain, w))
+        .collect();
+    assert_eq!(
+        read, listed,
+        "left: kinds the reader has a rule for; right: kinds listed"
+    );
 }
 
 #[test]
@@ -189,7 +228,9 @@ fn the_law_cases_are_the_ones_the_generator_builds() {
     let mut on_disk = Vec::new();
     files(&dir, &mut on_disk);
     if writes("vectors") {
-        on_disk.iter().for_each(|p| std::fs::remove_file(p).unwrap());
+        on_disk
+            .iter()
+            .for_each(|p| std::fs::remove_file(p).unwrap());
         for (name, bytes) in &built {
             std::fs::write(dir.join(name), bytes).unwrap();
         }
@@ -197,17 +238,29 @@ fn the_law_cases_are_the_ones_the_generator_builds() {
     }
     let on_disk: BTreeMap<String, Vec<u8>> = on_disk
         .iter()
-        .map(|p| (p.file_name().unwrap().to_str().unwrap().to_owned(), std::fs::read(p).unwrap()))
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_str().unwrap().to_owned(),
+                std::fs::read(p).unwrap(),
+            )
+        })
         .collect();
     let names = |m: &BTreeMap<String, Vec<u8>>| m.keys().cloned().collect::<Vec<_>>();
     assert_eq!(names(&on_disk), names(&built));
     for (name, bytes) in &built {
-        assert!(on_disk[name] == *bytes, "{name} differs from what the generator builds");
+        assert!(
+            on_disk[name] == *bytes,
+            "{name} differs from what the generator builds"
+        );
     }
 }
 
 fn envelopes(v: Option<&Value>) -> Vec<Vec<u8>> {
-    v.and_then(Value::as_array).into_iter().flatten().map(env_bytes).collect()
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(env_bytes)
+        .collect()
 }
 
 /// The core's answer to a case, in the form the case states it.
@@ -215,7 +268,10 @@ fn answer(case: &Value) -> Value {
     let now = parse_date(case["now"].as_str().unwrap()).unwrap();
     let mut libraries = VerifiedLibraries::default();
     for (id, entries) in case["libraries"].as_object().into_iter().flatten() {
-        let objects = Objects { entries: envelopes(Some(entries)), ..Objects::default() };
+        let objects = Objects {
+            entries: envelopes(Some(entries)),
+            ..Objects::default()
+        };
         let verdict = verify_history(&objects, &Persisted::default(), now);
         assert!(verdict.stop.is_none(), "library {id}: {:?}", verdict.stop);
         libraries
@@ -233,7 +289,10 @@ fn answer(case: &Value) -> Value {
     reversed.entries.reverse();
     reversed.pending.reverse();
     let again = verify_history(&reversed, &Persisted::from_libraries(&libraries), now);
-    assert_eq!((&verdict.branch, &verdict.set_aside), (&again.branch, &again.set_aside));
+    assert_eq!(
+        (&verdict.branch, &verdict.set_aside),
+        (&again.branch, &again.set_aside)
+    );
 
     let state = verdict.state.as_ref().unwrap();
     let waiting: Vec<String> = objects
@@ -305,19 +364,41 @@ fn the_core_answers_every_law_case() {
                 let (g, w) = (got[field].as_object().unwrap(), want.as_object().unwrap());
                 for id in g.keys().chain(w.keys()).collect::<BTreeSet<_>>() {
                     if g.get(id) != w.get(id) {
-                        let at = case["entries"].as_array().unwrap().iter().position(|e| sha(&env_bytes(e)) == *id);
-                        wrong.push(format!("{name}: entry {at:?}: {:?}, not {:?}", g.get(id), w.get(id)));
+                        let at = case["entries"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .position(|e| sha(&env_bytes(e)) == *id);
+                        wrong.push(format!(
+                            "{name}: entry {at:?}: {:?}, not {:?}",
+                            g.get(id),
+                            w.get(id)
+                        ));
                     }
                 }
                 continue;
             }
             wrong.push(format!("{name}: {field}: {}\n    not {want}", got[field]));
         }
-        assert!(want["setAside"].as_object().unwrap().len() < 60, "{name}: split it");
+        assert!(
+            want["setAside"].as_object().unwrap().len() < 60,
+            "{name}: split it"
+        );
         seen.insert(want["result"].as_str().unwrap().to_owned());
-        seen.extend(want["setAside"].as_object().unwrap().values().map(|v| v.as_str().unwrap().to_owned()));
+        seen.extend(
+            want["setAside"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|v| v.as_str().unwrap().to_owned()),
+        );
     }
-    assert!(wrong.is_empty(), "{} differences:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{} differences:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
     assert_eq!(seen, results, "every listed result has a case");
 }
 
@@ -346,12 +427,21 @@ fn blockers(format: &Value) -> Vec<String> {
         .map(|o| format!("open: {} (waits for {})", o["id"], o["waitsFor"]))
         .collect();
     let entries = &format["entries"];
-    out.extend(strings(&entries["retiring"]).iter().map(|k| format!("retiring entry: {k}")));
+    out.extend(
+        strings(&entries["retiring"])
+            .iter()
+            .map(|k| format!("retiring entry: {k}")),
+    );
     for (kind, what) in entries["retiringInPart"].as_object().unwrap() {
         out.push(format!("retiring part of {kind}: {what}"));
     }
     let markers = format["markers"].as_object().unwrap();
-    out.extend(markers.iter().filter(|(_, c)| *c == "retiring").map(|(m, _)| format!("retiring marker: {m}")));
+    out.extend(
+        markers
+            .iter()
+            .filter(|(_, c)| *c == "retiring")
+            .map(|(m, _)| format!("retiring marker: {m}")),
+    );
     out
 }
 
@@ -362,18 +452,27 @@ fn a_frozen_format_has_nothing_open_and_does_not_move() {
     match format["state"].as_str().unwrap() {
         "candidate" => {
             assert!(!lock.exists(), "a candidate has no lock.json");
-            assert!(!writes("lock"), "set state to \"frozen\" before writing the lock");
+            assert!(
+                !writes("lock"),
+                "set state to \"frozen\" before writing the lock"
+            );
             println!("not frozen yet:\n  {}", blockers(&format).join("\n  "));
         }
         "frozen" => {
             let left = blockers(&format);
-            assert!(left.is_empty(), "the format cannot be frozen:\n  {}", left.join("\n  "));
+            assert!(
+                left.is_empty(),
+                "the format cannot be frozen:\n  {}",
+                left.join("\n  ")
+            );
             let now = digests(&format);
             if writes("lock") && !lock.exists() {
                 std::fs::write(&lock, serde_json::to_vec_pretty(&now).unwrap()).unwrap();
             }
-            let locked: BTreeMap<String, String> =
-                serde_json::from_slice(&std::fs::read(&lock).expect("a frozen format has a lock.json")).unwrap();
+            let locked: BTreeMap<String, String> = serde_json::from_slice(
+                &std::fs::read(&lock).expect("a frozen format has a lock.json"),
+            )
+            .unwrap();
             let moved: Vec<_> = locked
                 .keys()
                 .chain(now.keys())
@@ -381,7 +480,10 @@ fn a_frozen_format_has_nothing_open_and_does_not_move() {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            assert!(moved.is_empty(), "1.0 is frozen; these files changed: {moved:?}");
+            assert!(
+                moved.is_empty(),
+                "1.0 is frozen; these files changed: {moved:?}"
+            );
         }
         other => panic!("unknown state {other}"),
     }

@@ -87,7 +87,10 @@ fn run(n: usize) {
     );
     let t = Instant::now();
     let saved = e.save([1; 32]).unwrap();
-    println!("  first save of {n} records                {:>7.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "  first save of {n} records                {:>7.1} ms",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
     let mem = saved.parts.values().map(Vec::len).sum::<usize>() + saved.checkpoint.len();
 
     // Cold open.
@@ -135,7 +138,10 @@ fn run(n: usize) {
     let t_first = t.elapsed();
     r.load().unwrap();
     let after = r.query(NS, "notebooks", json!({})).unwrap();
-    assert_eq!(early, after, "the first rows from the saved fold are the rows after the load");
+    assert_eq!(
+        early, after,
+        "the first rows from the saved fold are the rows after the load"
+    );
     println!(
         "  first rows before the load           {:>7.1} ms  (open {:.1} ms + keys {:.1} ms + query {:.1} ms; load after {:.1} ms)",
         t_first.as_secs_f64() * 1000.0,
@@ -181,7 +187,14 @@ fn run(n: usize) {
     for i in 0..3u8 {
         if i > 0 {
             let id = format!("one{i}");
-            engine_write(&mut r, &mut host, &src, NS, "createNotebook", json!({"id": id, "title": "One"}));
+            engine_write(
+                &mut r,
+                &mut host,
+                &src,
+                NS,
+                "createNotebook",
+                json!({"id": id, "title": "One"}),
+            );
         }
         let t = Instant::now();
         let next = r.save([9 + i; 32]).unwrap();
@@ -567,18 +580,37 @@ fn filled_library(v: u8, n: usize) -> (Fixture, Host, MemSource, Engine<MemSourc
     let mut f = create_v(&[ns], v);
     let _home = appoint_home(&mut f);
     let writer = f.host.identity(31 + v);
-    admit(&mut f, &writer, "Writer", "device", terms_for(&[(ns, "write")]), terms_for(&[(ns, "write")]));
+    admit(
+        &mut f,
+        &writer,
+        "Writer",
+        "device",
+        terms_for(&[(ns, "write")]),
+        terms_for(&[(ns, "write")]),
+    );
     let src = MemSource::new();
     src.store_account(&f.account);
     let mut host = std::mem::replace(&mut f.host, Host::new());
     let mut e = member_engine(&f, &host, &src, &writer, NOW);
     for i in 0..n {
         if saved {
-            engine_write(&mut e, &mut host, &src, ns, "capture",
-                json!({"id": format!("l{v}-{i}"), "url": format!("https://example.org/{v}/{i}"), "title": format!("Link {i}")}));
+            engine_write(
+                &mut e,
+                &mut host,
+                &src,
+                ns,
+                "capture",
+                json!({"id": format!("l{v}-{i}"), "url": format!("https://example.org/{v}/{i}"), "title": format!("Link {i}")}),
+            );
         } else {
-            engine_write(&mut e, &mut host, &src, ns, "createNotebook",
-                json!({"id": format!("n{v}-{i}"), "title": format!("Notebook {i}")}));
+            engine_write(
+                &mut e,
+                &mut host,
+                &src,
+                ns,
+                "createNotebook",
+                json!({"id": format!("n{v}-{i}"), "title": format!("Notebook {i}")}),
+            );
         }
     }
     (f, host, src, e)
@@ -601,9 +633,18 @@ fn cost_of_a_bring_in_plan_for_the_sizes_asked() {
         let spaces = vec![if saved { "reading.saved" } else { NS }.to_owned()];
         for round in 1..=2 {
             let t = Instant::now();
-            let plan = colophon_core::v05::account::Account::bring_in_plan(earlier.account(), kept.account(), &spaces).unwrap();
-            println!("N = {n} bring-in plan #{round}: {:.1} ms (already imported {}, review {})",
-                t.elapsed().as_secs_f64() * 1e3, plan.already_imported, plan.review.is_some());
+            let plan = colophon_core::v05::account::Account::bring_in_plan(
+                earlier.account(),
+                kept.account(),
+                &spaces,
+            )
+            .unwrap();
+            println!(
+                "N = {n} bring-in plan #{round}: {:.1} ms (already imported {}, review {})",
+                t.elapsed().as_secs_f64() * 1e3,
+                plan.already_imported,
+                plan.review.is_some()
+            );
         }
     }
 }

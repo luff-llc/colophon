@@ -81,7 +81,8 @@ fn activate_with(chain: &mut Chain, t: &Value, receipts: &[Value], extra: Value)
         issued + W + D
     };
     let at = ts(due.max(prev_issued(chain)));
-    let mut fields = json!({"transition": emb(t), "receipts": receipts.iter().map(emb).collect::<Vec<_>>()});
+    let mut fields =
+        json!({"transition": emb(t), "receipts": receipts.iter().map(emb).collect::<Vec<_>>()});
     if let Value::Object(m) = extra {
         for (k, v) in m {
             fields[k] = v;
@@ -101,7 +102,9 @@ fn home_appointment(acct: &str, home_k: &Key, home_a: &Key, label: &str) -> Valu
         "server",
         json!({"serves": ["home"]}),
         label,
-        Some(json!({"endpoints": [format!("https://{}.example/v1/accounts/{acct}", label.to_lowercase().replace(' ', ""))]})),
+        Some(
+            json!({"endpoints": [format!("https://{}.example/v1/accounts/{acct}", label.to_lowercase().replace(' ', ""))]}),
+        ),
     );
     json!({"request": req, "terms": {"serves": ["home"]}})
 }
@@ -396,7 +399,6 @@ fn f3(o: &mut Out) {
         "A layout raise signed by the control rule without the recovery set's consent: badSignature.",
         &["8.4", "8.5"],
     );
-
 }
 
 /// F2 (§8.5 "Current principal"; design §2).
@@ -418,12 +420,7 @@ fn f2(o: &mut Out) {
         &["8.5", "9.6"],
     );
     let mut c = base.clone();
-    end_sessions(
-        &mut c,
-        &ak,
-        "2026-11-19T08:00:00Z",
-        json!({"later": true}),
-    );
+    end_sessions(&mut c, &ak, "2026-11-19T08:00:00Z", json!({"later": true}));
     wc(
         o,
         "f2-end-sessions-expired-unknown-field",
@@ -446,7 +443,12 @@ fn f2(o: &mut Out) {
     // A member added by a transition whose activation is not final (one home, no `final`).
     let (mut c, h1k) = with_home();
     let acct = account_id(&c);
-    let t = transition(&c, json!({"grant": agent_component(&acct, &ak, &aa)}), sg![a], &ts(R0));
+    let t = transition(
+        &c,
+        json!({"grant": agent_component(&acct, &ak, &aa)}),
+        sg![a],
+        &ts(R0),
+    );
     let r = receipt_of(&acct, &t, &h1k, &ts(R0 + 1));
     activate(&mut c, &t, &[r]);
     end_sessions(&mut c, &ak, &ts(DUE0 + 60), json!({}));
@@ -592,12 +594,15 @@ fn account(
         },
     );
     let acct = account_id(&c);
-    let (items, keys): (Vec<Value>, Vec<Key>) = homes
-        .iter()
-        .map(|(l, e)| appointment(&acct, l, *e))
-        .unzip();
+    let (items, keys): (Vec<Value>, Vec<Key>) =
+        homes.iter().map(|(l, e)| appointment(&acct, l, *e)).unzip();
     if !items.is_empty() {
-        let t = transition(&c, json!({"homes": {"appoint": items}}), appointers, &ts(60));
+        let t = transition(
+            &c,
+            json!({"homes": {"appoint": items}}),
+            appointers,
+            &ts(60),
+        );
         activate(&mut c, &t, &[]);
     }
     (c, keys)
@@ -613,10 +618,21 @@ fn fix_round(o: &mut Out) {
 
     // The only home's grant has expired. It still witnesses: a transition needs its receipt,
     // which is accepted, and waits the recovery delay.
-    let (base, keys) = account(&[(&a, AC), (&b, AC)], 0, 1, &[("Home one", Some(E1))], sg![a]);
+    let (base, keys) = account(
+        &[(&a, AC), (&b, AC)],
+        0,
+        1,
+        &[("Home one", Some(E1))],
+        sg![a],
+    );
     let acct = account_id(&base);
     let h1 = keys[0].clone();
-    let t = transition(&base, json!({"policy": {"callWindow": 120}}), sg![a], &ts(after));
+    let t = transition(
+        &base,
+        json!({"policy": {"callWindow": 120}}),
+        sg![a],
+        &ts(after),
+    );
     let r = receipt_of(&acct, &t, &h1, &ts(after + 1));
     let mut c = base.clone();
     activate(&mut c, &t, std::slice::from_ref(&r));
@@ -647,7 +663,12 @@ fn fix_round(o: &mut Out) {
     // The expired home will not witness its own removal: the stronger authority (a full set, A
     // and B) revokes it, its receipt still taken, and the activation leaves it out of the
     // witnesses, so it is final at once.
-    let t = transition(&base, json!({"homes": {"revoke": [h1.id]}}), sg![a, b], &ts(after));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1.id]}}),
+        sg![a, b],
+        &ts(after),
+    );
     let r = receipt_of(&acct, &t, &h1, &ts(after + 1));
     let mut c = base.clone();
     append_unsigned(
@@ -678,7 +699,12 @@ fn fix_round(o: &mut Out) {
     );
     let acct = account_id(&base);
     let mut c = base.clone();
-    let t = transition(&c, json!({"policy": {"callWindow": 120}}), sg![a], &ts(after));
+    let t = transition(
+        &c,
+        json!({"policy": {"callWindow": 120}}),
+        sg![a],
+        &ts(after),
+    );
     let mut rs: Vec<Value> = keys
         .iter()
         .map(|h| receipt_of(&acct, &t, h, &ts(after + 1)))
@@ -732,13 +758,23 @@ fn fix_round(o: &mut Out) {
     let (base, keys) = account(&[(&a, AC), (&b, AC)], 0, 1, &[("Home one", None)], sg![a]);
     let acct = account_id(&base);
     let h1 = keys[0].clone();
-    let ty = transition(&base, json!({"policy": {"callWindow": 120}}), sg![a], &ts(R0));
+    let ty = transition(
+        &base,
+        json!({"policy": {"callWindow": 120}}),
+        sg![a],
+        &ts(R0),
+    );
     let ry = receipt_of(&acct, &ty, &h1, &ts(R0 + 1));
     let mut y = base.clone();
     activate(&mut y, &ty, &[ry]);
     let mut x = base.clone();
     grant_agent(&mut x, &a, &ts(R0 + 100), &a);
-    let tr = transition(&x, json!({"homes": {"revoke": [h1.id]}}), sg![a, b], &ts(R0 + 200));
+    let tr = transition(
+        &x,
+        json!({"homes": {"revoke": [h1.id]}}),
+        sg![a, b],
+        &ts(R0 + 200),
+    );
     let rr = receipt_of(&acct, &tr, &h1, &ts(R0 + 201));
     append_unsigned(
         &mut x,
@@ -801,7 +837,12 @@ fn fix_round(o: &mut Out) {
     let r = receipt_of(&acct, &t, &h1, &ts(R0 + 1));
     activate(&mut c, &t, &[r]);
     let at = DUE0 + 60;
-    let t2 = transition(&c, json!({"policy": {"callWindow": 120}}), sg![a, b], &ts(at));
+    let t2 = transition(
+        &c,
+        json!({"policy": {"callWindow": 120}}),
+        sg![a, b],
+        &ts(at),
+    );
     let r2 = receipt_of(&acct, &t2, &h1, &ts(at + 1));
     append_unsigned(
         &mut c,
@@ -876,8 +917,14 @@ fn fix_round(o: &mut Out) {
     // A fork at seq 3 (two grants, no home to decide it), resolved by a `resolve` activation on
     // one branch. The raise rides on the kept branch, then on the discarded one.
     let (base, _) = plain();
-    let (x_k, x_a) = (derived("w1a/agent-x/signing"), derived("w1a/agent-x/agreement"));
-    let (y_k, y_a) = (derived("w1a/agent-y/signing"), derived("w1a/agent-y/agreement"));
+    let (x_k, x_a) = (
+        derived("w1a/agent-x/signing"),
+        derived("w1a/agent-x/agreement"),
+    );
+    let (y_k, y_a) = (
+        derived("w1a/agent-y/signing"),
+        derived("w1a/agent-y/agreement"),
+    );
     let mut x = base.clone();
     grant_agent_with(&mut x, &a, &ts(60), &a, &x_k, &x_a, EXPIRES);
     let mut y = base.clone();
@@ -937,7 +984,12 @@ fn head_expiry(o: &mut Out) {
     let acct = account_id(&base);
     let h1 = keys[0].clone();
     // A recording entry (an `activate` of a policy transition) against a grant at seq 3.
-    let t = transition(&base, json!({"policy": {"callWindow": 120}}), sg![a], &ts(R0));
+    let t = transition(
+        &base,
+        json!({"policy": {"callWindow": 120}}),
+        sg![a],
+        &ts(R0),
+    );
     let r = receipt_of(&acct, &t, &h1, &ts(R0 + 1));
     let mut act = base.clone();
     activate(&mut act, &t, &[r]);
@@ -945,7 +997,10 @@ fn head_expiry(o: &mut Out) {
     grant_agent(&mut granted, &a, &ts(R0 + 100), &a);
     let late = head_of(&granted, &h1, e + 100, 3);
     // Each winner gets an entry at seq 4, so the verdict's seq shows which branch stood.
-    let (z_k, z_a) = (derived("w1a/agent-z/signing"), derived("w1a/agent-z/agreement"));
+    let (z_k, z_a) = (
+        derived("w1a/agent-z/signing"),
+        derived("w1a/agent-z/agreement"),
+    );
     let mut act4 = act.clone();
     grant_agent_with(&mut act4, &a, &ts(DUE0 + 60), &a, &z_k, &z_a, EXPIRES);
     let mut granted4 = granted.clone();
@@ -975,7 +1030,10 @@ fn head_expiry(o: &mut Out) {
     );
     // Two grants at seq 3; headQuorum 1; the only head covering one of them was issued after its
     // home expired, so neither is covered by headQuorum current homes: a fork.
-    let (y_k, y_a) = (derived("w1a/agent-y/signing"), derived("w1a/agent-y/agreement"));
+    let (y_k, y_a) = (
+        derived("w1a/agent-y/signing"),
+        derived("w1a/agent-y/agreement"),
+    );
     let mut other = base.clone();
     grant_agent_with(&mut other, &a, &ts(R0 + 101), &a, &y_k, &y_a, EXPIRES);
     write_case(
@@ -1008,7 +1066,12 @@ fn activate_at(chain: &mut Chain, t: &Value, receipts: &[Value], issued: i64) {
 
 /// A policy transition by `by` activated at once with no receipt: valid only with no home.
 fn no_home_step(chain: &mut Chain, by: Key, at: i64) {
-    let t = transition(chain, json!({"policy": {"callWindow": 120}}), sg![by], &ts(at));
+    let t = transition(
+        chain,
+        json!({"policy": {"callWindow": 120}}),
+        sg![by],
+        &ts(at),
+    );
     activate_at(chain, &t, &[], at);
 }
 
@@ -1023,7 +1086,12 @@ fn drop_home(o: &mut Out) {
     // answers. No receipt; due at its `issued`; no witness, so final at once.
     let (base, _) = account(&[(&a, AC), (&b, AC)], 0, 1, &[("Home one", None)], sg![a]);
     let h1_id = derived("w1a/homeone/signing").id;
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![a, b], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![a, b],
+        &ts(at),
+    );
     let mut dropped = base.clone();
     activate_at(&mut dropped, &t, &[], at);
     let mut c = dropped.clone();
@@ -1040,9 +1108,19 @@ fn drop_home(o: &mut Out) {
     // Then a new home is appointed under the no-home rules, and it receipts what follows.
     let mut c = dropped.clone();
     let (item, h2) = appointment(&account_id(&c), "Home two", None);
-    let t2 = transition(&c, json!({"homes": {"appoint": [item]}}), sg![a], &ts(at + 60));
+    let t2 = transition(
+        &c,
+        json!({"homes": {"appoint": [item]}}),
+        sg![a],
+        &ts(at + 60),
+    );
     activate_at(&mut c, &t2, &[], at + 60);
-    let t3 = transition(&c, json!({"policy": {"callWindow": 120}}), sg![a], &ts(at + 120));
+    let t3 = transition(
+        &c,
+        json!({"policy": {"callWindow": 120}}),
+        sg![a],
+        &ts(at + 120),
+    );
     let r3 = receipt_of(&account_id(&c), &t3, &h2, &ts(at + 121));
     activate(&mut c, &t3, &[r3]);
     wc(
@@ -1062,7 +1140,12 @@ fn drop_home(o: &mut Out) {
         &[("Home one", None)],
         sg![a, k1, k2],
     );
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![k1, k2], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![k1, k2],
+        &ts(at),
+    );
     let mut c = base.clone();
     activate_at(&mut c, &t, &[], at);
     no_home_step(&mut c, a.clone(), at + 60);
@@ -1088,7 +1171,12 @@ fn drop_home(o: &mut Out) {
         account(&ctrls, 2, 1, &[("Home one", None)], sg![a, k1]).0
     };
     let base = dual(false);
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![a, k1], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![a, k1],
+        &ts(at),
+    );
     let mut c = base.clone();
     activate_at(&mut c, &t, &[], at);
     no_home_step(&mut c, a.clone(), at + 60);
@@ -1103,7 +1191,12 @@ fn drop_home(o: &mut Out) {
     // The same signers when a second recovery key K2 exists and does not sign: not every
     // recovery controller, so no full set, and the home's receipt is required.
     let base = dual(true);
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![a, k1], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![a, k1],
+        &ts(at),
+    );
     let mut c = base.clone();
     activate_at(&mut c, &t, &[], at + W + D);
     wc(
@@ -1140,7 +1233,12 @@ fn drop_home(o: &mut Out) {
     );
     let acct = account_id(&base);
     let (h1, h2) = (keys[0].clone(), keys[1].clone());
-    let t = transition(&base, json!({"homes": {"revoke": [h1.id]}}), sg![a, b], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1.id]}}),
+        sg![a, b],
+        &ts(at),
+    );
     let r2 = receipt_of(&acct, &t, &h2, &ts(at + 1));
     let mut c = base.clone();
     activate_at(&mut c, &t, std::slice::from_ref(&r2), at + 1);
@@ -1169,7 +1267,12 @@ fn drop_home(o: &mut Out) {
     // The same revocation of the only home under the control rule (A alone, not a full set),
     // with no receipt: still refused. It can be vetoed, and the home witnesses its window.
     let (base, _) = account(&[(&a, AC), (&b, AC)], 0, 1, &[("Home one", None)], sg![a]);
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![a], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![a],
+        &ts(at),
+    );
     let mut c = base.clone();
     activate_at(&mut c, &t, &[], at + W + D);
     wc(
@@ -1189,7 +1292,12 @@ fn drop_home(o: &mut Out) {
         &[("Home one", None)],
         sg![a, k1],
     );
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![k1], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![k1],
+        &ts(at),
+    );
     let mut c = base.clone();
     activate_at(&mut c, &t, &[], at + W + D);
     wc(
@@ -1203,7 +1311,12 @@ fn drop_home(o: &mut Out) {
 
     // A single control unit is never a full set: its revocation of the home needs the receipt.
     let (base, _) = account(&[(&a, AC)], 0, 1, &[("Home one", None)], sg![a]);
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![a], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![a],
+        &ts(at),
+    );
     let mut c = base.clone();
     activate_at(&mut c, &t, &[], at);
     wc(
@@ -1223,7 +1336,12 @@ fn drop_home(o: &mut Out) {
         &[("Home one", None)],
         sg![a, k1],
     );
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![a, k1], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![a, k1],
+        &ts(at),
+    );
     let mut c = base.clone();
     activate_at(&mut c, &t, &[], at);
     no_home_step(&mut c, a.clone(), at + 60);
@@ -1241,7 +1359,12 @@ fn drop_home(o: &mut Out) {
     // 7 days after due, so a full set issued more than 7 days before the entry it follows is
     // malformed.
     let (base, _) = account(&[(&a, AC), (&b, AC)], 0, 1, &[("Home one", None)], sg![a]);
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![a, b], &ts(120));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![a, b],
+        &ts(120),
+    );
     let mut c = base.clone();
     let later = 120 + 8 * 86_400;
     grant_agent(&mut c, &a, &ts(later), &a);
@@ -1271,7 +1394,12 @@ fn drop_home(o: &mut Out) {
     // The only home receipts the full set that drops it anyway: still ok (the homes current
     // before it, counted as before), and the account then has no home.
     let (base, keys) = account(&[(&a, AC), (&b, AC)], 0, 1, &[("Home one", None)], sg![a]);
-    let t = transition(&base, json!({"homes": {"revoke": [h1_id]}}), sg![a, b], &ts(at));
+    let t = transition(
+        &base,
+        json!({"homes": {"revoke": [h1_id]}}),
+        sg![a, b],
+        &ts(at),
+    );
     let r = receipt_of(&account_id(&base), &t, &keys[0], &ts(at + 5));
     let mut c = base.clone();
     activate_at(&mut c, &t, &[r], at + 5);

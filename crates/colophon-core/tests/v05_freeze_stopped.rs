@@ -20,18 +20,18 @@ mod support;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use colophon_core::v05::account::*;
 use colophon_core::v05::encoding::canonical;
+use colophon_core::v05::engine::{Engine as AccountEngine, EngineOptions};
 use colophon_core::v05::history::{Objects, Persisted};
 use colophon_core::v05::pairing::FailureLimiter;
 use colophon_core::v05::records::Level;
 use colophon_core::v05::slots::SlotPlan;
-use colophon_core::v05::engine::{Engine as AccountEngine, EngineOptions};
-use support::{run, Host, MemSource};
 use colophon_core::v05::write::authority::TransitionRule;
 use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::{format_date, SignatureResult};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
+use support::{run, Host, MemSource};
 
 use support::{KEY, T0};
 const NOBODY: &str = "00000000000000000000000000000000";
@@ -197,8 +197,7 @@ fn raise_transition(f: &mut Fixture, to: u64) -> Vec<u8> {
     body["change"] = json!({"layout": to});
     let bytes = canonical(&body).unwrap();
     let sig = f.host.ids[&f.d].sign(&bytes);
-    canonical(&json!({"body": STANDARD.encode(&bytes), "signature": STANDARD.encode(sig)}))
-        .unwrap()
+    canonical(&json!({"body": STANDARD.encode(&bytes), "signature": STANDARD.encode(sig)})).unwrap()
 }
 
 /// Hold the raise and record its `activate` (final at once: no home).
@@ -221,7 +220,8 @@ fn stop(f: &mut Fixture) -> Vec<Finished> {
 }
 
 fn notebook_titles(a: &Account) -> Vec<String> {
-    let colophon_core::model::Outcome::Success { value: view, .. } = a.view("notes").unwrap() else {
+    let colophon_core::model::Outcome::Success { value: view, .. } = a.view("notes").unwrap()
+    else {
         panic!("the notes are readable");
     };
     assert!(!view.admitted.is_empty(), "the held notes are admitted");
@@ -243,7 +243,10 @@ fn assert_actions_refused(a: &Account, d: &str, host: &mut Host) {
         policy: Some(json!({"callWindow": 120})),
         ..Default::default()
     };
-    assert_eq!(code(a.begin_keyring(&edit, &[d.to_string()])), "newerFormat");
+    assert_eq!(
+        code(a.begin_keyring(&edit, &[d.to_string()])),
+        "newerFormat"
+    );
     assert_eq!(
         code(a.begin_transition(
             &Change::policy(json!({"callWindow": 120})),
@@ -301,25 +304,48 @@ fn unreadable_entry_never_widens() {
         "member": f.member,
         "terms": {"records": [{"namespace": "private", "access": "write"}]},
         "signing": STANDARD.encode(attempted)
-    })).unwrap();
+    }))
+    .unwrap();
     let envelope = canonical(&json!({
         "body": STANDARD.encode(&raw),
         "signature": STANDARD.encode(f.host.ids[&f.d].sign(&raw)),
-    })).unwrap();
-    reader.merge(Incoming {
-        objects: Objects { entries: vec![envelope], ..Default::default() },
-        records: Vec::new(),
-    }, f.account.now_ms()).unwrap();
-    assert_eq!(reader.stopped(), Some(Stopped { seq: before.0 + 1, layout: None }));
+    }))
+    .unwrap();
+    reader
+        .merge(
+            Incoming {
+                objects: Objects {
+                    entries: vec![envelope],
+                    ..Default::default()
+                },
+                records: Vec::new(),
+            },
+            f.account.now_ms(),
+        )
+        .unwrap();
+    assert_eq!(
+        reader.stopped(),
+        Some(Stopped {
+            seq: before.0 + 1,
+            layout: None
+        })
+    );
     assert_eq!(reader.head(), before);
     assert_eq!(reader.declared_namespaces(), namespaces);
     assert_eq!(serde_json::to_value(reader.members()).unwrap(), members);
     assert_eq!(reader.access("private"), access);
     assert_eq!(notebook_titles(&reader), notes);
     for id in ["after-1", "after-2"] {
-        let error = reader.begin_write(
-            "notes", "createNotebook", json!({"id": id, "title": "After"}), Level::Write, [10; 32],
-        ).err().unwrap();
+        let error = reader
+            .begin_write(
+                "notes",
+                "createNotebook",
+                json!({"id": id, "title": "After"}),
+                Level::Write,
+                [10; 32],
+            )
+            .err()
+            .unwrap();
         assert_eq!(error.code(), "newerFormat");
         assert_eq!(error.detail(), "Update to a newer Colophon to keep writing to this library. What this device holds stays readable.");
         assert_eq!(reader.status().detail.as_deref(), Some(error.detail()));
@@ -347,19 +373,39 @@ fn owner_signed_namespace_add_v2_preserves_existing_member_writes() {
     let entry = done.entries[0].1.clone();
     let envelope: Value = serde_json::from_slice(&entry).unwrap();
     let raw = STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap()["kind"], "namespace.add.v2");
-    reader.merge(Incoming {
-        objects: Objects { entries: vec![entry], ..Default::default() },
-        records: Vec::new(),
-    }, f.account.now_ms()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw).unwrap()["kind"],
+        "namespace.add.v2"
+    );
+    reader
+        .merge(
+            Incoming {
+                objects: Objects {
+                    entries: vec![entry],
+                    ..Default::default()
+                },
+                records: Vec::new(),
+            },
+            f.account.now_ms(),
+        )
+        .unwrap();
     assert!(reader.status().is_clean());
     assert!(reader.stopped().is_none());
-    assert_eq!(notebook_titles(&reader), vec!["Before the stop".to_string()]);
+    assert_eq!(
+        notebook_titles(&reader),
+        vec!["Before the stop".to_string()]
+    );
     for (id, title) in [("nb2", "After one"), ("nb3", "After two")] {
-        let action = reader.begin_write(
-            "notes", "createNotebook", json!({"id": id, "title": title}),
-            Level::Write, f.host.fresh(),
-        ).unwrap().unwrap();
+        let action = reader
+            .begin_write(
+                "notes",
+                "createNotebook",
+                json!({"id": id, "title": title}),
+                Level::Write,
+                f.host.fresh(),
+            )
+            .unwrap()
+            .unwrap();
         run(&mut reader, &f.host, action);
     }
     let mut titles = notebook_titles(&reader);
@@ -377,7 +423,13 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
     let seq = before.0 + 1;
     let st = f.account.status();
     assert_eq!(st.code, "newerFormat");
-    assert_eq!(st.stopped, Some(Stopped { seq, layout: Some(3) }));
+    assert_eq!(
+        st.stopped,
+        Some(Stopped {
+            seq,
+            layout: Some(3)
+        })
+    );
     assert_eq!(f.account.stopped(), st.stopped);
     // What it held stays readable: the members and the controllers, as of the stop.
     assert!(f.account.members().iter().any(|m| m.member.id == f.member));
@@ -389,7 +441,13 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
 
     // The member, opened afterwards from the same objects: it unlocks and reads its notes.
     let mut m = member_session(&f, None);
-    assert_eq!(m.stopped(), Some(Stopped { seq, layout: Some(3) }));
+    assert_eq!(
+        m.stopped(),
+        Some(Stopped {
+            seq,
+            layout: Some(3)
+        })
+    );
     assert_eq!(notebook_titles(&m), vec!["Before the stop".to_string()]);
     // A record and a link are refused, with no signature asked for.
     let seed = f.host.fresh();
@@ -408,7 +466,13 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
     // A cold reopen from saved state keeps it, and so does one from the objects alone.
     let saved = m.export_persisted(&KEY, [3; 32]).unwrap();
     let again = member_session(&f, Some(&saved));
-    assert_eq!(again.stopped(), Some(Stopped { seq, layout: Some(3) }));
+    assert_eq!(
+        again.stopped(),
+        Some(Stopped {
+            seq,
+            layout: Some(3)
+        })
+    );
     assert_eq!(notebook_titles(&again), vec!["Before the stop".to_string()]);
     let bare = Account::open_with_modules(
         f.account.objects().clone(),
@@ -419,7 +483,13 @@ fn a_final_raise_stops_the_account_reads_go_on_and_nothing_is_built() {
         &support::data_modules::registry(),
     )
     .unwrap();
-    assert_eq!(bare.stopped(), Some(Stopped { seq, layout: Some(3) }));
+    assert_eq!(
+        bare.stopped(),
+        Some(Stopped {
+            seq,
+            layout: Some(3)
+        })
+    );
 
     // A checkpoint (format 7) carries it.
     let objects = f.account.objects().clone();
@@ -516,9 +586,27 @@ fn open_case(name: &str) -> Account {
 #[test]
 fn only_a_final_raise_stops_an_account_and_it_names_its_layout() {
     for (name, want) in [
-        ("f3-layout-3", Some(Stopped { seq: 2, layout: Some(3) })),
-        ("f3-raise-final", Some(Stopped { seq: 3, layout: Some(3) })),
-        ("f3-raise-final-then-entry", Some(Stopped { seq: 3, layout: Some(3) })),
+        (
+            "f3-layout-3",
+            Some(Stopped {
+                seq: 2,
+                layout: Some(3),
+            }),
+        ),
+        (
+            "f3-raise-final",
+            Some(Stopped {
+                seq: 3,
+                layout: Some(3),
+            }),
+        ),
+        (
+            "f3-raise-final-then-entry",
+            Some(Stopped {
+                seq: 3,
+                layout: Some(3),
+            }),
+        ),
         ("f3-raise-provisional", None),
         ("f3-raise-vetoed", None),
     ] {
@@ -579,7 +667,8 @@ fn work_prepared_before_the_stop_is_refused_at_its_next_step() {
                 audience: "https://home.example/v1/accounts/x".into(),
                 method: "GET".into(),
                 path: "/authority".into(),
-                body_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+                body_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                    .into(),
                 as_of: None,
             },
             [8; 32],
@@ -588,7 +677,13 @@ fn work_prepared_before_the_stop_is_refused_at_its_next_step() {
     // Prepared on the member: a record, a link and a call.
     let seed = f.host.fresh();
     let write = m
-        .begin_write("notes", "createNotebook", json!({"id": "late", "title": "Late"}), Level::Write, seed)
+        .begin_write(
+            "notes",
+            "createNotebook",
+            json!({"id": "late", "title": "Late"}),
+            Level::Write,
+            seed,
+        )
         .unwrap()
         .unwrap();
     let mkey = f.host.ids[&f.member].public().signing;
@@ -622,7 +717,11 @@ fn work_prepared_before_the_stop_is_refused_at_its_next_step() {
     };
     let held = f.account.objects().pending.len();
     assert_eq!(finish(&mut f.account, transition), "newerFormat");
-    assert_eq!(f.account.objects().pending.len(), held, "nothing is held for it");
+    assert_eq!(
+        f.account.objects().pending.len(),
+        held,
+        "nothing is held for it"
+    );
     assert_eq!(finish(&mut f.account, home_call), "unavailable");
     let records = m.records().len();
     assert_eq!(finish(&mut m, write), "newerFormat");
@@ -644,10 +743,19 @@ fn records_that_arrive_after_the_stop_are_not_admitted() {
     // Two notes written by the member and not yet delivered to the controller.
     let mut m = member_session(&f, None);
     let mut late = Vec::new();
-    for (id, title) in [("nb-a", "Arrives with the stop"), ("nb-b", "Arrives after the stop")] {
+    for (id, title) in [
+        ("nb-a", "Arrives with the stop"),
+        ("nb-b", "Arrives after the stop"),
+    ] {
         let seed = f.host.fresh();
         let action = m
-            .begin_write("notes", "createNotebook", json!({"id": id, "title": title}), Level::Write, seed)
+            .begin_write(
+                "notes",
+                "createNotebook",
+                json!({"id": id, "title": title}),
+                Level::Write,
+                seed,
+            )
             .unwrap()
             .unwrap();
         late.push(run(&mut m, &f.host, action).records);
@@ -671,7 +779,11 @@ fn records_that_arrive_after_the_stop_are_not_admitted() {
         )
         .unwrap();
     assert!(together.stopped().is_some());
-    assert_eq!(admitted_before(&together), base, "a record that came with the stop is not admitted");
+    assert_eq!(
+        admitted_before(&together),
+        base,
+        "a record that came with the stop is not admitted"
+    );
     // The second note after the stop.
     together
         .merge(
@@ -682,7 +794,11 @@ fn records_that_arrive_after_the_stop_are_not_admitted() {
             f.account.now_ms(),
         )
         .unwrap();
-    assert_eq!(admitted_before(&together), base, "a record that came after the stop is not admitted");
+    assert_eq!(
+        admitted_before(&together),
+        base,
+        "a record that came after the stop is not admitted"
+    );
     // The controller, stopped, ignores the member's notes too.
     let held = f.account.records().len();
     f.account
@@ -717,13 +833,19 @@ fn a_verified_stop_is_persisted_as_a_floor() {
     )
     .unwrap();
     assert_eq!(again.stopped().map(|s| s.seq), Some(seq));
-    assert_eq!(again.status().stopped.map(|s| (s.seq, s.layout)), Some((seq, Some(3))));
+    assert_eq!(
+        again.status().stopped.map(|s| (s.seq, s.layout)),
+        Some((seq, Some(3)))
+    );
     let edit = KeyringEdit {
         policy: Some(json!({"callWindow": 120})),
         ..Default::default()
     };
     assert_eq!(
-        again.begin_keyring(&edit, std::slice::from_ref(&f.d)).unwrap_err().code(),
+        again
+            .begin_keyring(&edit, std::slice::from_ref(&f.d))
+            .unwrap_err()
+            .code(),
         "newerFormat"
     );
     // The floor itself, with no evidence held at all: through a checkpoint's bytes and through a
@@ -731,12 +853,26 @@ fn a_verified_stop_is_persisted_as_a_floor() {
     let floor = Persisted::default().with_stop_floor(seq, Some(3));
     let cp = Persisted::checkpoint(&before, &floor, f.account.now_ms());
     let bytes = cp.to_bytes().unwrap();
-    assert_eq!(Persisted::from_bytes(&bytes).unwrap().stop_floor(), Some((seq, Some(3))));
+    assert_eq!(
+        Persisted::from_bytes(&bytes).unwrap().stop_floor(),
+        Some((seq, Some(3)))
+    );
     let rebuilt = Persisted::rebuild(&before, &bytes, f.account.now_ms());
-    assert_eq!(rebuilt.stopped(), None, "the objects alone do not show the stop");
-    assert_eq!(rebuilt.stop_floor(), Some((seq, Some(3))), "the floor is kept");
+    assert_eq!(
+        rebuilt.stopped(),
+        None,
+        "the objects alone do not show the stop"
+    );
+    assert_eq!(
+        rebuilt.stop_floor(),
+        Some((seq, Some(3))),
+        "the floor is kept"
+    );
     // Monotone: a later floor does not replace the first.
-    assert_eq!(floor.with_stop_floor(99, None).stop_floor(), Some((seq, Some(3))));
+    assert_eq!(
+        floor.with_stop_floor(99, None).stop_floor(),
+        Some((seq, Some(3)))
+    );
 }
 
 /// A home world: the support fixture (device key, passkey, kit) with a home. Device A raises the
@@ -789,7 +925,11 @@ fn home_world() -> HomeWorld {
     a_src.put(&format!("transitions/{digest}.json"), env);
     let t1 = now + 1_000;
     assert!(support::sync_pass(&mut a, &a_src, &home, &mut s.sim, &host, t1).is_empty());
-    assert_eq!(a.receipted_by(&digest), vec![home.clone()], "the home receipted the raise");
+    assert_eq!(
+        a.receipted_by(&digest),
+        vec![home.clone()],
+        "the home receipted the raise"
+    );
     // Due after the witness window and the recovery delay: the provisional activate.
     let t2 = t1 + (300 + 3_600 + 60) * 1_000;
     a.advance(t2).unwrap();
@@ -834,7 +974,10 @@ fn home_world() -> HomeWorld {
     assert!(a.stopped().is_some(), "A is stopped: {:?}", a.status());
     // The home serves the activate and the final (as a later-format device would bring them).
     for (p, b) in &stop_entries {
-        if let Some(seq) = p.strip_prefix("authority/").and_then(|s| s.strip_suffix(".json")) {
+        if let Some(seq) = p
+            .strip_prefix("authority/")
+            .and_then(|s| s.strip_suffix(".json"))
+        {
             let seq: u64 = seq.parse().unwrap();
             s.sim.entries.insert(seq, b.clone());
             s.sim.files.insert(p.clone(), b.clone());
@@ -871,10 +1014,10 @@ fn a_stop_that_arrives_from_a_home_in_the_middle_of_a_pass_ends_the_pass() {
                 break;
             }
             Ok(Step::Done) => break,
-            Ok(Step::NeedCall(c)) => w
-                .b
-                .exchange_provide_call(&home, c.ticket, format!("call-{}", c.ticket).as_bytes())
-                .unwrap(),
+            Ok(Step::NeedCall(c)) => {
+                w.b.exchange_provide_call(&home, c.ticket, format!("call-{}", c.ticket).as_bytes())
+                    .unwrap()
+            }
             Ok(Step::Request(r)) => {
                 let ans = support::Wire::call(&mut w.s.sim, &w.host, &r, w.now);
                 for (p, b) in w.b.exchange_answer(&home, r.ticket, ans).unwrap().store {
@@ -884,8 +1027,16 @@ fn a_stop_that_arrives_from_a_home_in_the_middle_of_a_pass_ends_the_pass() {
             Ok(Step::Waiting) => panic!("waiting"),
         }
     }
-    assert!(stopped_at.is_some(), "the pass ended at the stop, not at Done");
-    assert_eq!(w.b.stopped().map(|s| s.layout), Some(Some(3)), "{:?}", w.b.status());
+    assert!(
+        stopped_at.is_some(),
+        "the pass ended at the stop, not at Done"
+    );
+    assert_eq!(
+        w.b.stopped().map(|s| s.layout),
+        Some(Some(3)),
+        "{:?}",
+        w.b.status()
+    );
     let sent = w.s.sim.requests.len();
     assert_eq!(w.b.exchange_next(&home).unwrap_err().code(), "unavailable");
     assert_eq!(w.s.sim.requests.len(), sent, "no request after the stop");
@@ -905,10 +1056,10 @@ fn an_exchange_ticket_from_before_the_stop_is_discarded() {
     let request = loop {
         match w.b.exchange_next(&home).unwrap() {
             Step::Request(r) => break r,
-            Step::NeedCall(c) => w
-                .b
-                .exchange_provide_call(&home, c.ticket, format!("call-{}", c.ticket).as_bytes())
-                .unwrap(),
+            Step::NeedCall(c) => {
+                w.b.exchange_provide_call(&home, c.ticket, format!("call-{}", c.ticket).as_bytes())
+                    .unwrap()
+            }
             other => panic!("{other:?}"),
         }
     };
@@ -920,14 +1071,23 @@ fn an_exchange_ticket_from_before_the_stop_is_discarded() {
     w.b.refresh(w.b_src.listing()).unwrap();
     assert!(w.b.stopped().is_some());
     let head = w.b.status().seq;
-    assert_eq!(w.b.exchange_answer(&home, request.ticket, answer).unwrap_err().code(), "unavailable");
+    assert_eq!(
+        w.b.exchange_answer(&home, request.ticket, answer)
+            .unwrap_err()
+            .code(),
+        "unavailable"
+    );
     assert_eq!(w.b.status().seq, head, "nothing was merged");
     assert_eq!(
-        w.b.exchange_provide_call(&home, request.ticket, b"call").unwrap_err().code(),
+        w.b.exchange_provide_call(&home, request.ticket, b"call")
+            .unwrap_err()
+            .code(),
         "unavailable"
     );
     assert_eq!(
-        w.b.exchange_want_blob(&home, "notes", &"0".repeat(64)).unwrap_err().code(),
+        w.b.exchange_want_blob(&home, "notes", &"0".repeat(64))
+            .unwrap_err()
+            .code(),
         "unavailable"
     );
     w.b.exchange_abort(&home).unwrap();
@@ -948,7 +1108,10 @@ fn an_unsigned_request_refused_by_name_is_not_retried_with_a_call() {
         Step::Request(r) => r,
         other => panic!("{other:?}"),
     };
-    assert!(!r.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("authorization")));
+    assert!(!r
+        .headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("authorization")));
     let report = e
         .exchange_answer(
             &home,
@@ -961,18 +1124,33 @@ fn an_unsigned_request_refused_by_name_is_not_retried_with_a_call() {
         )
         .unwrap();
     assert!(
-        report.faults.iter().any(|f| matches!(f, Fault::Refused { code, .. } if code == "refused:notProvisioned")),
+        report
+            .faults
+            .iter()
+            .any(|f| matches!(f, Fault::Refused { code, .. } if code == "refused:notProvisioned")),
         "{:?}",
         report.faults
     );
     // The same request is not asked again with a call.
     for _ in 0..100 {
         match e.exchange_next(&home).unwrap() {
-            Step::NeedCall(n) => assert_ne!(n.path, r.url.trim_start_matches("https://home.example"), "asked for a call"),
+            Step::NeedCall(n) => assert_ne!(
+                n.path,
+                r.url.trim_start_matches("https://home.example"),
+                "asked for a call"
+            ),
             Step::Request(next) => {
                 assert_ne!(next.url, r.url, "the refused request was sent again");
-                e.exchange_answer(&home, next.ticket, Response { status: 404, headers: vec![], body: b"{}".to_vec() })
-                    .unwrap();
+                e.exchange_answer(
+                    &home,
+                    next.ticket,
+                    Response {
+                        status: 404,
+                        headers: vec![],
+                        body: b"{}".to_vec(),
+                    },
+                )
+                .unwrap();
             }
             Step::Done | Step::Waiting => break,
         }
@@ -990,7 +1168,13 @@ fn a_reopened_stopped_engine_reads_what_it_held_and_nothing_added_later() {
     let mut m = member_session(&f, None);
     let seed = f.host.fresh();
     let action = m
-        .begin_write("notes", "createNotebook", json!({"id": "nb-late", "title": "Late"}), Level::Write, seed)
+        .begin_write(
+            "notes",
+            "createNotebook",
+            json!({"id": "nb-late", "title": "Late"}),
+            Level::Write,
+            seed,
+        )
         .unwrap()
         .unwrap();
     let late = run(&mut m, &f.host, action).records;
@@ -1010,7 +1194,8 @@ fn a_reopened_stopped_engine_reads_what_it_held_and_nothing_added_later() {
         .unwrap();
         let idx = e.slots().unwrap()[0].index;
         let inputs = e.begin_unlock_slot(idx).unwrap();
-        e.finish_unlock_slot(idx, &f.host.answer_unlock(&inputs)).unwrap();
+        e.finish_unlock_slot(idx, &f.host.answer_unlock(&inputs))
+            .unwrap();
         e
     };
     let admitted = |e: &AccountEngine<MemSource>| match e.view("notes").unwrap() {
@@ -1028,7 +1213,11 @@ fn a_reopened_stopped_engine_reads_what_it_held_and_nothing_added_later() {
     }
     let again = open(Some(&saved));
     assert!(again.stopped().is_some());
-    assert_eq!(admitted(&again), held, "a record added after the stop is not admitted on reopen");
+    assert_eq!(
+        admitted(&again),
+        held,
+        "a record added after the stop is not admitted on reopen"
+    );
     // And a running stopped engine ignores it on refresh.
     first.refresh(src.listing()).unwrap();
     assert_eq!(admitted(&first), held);

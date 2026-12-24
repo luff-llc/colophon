@@ -204,15 +204,32 @@ pub fn nonce(n: u64) -> [u8; 12] {
 pub fn encrypt(key: &[u8; 32], n: u64, aad: &[u8], plaintext: &[u8]) -> Option<Vec<u8>> {
     let cipher = Aes256Gcm::new_from_slice(key).ok()?;
     cipher
-        .encrypt(Nonce::from_slice(&nonce(n)), Payload { msg: plaintext, aad })
+        .encrypt(
+            Nonce::from_slice(&nonce(n)),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .ok()
 }
 
 /// Decrypt a ciphertext under a frame key.
-pub fn decrypt(key: &[u8; 32], n: u64, aad: &[u8], ciphertext: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+pub fn decrypt(
+    key: &[u8; 32],
+    n: u64,
+    aad: &[u8],
+    ciphertext: &[u8],
+) -> Option<Zeroizing<Vec<u8>>> {
     let cipher = Aes256Gcm::new_from_slice(key).ok()?;
     cipher
-        .decrypt(Nonce::from_slice(&nonce(n)), Payload { msg: ciphertext, aad })
+        .decrypt(
+            Nonce::from_slice(&nonce(n)),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
         .ok()
         .map(Zeroizing::new)
 }
@@ -492,7 +509,12 @@ impl Receiver {
     /// receiver never evicts on its own: the machine decides which keys it keeps, and the
     /// caller then applies exactly that with [`Receiver::retain`] (the endpoint does so after
     /// every frame, so the cache holds at most one key more than the machine, transiently).
-    fn accept(&mut self, slot: (MemberId, String), fresh: Option<Delegation>, window: ReplayWindow) {
+    fn accept(
+        &mut self,
+        slot: (MemberId, String),
+        fresh: Option<Delegation>,
+        window: ReplayWindow,
+    ) {
         if let Some(k) = self.keys.get_mut(&slot) {
             if let Some(d) = fresh {
                 // A renewed delegation for a known key keeps its window.
@@ -502,7 +524,13 @@ impl Receiver {
             return;
         }
         if let Some(d) = fresh {
-            self.keys.insert(slot, Known { delegation: d, window });
+            self.keys.insert(
+                slot,
+                Known {
+                    delegation: d,
+                    window,
+                },
+            );
         }
     }
 
@@ -646,7 +674,11 @@ impl Sender {
             frame.to.as_deref(),
             frame.retain,
             &plaintext,
-            if hello { Attach::Always } else { Attach::IfFits },
+            if hello {
+                Attach::Always
+            } else {
+                Attach::IfFits
+            },
             epochs,
             wall_ms,
         )

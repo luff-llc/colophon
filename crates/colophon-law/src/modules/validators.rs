@@ -142,8 +142,8 @@ pub fn key_beside(law: &Law, id: &str, who: &str, levels: &[Level]) -> Result<La
 }
 
 /// `owner.add`: another person's key joins the owners, and from then on they decide together.
-/// Each still reads, and keeps house alone ([`UPKEEP_ACTS`]); letting anyone in, giving more
-/// access and changing the rules take every owner.
+/// Each still reads, and keeps house alone ([`UPKEEP_ACTS`]); letting anyone in, ending
+/// or widening access and changing the rules take every owner.
 pub fn owner_add(law: &Law, id: &str) -> Result<Law, Refused> {
     let k = key(id)?;
     if law.amend.closed() {
@@ -329,7 +329,7 @@ mod tests {
         old.grants.push(Grant {
             id: "old".into(),
             holder: Validator::Key("a".into()),
-            acts: vec!["grant".into()],
+            acts: vec!["member.add".into()],
             pass_on: true,
             expires: None,
             reach: Level::Sensitive,

@@ -637,13 +637,20 @@ impl Widen {
         let records = Self::parse_records(fields.value("records")?)?;
         let shares = parse_epochs(fields.array("shares")?, "shares", &mut Unknown::default())?;
         fields.finish_closed()?;
-        Ok(Self { member, records, shares })
+        Ok(Self {
+            member,
+            records,
+            shares,
+        })
     }
 
     pub fn parse_records(value: Value) -> Result<Vec<super::terms::RecordsEntry>> {
         let terms = Terms::parse(serde_json::json!({"records": value}), TermsKind::Member)?;
         terms.unknown().check()?;
-        Ok(terms.records().ok_or_else(|| malformed("widen needs records"))?.to_vec())
+        Ok(terms
+            .records()
+            .ok_or_else(|| malformed("widen needs records"))?
+            .to_vec())
     }
 }
 
@@ -675,7 +682,12 @@ impl AccessChange {
             !records.is_empty() || expires_ms.is_some(),
             "a change of access gives records or a later end",
         )?;
-        Ok(Self { member, expires_ms, records, shares })
+        Ok(Self {
+            member,
+            expires_ms,
+            records,
+            shares,
+        })
     }
 }
 

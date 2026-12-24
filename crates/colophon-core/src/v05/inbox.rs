@@ -21,9 +21,9 @@
 //! chose, the access it asks for and dates. Every entry ends with its request
 //! ([`super::members::JOIN_REQUEST_LIFETIME_MS`] after `created`), declined or not, and the
 //! store is capped in entries, bytes and posts per hour.
+use super::descriptor::Role;
 use super::encoding::{decode_base64, encode_base64, is_lower_hex};
 use super::history::{Claim, Principal, State};
-use super::descriptor::Role;
 use super::members::{MemberKind, Request};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -83,7 +83,9 @@ impl InboxRefusal {
             Self::TooLarge => 413,
             Self::NotARequest(_) | Self::Malformed(_) => 400,
             Self::OtherLibrary | Self::NotADevice | Self::NotAllowed => 403,
-            Self::Ended | Self::Stale | Self::Taken | Self::NotAnswered | Self::FromTheFuture => 409,
+            Self::Ended | Self::Stale | Self::Taken | Self::NotAnswered | Self::FromTheFuture => {
+                409
+            }
             Self::Full => 507,
             Self::TooMany { .. } => 429,
             Self::NotFound => 404,
@@ -117,8 +119,12 @@ pub fn check_join_request(account: &str, raw: &[u8], now_ms: i64) -> Result<Requ
     if raw.len() > INBOX_REQUEST_BYTES {
         return Err(InboxRefusal::TooLarge);
     }
-    let request = Request::parse(raw, false).map_err(|e| InboxRefusal::NotARequest(e.to_string()))?;
-    request.unknown.check().map_err(|e| InboxRefusal::NotARequest(e.to_string()))?;
+    let request =
+        Request::parse(raw, false).map_err(|e| InboxRefusal::NotARequest(e.to_string()))?;
+    request
+        .unknown
+        .check()
+        .map_err(|e| InboxRefusal::NotARequest(e.to_string()))?;
     if request.account.as_str() != account {
         return Err(InboxRefusal::OtherLibrary);
     }
@@ -194,11 +200,18 @@ impl Inbox {
     /// An inbox from what the host stored (`None`: an empty inbox).
     pub fn parse(stored: Option<&str>) -> Result<Self, InboxRefusal> {
         let Some(text) = stored.filter(|t| !t.is_empty()) else {
-            return Ok(Self { v: INBOX_VERSION, ..Self::default() });
+            return Ok(Self {
+                v: INBOX_VERSION,
+                ..Self::default()
+            });
         };
-        let inbox: Self = serde_json::from_str(text).map_err(|e| InboxRefusal::Malformed(format!("inbox: {e}")))?;
+        let inbox: Self = serde_json::from_str(text)
+            .map_err(|e| InboxRefusal::Malformed(format!("inbox: {e}")))?;
         if inbox.v != INBOX_VERSION {
-            return Err(InboxRefusal::Malformed(format!("unknown inbox version {}", inbox.v)));
+            return Err(InboxRefusal::Malformed(format!(
+                "unknown inbox version {}",
+                inbox.v
+            )));
         }
         Ok(inbox)
     }
@@ -210,7 +223,8 @@ impl Inbox {
     pub fn prune(&mut self, now_ms: i64) -> bool {
         let before = (self.entries.len(), self.posts.len());
         self.entries.retain(|e| e.ends_ms > now_ms);
-        self.posts.retain(|&at| at > now_ms.saturating_sub(HOUR_MS) && at <= now_ms);
+        self.posts
+            .retain(|&at| at > now_ms.saturating_sub(HOUR_MS) && at <= now_ms);
         before != (self.entries.len(), self.posts.len())
     }
     /// Every request held, waiting or declined, oldest first.
@@ -225,7 +239,9 @@ impl Inbox {
     }
     /// The asking device's request, while it has not ended.
     pub fn entry(&self, id: &str, now_ms: i64) -> Option<&InboxEntry> {
-        self.entries.iter().find(|e| e.id == id && e.ends_ms > now_ms)
+        self.entries
+            .iter()
+            .find(|e| e.id == id && e.ends_ms > now_ms)
     }
 
     /// Take a device's request to join `account` (the slot's library). See [`check_join_request`].
@@ -312,7 +328,10 @@ pub fn may_answer_requests(state: &State, signer: &str, now_ms: i64) -> bool {
         "controller" => matches!(
             state.current_principal(
                 id,
-                Claim::Controller { roles: &[Role::Approve, Role::Control], suspended_ok: false },
+                Claim::Controller {
+                    roles: &[Role::Approve, Role::Control],
+                    suspended_ok: false
+                },
                 now_ms,
             ),
             Ok(Principal::Controller(_))
@@ -328,7 +347,10 @@ pub fn may_answer_requests(state: &State, signer: &str, now_ms: i64) -> bool {
 /// Whether `id` is a current member of the library (a device that was let in): its request
 /// has nothing left to wait for.
 pub fn is_let_in(state: &State, id: &str, now_ms: i64) -> bool {
-    matches!(state.current_principal(id, Claim::Member, now_ms), Ok(Principal::Member(_)))
+    matches!(
+        state.current_principal(id, Claim::Member, now_ms),
+        Ok(Principal::Member(_))
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -370,7 +392,9 @@ pub fn meeting_id(code: &str) -> Option<String> {
     if !(8..=16).contains(&clean.len()) {
         return None;
     }
-    Some(super::encoding::digest(format!("colophon/meeting/1\n{clean}").as_bytes()))
+    Some(super::encoding::digest(
+        format!("colophon/meeting/1\n{clean}").as_bytes(),
+    ))
 }
 
 /// The answer a device of the library gives: the library's address and its own name.
@@ -427,11 +451,18 @@ impl Meetings {
     /// The meeting place from what the host stored (`None`: empty).
     pub fn parse(stored: Option<&str>) -> Result<Self, InboxRefusal> {
         let Some(text) = stored.filter(|t| !t.is_empty()) else {
-            return Ok(Self { v: MEETING_VERSION, ..Self::default() });
+            return Ok(Self {
+                v: MEETING_VERSION,
+                ..Self::default()
+            });
         };
-        let m: Self = serde_json::from_str(text).map_err(|e| InboxRefusal::Malformed(format!("meetings: {e}")))?;
+        let m: Self = serde_json::from_str(text)
+            .map_err(|e| InboxRefusal::Malformed(format!("meetings: {e}")))?;
         if m.v != MEETING_VERSION {
-            return Err(InboxRefusal::Malformed(format!("unknown meetings version {}", m.v)));
+            return Err(InboxRefusal::Malformed(format!(
+                "unknown meetings version {}",
+                m.v
+            )));
         }
         Ok(m)
     }
@@ -443,7 +474,8 @@ impl Meetings {
     pub fn prune(&mut self, now_ms: i64) -> bool {
         let before = (self.meetings.len(), self.opened.len());
         self.meetings.retain(|_, m| m.ends_ms > now_ms);
-        self.opened.retain(|&at| at > now_ms.saturating_sub(MINUTE_MS) && at <= now_ms);
+        self.opened
+            .retain(|&at| at > now_ms.saturating_sub(MINUTE_MS) && at <= now_ms);
         before != (self.meetings.len(), self.opened.len())
     }
     /// An open meeting.
@@ -457,7 +489,9 @@ impl Meetings {
         }
         let label = label.trim();
         if label.is_empty() || label.len() > MAX_LABEL || label.chars().any(char::is_control) {
-            return Err(InboxRefusal::Malformed("the label is 1–200 bytes of text".into()));
+            return Err(InboxRefusal::Malformed(
+                "the label is 1–200 bytes of text".into(),
+            ));
         }
         self.prune(now_ms);
         if self.meetings.contains_key(id) {
@@ -467,7 +501,9 @@ impl Meetings {
             return Err(InboxRefusal::Full);
         }
         if self.opened.len() >= MEETINGS_PER_MINUTE {
-            return Err(InboxRefusal::TooMany { retry_after_ms: MINUTE_MS });
+            return Err(InboxRefusal::TooMany {
+                retry_after_ms: MINUTE_MS,
+            });
         }
         self.opened.push(now_ms);
         let meeting = Meeting {
@@ -481,17 +517,30 @@ impl Meetings {
     }
     /// A device of the library answers with the library's address. The first answer is the
     /// only one.
-    pub fn answer(&mut self, id: &str, account: &str, home: &str, from: &str, now_ms: i64)
-        -> Result<&Meeting, InboxRefusal> {
+    pub fn answer(
+        &mut self,
+        id: &str,
+        account: &str,
+        home: &str,
+        from: &str,
+        now_ms: i64,
+    ) -> Result<&Meeting, InboxRefusal> {
         if !is_lower_hex(account, 64) {
             return Err(InboxRefusal::Malformed("not a library ID".into()));
         }
-        if !home.starts_with("https://") || home.len() > MAX_HOME || home.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(InboxRefusal::Malformed("the home is an https:// address of at most 512 bytes".into()));
+        if !home.starts_with("https://")
+            || home.len() > MAX_HOME
+            || home.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(InboxRefusal::Malformed(
+                "the home is an https:// address of at most 512 bytes".into(),
+            ));
         }
         let from = from.trim();
         if from.is_empty() || from.len() > MAX_LABEL || from.chars().any(char::is_control) {
-            return Err(InboxRefusal::Malformed("the name is 1–200 bytes of text".into()));
+            return Err(InboxRefusal::Malformed(
+                "the name is 1–200 bytes of text".into(),
+            ));
         }
         self.prune(now_ms);
         let meeting = self.meetings.get_mut(id).ok_or(InboxRefusal::NotFound)?;
@@ -511,7 +560,12 @@ impl Meetings {
     pub fn deliver(&mut self, id: &str, raw: &[u8], now_ms: i64) -> Result<&Meeting, InboxRefusal> {
         self.prune(now_ms);
         let meeting = self.meetings.get_mut(id).ok_or(InboxRefusal::NotFound)?;
-        let account = meeting.answer.as_ref().ok_or(InboxRefusal::NotAnswered)?.account.clone();
+        let account = meeting
+            .answer
+            .as_ref()
+            .ok_or(InboxRefusal::NotAnswered)?
+            .account
+            .clone();
         check_join_request(&account, raw, now_ms).map_err(|e| match e {
             InboxRefusal::OtherLibrary => InboxRefusal::NotAnswered,
             e => e,

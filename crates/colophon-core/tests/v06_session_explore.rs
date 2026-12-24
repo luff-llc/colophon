@@ -181,7 +181,9 @@ fn reach_for(topo: Topo, n: usize) -> Vec<Vec<bool>> {
     (0..n)
         .map(|i| {
             (0..n)
-                .map(|j| i != j && !(topo == Topo::Chain && ((i == 0 && j == 2) || (i == 2 && j == 0))))
+                .map(|j| {
+                    i != j && !(topo == Topo::Chain && ((i == 0 && j == 2) || (i == 2 && j == 0)))
+                })
                 .collect()
         })
         .collect()
@@ -224,13 +226,29 @@ impl World {
             evidence_seen: vec![0; b.members],
         };
         for i in 0..b.members {
-            w.input(i, Input::App { command: Command::Join { state: None } }, b, None).unwrap();
+            w.input(
+                i,
+                Input::App {
+                    command: Command::Join { state: None },
+                },
+                b,
+                None,
+            )
+            .unwrap();
         }
         w.flush(b, Schedule::Fifo).unwrap();
         let st = |x: &[u8]| Some(Fold::framed(&[Bytes(x.to_vec())]));
         match b.start {
             Start::Taken => {
-                w.input(0, Input::App { command: Command::Take { state: None } }, b, None).unwrap();
+                w.input(
+                    0,
+                    Input::App {
+                        command: Command::Take { state: None },
+                    },
+                    b,
+                    None,
+                )
+                .unwrap();
                 w.flush(b, Schedule::Fifo).unwrap();
             }
             Start::TwoHolders => {
@@ -240,15 +258,39 @@ impl World {
                     w.reach[k][1] = false;
                     w.reach[1][k] = false;
                 }
-                w.input(0, Input::App { command: Command::Take { state: st(b"A") } }, b, None).unwrap();
+                w.input(
+                    0,
+                    Input::App {
+                        command: Command::Take { state: st(b"A") },
+                    },
+                    b,
+                    None,
+                )
+                .unwrap();
                 w.flush(b, Schedule::Fifo).unwrap();
-                w.input(2, Input::App { command: Command::Ask }, b, None).unwrap();
+                w.input(
+                    2,
+                    Input::App {
+                        command: Command::Ask,
+                    },
+                    b,
+                    None,
+                )
+                .unwrap();
                 w.flush(b, Schedule::Fifo).unwrap();
                 // b now reaches c and back, but c's evidence of b must not reach a yet.
                 w.reach[1][2] = true;
                 w.reach[2][1] = true;
                 w.reach[2][0] = false;
-                w.input(1, Input::App { command: Command::Take { state: st(b"B") } }, b, None).unwrap();
+                w.input(
+                    1,
+                    Input::App {
+                        command: Command::Take { state: st(b"B") },
+                    },
+                    b,
+                    None,
+                )
+                .unwrap();
                 w.flush(b, Schedule::Fifo).unwrap();
                 w.reach = reach_for(b.topo, b.members);
                 assert_eq!(w.m[2].accepted(), Some(&Claim::new(1, 0, "b")));
@@ -256,8 +298,24 @@ impl World {
             }
             Start::ChainTwoHolders => {
                 assert!(matches!(b.topo, Topo::Chain | Topo::BridgedChain));
-                w.input(0, Input::App { command: Command::Take { state: st(b"A") } }, b, None).unwrap();
-                w.input(2, Input::App { command: Command::Take { state: st(b"C") } }, b, None).unwrap();
+                w.input(
+                    0,
+                    Input::App {
+                        command: Command::Take { state: st(b"A") },
+                    },
+                    b,
+                    None,
+                )
+                .unwrap();
+                w.input(
+                    2,
+                    Input::App {
+                        command: Command::Take { state: st(b"C") },
+                    },
+                    b,
+                    None,
+                )
+                .unwrap();
                 w.flush(b, Schedule::Fifo).unwrap();
                 assert_eq!(w.m[2].accepted(), Some(&Claim::new(1, 0, "c")));
             }
@@ -279,7 +337,15 @@ impl World {
             self.up.hash(&mut h);
             self.net.hash(&mut h);
             self.heard_direct.hash(&mut h);
-            (self.cmds, self.dups, self.links, self.restarts, self.crashes, self.cuts).hash(&mut h);
+            (
+                self.cmds,
+                self.dups,
+                self.links,
+                self.restarts,
+                self.crashes,
+                self.cuts,
+            )
+                .hash(&mut h);
             self.cut.hash(&mut h);
             self.asks.hash(&mut h);
             self.persisted.hash(&mut h);
@@ -304,7 +370,13 @@ impl World {
     /// Run one input on member `i`. With `crash = Some(k)` only the first `k` outputs take
     /// effect, then the member restarts from what it persisted (G12). Returns the number of
     /// outputs, or `None` when `k` is not below it (no such crash point).
-    fn input(&mut self, i: usize, input: Input, b: &Bounds, crash: Option<usize>) -> Result<Option<usize>, String> {
+    fn input(
+        &mut self,
+        i: usize,
+        input: Input,
+        b: &Bounds,
+        crash: Option<usize>,
+    ) -> Result<Option<usize>, String> {
         let before = self.m[i].clone();
         let delivered = match &input {
             Input::Frame { frame, .. } => Some(frame.clone()),
@@ -316,7 +388,11 @@ impl World {
         let outs = self.m[i].handle(input, self.now);
         if let Some(inp) = shown {
             if !outs.is_empty() {
-                let inp = if inp.starts_with("Frame") { "frame".to_owned() } else { inp };
+                let inp = if inp.starts_with("Frame") {
+                    "frame".to_owned()
+                } else {
+                    inp
+                };
                 println!("      [{} t={}] {inp}", IDS[i], self.now);
                 for o in &outs {
                     println!("         {}", show_output(o));
@@ -332,7 +408,14 @@ impl World {
             None => total,
         };
         let outs = &outs[..keep];
-        check_step_input(&mut self.ghost, IDS[i], &before, &self.m[i], outs, delivered.as_ref())?;
+        check_step_input(
+            &mut self.ghost,
+            IDS[i],
+            &before,
+            &self.m[i],
+            outs,
+            delivered.as_ref(),
+        )?;
         if let (Some(f), None) = (&delivered, crash) {
             check_g6(f, &self.m[i])?;
         }
@@ -379,7 +462,14 @@ impl World {
     }
 
     fn restart(&mut self, i: usize, b: &Bounds) -> Result<(), String> {
-        self.m[i] = Session::with_fixes(IDS[i], true, policy(), self.persisted[i].clone(), self.fixes).with_entitled(IDS);
+        self.m[i] = Session::with_fixes(
+            IDS[i],
+            true,
+            policy(),
+            self.persisted[i].clone(),
+            self.fixes,
+        )
+        .with_entitled(IDS);
         self.heard_direct[i] = vec![false; self.m.len()];
         self.ghost.check_restart(&self.m[i])?;
         // A member that restarts lost what it held: it cannot report it (G11 is about
@@ -389,7 +479,14 @@ impl World {
         if !self.up[i] {
             self.input(i, Input::LinkDown, b, None)?;
         }
-        self.input(i, Input::App { command: Command::Join { state: None } }, b, None)?;
+        self.input(
+            i,
+            Input::App {
+                command: Command::Join { state: None },
+            },
+            b,
+            None,
+        )?;
         Ok(())
     }
 
@@ -408,7 +505,12 @@ impl World {
         match via {
             None => {
                 self.heard_direct[d][origin] = true;
-                Input::Frame { frame, writer: true, key: None, n: None }
+                Input::Frame {
+                    frame,
+                    writer: true,
+                    key: None,
+                    n: None,
+                }
             }
             Some(v) => {
                 // Revision 6 evidence (regression presets only).
@@ -446,7 +548,13 @@ impl World {
             };
             let (d, f, v) = self.net.remove(k);
             if guard + 20 > GUARD.with(|g| *g) {
-                last.push_back(format!("{}->{}{} {}", f.from, IDS[d], v.map_or(String::new(), |v| format!(" via {}", IDS[v])), show_body(&f.body)));
+                last.push_back(format!(
+                    "{}->{}{} {}",
+                    f.from,
+                    IDS[d],
+                    v.map_or(String::new(), |v| format!(" via {}", IDS[v])),
+                    show_body(&f.body)
+                ));
             }
             if self.up[d] {
                 let input = self.deliver_input(d, f, v);
@@ -537,12 +645,20 @@ impl World {
         }
         if self.crashes > 0 {
             // G12: every prefix of the step's outputs.
-            let base: Vec<Action> = v.iter().filter(|a| self.single_member(a)).cloned().collect();
+            let base: Vec<Action> = v
+                .iter()
+                .filter(|a| self.single_member(a))
+                .cloned()
+                .collect();
             for a in base {
                 let mut t = self.clone();
                 let total = t
                     .prepare(&a)
-                    .and_then(|(i, input)| t.input(i, input, &self.bounds_for_trial(), None).ok().flatten())
+                    .and_then(|(i, input)| {
+                        t.input(i, input, &self.bounds_for_trial(), None)
+                            .ok()
+                            .flatten()
+                    })
                     .unwrap_or(0);
                 for k in 0..total {
                     v.push(Action::Crash(Box::new(a.clone()), k));
@@ -586,7 +702,9 @@ impl World {
                     }
                     Cmd::Decline(to) => {
                         self.asks[i].retain(|x| x != to);
-                        Command::Decline { to: IDS[*to].into() }
+                        Command::Decline {
+                            to: IDS[*to].into(),
+                        }
                     }
                     Cmd::Publish | Cmd::Submit => {
                         self.payload += 1;
@@ -722,7 +840,8 @@ impl World {
             let comp = w.component();
             for (_, displaced, claim) in &w.ghost.owed {
                 let d = idx(displaced);
-                let holder = (0..w.m.len()).find(|&h| comp[h] == comp[d] && w.m[h].sends_as_holder());
+                let holder =
+                    (0..w.m.len()).find(|&h| comp[h] == comp[d] && w.m[h].sends_as_holder());
                 if let Some(h) = holder {
                     if w.m[d].joined() && w.reach[d][h] && w.reach[h][d] {
                         return Err(format!(
@@ -761,25 +880,84 @@ impl World {
         let max = Claim::new(MAX_TERM, 0, "r");
         for (i, m) in self.m.iter().enumerate() {
             let mut bodies = vec![
-                Body::Hello { fresh: Id::from_label("r"), echo: vec![], seen: Some(Seen { claim: max.clone(), seq: Some(0) }), heard: None, lapsed: false },
-                Body::Bye { claim: m.accepted().cloned(), leaving: false },
-                Body::Yielded { claim: max.clone(), seq: 0, snapshot: Bytes::default() },
+                Body::Hello {
+                    fresh: Id::from_label("r"),
+                    echo: vec![],
+                    seen: Some(Seen {
+                        claim: max.clone(),
+                        seq: Some(0),
+                    }),
+                    heard: None,
+                    lapsed: false,
+                },
+                Body::Bye {
+                    claim: m.accepted().cloned(),
+                    leaving: false,
+                },
+                Body::Yielded {
+                    claim: max.clone(),
+                    seq: 0,
+                    snapshot: Bytes::default(),
+                },
                 Body::Take { claim: max.clone() },
-                Body::State { claim: max.clone(), seq: 0, snapshot: Bytes::default() },
-                Body::Pass { claim: max.clone(), next: Claim::passed(MAX_TERM, IDS[i], "r"), seq: 0, snapshot: Bytes::default() },
+                Body::State {
+                    claim: max.clone(),
+                    seq: 0,
+                    snapshot: Bytes::default(),
+                },
+                Body::Pass {
+                    claim: max.clone(),
+                    next: Claim::passed(MAX_TERM, IDS[i], "r"),
+                    seq: 0,
+                    snapshot: Bytes::default(),
+                },
             ];
             if let Some(c) = m.accepted() {
-                bodies.push(Body::Ack { yielded: None, passed: Some(c.clone()) });
+                bodies.push(Body::Ack {
+                    yielded: None,
+                    passed: Some(c.clone()),
+                });
             }
             for body in bodies {
                 let mut s = m.clone();
-                let frame = Frame { from: "r".into(), to: None, retain: false, body };
-                let outs = s.handle(Input::Frame { frame: frame.clone(), writer: true, key: None, n: None }, self.now);
+                let frame = Frame {
+                    from: "r".into(),
+                    to: None,
+                    retain: false,
+                    body,
+                };
+                let outs = s.handle(
+                    Input::Frame {
+                        frame: frame.clone(),
+                        writer: true,
+                        key: None,
+                        n: None,
+                    },
+                    self.now,
+                );
                 let reported = outs.iter().any(|o| {
-                    matches!(o, Output::Persist { .. } | Output::Event { event: Event::BecameHolder { .. } | Event::Yielded { .. } | Event::HolderChanged { .. } | Event::Displaced { .. } | Event::LatePass { .. } })
+                    matches!(
+                        o,
+                        Output::Persist { .. }
+                            | Output::Event {
+                                event: Event::BecameHolder { .. }
+                                    | Event::Yielded { .. }
+                                    | Event::HolderChanged { .. }
+                                    | Event::Displaced { .. }
+                                    | Event::LatePass { .. }
+                            }
+                    )
                 });
-                if s.accepted() != m.accepted() || s.holder() != m.holder() || s.state() != m.state() || reported {
-                    return Err(format!("§S4 rule 1: {} acted on the reader's {}", IDS[i], show_body(&frame.body)));
+                if s.accepted() != m.accepted()
+                    || s.holder() != m.holder()
+                    || s.state() != m.state()
+                    || reported
+                {
+                    return Err(format!(
+                        "§S4 rule 1: {} acted on the reader's {}",
+                        IDS[i],
+                        show_body(&frame.body)
+                    ));
                 }
             }
         }
@@ -808,7 +986,8 @@ impl World {
             w.reach[h][j] = false;
             w.reach[j][h] = false;
         }
-        w.net.retain(|(d, f, v)| *d != h && (f.from != IDS[h] || v.is_some_and(|v| v != h)));
+        w.net
+            .retain(|(d, f, v)| *d != h && (f.from != IDS[h] || v.is_some_and(|v| v != h)));
         for i in 0..w.m.len() {
             if i != h && !w.up[i] {
                 w.up[i] = true;
@@ -826,7 +1005,14 @@ impl World {
             return Ok(());
         }
         w.became = vec![false; w.m.len()];
-        w.input(wi, Input::App { command: Command::Ask }, b, None)?;
+        w.input(
+            wi,
+            Input::App {
+                command: Command::Ask,
+            },
+            b,
+            None,
+        )?;
         // G5 (revision 5): askTimeoutMs plus a tick; with forwarded evidence of the cut-off
         // holder, holderTimeoutMs + askTimeoutMs from the last such evidence (plus ticks).
         let p = policy();
@@ -1033,8 +1219,10 @@ fn bounds(members: usize, kinds: &'static str, small: Small, depth: u32) -> Boun
         crashes: 0,
         cuts: 0,
         cap: env_u64("COLOPHON_EXPLORE_CAP", cap as u64) as usize,
-        max_states: env_u64("COLOPHON_EXPLORE_STATES", if big { 100_000_000 } else { 3_000_000 })
-            as usize,
+        max_states: env_u64(
+            "COLOPHON_EXPLORE_STATES",
+            if big { 100_000_000 } else { 3_000_000 },
+        ) as usize,
         depth: env_u64("COLOPHON_EXPLORE_DEPTH", u64::from(depth)) as u32,
         completions: std::env::var("COLOPHON_EXPLORE_NO_COMPLETIONS").is_err(),
         kinds,
@@ -1107,7 +1295,10 @@ fn fixes_under_test() -> Fixes {
 fn check_bounds(b: Bounds) {
     let r = run(b, fixes_under_test());
     assert!(r.violation.is_none(), "{:?}", r.violation.map(|v| v.0));
-    assert!(!r.truncated, "state bound reached before exhausting the space");
+    assert!(
+        !r.truncated,
+        "state bound reached before exhausting the space"
+    );
 }
 fn check(members: usize, kinds: &'static str, small: Small, depth: u32) {
     check_bounds(bounds(members, kinds, small, depth));
@@ -1166,7 +1357,9 @@ fn chain_two_holders_settle_rev6() {
 #[test]
 fn chain_two_holders_rev3_livelocks() {
     let r = chain_two_holders(Fixes::REV3, Topo::Chain);
-    let v = r.violation.expect("revision 3 should livelock on the chain");
+    let v = r
+        .violation
+        .expect("revision 3 should livelock on the chain");
     assert!(v.0.starts_with("G10"), "{}", v.0);
 }
 
@@ -1180,7 +1373,9 @@ fn chain_handoff_bounds(topo: Topo) -> Bounds {
 #[test]
 fn chain_two_holders_rev5_livelocks() {
     let r = chain_two_holders(Fixes::REV5, Topo::Chain);
-    let v = r.violation.expect("revision 5 should livelock on the chain");
+    let v = r
+        .violation
+        .expect("revision 5 should livelock on the chain");
     assert!(v.0.starts_with("G10"), "{}", v.0);
 }
 
@@ -1208,14 +1403,32 @@ fn groups_split_merge() {
 /// R1d an asker displaced by forwarded evidence of a cut-off holder never takes (G5).
 #[test]
 fn rev4_counterexamples() {
-    let r = run(chain_handoff_bounds(Topo::Chain), Fixes { evidence_push: false, ..Fixes::REV6 });
+    let r = run(
+        chain_handoff_bounds(Topo::Chain),
+        Fixes {
+            evidence_push: false,
+            ..Fixes::REV6
+        },
+    );
     let v = r.violation.expect("R1c off should break G4 on the chain");
     assert!(v.0.starts_with("G4"), "{}", v.0);
-    let r = run(bounds(2, "atpu", (3, 1, 2, 3), 7), Fixes { yielded_ack: false, ..Fixes::ALL });
+    let r = run(
+        bounds(2, "atpu", (3, 1, 2, 3), 7),
+        Fixes {
+            yielded_ack: false,
+            ..Fixes::ALL
+        },
+    );
     // (the `ack` is unchanged in revision 7)
     let v = r.violation.expect("R2d off should break G11");
     assert!(v.0.starts_with("G11"), "{}", v.0);
-    let r = run(bounds(3, "atp", (2, 0, 1, 3), 7), Fixes { evidence_keeps_want: false, ..Fixes::REV6 });
+    let r = run(
+        bounds(3, "atp", (2, 0, 1, 3), 7),
+        Fixes {
+            evidence_keeps_want: false,
+            ..Fixes::REV6
+        },
+    );
     let v = r.violation.expect("R1d off should break G5");
     assert!(v.0.starts_with("G5"), "{}", v.0);
 }
@@ -1252,13 +1465,27 @@ fn draft_counterexamples() {
     let all = Fixes::ALL;
     let cases: [(&str, Fixes); 3] = [
         ("literal draft", Fixes::LITERAL),
-        ("without F1 rank1_from_holder", Fixes { rank1_from_holder: false, ..all }),
-        ("without F2 seen_unsynced", Fixes { seen_unsynced: false, ..all }),
+        (
+            "without F1 rank1_from_holder",
+            Fixes {
+                rank1_from_holder: false,
+                ..all
+            },
+        ),
+        (
+            "without F2 seen_unsynced",
+            Fixes {
+                seen_unsynced: false,
+                ..all
+            },
+        ),
     ];
     for (name, fixes) in cases {
         let found = PROFILES.iter().any(|&(members, kinds, small)| {
             println!("== {name}, {members} members, {kinds}");
-            run(bounds(members, kinds, small, 7), fixes).violation.is_some()
+            run(bounds(members, kinds, small, 7), fixes)
+                .violation
+                .is_some()
         });
         assert!(found, "no counterexample for the {name}");
     }
@@ -1283,7 +1510,13 @@ impl Router {
         let n = ids.len();
         Router {
             ids: ids.to_vec(),
-            m: ids.iter().map(|i| Session::with_fixes(i, true, policy.clone(), None, fixes).with_entitled(ids.iter().copied())).collect(),
+            m: ids
+                .iter()
+                .map(|i| {
+                    Session::with_fixes(i, true, policy.clone(), None, fixes)
+                        .with_entitled(ids.iter().copied())
+                })
+                .collect(),
             reach: (0..n).map(|i| (0..n).map(|j| i != j).collect()).collect(),
             net: Vec::new(),
             events: Vec::new(),
@@ -1316,7 +1549,9 @@ impl Router {
                         self.net.push((d, frame, Some(i)));
                     }
                 }
-                Output::Persist { claim, released } => self.persisted[i] = Some(Persisted { claim, released }),
+                Output::Persist { claim, released } => {
+                    self.persisted[i] = Some(Persisted { claim, released })
+                }
                 Output::Event { event } => self.events.push((i, event)),
             }
         }
@@ -1340,8 +1575,18 @@ impl Router {
             // Scripted evidence is delivered with a window (the stale-evidence test builds its
             // own windowless input).
             let input = match v {
-                None => Input::Frame { frame: f, writer: true, key: None, n: None },
-                Some(v) => Input::LegacyEvidence { frame: f, writer: true, via: self.ids[v].to_owned(), windowed: true },
+                None => Input::Frame {
+                    frame: f,
+                    writer: true,
+                    key: None,
+                    n: None,
+                },
+                Some(v) => Input::LegacyEvidence {
+                    frame: f,
+                    writer: true,
+                    via: self.ids[v].to_owned(),
+                    windowed: true,
+                },
             };
             self.step(d, input, now);
         }
@@ -1357,15 +1602,34 @@ impl Router {
     }
     fn restart(&mut self, id: &str, now: u64) {
         let i = self.i(id);
-        self.m[i] = Session::with_fixes(id, true, self.policy.clone(), self.persisted[i].clone(), self.fixes).with_entitled(self.ids.iter().copied());
-        self.step(i, Input::App { command: Command::Join { state: None } }, now);
+        self.m[i] = Session::with_fixes(
+            id,
+            true,
+            self.policy.clone(),
+            self.persisted[i].clone(),
+            self.fixes,
+        )
+        .with_entitled(self.ids.iter().copied());
+        self.step(
+            i,
+            Input::App {
+                command: Command::Join { state: None },
+            },
+            now,
+        );
     }
     /// Whether member `i`'s application was told `snapshot`.
     fn reported(&self, i: usize, snapshot: &Bytes) -> bool {
-        self.events.iter().any(|(at, e)| *at == i && match e {
-            Event::LatePass { snapshot: s, .. } | Event::Displaced { snapshot: s, .. } => s == snapshot,
-            Event::BecameHolder { snapshot: s, .. } | Event::Snapshot { snapshot: s, .. } => s == snapshot,
-            _ => false,
+        self.events.iter().any(|(at, e)| {
+            *at == i
+                && match e {
+                    Event::LatePass { snapshot: s, .. } | Event::Displaced { snapshot: s, .. } => {
+                        s == snapshot
+                    }
+                    Event::BecameHolder { snapshot: s, .. }
+                    | Event::Snapshot { snapshot: s, .. } => s == snapshot,
+                    _ => false,
+                }
         })
     }
 }
@@ -1383,14 +1647,33 @@ fn take_races_delayed_pass(fixes: Fixes) -> (bool, Router) {
         r.cmd(id, Command::Join { state: None }, 0);
     }
     r.deliver(0);
-    r.cmd("a", Command::Take { state: Some(b("S0")) }, 10);
+    r.cmd(
+        "a",
+        Command::Take {
+            state: Some(b("S0")),
+        },
+        10,
+    );
     r.deliver(20);
     r.cmd("b", Command::Ask, 100);
     r.deliver(110);
-    r.cmd("a", Command::Pass { to: "b".into(), snapshot: b("SA") }, 120);
+    r.cmd(
+        "a",
+        Command::Pass {
+            to: "b".into(),
+            snapshot: b("SA"),
+        },
+        120,
+    );
     // The pass is delayed; b times out and takes with its own projection.
     r.deliver_except(130, &|_, f| matches!(f.body, Body::Pass { .. }));
-    r.cmd("b", Command::Take { state: Some(b("SB")) }, 200);
+    r.cmd(
+        "b",
+        Command::Take {
+            state: Some(b("SB")),
+        },
+        200,
+    );
     r.tick_all(1_700);
     r.deliver_except(1_710, &|_, f| matches!(f.body, Body::Pass { .. }));
     assert!(r.m[1].is_holder());
@@ -1408,7 +1691,10 @@ fn h5_take_races_delayed_pass() {
     assert!(!old, "revision 3 should drop SA silently");
     let (new, r) = take_races_delayed_pass(Fixes::ALL);
     assert!(new, "revision 4 must report SA");
-    assert!(r.events.iter().any(|(i, e)| *i == 1 && matches!(e, Event::LatePass { .. })));
+    assert!(r
+        .events
+        .iter()
+        .any(|(i, e)| *i == 1 && matches!(e, Event::LatePass { .. })));
     check_converged(&r.m).unwrap();
 }
 
@@ -1423,14 +1709,27 @@ fn released_restart_overwrites(fixes: Fixes) -> Router {
         r.cmd(id, Command::Join { state: None }, 0);
     }
     r.deliver(0);
-    r.cmd("ff", Command::Take { state: Some(b("OLD")) }, 10);
+    r.cmd(
+        "ff",
+        Command::Take {
+            state: Some(b("OLD")),
+        },
+        10,
+    );
     r.deliver(20);
     r.cmd("ff", Command::Release, 30);
     r.deliver(40);
     r.cmd("00", Command::Ask, 50);
     // 00's take and later frames to ff are delayed.
     r.deliver_except(60, &|to, _| to == "ff");
-    r.cmd("00", Command::Publish { id: Id::from_label("n"), payload: b("N") }, 70);
+    r.cmd(
+        "00",
+        Command::Publish {
+            id: Id::from_label("n"),
+            payload: b("N"),
+        },
+        70,
+    );
     r.deliver_except(80, &|to, _| to == "ff");
     r.restart("ff", 1_000);
     r.deliver_except(1_010, &|to, _| to == "ff");
@@ -1460,7 +1759,10 @@ fn h5_released_restart_does_not_overwrite() {
 /// it). Revision 3 never orders X and tells nobody; revision 4 resends on the holder change
 /// and c orders it (possibly more than once, which §S8 allows).
 fn submit_across_holder_change(fixes: Fixes) -> Router {
-    let policy = Policy { fold: Fold::Append, ..Policy::default() };
+    let policy = Policy {
+        fold: Fold::Append,
+        ..Policy::default()
+    };
     let mut r = Router::new(&["a", "b", "c"], fixes, policy);
     for id in ["a", "b", "c"] {
         r.cmd(id, Command::Join { state: None }, 0);
@@ -1470,10 +1772,24 @@ fn submit_across_holder_change(fixes: Fixes) -> Router {
     r.deliver(20);
     r.cmd("c", Command::Ask, 30);
     r.deliver(40);
-    r.cmd("b", Command::Submit { id: Id::from_label("x"), payload: b("X") }, 50);
+    r.cmd(
+        "b",
+        Command::Submit {
+            id: Id::from_label("x"),
+            payload: b("X"),
+        },
+        50,
+    );
     // The submit is held while a passes to c.
     r.deliver_except(55, &|_, f| matches!(f.body, Body::Submit { .. }));
-    r.cmd("a", Command::Pass { to: "c".into(), snapshot: r.m[0].state().clone() }, 60);
+    r.cmd(
+        "a",
+        Command::Pass {
+            to: "c".into(),
+            snapshot: r.m[0].state().clone(),
+        },
+        60,
+    );
     r.deliver(70);
     for t in [1_600u64, 3_200, 6_000, 12_000] {
         r.tick_all(t);
@@ -1487,11 +1803,17 @@ fn h5_submit_across_holder_change() {
     let ordered = |r: &Router| {
         r.events
             .iter()
-            .filter(|(i, e)| *i == 2 && matches!(e, Event::Message { id, .. } if *id == Id::from_label("x")))
+            .filter(|(i, e)| {
+                *i == 2 && matches!(e, Event::Message { id, .. } if *id == Id::from_label("x"))
+            })
             .count()
     };
     let old = submit_across_holder_change(Fixes::REV3);
-    let failed = |r: &Router| r.events.iter().any(|(_, e)| matches!(e, Event::SubmitFailed { .. }));
+    let failed = |r: &Router| {
+        r.events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::SubmitFailed { .. }))
+    };
     assert_eq!(ordered(&old), 0, "revision 3 drops the submit");
     assert!(!failed(&old), "and reports nothing");
     let new = submit_across_holder_change(Fixes::ALL);
@@ -1513,21 +1835,49 @@ fn two_passes_to_one(fixes: Fixes, lose_a_pass_to_x: bool, loss_seed: Option<u64
         r.cmd(id, Command::Join { state: None }, 0);
     }
     r.deliver(0);
-    r.cmd("a", Command::Take { state: Some(b("A")) }, 10);
+    r.cmd(
+        "a",
+        Command::Take {
+            state: Some(b("A")),
+        },
+        10,
+    );
     r.deliver(10);
     r.cmd("x", Command::Ask, 20);
     r.deliver(20);
     r.reach[1][2] = true;
     r.reach[2][1] = true;
-    r.cmd("b", Command::Take { state: Some(b("B")) }, 30);
+    r.cmd(
+        "b",
+        Command::Take {
+            state: Some(b("B")),
+        },
+        30,
+    );
     r.deliver(30);
     assert_eq!(r.m[2].accepted(), Some(&Claim::new(1, 0, "b")));
-    r.cmd("b", Command::Pass { to: "x".into(), snapshot: b("B") }, 40);
-    r.cmd("a", Command::Pass { to: "x".into(), snapshot: b("A") }, 40);
+    r.cmd(
+        "b",
+        Command::Pass {
+            to: "x".into(),
+            snapshot: b("B"),
+        },
+        40,
+    );
+    r.cmd(
+        "a",
+        Command::Pass {
+            to: "x".into(),
+            snapshot: b("A"),
+        },
+        40,
+    );
     let mut rng = loss_seed.unwrap_or(0).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
     let mut lose = |r: &mut Router, k: u64| {
         if lose_a_pass_to_x && k == 0 {
-            r.net.retain(|(d, f, _)| !(*d == 2 && f.from == "a" && matches!(f.body, Body::Pass { .. })));
+            r.net.retain(|(d, f, _)| {
+                !(*d == 2 && f.from == "a" && matches!(f.body, Body::Pass { .. }))
+            });
         }
         if loss_seed.is_some() && k < 12 {
             r.net.retain(|_| {
@@ -1552,7 +1902,16 @@ fn two_passes_to_one(fixes: Fixes, lose_a_pass_to_x: bool, loss_seed: Option<u64
 }
 
 fn show(m: &[Session]) -> String {
-    format!("{:?}", m.iter().map(|s| (s.me().to_owned(), s.accepted().map(show_claim), String::from_utf8_lossy(&s.state().0).into_owned())).collect::<Vec<_>>())
+    format!(
+        "{:?}",
+        m.iter()
+            .map(|s| (
+                s.me().to_owned(),
+                s.accepted().map(show_claim),
+                String::from_utf8_lossy(&s.state().0).into_owned()
+            ))
+            .collect::<Vec<_>>()
+    )
 }
 
 #[test]
@@ -1576,7 +1935,12 @@ fn f12_f21_two_passes_to_one_asker() {
 
 fn frame_to(from: &str, to: &str, body: Body) -> Input {
     Input::Frame {
-        frame: Frame { from: from.into(), to: Some(to.into()), retain: false, body },
+        frame: Frame {
+            from: from.into(),
+            to: Some(to.into()),
+            retain: false,
+            body,
+        },
         writer: true,
         key: None,
         n: None,
@@ -1591,7 +1955,13 @@ fn third_writer(fixes: Fixes) -> (bool, bool) {
         r.cmd(id, Command::Join { state: None }, 0);
     }
     r.deliver(0);
-    r.cmd("a", Command::Take { state: Some(b("A")) }, 10);
+    r.cmd(
+        "a",
+        Command::Take {
+            state: Some(b("A")),
+        },
+        10,
+    );
     r.deliver(20);
     // a's yielded to b is lost.
     r.reach[0][1] = false;
@@ -1601,14 +1971,40 @@ fn third_writer(fixes: Fixes) -> (bool, bool) {
     r.reach[0][1] = true;
     assert_eq!(r.m[0].accepted(), Some(&Claim::new(2, 0, "b")));
     // c forges an ack to a.
-    r.step(0, frame_to("c", "a", Body::Ack { yielded: Some(Claim::new(1, 0, "a")), passed: None }), 16_100);
+    r.step(
+        0,
+        frame_to(
+            "c",
+            "a",
+            Body::Ack {
+                yielded: Some(Claim::new(1, 0, "a")),
+                passed: None,
+            },
+        ),
+        16_100,
+    );
     // b's next beat: a resends (and b reports) only if the forged ack was ignored.
     r.tick_all(22_000);
     r.deliver(22_010);
-    let resent = r.events.iter().any(|(i, e)| *i == 1 && matches!(e, Event::Displaced { from, .. } if from == "a"));
+    let resent = r
+        .events
+        .iter()
+        .any(|(i, e)| *i == 1 && matches!(e, Event::Displaced { from, .. } if from == "a"));
     // c injects a yielded naming a's old claim at b.
     let n_before = r.events.len();
-    r.step(1, frame_to("c", "b", Body::Yielded { claim: Claim::new(1, 0, "a"), seq: 0, snapshot: b("FAKE") }), 22_100);
+    r.step(
+        1,
+        frame_to(
+            "c",
+            "b",
+            Body::Yielded {
+                claim: Claim::new(1, 0, "a"),
+                seq: 0,
+                snapshot: b("FAKE"),
+            },
+        ),
+        22_100,
+    );
     let injected = r.events[n_before..]
         .iter()
         .any(|(_, e)| matches!(e, Event::Displaced { snapshot, .. } if *snapshot == b("FAKE")));
@@ -1618,8 +2014,14 @@ fn third_writer(fixes: Fixes) -> (bool, bool) {
 #[test]
 fn third_writer_cannot_clear_or_inject_reports() {
     let (resent, injected) = third_writer(Fixes::ALL);
-    assert!(resent, "revision 7: a forged ack must not clear the pending report");
-    assert!(!injected, "revision 7: a yielded from a non-holder of its claim is ignored");
+    assert!(
+        resent,
+        "revision 7: a forged ack must not clear the pending report"
+    );
+    assert!(
+        !injected,
+        "revision 7: a yielded from a non-holder of its claim is ignored"
+    );
     let (_, injected_old) = third_writer(Fixes::REV6);
     assert!(injected_old, "revision 6 accepted the injected yielded");
 }
@@ -1627,13 +2029,34 @@ fn third_writer_cannot_clear_or_inject_reports() {
 /// The `append` fold never makes a snapshot larger than maxPayload (revision 7), and a
 /// payload is at most maxPayload − 4 bytes (revision 8), so a joiner gets `state`.
 fn append_bound(fixes: Fixes, big: usize) -> (usize, bool, bool) {
-    let policy = Policy { fold: Fold::Append, max_payload: 64, ..Policy::default() };
+    let policy = Policy {
+        fold: Fold::Append,
+        max_payload: 64,
+        ..Policy::default()
+    };
     let mut r = Router::new(&["a", "b"], fixes, policy);
     r.cmd("a", Command::Join { state: None }, 0);
     r.cmd("a", Command::Take { state: None }, 10);
-    r.cmd("a", Command::Publish { id: Id::from_label("small"), payload: Bytes(vec![1; 20]) }, 20);
-    r.cmd("a", Command::Publish { id: Id::from_label("big"), payload: Bytes(vec![2; big]) }, 30);
-    let rejected = r.events.iter().any(|(_, e)| matches!(e, Event::Rejected { command, .. } if command == "publish"));
+    r.cmd(
+        "a",
+        Command::Publish {
+            id: Id::from_label("small"),
+            payload: Bytes(vec![1; 20]),
+        },
+        20,
+    );
+    r.cmd(
+        "a",
+        Command::Publish {
+            id: Id::from_label("big"),
+            payload: Bytes(vec![2; big]),
+        },
+        30,
+    );
+    let rejected = r
+        .events
+        .iter()
+        .any(|(_, e)| matches!(e, Event::Rejected { command, .. } if command == "publish"));
     r.net.clear();
     let size = r.m[0].state().len();
     r.cmd("b", Command::Join { state: None }, 40);
@@ -1647,21 +2070,40 @@ fn append_state_fits_a_frame() {
     assert!(rejected, "a 64-byte append payload exceeds maxPayload - 4");
     assert!(size <= 64 && synced);
     let (size, synced, rejected) = append_bound(Fixes::ALL, 60);
-    assert!(!rejected && size == 64 && synced, "60 bytes + 4 fit exactly: {size}");
+    assert!(
+        !rejected && size == 64 && synced,
+        "60 bytes + 4 fit exactly: {size}"
+    );
     let (old, old_synced, _) = append_bound(Fixes::REV6, 64);
-    assert!(old > 64 && !old_synced, "revision 6: {old} bytes, joiner synced {old_synced}");
+    assert!(
+        old > 64 && !old_synced,
+        "revision 6: {old} bytes, joiner synced {old_synced}"
+    );
 }
 
 /// Freshness windows: at most 4 keys per member; all dropped when the member is no longer
 /// accepted.
 #[test]
 fn freshness_windows_are_bounded() {
-    let mut s = Session::new("a", true, Policy::default(), None).with_fresh_seed([7; 16]).with_entitled(["a", "b"]);
-    let outs = s.handle(Input::App { command: Command::Join { state: None } }, 0);
+    let mut s = Session::new("a", true, Policy::default(), None)
+        .with_fresh_seed([7; 16])
+        .with_entitled(["a", "b"]);
+    let outs = s.handle(
+        Input::App {
+            command: Command::Join { state: None },
+        },
+        0,
+    );
     let mine = outs
         .iter()
         .find_map(|o| match o {
-            Output::Send { frame: Frame { body: Body::Hello { fresh, .. }, .. } } => Some(*fresh),
+            Output::Send {
+                frame:
+                    Frame {
+                        body: Body::Hello { fresh, .. },
+                        ..
+                    },
+            } => Some(*fresh),
             _ => None,
         })
         .unwrap();
@@ -1675,7 +2117,12 @@ fn freshness_windows_are_bounded() {
         };
         s.handle(
             Input::Frame {
-                frame: Frame { from: "x".into(), to: None, retain: false, body: hello },
+                frame: Frame {
+                    from: "x".into(),
+                    to: None,
+                    retain: false,
+                    body: hello,
+                },
                 writer: true,
                 key: Some(format!("kx{k}")),
                 n: Some(1),
