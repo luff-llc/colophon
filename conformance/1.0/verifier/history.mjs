@@ -270,7 +270,7 @@ const DAY = 86_400_000;
  * How much of the library's day may be used once such an entry is in, in eighths. No key can fill the day and hold off
  * what is done against it. A cancellation has all of it while something waits. */
 export const EIGHTHS = {
-  act: 4, admit: 4, leave: 4, renew: 4, cancelNothing: 4, end: 5, proposeRecovery: 5, propose: 6, amend: 8, cancel: 8, enact: 8,
+  __proto__: null, act: 4, admit: 4, leave: 4, renew: 4, cancelNothing: 4, end: 5, proposeRecovery: 5, propose: 6, amend: 8, cancel: 8, enact: 8,
 };
 const eighthsOf = (s, { kind, operation }) => kind === "renew" ? EIGHTHS.renew : kind !== "law" ? undefined
   : EIGHTHS[operation === "cancel" && s.proposals.size === 0 ? "cancelNothing" : operation];

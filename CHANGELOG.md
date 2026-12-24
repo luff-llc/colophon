@@ -32,7 +32,7 @@
 - **CLI:** after a question the library is read again, so what is signed is what was shown, dated when it was answered. A change that two owners sign is completed within five minutes or made again.
 - **Every change that lets someone in takes what was checked of their request**: a confirmed pairing for exactly that request, spent once, whichever call signs the change. A home, which shows no code, comes in by `begin_law_with_homes` with the address its request was fetched from. `begin_law` and `colophon law do` let nobody in.
 - **No key can fill a library's day.** In a 1.0 library everyday acts, letting someone in and renewals use at most half of the library's daily limit, and proposals three quarters, so removing a device or cancelling a change always has room.
-- **Nothing someone writes can stop their access from being ended or narrowed.** What a change can't keep is counted and shown (`LawEvidence::left_out`).
+- **Nothing someone writes can stop their access from being ended or narrowed.** What a change can't keep is counted (`LawEvidence::left_out`), and the command line shows the count.
 - **A new key proves the device holds it** before the library takes it, and the proof is kept in the entry.
 - **A member who loses one section keeps the others open.** A session is denied only when nothing its grant names is left to read. What it holds of the lost section is cleared.
 - **A device's name can't restyle what is shown beside it.** A new device or key whose name holds line breaks, terminal controls or direction marks is refused, and the CLI shows any as spaces.

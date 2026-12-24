@@ -12,6 +12,7 @@ use crate::v05::history::law as authority;
 use crate::v05::live::LiveHead;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
 use crate::v05::write::authority::{prepare_law, PendingBatch};
+use crate::v05::write::records::CARRIED_BYTES;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
 use colophon_law::modules::{grants, named, places};
@@ -55,6 +56,16 @@ pub enum LawChange {
         /// The grant's ID.
         grant: String,
     },
+}
+
+impl LawChange {
+    /// The law it writes.
+    fn law(&self) -> Option<&Law> {
+        match self {
+            Self::Amend(law) | Self::Propose(law) | Self::ProposeRecovery(law) => Some(law),
+            _ => None,
+        }
+    }
 }
 
 /// What named acts come to: the law they leave, what the entry carries for them and the
@@ -141,6 +152,10 @@ struct Kept {
 const CLOCKS_APART_MS: i64 = 10 * 60 * 1_000;
 
 impl LawEvidence {
+    fn law_bytes(&self) -> usize {
+        law_bytes(self.change.law(), &self.carried.accounts)
+    }
+
     /// How many records this device holds of whom the change ends or narrows that it does not
     /// keep: dated well ahead of now, citing entries that do not exist, or more than an entry can
     /// list. A host shows it before the owner signs.
@@ -276,6 +291,14 @@ fn stored_position(head: &LiveHead) -> HeldRecord {
     }
 }
 
+/// What a change's laws take of its entry.
+fn law_bytes(law: Option<&Law>, accounts: &BTreeMap<String, Law>) -> usize {
+    law.into_iter()
+        .chain(accounts.values())
+        .map(|law| colophon_law::file::law_json(law).to_string().len())
+        .sum()
+}
+
 fn signature_proof(signature: &SignatureResult) -> Value {
     authority::proof_json(
         &signature.signature,
@@ -387,6 +410,8 @@ impl Account {
         let issued_ms = self.issue_ms();
         let mut copies = Vec::new();
         let mut left_out = 0;
+        let laws = law_bytes(change.law(), &carried.accounts);
+        let rest = laws + serde_json::json!([descriptors, carried.proofs]).to_string().len();
         if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
             &change
         {
@@ -401,7 +426,7 @@ impl Account {
                 (carried.retained, copies, left_out) = (kept.rows, kept.copies, kept.left_out);
             }
             // A member the change ends keeps what this device holds of its writing.
-            let kept = self.kept_of(&st.members_ended(law, &carried.accounts))?;
+            let kept = self.kept_of(&st.members_ended(law, &carried.accounts), laws)?;
             carried.removed = kept.rows;
             copies.extend(kept.copies);
             left_out += kept.left_out;
@@ -417,19 +442,11 @@ impl Account {
                 let kept = self.final_writes(scopes)?;
                 (carried.retained, copies, left_out) = (kept.rows, kept.copies, kept.left_out);
             }
-            let kept = self.kept_of(&ended)?;
+            let kept = self.kept_of(&ended, laws)?;
             carried.removed = kept.rows;
             copies.extend(kept.copies);
             left_out += kept.left_out;
         }
-        let size = |law: &Law| colophon_law::file::law_json(law).to_string().len();
-        let own = match &change {
-            LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) => size(law),
-            _ => 0,
-        };
-        let rest = own
-            + carried.accounts.values().map(size).sum::<usize>()
-            + serde_json::json!([descriptors, carried.proofs]).to_string().len();
         crate::v05::write::records::trim_shares(&self.d.auth, &mut carried, rest);
         Ok(LawEvidence {
             statement,
@@ -452,8 +469,9 @@ impl Account {
 
     /// For each member, what is kept of its writing when it ends: all this device holds of it.
     /// With it, the copies under `ops/` of its last live positions, which are named too. What it leaves out
-    /// is lost, so every part a member could write must be here.
-    fn kept_of(&self, members: &[String]) -> Result<Kept> {
+    /// is lost, so every part a member could write must be here. The entry's laws take `laws` bytes
+    /// ([`law_bytes`]) and these lists no more than what is left, so the same change always comes to the same lists.
+    fn kept_of(&self, members: &[String], laws: usize) -> Result<Kept> {
         if let Some(scope) = &self.scope {
             let st = self.d.auth.state();
             let wrote = st.members().iter().filter(|m| members.contains(&m.request.member_id()));
@@ -466,7 +484,7 @@ impl Account {
         }
         let objects = self.writable_objects();
         let mut kept = Kept::default();
-        let mut room = crate::v05::write::records::MAX_KEPT_DIGESTS;
+        let mut room = CARRIED_BYTES.saturating_sub(laws);
         for member in members {
             let theirs = format!("ops/{member}/");
             let positions = self.live_heads().iter().filter(|h| &h.author == member && !self.holds_copy(&h.digest));
@@ -475,7 +493,7 @@ impl Account {
             let held: Vec<HeldRecord> = of_theirs.chain(&positions).cloned().collect();
             let (row, left_out) =
                 crate::v05::write::records::removed_member(&objects, &held, self.now_ms, member, room)?;
-            room -= row["kept"].as_array().map_or(0, Vec::len);
+            room = room.saturating_sub(row.to_string().len() + 1);
             kept.rows.push(row);
             kept.left_out += left_out;
             kept.copies.extend(positions);
@@ -739,7 +757,7 @@ impl Account {
             self.keys_may(authority::MEMBER_REMOVE, signers),
             "these keys may not end a member alone",
         )?;
-        let kept = self.kept_of(&self.d.auth.state().ended_with(member)?)?;
+        let kept = self.kept_of(&self.d.auth.state().ended_with(member)?, 0)?;
         let carried = authority::Carried { removed: kept.rows, ..Default::default() };
         let evidence = self.law_evidence(LawChange::End, Vec::new(), signers, carried)?;
         let mut evidence = evidence.with_copies(kept.copies);
@@ -1205,10 +1223,11 @@ impl Account {
             &evidence_for.signers,
         )?;
         let name = evidence_for.change.name();
+        let laws = evidence_for.law_bytes();
         let mut action = self.batch_with_records(name, batch, evidence_for.copies);
         if !evidence_for.as_made {
             let authority::Carried { removed, retained, .. } = evidence_for.carried;
-            action.only_if(Keeps::Listed { removed, retained });
+            action.only_if(Keeps::Listed { removed, retained, laws });
         }
         Ok(action)
     }
@@ -1260,15 +1279,20 @@ impl Account {
         if evidence.as_made {
             return Ok(());
         }
-        self.keeps(&evidence.carried.removed, &evidence.carried.retained).map(drop)
+        self.keeps(&evidence.carried.removed, &evidence.carried.retained, evidence.law_bytes()).map(drop)
     }
 
     /// Whether these rows still name everything this device holds of whom they are about, and
     /// the records to store with them.
-    pub(super) fn keeps(&self, removed: &[Value], retained: &[Value]) -> Result<Vec<HeldRecord>> {
+    pub(super) fn keeps(
+        &self,
+        removed: &[Value],
+        retained: &[Value],
+        laws: usize,
+    ) -> Result<Vec<HeldRecord>> {
         let ended: Vec<String> =
             removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)).collect();
-        let Kept { rows: current, mut copies, .. } = self.kept_of(&ended)?;
+        let Kept { rows: current, mut copies, .. } = self.kept_of(&ended, laws)?;
         require(
             current == removed,
             "a member this removes wrote since the change was made: make it again to keep that, and cancel it first if it waits",
