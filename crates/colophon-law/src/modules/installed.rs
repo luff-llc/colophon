@@ -1,0 +1,244 @@
+//! What an account installs. Lean `Modules.lean`.
+//!
+//! A module is a document. It may bring any of these:
+//!
+//! * `kinds`: the records it keeps, by namespace. They belong to the account and stay when the
+//!   module goes.
+//! * `rules`: programs its grants are held to, each a [`RuleDocument`], by a name used only here.
+//! * `asks`: what it wants to do. Whoever installs it says which key or account does it.
+//!
+//! ```json
+//! { "format": "colophon/module/1", "name": "scribe", "about": "Tidies notes in office hours",
+//!   "kinds": { "notes.tidy": [ ... ] },
+//!   "rules": { "hours": { "format": "colophon/rule/1", "engine": "cedar/4", "source": "..." } },
+//!   "asks": [
+//!     { "id": "read", "acts": ["notes.read"] },
+//!     { "id": "write", "acts": ["notes.write"], "rules": { "hours": { "from": 9, "to": 17 } } } ] }
+//! ```
+//!
+//! Only the asks and the rules touch the law, as grants whose ids begin with the module's mark
+//! (`module:scribe/`). So putting a module in, upgrading it and taking it out are ordinary changes
+//! of law. None of its code runs at that moment, so it cannot refuse to leave.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value};
+
+use super::{refuse, Refused};
+use crate::file::{canonical, name, only_fields, parse_level, str_list, FileError};
+use crate::model::{Act, Grant, Law, Level, Validator};
+use crate::rules::{RuleDocument, RuleUse};
+
+pub const MODULE_FORMAT: &str = "colophon/module/1";
+
+/// One thing a module wants to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub id: String,
+    pub acts: Vec<Act>,
+    pub pass_on: bool,
+    pub reach: Level,
+    /// The rules it holds itself to, by their name in the module, and the settings it suggests.
+    pub rules: BTreeMap<String, Value>,
+}
+
+/// A module's document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Module {
+    pub name: String,
+    pub about: String,
+    pub kinds: Map<String, Value>,
+    pub rules: BTreeMap<String, RuleDocument>,
+    pub asks: Vec<Ask>,
+    /// The SHA-256 of its canonical text: which module this is, whatever it calls itself.
+    pub digest: String,
+}
+
+/// A name that can stand in a grant's id and on a command line.
+fn plain_name(s: &str) -> Result<(), FileError> {
+    let ok = !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(FileError(format!(
+            "\"{s}\" is not a usable name: lowercase letters, digits, '-' and '.', at most 64"
+        )))
+    }
+}
+
+fn object<'a>(j: Option<&'a Value>, what: &str) -> Result<Vec<(&'a String, &'a Value)>, FileError> {
+    match j {
+        None => Ok(vec![]),
+        Some(j) => Ok(crate::file::obj(j, what)?.iter().collect()),
+    }
+}
+
+fn ask(j: &Value, rules: &BTreeMap<String, RuleDocument>) -> Result<Ask, FileError> {
+    let m = crate::file::obj(j, "an ask")?;
+    only_fields(m, &["id", "acts", "passOn", "reach", "rules"], "an ask")?;
+    let id = name(m.get("id").unwrap_or(&Value::Null), "an ask's \"id\"")?;
+    plain_name(&id)?;
+    let acts = str_list(m.get("acts").unwrap_or(&Value::Null), "\"acts\"")?;
+    let pass_on = match m.get("passOn") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => {
+            return Err(FileError(format!(
+                "\"passOn\" must be true or false, got {other}"
+            )))
+        }
+    };
+    let mut held_to = BTreeMap::new();
+    for (rule, with) in object(m.get("rules"), "an ask's \"rules\"")? {
+        let Some(document) = rules.get(rule) else {
+            return Err(FileError(format!(
+                "ask {id} names a rule \"{rule}\" the module does not bring"
+            )));
+        };
+        RuleUse::new(document.digest(), with)?;
+        held_to.insert(rule.clone(), with.clone());
+    }
+    Ok(Ask {
+        id,
+        acts,
+        pass_on,
+        reach: m.get("reach").map_or(Ok(Level::Use), parse_level)?,
+        rules: held_to,
+    })
+}
+
+impl Module {
+    pub fn read(j: &Value) -> Result<Module, FileError> {
+        let m = crate::file::obj(j, "a module")?;
+        only_fields(
+            m,
+            &["format", "name", "about", "kinds", "rules", "asks"],
+            "a module",
+        )?;
+        if m.get("format").and_then(Value::as_str) != Some(MODULE_FORMAT) {
+            return Err(FileError(format!(
+                "not a module this reader knows: \"format\" must be \"{MODULE_FORMAT}\""
+            )));
+        }
+        let own = name(m.get("name").unwrap_or(&Value::Null), "a module's \"name\"")?;
+        plain_name(&own)?;
+        let mut kinds = Map::new();
+        for (ns, documents) in object(m.get("kinds"), "\"kinds\"")? {
+            if !documents.is_array() {
+                return Err(FileError(format!("the kinds of {ns} must be a list")));
+            }
+            kinds.insert(ns.clone(), documents.clone());
+        }
+        let mut rules = BTreeMap::new();
+        for (rule, document) in object(m.get("rules"), "\"rules\"")? {
+            plain_name(rule)?;
+            rules.insert(rule.clone(), RuleDocument::read(document)?);
+        }
+        let mut asks: Vec<Ask> = vec![];
+        for a in m
+            .get("asks")
+            .map_or(Some(&[][..]), |a| a.as_array().map(Vec::as_slice))
+            .ok_or_else(|| FileError("\"asks\" must be a list".into()))?
+        {
+            let a = ask(a, &rules)?;
+            if asks.iter().any(|b| b.id == a.id) {
+                return Err(FileError(format!("two asks are called {}", a.id)));
+            }
+            asks.push(a);
+        }
+        Ok(Module {
+            name: own,
+            about: m
+                .get("about")
+                .map_or(Ok(String::new()), |a| name(a, "\"about\""))?,
+            kinds,
+            rules,
+            asks,
+            digest: crate::evidence::digest(canonical(j).as_bytes()),
+        })
+    }
+
+    /// What its grants' ids begin with. Two versions of one module share it, so putting the later
+    /// one in replaces the earlier.
+    pub fn mark(&self) -> String {
+        mark(&self.name)
+    }
+
+    /// The grants it gets when `actor` does its asks. `settings` replaces what the module suggests,
+    /// field by field, for each of its rules.
+    pub fn grants(
+        &self,
+        actor: &Validator,
+        settings: &BTreeMap<String, Map<String, Value>>,
+    ) -> Result<Vec<Grant>, Refused> {
+        if let Some(rule) = settings.keys().find(|r| !self.rules.contains_key(*r)) {
+            return refuse(format!("{} brings no rule called {rule}", self.name));
+        }
+        let mut out = vec![];
+        for a in &self.asks {
+            let mut holder = actor.clone();
+            for (rule, suggested) in &a.rules {
+                let mut with = suggested.as_object().cloned().unwrap_or_default();
+                with.extend(settings.get(rule).cloned().unwrap_or_default());
+                let used = RuleUse::new(self.rules[rule].digest(), &Value::Object(with))
+                    .map_err(|e| Refused(e.0))?;
+                holder = Validator::both(holder, Validator::Rule(used));
+            }
+            out.push(Grant {
+                id: format!("{}{}", self.mark(), a.id),
+                holder,
+                acts: a.acts.clone(),
+                pass_on: a.pass_on,
+                expires: None,
+                reach: a.reach,
+                since: 0,
+                cap: None,
+                budget: None,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// `module:NAME/`.
+pub fn mark(name: &str) -> String {
+    format!("module:{name}/")
+}
+
+/// Which modules have grants in this law, by name.
+pub fn installed(law: &Law) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for g in &law.grants {
+        let name =
+            g.id.strip_prefix("module:")
+                .and_then(|rest| rest.split_once('/'));
+        if let Some((name, _)) = name {
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// The law with these grants in place of whatever carried this mark: putting a module in, or
+/// upgrading it. Lean: `Law.withModule`. Every grant must carry the mark (`Install.marked`).
+pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Refused> {
+    if let Some(g) = grants.iter().find(|g| !g.id.starts_with(mark)) {
+        return refuse(format!("grant {} does not carry the mark {mark}", g.id));
+    }
+    let mut next = without_module(law, mark);
+    next.grants.extend(grants);
+    Ok(next)
+}
+
+/// The law with the module taken out. It needs only the mark, not the module.
+/// Lean: `Law.withoutModule`.
+pub fn without_module(law: &Law, mark: &str) -> Law {
+    let mut next = law.clone();
+    next.grants.retain(|g| !g.id.starts_with(mark));
+    next
+}

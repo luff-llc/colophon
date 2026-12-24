@@ -1,0 +1,95 @@
+//! What a rule answers, and that nothing about the machine changes it.
+
+use colophon_rules::{allows, check, Question, MAX_SETTINGS, MAX_SOURCE};
+use serde_json::{json, Value};
+
+fn says(source: &str, settings: &Value) -> Option<bool> {
+    let question = Question {
+        act: "notes.write",
+        account: "a1",
+        at: 0,
+    };
+    allows(source, settings, &question)
+}
+fn when(condition: &str) -> String {
+    format!("permit(principal, action, resource) when {{ {condition} }};")
+}
+
+#[test]
+fn every_case_answers_as_written() {
+    let file: Value =
+        serde_json::from_str(include_str!("../conformance/cedar-4.json")).expect("cases read");
+    let cases = file["cases"].as_array().expect("cases");
+    assert!(cases.len() > 35);
+    for c in cases {
+        let text = |f: &str| c[f].as_str().expect("text");
+        let question = Question {
+            act: text("act"),
+            account: text("account"),
+            at: c["at"].as_u64().expect("a time"),
+        };
+        let got = match allows(text("source"), &c["settings"], &question) {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unknown",
+        };
+        assert_eq!(got, text("says"), "{c}");
+        if got == "yes" {
+            check(text("source")).expect("a rule that says yes can");
+        }
+        if got == "unknown" {
+            assert!(check(text("source")).is_err(), "{c}");
+        }
+    }
+}
+
+/// Sources as deep as the limits let them be, in every way Cedar nests.
+fn deepest() -> Vec<String> {
+    let nest = |open: &str, middle: &str, close: &str, n: usize| {
+        when(&format!("{}{middle}{}", open.repeat(n), close.repeat(n)))
+    };
+    vec![
+        nest("1+", "1 > 0", "", 240),
+        nest("true && ", "true", "", 160),
+        nest("if true then true else ", "true", "", 95),
+        nest("if ", "true", " then true else false", 80),
+        nest("(", "true", ")", 14),
+        nest("(1+", "1", ")", 14).replace("}", " > 0 }"),
+        nest("(if true then ", "true", " else false)", 14),
+        when(&format!("[{}1].contains(1)", "1,".repeat(200))),
+        when(&format!("{}1{} != 1", "{a:".repeat(14), "}".repeat(14))),
+        format!(
+            "permit(principal, action, resource){};",
+            " when{true}".repeat(100)
+        ),
+    ]
+}
+
+#[test]
+fn the_deepest_rules_answer_the_same_on_any_stack() {
+    let answers = |stack: usize| -> Vec<Option<bool>> {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(|| deepest().iter().map(|s| says(s, &json!({}))).collect())
+            .expect("a thread")
+            .join()
+            .expect("no overflow")
+    };
+    for s in deepest() {
+        check(&s).unwrap_or_else(|e| panic!("{e}: {s}"));
+    }
+    assert_eq!(answers(256 * 1024), vec![Some(true); deepest().len()]);
+    assert_eq!(answers(64 * 1024 * 1024), vec![Some(true); deepest().len()]);
+}
+
+#[test]
+fn a_size_past_its_limit_is_a_no() {
+    let yes = when("true");
+    let padded = |n: usize| format!("{yes}{}", " ".repeat(n - yes.len()));
+    assert_eq!(says(&padded(MAX_SOURCE), &json!({})), Some(true));
+    assert_eq!(says(&padded(MAX_SOURCE + 1), &json!({})), Some(false));
+    let sized = |n: usize| json!({ "s": "x".repeat(n - 8) });
+    assert_eq!(sized(MAX_SETTINGS).to_string().len(), MAX_SETTINGS);
+    assert_eq!(says(&yes, &sized(MAX_SETTINGS)), Some(true));
+    assert_eq!(says(&yes, &sized(MAX_SETTINGS + 1)), Some(false));
+}

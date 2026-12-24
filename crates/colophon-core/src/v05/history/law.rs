@@ -853,6 +853,7 @@ impl State {
                 Warning::NamesMissingAccount(_) => "namesMissingAccount",
                 Warning::LockedOut => "lockedOut",
                 Warning::VetoOpen => "vetoOpen",
+                Warning::ChangeWaitsOnRule => "changeWaitsOnRule",
             })
             .collect();
         codes.into_iter().collect()

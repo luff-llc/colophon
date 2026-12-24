@@ -12,6 +12,7 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 
 use crate::model::{Grant, Law, Level, Link, Validator, World};
+use crate::rules::{RuleUse, RULE_PREFIX};
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +203,16 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
         Value::Object(m) => {
             if let Some(k) = m.get("key") {
                 only_fields(m, &["key"], "a key validator")?;
-                Ok(Validator::Key(name(k, "\"key\"")?))
+                let k = name(k, "\"key\"")?;
+                if k.starts_with(RULE_PREFIX) {
+                    return err("a key may not be named like a rule");
+                }
+                Ok(Validator::Key(k))
+            } else if let Some(r) = m.get("rule") {
+                only_fields(m, &["rule", "with"], "a rule")?;
+                let none = Value::Object(Map::new());
+                let with = m.get("with").unwrap_or(&none);
+                Ok(Validator::Rule(RuleUse::new(&name(r, "\"rule\"")?, with)?))
             } else if let Some(a) = m.get("account") {
                 only_fields(m, &["account", "level"], "an account validator")?;
                 let lvl = m
@@ -249,7 +259,7 @@ fn pair(j: &Value, name: &str) -> Result<(Validator, Validator), FileError> {
     }
 }
 
-fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
+pub(crate) fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
     let arr = j
         .as_array()
         .ok_or_else(|| FileError(format!("{what} must be a list")))?;
@@ -574,6 +584,45 @@ pub fn parse_accounts(j: &Value) -> Result<World, FileError> {
     Ok(world)
 }
 
+/// The canonical text of a value: fields sorted by code point, no whitespace (RFC 8785, for the
+/// whole numbers used here). Every digest and signature is over this. It sorts for itself:
+/// `Value::to_string` keeps whatever order the map keeps, and that changes when any crate in the
+/// build turns on `serde_json/preserve_order`, as the rule engine does.
+pub fn canonical(v: &Value) -> String {
+    fn write(v: &Value, out: &mut String) {
+        match v {
+            Value::Object(m) => {
+                let mut fields: Vec<_> = m.iter().collect();
+                fields.sort_by_key(|(k, _)| *k);
+                out.push('{');
+                for (i, (k, v)) in fields.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::from(k.as_str()).to_string());
+                    out.push(':');
+                    write(v, out);
+                }
+                out.push('}');
+            }
+            Value::Array(vs) => {
+                out.push('[');
+                for (i, v) in vs.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write(v, out);
+                }
+                out.push(']');
+            }
+            plain => out.push_str(&plain.to_string()),
+        }
+    }
+    let mut out = String::new();
+    write(v, &mut out);
+    out
+}
+
 pub fn level_json(l: Level) -> Value {
     Value::String(l.name().into())
 }
@@ -581,6 +630,7 @@ pub fn level_json(l: Level) -> Value {
 pub fn validator_json(v: &Validator) -> Value {
     match v {
         Validator::Key(k) => json!({ "key": k }),
+        Validator::Rule(r) => r.to_json(),
         Validator::Account(a, l) => json!({ "account": a, "level": l.name() }),
         Validator::Both(x, y) => json!({ "both": [validator_json(x), validator_json(y)] }),
         Validator::Either(x, y) => json!({ "either": [validator_json(x), validator_json(y)] }),

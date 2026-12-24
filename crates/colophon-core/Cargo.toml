@@ -16,7 +16,7 @@ work-counters = []
 v5-writers = []
 
 [dependencies]
-colophon-law = { path = "../colophon-law" }
+colophon-law = { path = "../colophon-law", default-features = false }
 zeroize.workspace = true
 p256.workspace = true
 aes-gcm.workspace = true

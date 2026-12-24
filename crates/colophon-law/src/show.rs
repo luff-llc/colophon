@@ -3,6 +3,7 @@
 //! look different from two who may act alone (GPT review gap E, 6 Dec 2026).
 
 use crate::model::{Level, Validator, World};
+use crate::rules::RuleUse;
 
 /// How ids are shown. Ids are names already; a surface may still show them differently.
 pub trait Names {
@@ -12,15 +13,39 @@ pub trait Names {
     fn key(&self, k: &str) -> String {
         k.to_owned()
     }
+    fn rule(&self, digest: &str) -> String {
+        digest.to_owned()
+    }
 }
 
 /// Show every id as itself.
 pub struct Plain;
 impl Names for Plain {}
 
+/// "rule hours (from 9, to 17)".
+pub fn rule_text(r: &RuleUse, n: &dyn Names) -> String {
+    let settings: Vec<String> = r
+        .settings()
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| match v {
+            serde_json::Value::String(s) => format!("{k} {s}"),
+            v => format!("{k} {v}"),
+        })
+        .collect();
+    let name = n.rule(r.digest());
+    if settings.is_empty() {
+        format!("rule {name}")
+    } else {
+        format!("rule {name} ({})", settings.join(", "))
+    }
+}
+
 pub fn validator_text(v: &Validator, n: &dyn Names) -> String {
     match v {
         Validator::Key(k) => n.key(k),
+        Validator::Rule(r) => rule_text(r, n),
         Validator::Account(a, Level::Use) => n.account(a),
         Validator::Account(a, l) => format!("{} at {}", n.account(a), l.name()),
         Validator::Both(x, y) => {
@@ -78,6 +103,12 @@ impl Mermaid<'_> {
                 let id = node_id("k", k);
                 self.out
                     .push(format!("  {id}([\"{}\"])", esc(&self.names.key(k))));
+                self.out.push(arrow(id, label));
+            }
+            Validator::Rule(r) => {
+                let id = node_id("r", r.voice());
+                let text = rule_text(r, self.names);
+                self.out.push(format!("  {id}{{{{\"{}\"}}}}", esc(&text)));
                 self.out.push(arrow(id, label));
             }
             Validator::Account(a, l) => {
@@ -159,7 +190,8 @@ pub fn mermaid(w: &World, n: &dyn Names) -> String {
     }
     let mut seen = std::collections::BTreeSet::new();
     m.out.retain(|l| {
-        !l.trim_start().starts_with("k_") || l.contains("-->") || seen.insert(l.clone())
+        let drawn_once = ["k_", "r_"].iter().any(|p| l.trim_start().starts_with(p));
+        !drawn_once || l.contains("-->") || seen.insert(l.clone())
     });
     m.out.join("\n")
 }

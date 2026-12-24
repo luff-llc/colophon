@@ -15,7 +15,7 @@ use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::file::{law_json_normal, parse_statement, statement_json};
+use crate::file::{canonical, law_json_normal, parse_statement, statement_json};
 use crate::model::{KeyId, Law, Statement};
 
 /// The domain this implementation's statements are made for.
@@ -32,12 +32,12 @@ pub fn digest(bytes: &[u8]) -> String {
 /// The digest of a law: SHA-256 of its canonical law file in normal form (every field written,
 /// thresholds kept as written, keys sorted).
 pub fn law_digest(law: &Law) -> String {
-    digest(law_json_normal(law).to_string().as_bytes())
+    digest(canonical(&law_json_normal(law)).as_bytes())
 }
 
 /// The exact bytes a key signs for a statement.
 pub fn statement_bytes(st: &Statement) -> Vec<u8> {
-    statement_json(st).to_string().into_bytes()
+    canonical(&statement_json(st)).into_bytes()
 }
 
 fn sign_bytes(key: &SigningKey, bytes: &[u8]) -> String {
@@ -101,7 +101,7 @@ impl Entry {
     }
 
     pub fn body_bytes(&self) -> Vec<u8> {
-        self.body().to_string().into_bytes()
+        canonical(&self.body()).into_bytes()
     }
 
     pub fn sign_entry(&self, key: &SigningKey) -> String {
@@ -151,7 +151,7 @@ impl Entry {
 
 /// The digest the next entry names as `prev`: of the whole line, entry signatures included.
 pub fn line_digest(line: &Value) -> String {
-    digest(line.to_string().as_bytes())
+    digest(canonical(line).as_bytes())
 }
 
 /// Lean `amendStatement` with the digest taken from the law itself, as the model does: a

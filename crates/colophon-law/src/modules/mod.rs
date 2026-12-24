@@ -16,6 +16,9 @@
 //! | [`actors`] | apps, agents, machines and exits acting inside a grant | `app.add/access/remove`, `agent.add/remove`, `machine.add/remove`, `exit.allow/end` |
 //! | [`places`] | where state lives | `home.add/main/remove` |
 //!
+//! What an app, an agent or a rule adds is not written here. It comes as a document an account
+//! installs: see [`installed`].
+//!
 //! Every law is legal, so an act is refused here only when it cannot be built: a name that is
 //! taken, a thing that is not there. A law that locks its owner out is built and flagged by
 //! `model::warnings`, never silently prevented.
@@ -24,6 +27,7 @@ pub mod actors;
 pub mod approvers;
 pub mod grants;
 pub mod guards;
+pub mod installed;
 pub mod named;
 pub mod places;
 pub mod recovery;
@@ -102,7 +106,7 @@ pub fn or(v: &Validator, other: Validator) -> Validator {
             vs.push(other);
             Validator::AtLeast(1, vs)
         }
-        Validator::Key(_) | Validator::Account(..) => Validator::AtLeast(1, vec![v.clone(), other]),
+        Validator::Key(_) | Validator::Rule(_) | Validator::Account(..) => Validator::AtLeast(1, vec![v.clone(), other]),
         _ => Validator::either(v.clone(), other),
     }
 }
