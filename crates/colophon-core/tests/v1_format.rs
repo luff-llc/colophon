@@ -261,6 +261,12 @@ fn the_bounds_listed_are_the_bounds_read() {
     ] {
         assert_eq!(b[name], value, "{name}");
     }
+    use colophon_core::v05::history::law::{DAY_EIGHTHS, IDLE_CANCEL, RENEW};
+    let mut shares = json!({"cancelNothing": IDLE_CANCEL, "renew": RENEW});
+    for (operation, eighths) in DAY_EIGHTHS {
+        shares[*operation] = json!(eighths);
+    }
+    assert_eq!(format()["founding"]["rateEighths"], shares);
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
     let rule = &format()["rule"];
     assert_eq!(rule["format"], rules::RULE_FORMAT);

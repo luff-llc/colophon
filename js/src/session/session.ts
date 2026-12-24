@@ -8,7 +8,7 @@ import {
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
-import { canonicalJson, narrowedTerms, SessionWorker } from './worker.js';
+import { canonicalJson, narrowedTerms, SessionWorker, syncFirst } from './worker.js';
 
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise(resolve => {
@@ -401,10 +401,13 @@ export class ColophonSession {
   }
   /**
    * Puts a waiting change of law in force once it is due (`notices.waiting`). It is refused when someone who loses access
-   * by it wrote since it was signed. `withoutLateWrites` goes ahead without that, so that they can't hold it off by writing.
+   * by it wrote since it was signed, so it syncs first, and is refused (`notReady`) where it can't. `withoutLateWrites` goes ahead without that, so that they can't hold it off by writing.
    */
   enactChange(id: string, options: { withoutLateWrites?: boolean } = {}): Promise<void> {
-    return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, options.withoutLateWrites, signal)));
+    return this.owner(signal => this.queueSync(async () => {
+      if (!options.withoutLateWrites && this.homesConfigured && !(await this.runSync(signal)).ok && !signal.aborted) throw syncFirst();
+      return this.worker.enactChange(id, options.withoutLateWrites, signal);
+    }));
   }
   /** Calls off every waiting change of law. */
   cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }

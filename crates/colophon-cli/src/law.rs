@@ -82,6 +82,12 @@ impl Session {
         if let Some(sync) = approval {
             evidence = evidence.approve_final_sync(&sync.approved)?;
         }
+        if evidence.left_out() > 0 {
+            eprintln!(
+                "{} records are not kept: dated in the future, or more than one change can list.",
+                evidence.left_out()
+            );
+        }
         let signature = SignatureResult {
             signature: self.sign_raw(&evidence.statement_bytes()),
             assertion: None,

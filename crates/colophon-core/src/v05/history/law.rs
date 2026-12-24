@@ -530,6 +530,26 @@ pub const OPERATIONS: &[(&str, &[&str], &[&str])] = &[
     ("enact", &["proposal"], &[]),
 ];
 
+/// How much of the library's day may be used once an entry of each operation is in, in eighths.
+/// What more keys may do has less, so that no key can fill the day and hold off what is done
+/// against it: an end, then a proposal, then a change of law and the end of a wait. A
+/// cancellation has all of it while a change waits ([`IDLE_CANCEL`]).
+pub const DAY_EIGHTHS: &[(&str, u64)] = &[
+    ("act", 4),
+    ("admit", 4),
+    ("leave", 4),
+    ("end", 5),
+    ("proposeRecovery", 5),
+    ("propose", 6),
+    ("amend", 8),
+    ("cancel", 8),
+    ("enact", 8),
+];
+/// The same for a cancellation while nothing waits.
+pub const IDLE_CANCEL: u64 = 4;
+/// How much of the day may be used once a `renew` is in, in eighths.
+pub const RENEW: u64 = 4;
+
 /// Whether a law entry has the fields of its operation, before anything in them is read.
 fn check_operation(body: &Value) -> Result<()> {
     const HEADER: &[&str] = &["protocol", "seq", "previous", "issued", "by", "kind", "revision", "operation"];
@@ -1442,6 +1462,18 @@ impl State {
                 Some((id.clone(), e.by.clone(), e.issued, e.env.value))
             })
             .collect()
+    }
+
+    /// How much of the library's day may be used with this law entry in it, in eighths.
+    pub(super) fn day_eighths(&self, entry: &Entry) -> u64 {
+        let operation = &entry.env.value["operation"];
+        if !self.is_v1() {
+            8
+        } else if operation == "cancel" && self.constitution.proposals.is_empty() {
+            IDLE_CANCEL
+        } else {
+            DAY_EIGHTHS.iter().find(|(name, _)| operation == *name).map_or(4, |(_, share)| *share)
+        }
     }
 
     fn waiting_proposal(&self, id: &str) -> Result<Entry> {

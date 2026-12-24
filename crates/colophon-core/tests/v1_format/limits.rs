@@ -9,6 +9,8 @@ pub fn cases(out: &mut Out) {
     keys_without_end(out);
     a_day_of_a_key(out);
     a_day_of_a_library(out);
+    a_day_a_device_fills(out);
+    a_day_while_changes_wait(out);
     a_second_home_ends_in_the_wait(out);
 }
 
@@ -93,6 +95,85 @@ fn a_day_of_a_library(out: &mut Out) {
     c.refuse(again(&c, sg![B], 132), "malformed");
     passes(&mut c, sg![B], 60 + DAY);
     c.write(out, "a-day-of-a-library");
+}
+
+const SHARED: &str = "No key can fill the library's day and hold off what is done against it. An act, a member let in, a grant given up, a renew and a cancellation while nothing waits may use half of what the policy says for the account; an end and a proposed recovery five eighths; a proposal three quarters; a change of law, an enactment and a cancellation of what waits all of it. Beyond its part an entry is malformed.";
+
+fn a_day_a_device_fills(out: &mut Out) {
+    let mut c = founded_with("A device fills its part of the day and is still taken out", SHARED, 64, 64);
+    let home = c.home(&A, 10);
+    let mut l = c.next(json!({}));
+    l["levels"]["notes.write"] = json!("use");
+    l["grants"].as_array_mut().unwrap().push(grant("device", key(&*K1), &["notes.write"]));
+    c.amend_with(&l, vec![descriptor(&K1, "Device")], sg![A], 60);
+    for n in 0..30 {
+        let env = c.sign(&c.act("act", "notes.write", sg![K1], 61 + n));
+        c.receipts.push(c.receipt(&home, &env, 61 + n));
+        c.accept(env);
+    }
+    // An owner's own acts are held to the same.
+    for by in [&*K1, &*A] {
+        let env = c.sign(&c.act("act", "notes.write", &[by], 100));
+        c.receipts.push(c.receipt(&home, &env, 100));
+        c.refuse(env, "malformed");
+    }
+    // Nothing waits, so there is nothing to hold off.
+    c.refuse(c.sign(&c.act("cancel", "cancel", sg![A], 110)), "malformed");
+    let mut without = c.law.clone();
+    without["grants"].as_array_mut().unwrap().retain(|g| g["id"] != "device");
+    c.amend(&without, sg![A], 111);
+    for n in 0..31 {
+        passes(&mut c, sg![A], 112 + n);
+    }
+    c.refuse(again(&c, sg![A], 145), "malformed");
+    c.answer(sg![K1], "notes.write", 150, false);
+    c.write(out, "a-day-a-device-fills");
+}
+
+fn a_day_while_changes_wait(out: &mut Out) {
+    let mut c = founded_with("Proposals fill their part of the day and can still be cancelled", SHARED, 64, 64);
+    let home = c.home(&A, 10);
+    let mut l = c.next(json!({"recovery": key(&*B), "amendDelay": 100, "recoveryDelay": 200}));
+    l["levels"]["notes.write"] = json!("use");
+    l["levels"]["member.remove"] = json!("sensitive");
+    l["grants"].as_array_mut().unwrap().push(grant("device", key(&*K1), &["notes.write"]));
+    l["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K));
+    let mut e = c.change("amend", &l, sg![A], 60);
+    e.keys = vec![descriptor(&*B, "Recovery"), descriptor(&*K1, "Device")];
+    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(AGENT_K.id.clone());
+    for n in 0..30 {
+        let env = c.sign(&c.act("act", "notes.write", sg![K1], 61 + n));
+        c.receipts.push(c.receipt(&home, &env, 61 + n));
+        c.accept(env);
+    }
+    let env = c.sign(&c.act("act", "notes.write", sg![K1], 95));
+    c.receipts.push(c.receipt(&home, &env, 95));
+    c.refuse(env, "malformed");
+    let ends = Entry {
+        fields: json!({"removed": [nothing_kept(&AGENT_K)]}),
+        ..c.act("end", "member.remove", sg![A], 96)
+    };
+    let me = c.id();
+    c.left(c.sign(&ends), &me, &AGENT_K.id, 2);
+    let wanted = c.next(json!({"amendDelay": 90}));
+    for n in 0..7 {
+        c.propose("proposeRecovery", &wanted, sg![B], 100 + n);
+    }
+    c.refuse(c.sign(&c.change("proposeRecovery", &wanted, sg![B], 110)), "malformed");
+    for n in 0..8 {
+        c.propose("propose", &wanted, sg![A], 111 + n);
+    }
+    c.refuse(c.sign(&c.change("propose", &wanted, sg![A], 120)), "malformed");
+    let env = c.sign(&c.act("cancel", "cancel", sg![A], 121));
+    c.accept(env);
+    c.law["revision"] = json!(c.revision() + 1);
+    c.waiting.clear();
+    // Nothing waits any more, so there is nothing to hold off.
+    c.refuse(c.sign(&c.act("cancel", "cancel", sg![A], 122)), "malformed");
+    c.write(out, "a-day-while-changes-wait");
 }
 
 /// First entries, and whether a library may start with each.

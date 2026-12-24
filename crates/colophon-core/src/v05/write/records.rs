@@ -39,7 +39,7 @@ use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::records::{
     admit, admit_opened, chain_heads, epoch_info, judge_core, operation_id, revocation_reach,
-    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeldRecord, Judgement, Kept,
+    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeaderInfo, HeldRecord, Judgement, Kept,
     Level, NamespaceView, OperationHeader, RecordAuthority,
 };
 use crate::v05::terms::{Access, Terms, TermsKind};
@@ -409,7 +409,8 @@ pub fn prepare_grant(
 /// Most keys one entry seals to members, so that it stays within an entry's size.
 pub(crate) const SHARES_IN_AN_ENTRY: usize = 2_000;
 
-/// Most bytes one of them takes there: the seal is some 270, and a namespace's name at most 128.
+/// Most bytes one of them takes there: some 270 with everything around the name of its
+/// namespace, and that name at most 128.
 pub(crate) const SHARE_BYTES: usize = 400;
 
 /// The latest epoch of each namespace.
@@ -441,10 +442,16 @@ fn age(latest: &BTreeMap<&str, u64>, namespace: &str, epoch: u64) -> u64 {
 
 /// Leave in a change no more shares than one entry holds, over all it lets in or gives more: the
 /// oldest epochs go first, and the members are owed them. What the entry lists of the writing it
-/// keeps takes the place of shares.
-pub(crate) fn trim_shares(auth: &RecordAuthority, carried: &mut Carried) {
-    let listed = json!([carried.removed, carried.retained]).to_string().len();
-    let most = SHARES_IN_AN_ENTRY.saturating_sub(listed / SHARE_BYTES);
+/// keeps, and the `rest` of it in bytes, take the place of shares.
+pub(crate) fn trim_shares(auth: &RecordAuthority, carried: &mut Carried, rest: usize) {
+    let bare = |item: &Value| item.as_object().map_or(0, |fields| {
+        fields.iter().filter(|(name, _)| *name != "shares").map(|(_, v)| v.to_string().len()).sum::<usize>()
+    });
+    let listed = json!([carried.removed, carried.retained, carried.links]).to_string().len()
+        + carried.members.iter().chain(&carried.access).map(bare).sum::<usize>();
+    // Beside these an entry holds its header, statement and signatures.
+    let room = (bounds::AUTHORITY_BODY - 32_768).saturating_sub(listed + rest);
+    let most = SHARES_IN_AN_ENTRY.min(room / SHARE_BYTES);
     let latest = latest_epochs(auth);
     let mut order = Vec::new();
     for (i, item) in carried.members.iter().chain(&carried.access).enumerate() {
@@ -792,6 +799,33 @@ impl PreparedRevoke {
 /// and the verifier's own bound on the finished entry still applies.
 pub const MAX_KEPT_DIGESTS: usize = (bounds::AUTHORITY_BODY - 16_384) / 67;
 
+/// The `most` heads whose chains are longest.
+fn longest_chains(headers: &[HeaderInfo], mut tips: Vec<String>, most: usize) -> Vec<String> {
+    let by_digest: BTreeMap<&str, &HeaderInfo> =
+        headers.iter().filter(|h| !h.live).map(|h| (h.digest.as_str(), h)).collect();
+    let mut lengths: BTreeMap<&str, usize> = BTreeMap::new();
+    for tip in &tips {
+        let mut walked = Vec::new();
+        let mut at = by_digest.get(tip.as_str()).copied();
+        let mut length = 0;
+        while let Some(h) = at {
+            if let Some(known) = lengths.get(h.digest.as_str()) {
+                length = *known;
+                break;
+            }
+            walked.push(h.digest.as_str());
+            at = h.previous.as_deref().and_then(|p| by_digest.get(p).copied());
+        }
+        for digest in walked.into_iter().rev() {
+            length += 1;
+            lengths.insert(digest, length);
+        }
+    }
+    tips.sort_by_cached_key(|tip| std::cmp::Reverse(lengths.get(tip.as_str()).copied()));
+    tips.truncate(most);
+    tips
+}
+
 /// A `kept` list that cannot fit in one entry is refused at prepare, naming the bound, instead
 /// of building an entry the verifier will refuse.
 fn check_kept_fits(n: usize) -> Result<()> {
@@ -806,13 +840,16 @@ fn check_kept_fits(n: usize) -> Result<()> {
 
 /// What a change of law that ends `member`'s membership keeps of what it wrote: everything
 /// this device holds from it, as a keep-everything `revoke` names it (§9.5). The entry
-/// carries it as `{"member", "kept", "heads"}`.
+/// carries it as `{"member", "kept", "heads"}`. No member can make its own end impossible by
+/// what it writes: past sixteen chains in a namespace the others are listed record by record, and
+/// past `most` of those the latest are left out. The second answer is how many were.
 pub fn removed_member(
     objects: &Objects,
     held: &[HeldRecord],
     now_ms: i64,
     member: &str,
-) -> Result<Value> {
+    most: usize,
+) -> Result<(Value, usize)> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
     let headers: Vec<_> = verified_headers(&auth, held)
@@ -825,29 +862,25 @@ pub fn removed_member(
     }
     let mut heads = Vec::new();
     for ns in namespaces {
-        let tips = chain_heads(&headers, member, ns);
-        require(
-            tips.len() <= 16,
-            "more than 16 maximal heads in a namespace: revoke the member, choosing what to keep",
-        )?;
+        let tips = longest_chains(&headers, chain_heads(&headers, member, ns), 16);
         heads.extend(tips.into_iter().map(|digest| (ns.to_string(), digest)));
     }
     let (reached, _) = revocation_reach(&headers, member, &[], &heads);
-    let mut kept: Vec<String> = headers
-        .iter()
-        .filter(|h| h.live && !reached.contains(&h.digest))
-        .map(|h| h.digest.clone())
-        .collect();
-    kept.sort();
-    kept.dedup();
-    check_kept_fits(kept.len())?;
+    let mut listed: Vec<&HeaderInfo> =
+        headers.iter().filter(|h| !reached.contains(&h.digest)).collect();
+    listed.sort_by(|a, b| (a.clock, &a.digest).cmp(&(b.clock, &b.digest)));
+    listed.dedup_by(|a, b| a.digest == b.digest);
+    let left_out = listed.len().saturating_sub(most);
+    listed.truncate(most);
+    let mut kept: Vec<&str> = listed.iter().map(|h| h.digest.as_str()).collect();
+    kept.sort_unstable();
     heads.sort();
     heads.dedup();
     let heads: Vec<Value> = heads
         .into_iter()
         .map(|(namespace, digest)| json!({"namespace": namespace, "digest": digest}))
         .collect();
-    Ok(json!({"member": member, "kept": kept, "heads": heads}))
+    Ok((json!({"member": member, "kept": kept, "heads": heads}), left_out))
 }
 
 /// `revoke` (§9.5): the member's readable namespaces get a new epoch sealed without it, and
