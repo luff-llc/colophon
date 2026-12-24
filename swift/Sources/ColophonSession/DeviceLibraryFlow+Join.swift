@@ -285,11 +285,12 @@ extension DeviceLibraryFlow {
     public nonisolated static let requestLifetime: TimeInterval = 7 * 86_400
 
     /// When a device's request to join (an envelope) stops being one a device allows: its `created` plus
-    /// `requestLifetime`. Nil for an app's or agent's request, which keeps no such end.
-    nonisolated static func requestEnd(_ raw: Data) -> Date? {
+    /// `requestLifetime`. Nil for an app's or agent's request, which keeps no such end when it is scanned or pasted; one
+    /// that waits at the home does end there, for an app's too (`kinds`, core `Request::inbox_ends_ms`).
+    nonisolated static func requestEnd(_ raw: Data, kinds: Set<String> = ["device"]) -> Date? {
         guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,
               let body = Data(base64Encoded: text), let value = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              value["kind"] as? String == "device",
+              let kind = value["kind"] as? String, kinds.contains(kind),
               let created = value["created"] as? String, let made = try? Date(created, strategy: .iso8601) else { return nil }
         return made.addingTimeInterval(requestLifetime)
     }

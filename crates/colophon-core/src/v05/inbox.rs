@@ -1,9 +1,10 @@
-//! A home's inbox of devices asking to join its library, and the short-code meeting place a new
+//! A home's inbox of devices and apps asking to join its library, and the short-code meeting place a new
 //! device uses before it knows which library it asks for.
 //!
 //! Neither is protocol state. A device's request to join (a `colophon/request/5` envelope, signed
 //! by the asking key, §9.1) used to travel only as a QR code or copied text. A home may also keep
-//! it, so the library's devices see it appear and a "no" reaches the asking device:
+//! it, so the library's devices see it appear and a "no" reaches the asking device. An app's
+//! request is kept the same way (a browser asks as an app); an agent's or a server's is not:
 //!
 //! - **The inbox** (one per library slot): `POST {base}/requests` with the request's envelope
 //!   (open: the envelope proves itself), `GET {base}/requests/<member ID>` for the asking device
@@ -45,11 +46,12 @@ const INBOX_VERSION: u32 = 1;
 pub enum InboxRefusal {
     /// The body is larger than [`INBOX_REQUEST_BYTES`].
     TooLarge,
-    /// Not a signed device request (shape, signature, unknown content).
+    /// Not a signed request to join (shape, signature, unknown content).
     NotARequest(String),
     /// A request to join another library than this one.
     OtherLibrary,
-    /// An app's, agent's or server's request: those are let in from their own line, not here.
+    /// An agent's or server's request: those are let in from their own line, not here. (Older
+    /// homes answer it to an app's request as well.)
     NotADevice,
     /// The request's end has passed: the device asks again with a new one.
     Ended,
@@ -112,8 +114,8 @@ impl InboxRefusal {
     }
 }
 
-/// A device's request, checked as the inbox and the meeting place take it: a well-formed,
-/// self-signed `colophon/request/5` for `account`, from a device, made no later than the home's
+/// A request to join, checked as the inbox and the meeting place take it: a well-formed,
+/// self-signed `colophon/request/5` for `account`, from a device or an app, made no later than the home's
 /// clock allows and not yet ended.
 pub fn check_join_request(account: &str, raw: &[u8], now_ms: i64) -> Result<Request, InboxRefusal> {
     if raw.len() > INBOX_REQUEST_BYTES {
@@ -128,13 +130,11 @@ pub fn check_join_request(account: &str, raw: &[u8], now_ms: i64) -> Result<Requ
     if request.account.as_str() != account {
         return Err(InboxRefusal::OtherLibrary);
     }
-    if !matches!(request.kind, MemberKind::Device) {
-        return Err(InboxRefusal::NotADevice);
-    }
+    let ends_ms = request.inbox_ends_ms().ok_or(InboxRefusal::NotADevice)?;
     if request.created_ms > now_ms.saturating_add(INBOX_CLOCK_SKEW_MS) {
         return Err(InboxRefusal::FromTheFuture);
     }
-    if request.join_ended(now_ms) {
+    if now_ms >= ends_ms {
         return Err(InboxRefusal::Ended);
     }
     Ok(request)
@@ -144,7 +144,7 @@ pub fn check_join_request(account: &str, raw: &[u8], now_ms: i64) -> Result<Requ
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxEntry {
-    /// The asking device's member ID (its key ID).
+    /// The asking device's or app's member ID (its key ID).
     pub id: String,
     /// The request envelope, standard base64.
     pub request: String,
@@ -244,13 +244,13 @@ impl Inbox {
             .find(|e| e.id == id && e.ends_ms > now_ms)
     }
 
-    /// Take a device's request to join `account` (the slot's library). See [`check_join_request`].
+    /// Take a device's or an app's request to join `account` (the slot's library). See [`check_join_request`].
     pub fn post(&mut self, account: &str, raw: &[u8], now_ms: i64) -> Result<Posted, InboxRefusal> {
         let request = check_join_request(account, raw, now_ms)?;
         self.prune(now_ms);
         let id = request.member_id();
         let encoded = encode_base64(raw);
-        let ends_ms = request.join_ends_ms().unwrap_or(now_ms);
+        let ends_ms = request.inbox_ends_ms().unwrap_or(now_ms);
         let entry = InboxEntry {
             id: id.clone(),
             request: encoded,

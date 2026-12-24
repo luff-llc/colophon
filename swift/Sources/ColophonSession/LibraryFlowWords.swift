@@ -674,17 +674,19 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     /// A row in Let a Device In and the Library page's notice: who asks, what for, when it asked and when it ends.
     public func joinRequest(_ request: LibraryJoinRequest, now: Date = Date()) -> (title: String, lines: [String]) {
-        var lines: [String] = []
+        var lines: [String] = request.kind == .app ? ["It’s an app or a browser."] : []
+        let named = lines.count
         if !request.reads.isEmpty { lines.append("Asks to read \(Self.parts(request.reads)).") }
         if !request.changes.isEmpty { lines.append("Asks to change \(Self.parts(request.changes)).") }
         if !request.suggests.isEmpty { lines.append(Self.suggestionLine(request.suggests)) }
-        if lines.isEmpty { lines.append("It asks for nothing in your library.") }
+        if lines.count == named { lines.append("It asks for nothing in your library.") }
         lines.append("Asked \(Self.when(request.asked, now: now)). The request ends \(Self.when(request.ends, now: now)).")
         return ("“\(request.name)”", lines)
     }
     /// The Library page's notice while devices wait.
     public func joinRequestsNotice(_ requests: [LibraryJoinRequest]) -> String {
-        requests.count == 1 ? "“\(requests[0].name)” is asking to join your library." : "\(requests.count) devices are asking to join your library."
+        requests.count == 1 ? "“\(requests[0].name)” is asking to join your library."
+            : "\(requests.count) \(requests.contains { $0.kind == .app } ? "devices and apps" : "devices") are asking to join your library."
     }
     public static let joinRequestsShow = "Show"
     /// While Let a Device In waits for the device that showed a code to send its request.
@@ -692,7 +694,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public func letIn(_ asking: DeviceAsking, now: Date = Date()) -> (title: String, lines: [String]) {
         var lines: [String] = switch asking.kind {
         case .device: ["It calls itself “\(asking.name)”."]
-        case .app: ["An app that calls itself “\(asking.name)”."]
+        case .app: ["An app or a browser that calls itself “\(asking.name)”."]
         case .agent: ["An agent that calls itself “\(asking.name)”. It acts for you, wherever it runs."]
         }
         if !asking.reads.isEmpty { lines.append("It will read \(Self.parts(asking.reads)).") }

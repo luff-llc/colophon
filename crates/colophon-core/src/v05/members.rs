@@ -135,6 +135,14 @@ impl Request {
             .then(|| self.created_ms.saturating_add(JOIN_REQUEST_LIFETIME_MS))
     }
 
+    /// When a home's inbox forgets this request: `created` + [`JOIN_REQUEST_LIFETIME_MS`] for a device's or an
+    /// app's (a browser asks as an app). `None` for an agent's or a server's, which no inbox takes. This bounds only
+    /// how long it waits at the home: an app's request scanned or pasted keeps no end ([`Self::join_ends_ms`]).
+    pub fn inbox_ends_ms(&self) -> Option<i64> {
+        matches!(self.kind, MemberKind::Device | MemberKind::App)
+            .then(|| self.created_ms.saturating_add(JOIN_REQUEST_LIFETIME_MS))
+    }
+
     /// Whether this is a device's request whose end has passed at `now_ms`.
     pub fn join_ended(&self, now_ms: i64) -> bool {
         self.join_ends_ms().is_some_and(|end| now_ms >= end)

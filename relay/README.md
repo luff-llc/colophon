@@ -19,22 +19,28 @@ the tests, but exchange between them (forwarding and candidate exchange) is expe
 
 ## Devices asking to join
 
-A home keeps an inbox of devices asking to join its library (`colophon_core::v05::inbox`), so
-a request no longer travels only as a QR code or copied text:
+A home keeps an inbox of devices and apps asking to join its library (`colophon_core::v05::inbox`;
+a browser asks as an app), so a request no longer travels only as a QR code or copied text:
 
-- `POST {base}/requests`, `Content-Type: application/json`, the device's signed request envelope
+- `POST {base}/requests`, `Content-Type: application/json`, the asker's signed request envelope
   (at most 16 KiB). Open: the envelope is signed by the key it names. 201 when new, 200 for the
-  same request again; 403 `otherLibrary` or `notADevice`, 409 `ended`, `stale` or
-  `fromTheFuture`, 429 `tooMany` (30 new requests an hour), 507 `full` (32 held).
-- `GET {base}/requests/<member ID>`: the asking device's answer, `{"state": "waiting" |
+  same request again; 403 `otherLibrary`, or `notADevice` for an agent's or
+  a server's request, 409 `ended`, `stale` or
+  `fromTheFuture`, 429 `tooMany` (30 new requests an hour), 507 `full` (32 held). A home of an
+  earlier version answers `notADevice` to an app too, and one without an inbox 404: a browser then
+  says that it can't be told of a refusal.
+- `GET {base}/requests/<member ID>`: the asking device's or app's answer, `{"state": "waiting" |
   "declined", "askedMs", "endsMs", "declinedMs"}`. Open; no label, terms or key.
 - `GET {base}/requests` and `POST {base}/requests/<member ID>/decline`: for the library's own
   keys (a controller holding `approve` or `control`) and devices only, each with a
   `colophon.home.read` call by its own key bound to the request (no links).
 
+A browser reaches the first two from a web app's origin only when that origin is in the relay's
+CORS list, as for the rest of the library.
+
 Every request ends a week after it was made, declined or not; a Don't Allow is never taken back
-by the same request sent again. Allowing is an ordinary grant: the inbox forgets a device once
-it is let in.
+by the same request sent again. Allowing is an ordinary grant: the inbox forgets a request once
+its device or app is let in. (An app's request that was scanned or pasted keeps no end.)
 
 A new device that has no library address yet uses the meeting place, `/v1/meetings/<id>` with
 `id` the SHA-256 hex of `colophon/meeting/1\n` and its short code: `PUT` `{"label"}` opens it

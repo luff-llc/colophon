@@ -37,13 +37,14 @@ extension DeviceLibraryFlow {
         }
     }
 
-    /// A request as the inbox keeps it, checked again here: signed by the key it names, a device's, for this library, and
-    /// not ended. Anything else is left out, whatever the home says.
+    /// A request as the inbox keeps it, checked again here: signed by the key it names, a device's or an app's (a browser
+    /// asks as an app), for this library, and not ended. Anything else is left out, whatever the home says.
     nonisolated static func joinRequest(_ entry: HomeInbox.Entry, library: String?, now: Date) -> LibraryJoinRequest? {
-        guard let library, let info = try? accountRequestInfo(raw: entry.request), info.member == entry.id, info.kind == .device,
-              OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now else { return nil }
+        guard let library, let info = try? accountRequestInfo(raw: entry.request), info.member == entry.id,
+              info.kind == .device || info.kind == .app, OwnRequest.account(entry.request) == library,
+              let ends = requestEnd(entry.request, kinds: ["device", "app"]), ends > now else { return nil }
         let asked = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: entry.request)
-        return LibraryJoinRequest(id: info.member, name: info.label, reads: asked.namespaces, changes: asked.writeNamespaces,
+        return LibraryJoinRequest(id: info.member, name: info.label, kind: info.kind == .app ? .app : .device, reads: asked.namespaces, changes: asked.writeNamespaces,
                                   suggests: asked.proposeNamespaces, asked: entry.asked, ends: ends,
                                   code: SessionWorker.base64url(entry.request))
     }
