@@ -936,9 +936,14 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/home-inbox.ts#requestEndsMs",
+          "js/src/session/join-wait.ts#JoinWait"
+        ],
+        "tests": [
+          "js/test05/join-wait.test.ts"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -958,8 +963,8 @@
   },
   {
     "id": "ways-in.home-inbox",
-    "title": "A device asking to join waits at the library's home, and hears Don't Allow",
-    "summary": "A device asking to join posts its signed request to the library's home. Every device of the library sees it in Let a Device In and as a notice on the Library page (who asks, what for, when it asked, when it ends) without scanning; one that can change the library's keys offers Allow and Don't Allow. Don't Allow is kept at the home, so the asking device shows \"Not let in on <date>\" with Ask Again and Start Over. The inbox holds no secret, takes only requests for its library signed by the key they name, is capped and rate limited, and forgets a request when it ends (seven days) or its device is let in. The code and copied text still work. Sweep 02 G4, G11 and 03 G10, 13 Dec 2026.",
+    "title": "A device or browser asking to join waits at the library's home, and hears Don't Allow",
+    "summary": "A device asking to join posts its signed request to the library's home. Every device of the library sees it in Let a Device In and as a notice on the Library page (who asks, what for, when it asked, when it ends) without scanning; one that can change the library's keys offers Allow and Don't Allow. Don't Allow is kept at the home, so the asking device shows \"Not let in on <date>\" with Ask Again and Start Over. The inbox holds no secret, takes only requests for its library signed by the key they name, is capped and rate limited, and forgets a request when it ends (seven days) or its device is let in. A browser asks as an app and waits there the same way, listed as an app or a browser; agents and servers are refused. Where a home keeps no inbox or refuses an app's request, the browser says it can't be told of a refusal and still ends with its request. The code and copied text still work. Sweep 02 G4, G11 and 03 G10, 13 Dec 2026.",
     "surfaces": [
       "library"
     ],
@@ -980,7 +985,8 @@
     "states": [
       "waiting at the home",
       "declined",
-      "no inbox at the home (code only)"
+      "no inbox at the home (code only)",
+      "the home can't tell a browser it was turned down"
     ],
     "settings": [],
     "data": {
@@ -1043,9 +1049,15 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/home-inbox.ts#postRequest",
+          "js/src/session/join-wait.ts#JoinWait",
+          "js/src/session/web-library.ts#mountWebLibrary"
+        ],
+        "tests": [
+          "js/test05/join-wait.test.ts"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -1070,7 +1082,7 @@
         "then": "The asking device shows Not let in on that date; replaying the same request does not undo it"
       },
       {
-        "given": "A request signed by another key, for another library, from an app or agent, or ended",
+        "given": "A request signed by another key, for another library, from an agent or a server, or ended",
         "when": "It is posted to the home",
         "then": "The home refuses it and lists nothing"
       },
@@ -1078,6 +1090,11 @@
         "given": "An app, a stranger or the asking device",
         "when": "It lists or declines requests",
         "then": "The home refuses"
+      },
+      {
+        "given": "A browser waiting to be let in",
+        "when": "A device of the library chooses Don't Allow",
+        "then": "The browser shows Not let in with the day, Ask Again and Start Over, and stops asking"
       }
     ]
   },

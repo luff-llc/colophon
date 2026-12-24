@@ -27,11 +27,12 @@ keeping a library (in its own --dir):
                       it asked; --read/--propose/--write give it less, --expires says when it
                       ends (an agent's or server's access ends after 30 days unless you say
                       another time, or never); with no terminal to ask on it needs --yes. <request> may be the ID
-                      `requests` shows for a device waiting at the library's home
-  requests            the devices waiting at the library's home to be let in, with what each
+                      `requests` shows for a device or app waiting at the library's home
+  requests            the devices and apps (a browser is one) waiting at the library's home to
+                      be let in, with what each
                       asks for, when it asked and when its request ends
   requests decline <id>
-                      Don't Allow: the device is told it was not let in, with the date
+                      Don't Allow: it is told it was not let in, with the date
   --as <kept/owner> approve <request> --import-for <kept/device> [--yes --review <review>]
                       review temporary write and import access for a separate device
   members [list]      every device, app and agent let in, with what each can do and until

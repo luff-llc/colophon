@@ -1,5 +1,5 @@
 //! The inbox and the meeting place refuse what they must: requests not signed by their own
-//! key, for another library, from something other than a device, ended or replayed over a
+//! key, for another library, from an agent, ended or replayed over a
 //! "Don't Allow"; and they stay bounded in entries, bytes and rate.
 use super::*;
 use crate::v05::encoding::digest;
@@ -91,6 +91,27 @@ fn takes_a_device_request_and_tells_the_device_it_waits() {
 }
 
 #[test]
+fn an_apps_request_waits_a_week_and_hears_a_decline_but_keeps_no_end_when_scanned() {
+    let mut inbox = Inbox::parse(None).expect("empty inbox");
+    let sk = key("browser");
+    let raw = request_signed(&library(), &sk, &sk, "app", NOW);
+    assert_eq!(inbox.post(&library(), &raw, NOW), Ok(Posted::New));
+    let id = crate::v05::ids::key_id(&point(&sk));
+    assert_eq!(
+        inbox.entry(&id, NOW).map(|e| e.ends_ms),
+        Some(NOW + 7 * DAY)
+    );
+    assert_eq!(
+        inbox.decline(&id, NOW + 5).map(|e| e.declined_ms),
+        Ok(Some(NOW + 5))
+    );
+    assert!(inbox.entry(&id, NOW + 7 * DAY).is_none());
+    let request = Request::parse(&raw, false).expect("read request");
+    assert_eq!(request.join_ends_ms(), None);
+    assert!(!request.join_ended(NOW + 30 * DAY));
+}
+
+#[test]
 fn refuses_a_request_not_signed_by_its_own_key() {
     let mut inbox = Inbox::parse(None).expect("empty inbox");
     let raw = request_signed(
@@ -118,7 +139,7 @@ fn refuses_a_request_not_signed_by_its_own_key() {
 }
 
 #[test]
-fn refuses_another_library_an_app_an_ended_request_and_one_from_the_future() {
+fn refuses_another_library_an_agent_an_ended_request_and_one_from_the_future() {
     let mut inbox = Inbox::parse(None).expect("empty inbox");
     let other = digest(b"another library");
     let sk = key("phone");
@@ -134,6 +155,13 @@ fn refuses_another_library_an_app_an_ended_request_and_one_from_the_future() {
         ),
         Err(InboxRefusal::NotADevice)
     );
+    assert!(inbox
+        .post(
+            &library(),
+            &request_signed(&library(), &sk, &sk, "app", NOW - 7 * DAY),
+            NOW
+        )
+        .is_err_and(|e| e == InboxRefusal::Ended));
     assert_eq!(
         inbox.post(&library(), &request(&library(), &sk, NOW - 7 * DAY), NOW),
         Err(InboxRefusal::Ended)

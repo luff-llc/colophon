@@ -94,13 +94,14 @@ where the owner can identify the sender. The line contains a signed request and
 public keys. The owner runs `approve` with the intended limits. The agent then
 runs `read` in its original directory. It fetches verified admission from the home.
 
-## Devices waiting to be let in
+## Devices and apps waiting to be let in
 
 A device asking to join (a phone's "Use a Library You Already Have", or `request --role device`)
-also posts its signed request to the library's home. `colophon requests` lists the devices
-waiting there, with what each asks for, when it asked and when its request ends (a week after it
+also posts its signed request to the library's home, and so does a web app in a browser, which asks
+as an app. `colophon requests` lists the devices and apps waiting there (`kind` is `device` or
+`app`), with what each asks for, when it asked and when its request ends (a week after it
 was made); `colophon approve <id>` lets one in, and `colophon requests decline <id>` answers
-"Don't Allow", which the device shows with its date. Listing and declining are for the
+"Don't Allow", which the device or browser shows with its date. Listing and declining are for the
 library's key or one of its devices; the MCP server's `library_requests` tool reads the same
 list. The request line still works where the home keeps no inbox.
 

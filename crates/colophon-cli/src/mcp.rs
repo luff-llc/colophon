@@ -32,7 +32,7 @@
 //!   `isError` with that reason. Each message looks again, so the tools appear once it is in.
 //! - **Library tools.** Beside the member's own tools: `library_status`, `library_changes`
 //!   (what waits to change and when), `library_homes`, `library_proposals`, `library_requests`
-//!   (the devices waiting at the home to be let in), `library_purchases` (no receipts) and `library_conflicts`, all reads. None lets a key in
+//!   (the devices and apps waiting at the home to be let in), `library_purchases` (no receipts) and `library_conflicts`, all reads. None lets a key in
 //!   or changes keys.
 //! - Standard output carries only protocol messages. Diagnostics go to standard error.
 use crate::commands::{call_tool, Report};
@@ -168,7 +168,7 @@ const LIBRARY_TOOLS: &[(&str, &str)] = &[
     ("library_changes", "What is waiting to change in the library (keys, homes, access) and when each takes effect, and what changed that no key on this computer signed."),
     ("library_homes", "The library's homes, and a change to them that waits, with its date."),
     ("library_proposals", "The suggestions made in the parts of the library this key reads, and how each was answered."),
-    ("library_requests", "The devices waiting at the library's home to be let in: who asks, what for, when they asked and when each request ends. Read only: a person lets a device in, or doesn't, on a device of the library or with `colophon approve` / `colophon requests decline`."),
+    ("library_requests", "The devices and apps (a browser asks as an app) waiting at the library's home to be let in: who asks, which kind it is, what for, when they asked and when each request ends. Read only: a person lets one in, or doesn't, on a device of the library or with `colophon approve` / `colophon requests decline`."),
     ("library_purchases", "The purchases the library keeps: which app bought each, what it covers, until when, and whether it is live or ended. No receipt is returned."),
     ("library_conflicts", "What was changed on two devices at once and kept aside (a book's reading plan, a note's text), with each version and who wrote it. A person keeps one in an app or with `colophon conflicts keep`."),
 ];

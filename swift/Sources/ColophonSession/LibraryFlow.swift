@@ -233,7 +233,7 @@ public enum LetInProblem: Sendable, Equatable {
     case cannotReachHome
 }
 
-/// A device waiting at the library's home to be let in (its request posted to the home's inbox): who asks, what for,
+/// A device or an app (a browser asks as one) waiting at the library's home to be let in (its request posted to the home's inbox): who asks, what for,
 /// when it asked and when the request ends. Shown in Let a Device In and as a notice on the Library page, with Allow
 /// (`read(code:)` with `code`, then `allow`) and Don't Allow (`dontAllow(_:)`).
 public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
@@ -241,6 +241,8 @@ public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
     public var id: String
     /// What the asking device calls itself, shown as its own claim.
     public var name: String
+    /// `.device`, or `.app` for an app or a browser. An agent never waits at the home.
+    public var kind: DeviceAsking.Kind
     public var reads: [String]
     public var changes: [String]
     public var suggests: [String]
@@ -248,9 +250,9 @@ public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
     public var ends: Date
     /// Its request as one line, for `read(code:)`.
     public var code: String
-    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], asked: Date, ends: Date,
-                code: String) {
-        self.id = id; self.name = name; self.reads = reads; self.changes = changes; self.suggests = suggests
+    public init(id: String, name: String, kind: DeviceAsking.Kind = .device, reads: [String], changes: [String],
+                suggests: [String] = [], asked: Date, ends: Date, code: String) {
+        self.id = id; self.name = name; self.kind = kind; self.reads = reads; self.changes = changes; self.suggests = suggests
         self.asked = asked; self.ends = ends; self.code = code
     }
 }
