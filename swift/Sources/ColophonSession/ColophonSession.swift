@@ -867,7 +867,7 @@ import Observation
     }
     /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself,
     /// unless the change removes a key and `keeping`, the library's other passkeys, must confirm their new lock.
-    /// It syncs with every home first, and is refused if it would take back what someone wrote while it waited.
+    /// It syncs with every home first, and is refused if it would take back what someone wrote while it waited, or put out someone let in since.
     /// Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
     public func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false) async throws {
         await restore()

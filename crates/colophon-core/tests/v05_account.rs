@@ -6548,6 +6548,47 @@ fn writing_given_while_a_recovery_waits_does_not_block_it() {
     assert!(!notebooks(&f).contains("Plans"));
 }
 
+#[test]
+fn a_held_change_does_not_put_out_someone_let_in_since_unsaid() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let approver = f.host.identity(54);
+    let ends = f.account.now_ms() / 1000 + 90 * 86_400;
+    let key = f.host.raw_controller(&approver, "CI", &["approve"]);
+    let args = json!({"key": key, "scope": {"notes": "read"}, "expires": ends});
+    let evidence =
+        f.account.begin_act("approver.add", &args, vec![], std::slice::from_ref(&f.d), None).unwrap();
+    sign_law(&mut f, evidence);
+    let mut draft = law_in_force(&f);
+    draft.amend_delay += 60;
+    let evidence = f
+        .account
+        .begin_law_evidence(LawChange::Propose(draft), vec![], std::slice::from_ref(&f.d))
+        .unwrap();
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+    assert!(!f.account.law_waiting()[0].ends_writing);
+    f.account.begin_law_enact(&proposal).unwrap();
+
+    // A member that only reads, so that no writing of theirs would say it.
+    let reader = f.host.identity(55);
+    let mut terms = agent_terms("read");
+    terms["expires"] = json!(colophon_core::v05::write::format_date(f.account.now_ms() + 60 * 24 * HOUR));
+    let request = request_for(&f, &f.host, &reader, "Reader", "agent", terms.clone(), f.account.now_ms());
+    let args = json!({"request": b64(&request.raw), "terms": terms});
+    let seed = f.host.fresh();
+    let evidence = f.account.begin_admit("member.add", &args, std::slice::from_ref(&approver), Some(seed)).unwrap();
+    sign_law(&mut f, evidence);
+
+    assert!(f.account.law_waiting()[0].ends_writing);
+    assert!(f.account.proposal_effects(&proposal).unwrap().1);
+    let refused = f.account.begin_law_enact(&proposal).unwrap_err();
+    assert!(refused.detail().contains("let in while it waited"), "{refused:?}");
+    let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(f.account.members().iter().all(|m| m.member.id != reader || m.member.revoked_at.is_some()));
+}
+
 fn leave(f: &mut Fixture, grant: &str, holder: &str) {
     let change = LawChange::Leave { account: f.account.id().as_str().into(), grant: grant.into() };
     let evidence =

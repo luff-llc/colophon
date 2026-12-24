@@ -964,6 +964,19 @@ impl State {
             .collect()
     }
 
+    /// The members let in while the change `id` waited, whom it would end: whoever signed it could not know of them.
+    /// One whose time is up by `now_ms` loses nothing.
+    pub(crate) fn newcomers_ended(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
+        let signed = self.waiting_proposal(id)?.seq;
+        let (law, effects) = self.proposed_law(id)?;
+        let mut ended = self.members_ended(&law, &effects.accounts);
+        ended.retain(|id| {
+            self.latest_member(id)
+                .is_some_and(|m| m.granted_seq > signed && m.expires_ms.is_none_or(|end| end > now_ms))
+        });
+        Ok(ended)
+    }
+
     /// `removed` says what is kept of the writing of each member a change ends. One it left out
     /// would lose everything it wrote. A library from before 1.0 may hold such an entry.
     fn check_removed(&self, removed: &[String], ended: &[String]) -> Result<()> {

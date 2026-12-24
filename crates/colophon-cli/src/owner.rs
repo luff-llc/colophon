@@ -4215,7 +4215,14 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
             if !o.has("--dry-run") {
                 agree(env, o.yes(), "Its wait is over. Let it approve that much now? [y/N] ", "nothing changed")?;
                 // Answering takes a while: the clock and the library may have moved on.
+                let seen = s.engine.account().head();
                 s.sync_required(env)?;
+                if s.engine.account().head() != seen {
+                    return Err(CliError::refused(
+                        "conflict",
+                        "the library changed while you were asked, and nothing was done: run the command again to see it as it is now",
+                    ));
+                }
             }
             if ends.is_some_and(|at| at < s.engine.account().issue_ms().div_euclid(1_000)) {
                 return Err(CliError::refused(

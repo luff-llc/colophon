@@ -210,7 +210,7 @@ that holds its own verified revocation is `denied`, as before.
     the person there, by `appointHomes`.
   * **Every change that waited** takes in what every home holds before it takes effect, whatever it does: someone let in
     meanwhile, or whose access changed by itself, may have written what it would take back. While a home can't be heard it
-    waits. If it would take back what someone wrote, it stays waiting: `cancelChanges()` and make it again to keep that, or
+    waits. If it would take back what someone wrote, or put out someone let in since, it stays waiting: `cancelChanges()` and make it again to keep that, or
     `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing. That is also the
     way when a home is gone for good. `endsWriting` says when a change is likely to end someone's writing.
   * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,

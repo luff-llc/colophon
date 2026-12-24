@@ -175,7 +175,8 @@ pub struct WaitingLaw {
     /// The keys whose access it ends.
     pub removes: Vec<String>,
     /// It ends someone's writing, and names what is kept of it. What they wrote since is lost
-    /// unless the device that enacts it takes the last records in first.
+    /// unless the device that enacts it takes the last records in first. Also when it would
+    /// put out someone let in since it was signed.
     pub ends_writing: bool,
     /// The keys it gives more record access.
     pub widens: Vec<String>,
@@ -1827,6 +1828,7 @@ impl Account {
                 // Also what it takes from someone let in, or given more, since it was signed.
                 let ends_writing = !list("removed").is_empty()
                     || !list("retained").is_empty()
+                    || st.newcomers_ended(&id, self.now_ms).is_ok_and(|ended| !ended.is_empty())
                     || next_law.as_ref().is_some_and(|next| !self.writing_scopes(next, &accounts).is_empty());
                 // Given more by the entry, or let up by the law to what its terms already give.
                 let mut widens: Vec<String> = ids("access");

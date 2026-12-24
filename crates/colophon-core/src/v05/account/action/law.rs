@@ -944,6 +944,7 @@ impl Account {
             self.ended_readers(&law, &effects.accounts),
             !effects.retained.is_empty()
                 || !effects.removed.is_empty()
+                || !self.d.auth.state().newcomers_ended(id, self.now_ms)?.is_empty()
                 || !self.writing_scopes(&law, &effects.accounts).is_empty(),
         ))
     }
@@ -1051,8 +1052,9 @@ impl Account {
     }
 
     /// Enact a held change whose delay has passed: a body the home records, with no signature.
-    /// It is refused when it would take back something written during the delay, because whoever
-    /// signed it could not know of that: cancel it and propose again, or lose it with
+    /// It is refused when it would take back something written while it waited, or end a member
+    /// let in since, because whoever signed it could not know of that: cancel it and propose
+    /// again, or lose it with
     /// [`Account::begin_law_enact_as_signed`].
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
@@ -1060,12 +1062,16 @@ impl Account {
             !self.takes_back(self.enactment(proposal)?)?,
             "someone this takes access from wrote during the delay: cancel and propose again to keep that",
         )?;
+        require(
+            self.d.auth.state().newcomers_ended(proposal, self.now_ms)?.is_empty(),
+            "this would put out someone let in while it waited: cancel and propose again to keep them",
+        )?;
         self.begin_law_enact_as_signed(proposal)
     }
 
     /// [`Account::begin_law_enact`], losing what was written since the change was signed by
-    /// whoever it takes access from. Otherwise someone being removed could put it off for ever
-    /// by writing.
+    /// whoever it takes access from, and whoever was let in since. Otherwise someone being
+    /// removed could put it off for ever by writing, or an approver by letting people in.
     pub fn begin_law_enact_as_signed(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
         Ok(self.batch_action("law.enact", self.enactment(proposal)?))
