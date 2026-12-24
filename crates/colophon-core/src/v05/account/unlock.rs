@@ -445,7 +445,7 @@ impl Account {
     }
 
     /// The epochs this member was given a share of that does not hold their key, and has no
-    /// other for: it reads and writes nothing in them until an owner shares them again.
+    /// other for: it reads nothing in a part that has one until an owner shares it again.
     pub fn bad_shares(&self) -> Vec<(String, u64)> {
         let auth = &self.d.auth;
         let mut out: Vec<_> = self

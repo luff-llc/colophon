@@ -1,9 +1,10 @@
 // Runs the JavaScript reader over the law's reference answers and the signed law cases.
 //   node conformance/1.0/verifier/run.mjs
+//   node conformance/1.0/verifier/run.mjs FILE    # cases another program made, one on each line
 import { EPOCH, openEpoch } from "./epochs.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { KINDS, memberGranted, readWritten, sha, verify } from "./history.mjs";
+import { KINDS, NotRead, memberGranted, readWritten, sha, verify } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -40,14 +41,12 @@ if (judged === 0) wrong.push("no law vector was judged");
 console.log(`law: ${judged} reference answers judged; ${passed} of kinds this reader does not answer`);
 
 // ---- the signed cases -------------------------------------------------------------------------
-const cases = readdirSync(at("../law/")).filter((f) => f.endsWith(".json")).sort();
-let entries = 0;
-for (const file of cases) {
-  const c = json(`../law/${file}`);
-  entries += c.entries.length;
+/** What this reader answers to a case, compared with what the case says. */
+function judge(file, c, unread) {
   let got;
+  let v;
   try {
-    const v = verify(c);
+    v = verify(c);
     const { state: s } = v;
     got = {
       result: v.result,
@@ -68,16 +67,47 @@ for (const file of cases) {
       })),
     };
   } catch (error) {
-    wrong.push(`${file}: ${error.stack}`);
-    continue;
+    if (error instanceof NotRead && unread) {
+      unread(error.message);
+      if (error.message === "a fork") expectSame(`${file}: result`, "fork", c.expect.result);
+    }
+    else wrong.push(`${file}: ${error.stack}`);
+    return;
   }
   for (const field of new Set([...Object.keys(got), ...Object.keys(c.expect)]))
     if (field === "setAside")
       c.entries.forEach((e, i) => {
         const id = sha(law.canonical(e));
-        expectSame(`${file}: entry ${i} set aside`, got.setAside[id] ?? null, c.expect.setAside[id] ?? null);
+        const why = v.why[id] ? ` (${v.why[id]})` : "";
+        expectSame(`${file}: entry ${i} set aside${why}`, got.setAside[id] ?? null, c.expect.setAside[id] ?? null);
       });
     else expectSame(`${file}: ${field}`, got[field] ?? null, c.expect[field] ?? null);
+}
+/** What went wrong, or that nothing did, and out. */
+function finish() {
+  if (wrong.length === 0) return console.log("all match");
+  console.log(`${wrong.length} wrong:\n${wrong.slice(0, 400).join("\n")}`);
+  process.exit(1);
+}
+if (process.argv[2]) {
+  const unread = new Map();
+  const lines = readFileSync(process.argv[2], "utf8").split("\n").filter(Boolean);
+  lines.forEach((line, i) => {
+    const c = JSON.parse(line);
+    judge(`line ${i + 1}, from ${c.name}`, c, (why) => unread.set(why, (unread.get(why) ?? 0) + 1));
+  });
+  const left = [...unread].sort((a, b) => b[1] - a[1]);
+  console.log(`made: ${lines.length} cases, ${left.reduce((n, [, k]) => n + k, 0)} of them not read here`);
+  left.forEach(([why, n]) => console.log(`  ${n}  ${why}`));
+  finish();
+  process.exit(0);
+}
+const cases = readdirSync(at("../law/")).filter((f) => f.endsWith(".json")).sort();
+let entries = 0;
+for (const file of cases) {
+  const c = json(`../law/${file}`);
+  entries += c.entries.length;
+  judge(file, c);
 }
 const shapes = Object.fromEntries(Object.entries(json("../format.json").statement.shapes));
 expectSame("the statement shapes listed", law.STATEMENTS, shapes);
@@ -101,8 +131,4 @@ for (const c of imported) {
 if (imported.length === 0) wrong.push("no import case was found");
 console.log(`imported: ${imported.length} cases`);
 
-if (wrong.length > 0) {
-  console.log(`${wrong.length} wrong:\n${wrong.slice(0, 40).join("\n")}`);
-  process.exit(1);
-}
-console.log("all match");
+finish();

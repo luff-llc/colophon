@@ -1,6 +1,6 @@
 // The keys that seal records: how an entry names one, and how a member opens its share.
 import { createDecipheriv, createECDH, createHash, createHmac } from "node:crypto";
-import { closed, need } from "./law.mjs";
+import { closed, isObject, need } from "./law.mjs";
 
 /** The fields of an epoch in the entry that makes it, of a share, and of one seal in either. */
 export const EPOCH = {
@@ -10,16 +10,26 @@ export const EPOCH = {
 const NAMESPACE = /^[a-z0-9._]{1,128}$/;
 export const isNamespace = (name) => typeof name === "string" && NAMESPACE.test(name);
 
-/** `made` says whether the entry makes the epoch, which it then names, or shares one. */
-export function readEpoch(value, made, readSeal) {
-  closed(value, made ? EPOCH.made : EPOCH.share);
+export const isNamed = (value) => typeof value?.check === "string" && /^[0-9a-f]{64}$/.test(value.check);
+
+/**
+ * `made` says whether the entry makes the epoch, which it then names, or shares one. A field this
+ * version does not have is malformed, or with a list to put it in, `unknown`, is put there. */
+export function readEpoch(value, made, readSeal, unknown) {
+  const only = (v, fields) => {
+    closed(v, fields, unknown ? Object.keys(v) : []);
+    unknown?.push(...Object.keys(v).filter((f) => !fields.includes(f)));
+  };
+  need(isObject(value) && (made || !Object.hasOwn(value, "check")), "an epoch, and named only where it is made");
+  only(value, made ? EPOCH.made : EPOCH.share);
   need(isNamespace(value.namespace), "namespace");
   need(Number.isSafeInteger(value.epoch) && value.epoch >= 1, "epochs start at 1");
-  need(!made || (typeof value.check === "string" && /^[0-9a-f]{64}$/.test(value.check)), "check");
+  need(!made || isNamed(value), "check");
   need(value.seals !== null && typeof value.seals === "object" && !Array.isArray(value.seals), "seals");
   return Object.entries(value.seals).map(([to, seal]) => {
     need(/^[0-9a-f]{32}$/.test(to), "sealed to a key ID");
-    closed(seal, EPOCH.seal);
+    need(isObject(seal), "a seal");
+    only(seal, EPOCH.seal);
     return { to, namespace: value.namespace, epoch: value.epoch, ...readSeal(seal) };
   });
 }

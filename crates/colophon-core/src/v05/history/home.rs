@@ -1950,7 +1950,11 @@ fn admit_entry(
             .map(|(_, bytes)| bytes.clone())
     });
     let covered = covered || receipt.is_some();
-    let local_recording = receipt.is_none() && recorder.is_some_and(|home| home.id == next.home);
+    let local_recording = receipt.is_none() && recorder.as_ref().is_some_and(|home| home.id == next.home);
+    require(
+        !local_recording || recorder.is_some_and(|home| home.records_at(now_ms)),
+        "home is no longer current and unexpired",
+    )?;
     if let Some(bytes) = &receipt {
         objects.pending.push(bytes.clone());
     }

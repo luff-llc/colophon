@@ -2149,16 +2149,50 @@ fn a_member_never_uses_another_key_as_an_epochs_and_an_owner_can_share_it_again(
     let carried = authority::Carried { members: vec![forged.clone()], ..Default::default() };
     misled.objects.entries.push(admission_at(&misled.state(), "member.add", &carried, &approver, at));
     assert_eq!(agents_library(&misled, &agent).bad_shares(), epoch);
+    // A new key, sealed to it as it should be, does not make what it reads whole.
+    let (batch, _) = prepare_rekey(&misled.objects, at, &ids, at, &["notes".into()], [5; 32]).unwrap();
+    misled.run(&host, batch);
+    let agents = agents_library(&misled, &agent);
+    assert_eq!(agents.bad_shares(), epoch);
+    let denied = agents.access("notes").unwrap();
+    assert!(denied.detail.contains("share it again"), "{denied:?}");
     let batch =
         records::prepare_share_again(&misled.objects, at, &ids, at, &agent.id, &epoch, &epochs, [7; 32]).unwrap();
     misled.run(&host, batch);
-    assert!(agents_library(&misled, &agent).bad_shares().is_empty());
+    let agents = agents_library(&misled, &agent);
+    assert!(agents.bad_shares().is_empty());
+    assert_eq!(agents.access("notes"), None);
 
     // A wrong share that comes later takes nothing from the right one.
     let mut later = Chain { objects: chain.objects.clone(), now: at };
     let renew = Kind::Renew { member: agent.id.clone(), expires: None, shares: forged["shares"].as_array().unwrap().clone() };
     later.signed(&host, renew, at, &[&one]);
     assert!(agents_library(&later, &agent).bad_shares().is_empty());
+}
+
+#[test]
+fn who_may_renew_and_rekey_by_a_grant_shares_an_epoch_as_who_may_only_rekey_does() {
+    for acts in [vec!["rekey", "read"], vec!["renew", "rekey", "read"]] {
+        let (mut chain, host, [one, two, _, agent], epochs) = owned_together();
+        let mut law = chain.state().law_in_force().clone();
+        law.sensitive = Validator::Key(two.id.clone());
+        law.grants.retain(|g| g.id != "colophon.rekey");
+        law.grants.push(colophon_law::model::Grant {
+            id: "shares".into(),
+            holder: Validator::Key(one.id.clone()),
+            acts: acts.iter().map(|act| (*act).to_owned()).collect(),
+            reach: Level::Sensitive,
+            ..law.grants[0].clone()
+        });
+        adopt(&mut chain, &law, &[], &[&one, &two]);
+        let (at, ids) = (chain.now, [one.id.clone()]);
+        assert!(!chain.state().permits_at(&ids, "member.add", at));
+        let epoch = [("notes".to_string(), 1)];
+        let batch =
+            records::prepare_share_again(&chain.objects, at, &ids, at, &agent.id, &epoch, &epochs, [7; 32]).unwrap();
+        chain.run(&host, batch);
+        assert!(agents_library(&chain, &agent).bad_shares().is_empty());
+    }
 }
 
 #[test]
