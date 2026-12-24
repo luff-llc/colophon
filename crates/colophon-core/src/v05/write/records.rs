@@ -449,8 +449,7 @@ pub(crate) fn trim_shares(auth: &RecordAuthority, carried: &mut Carried, rest: u
     });
     let listed = json!([carried.removed, carried.retained, carried.links]).to_string().len()
         + carried.members.iter().chain(&carried.access).map(bare).sum::<usize>();
-    // Beside these an entry holds its header, statement and signatures.
-    let room = (bounds::AUTHORITY_BODY - 32_768).saturating_sub(listed + rest);
+    let room = CARRIED_BYTES.saturating_sub(listed + rest);
     let most = SHARES_IN_AN_ENTRY.min(room / SHARE_BYTES);
     let latest = latest_epochs(auth);
     let mut order = Vec::new();
@@ -797,10 +796,14 @@ impl PreparedRevoke {
 /// bounded at [`bounds::AUTHORITY_BODY`]; 16,384 bytes are left for the rest of the entry. That
 /// margin is a choice: a revocation that also seals epochs to very many members can need more,
 /// and the verifier's own bound on the finished entry still applies.
-pub const MAX_KEPT_DIGESTS: usize = (bounds::AUTHORITY_BODY - 16_384) / 67;
+pub const MAX_KEPT_DIGESTS: usize = (bounds::AUTHORITY_BODY - 16_384) / DIGEST_BYTES;
+/// One digest in a list: 64 hex, quotes and a comma.
+const DIGEST_BYTES: usize = 67;
+/// What a change of law may carry beside its header, statement and signatures.
+pub(crate) const CARRIED_BYTES: usize = bounds::AUTHORITY_BODY - 32_768;
 
-/// The `most` heads whose chains are longest.
-fn longest_chains(headers: &[HeaderInfo], mut tips: Vec<String>, most: usize) -> Vec<String> {
+/// The `most` heads whose chains are longest, with how many records each chain has.
+fn longest_chains(headers: &[HeaderInfo], tips: Vec<String>, most: usize) -> Vec<(usize, String)> {
     let by_digest: BTreeMap<&str, &HeaderInfo> =
         headers.iter().filter(|h| !h.live).map(|h| (h.digest.as_str(), h)).collect();
     let mut lengths: BTreeMap<&str, usize> = BTreeMap::new();
@@ -821,9 +824,11 @@ fn longest_chains(headers: &[HeaderInfo], mut tips: Vec<String>, most: usize) ->
             lengths.insert(digest, length);
         }
     }
-    tips.sort_by_cached_key(|tip| std::cmp::Reverse(lengths.get(tip.as_str()).copied()));
-    tips.truncate(most);
-    tips
+    let mut chains: Vec<_> =
+        tips.iter().map(|tip| (lengths.get(tip.as_str()).copied().unwrap_or(0), tip.clone())).collect();
+    chains.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
+    chains.truncate(most);
+    chains
 }
 
 /// A `kept` list that cannot fit in one entry is refused at prepare, naming the bound, instead
@@ -841,14 +846,15 @@ fn check_kept_fits(n: usize) -> Result<()> {
 /// What a change of law that ends `member`'s membership keeps of what it wrote: everything
 /// this device holds from it, as a keep-everything `revoke` names it (§9.5). The entry
 /// carries it as `{"member", "kept", "heads"}`. No member can make its own end impossible by
-/// what it writes: past sixteen chains in a namespace the others are listed record by record, and
-/// past `most` of those the latest are left out. The second answer is how many were.
+/// what it writes. The row takes no more than `room` bytes of the entry: the longest chains are
+/// named first, up to sixteen in a namespace, the records of the others are listed one by one, and
+/// the latest that do not fit are left out. The second answer is how many were.
 pub fn removed_member(
     objects: &Objects,
     held: &[HeldRecord],
     now_ms: i64,
     member: &str,
-    most: usize,
+    room: usize,
 ) -> Result<(Value, usize)> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
@@ -860,11 +866,24 @@ pub fn removed_member(
     for h in &headers {
         namespaces.insert(&h.namespace);
     }
-    let mut heads = Vec::new();
+    let mut chains = Vec::new();
     for ns in namespaces {
-        let tips = longest_chains(&headers, chain_heads(&headers, member, ns), 16);
-        heads.extend(tips.into_iter().map(|digest| (ns.to_string(), digest)));
+        let longest = longest_chains(&headers, chain_heads(&headers, member, ns), 16);
+        chains.extend(longest.into_iter().map(|(length, digest)| (length, ns.to_string(), digest)));
     }
+    chains.sort_by_key(|(length, ..)| std::cmp::Reverse(*length));
+    let named = |namespace: &str, digest: &str| json!({"namespace": namespace, "digest": digest});
+    let empty = json!({"member": member, "kept": [], "heads": []}).to_string().len();
+    let mut room = room.saturating_sub(empty);
+    let mut heads = Vec::new();
+    for (_, namespace, digest) in chains {
+        let size = named(&namespace, &digest).to_string().len() + 1;
+        if size <= room {
+            room -= size;
+            heads.push((namespace, digest));
+        }
+    }
+    let most = room / DIGEST_BYTES;
     let (reached, _) = revocation_reach(&headers, member, &[], &heads);
     let mut listed: Vec<&HeaderInfo> =
         headers.iter().filter(|h| !reached.contains(&h.digest)).collect();
@@ -877,8 +896,8 @@ pub fn removed_member(
     heads.sort();
     heads.dedup();
     let heads: Vec<Value> = heads
-        .into_iter()
-        .map(|(namespace, digest)| json!({"namespace": namespace, "digest": digest}))
+        .iter()
+        .map(|(namespace, digest)| named(namespace, digest))
         .collect();
     Ok((json!({"member": member, "kept": kept, "heads": heads}), left_out))
 }

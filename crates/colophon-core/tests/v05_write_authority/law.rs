@@ -2000,7 +2000,7 @@ fn one_owners_renewal_does_not_free_a_member_from_its_approver() {
     assert!(auth.sealed_to("notes", 2).contains(&agent.id));
     assert!(st.current_principal(&agent.id, Claim::Member, at).is_ok());
     let dropped = law_act(&st, "approver.remove", &json!({"key": approver.id}));
-    let kept = records::removed_member(&chain.objects, &[], at, &agent.id, 16).unwrap().0;
+    let kept = records::removed_member(&chain.objects, &[], at, &agent.id, 1_000).unwrap().0;
     chain.objects.entries.push(entry_ending(&st, &dropped, &[], &[&one, &two], &[kept]));
     let after = chain.state();
     assert_eq!(after.law_revision(), st.law_revision() + 1);
