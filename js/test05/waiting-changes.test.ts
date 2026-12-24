@@ -11,13 +11,13 @@ beforeAll(async () => { await init(); });
 afterAll(async () => { await host.stopAll(); });
 
 /** One owner device with a home on a clock the test moves, whose changes wait an hour. */
-async function library(more: { medium?: MemoryMedium; additional?: AdditionalController[] } = {}) {
+async function library(more: { medium?: MemoryMedium; additional?: AdditionalController[]; namespaces?: string[] } = {}) {
   let now = Date.parse('2026-11-20T09:00:00Z');
   const clock = (): number => now;
   const relay = await RelayHome.make(host, `https://home.test/v1/accounts/waiting-${crypto.randomUUID().slice(0, 8)}`, clock);
   const homes = [{ endpoint: `${relay.base}/`, transport: relay.transport(),
     request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }];
-  const owner = await Device.make({ now: clock, namespaces: ['notes', 'tasks'], homes, medium: more.medium,
+  const owner = await Device.make({ now: clock, namespaces: more.namespaces ?? ['notes', 'tasks'], homes, medium: more.medium,
     additional: more.additional });
   const settle = async (device: Device): Promise<void> => {
     for (let n = 0; n < 8; n++) {
@@ -123,6 +123,36 @@ test('a removal that waited takes in what the homes hold first, and stays waitin
     await owner.session.refresh();
     equal(await admitted(owner.session), 2, 'with everything the phone wrote');
   } finally { owner.close(); phone.close(); }
+}, 60_000);
+
+test('the last playback position of a device that is removed reaches every other device', async () => {
+  const podcasts = 'listening.podcasts';
+  const { owner, relay, clock, settle } = await library({ namespaces: [podcasts] });
+  const join = async (records: string): Promise<Device> => {
+    const device = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: [podcasts],
+      homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+    await device.session.restore();
+    device.session.stopSync();
+    await approveByCode(device.session, owner.session, `{"records":[{"access":"${records}","namespace":"${podcasts}"}]}`);
+    await settle(owner); await settle(device);
+    return device;
+  };
+  const phone = await join('write'), reader = await join('read');
+  try {
+    await settle(phone);
+    // What a player saves while it plays: one slot, replaced each time.
+    const { worker } = phone.session, engine = worker.engineForTests()!;
+    const live = engine.run(e => e.begin_live_write(podcasts, 'position', '{"id":"e1","show":"show","seconds":10.0}', crypto.getRandomValues(new Uint8Array(32))));
+    const signature = await phone.member.sign(live.step().body);
+    await worker.persistStores(plain<{ stores: glue.Store[] }>(engine.run(e => e.finish_live_write(live, new glue.Signature(signature)))).stores);
+    await phone.session.refresh();
+    await settle(phone);
+
+    await owner.session.revoke(phone.session.memberId!);
+    await settle(owner); await settle(reader); await settle(reader);
+    equal(await admitted(reader.session, podcasts), 1, 'kept as a record, by a device that never saw the phone play');
+    await settle(owner);
+  } finally { owner.close(); phone.close(); reader.close(); }
 }, 60_000);
 
 test('a removal goes through as signed when the owner says so, whatever the member wrote since', async () => {

@@ -867,7 +867,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val change = actJson(act, argsJson, true)
         if (requireRemoval && (plan.held || !plan.endsMembership))
             throw SessionError.InvalidCommand("The library did not allow immediate member removal.")
-        withFinalSync(Closing(device, plan.head, plan.homes.takeIf { plan.endsMembership }), KeyCustody.of(keeping)) { owner, custody, ownerId, check ->
+        withFinalSync(Closing(device, plan.head, plan.homes.takeIf { plan.endsMembership }), KeyCustody.of(keeping), change) { owner, custody, ownerId, check ->
             val current = actPlan(owner, draft)
             if (current.head != plan.head || current.held != plan.held || current.endsMembership != plan.endsMembership ||
                 current.homes != plan.homes) throw SessionError.StaleRevision()
@@ -887,15 +887,18 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /** The library one owner operation was prepared by: [device] at [head]. [homes]: it ends someone's writing, and these keep the library. */
     private class Closing(val device: ColophonEngine, val head: String, val homes: List<Home>?)
 
-    /** One owner operation, then a fresh snapshot. Where it ends someone's writing the owner key takes in what every home holds first. */
-    private suspend fun withFinalSync(review: Closing, keeping: KeyCustody,
+    /**
+     * One owner operation, then a fresh snapshot. Where it ends someone's writing the owner key takes in what every home
+     * holds first, and gives every home the last live positions [change] keeps: this device alone may not send another's.
+     */
+    private suspend fun withFinalSync(review: Closing, keeping: KeyCustody, change: String? = null,
                                       body: suspend (ColophonEngine, KeyCustody, String, () -> Unit) -> Unit): SessionSnapshot {
         if (review.homes.orEmpty().any { it.status != HomeStatus.HOME || transportFor(it)?.isAllowed != true || pending(it.id) != null })
             throw SessionError.NotReady("Sync all homes before removing a member.")
         return withOwner(review.device) { owner, ownerCustody, ownerId ->
             val custody = KeyCustody(keeping.providers + ownerCustody.providers)
             if (owner.run { it.headDigest() } != review.head) throw SessionError.StaleRevision()
-            val inputs = review.homes?.let { settleRemoval(ClosingOwner(owner, custody, ownerId, review.device), it) }
+            val inputs = review.homes?.let { settleRemoval(ClosingOwner(owner, custody, ownerId, review.device), it, change) }
             gated {
                 val check = {
                     if (locked || engine !== review.device || (inputs != null && signingInputs(storage().listing()) != inputs))
@@ -1048,6 +1051,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 return key.label == adding!!.first.label && (key.id in change.addsOwners) == (ControllerRole.CONTROL in adding.first.roles)
             }
             if (!owner.run(::waitingChanges).filter { it.by == ownerId }.all(::same)) throw SessionError.InvalidCommand()
+            if (adding != null) owner.run { it.controllers() }.firstOrNull { it.id == addedId }?.let { held ->
+                if (held.label != adding.first.label ||
+                    (ControllerRole.CONTROL in held.roles) != (ControllerRole.CONTROL in adding.first.roles)) throw SessionError.InvalidCommand()
+            }
             for (change in due(owner, ownerId, custody::holds)) {
                 // One that ends someone's writing syncs first, which enactChange does.
                 if (change.endsWriting) continue
@@ -1078,8 +1085,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 val held = owner.run { it.controllers() }.firstOrNull { it.id == addedId }
                 val waiting = mine.firstOrNull { change -> change.addsKeys.any { it.id == addedId } }
                 when {
-                    held != null -> if (held.label != adding.first.label ||
-                        (ControllerRole.CONTROL in held.roles) != (ControllerRole.CONTROL in adding.first.roles)) throw SessionError.InvalidCommand()
+                    held != null -> {}
                     waiting != null -> inFlight.add(waiting.id)
                     else -> add = adding.first
                 }
@@ -1333,16 +1339,19 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         return signingInputs(entries)
     }
 
-    private suspend fun settleRemoval(owner: ClosingOwner, homes: List<Home>): Set<MediumEntry> {
+    private suspend fun settleRemoval(owner: ClosingOwner, homes: List<Home>, change: String?): Set<MediumEntry> {
         if (owner.engine.run { it.exchangeHomes() } != homes) throw SessionError.StaleRevision()
         val expected = homes.map { it.id }.toSet()
         val inputs = if (expected.isEmpty()) gated { refreshOwner(owner.engine) } else {
             var settled: Set<MediumEntry>? = null
-            for (attempt in 1..HomeLimits.PASSES) {
+            for (attempt in 1..HomeLimits.FINAL_PASSES) {
                 val sweep = exchange(owner) ?: break
-                if (sweep.failed || sweep.stopped || sweep.unauthorized ||
-                    sweep.faults.isNotEmpty() || sweep.issues.isNotEmpty()) break
-                if (sweep.settledHomes != expected) continue
+                if (sweep.failed || sweep.stopped || sweep.unauthorized || sweep.issues.isNotEmpty() ||
+                    sweep.faults.any { it.fault.kind != ExchangeFaultKind.MORE }) break
+                // A long list of changes is read in parts.
+                if (sweep.faults.isNotEmpty() || sweep.settledHomes != expected) continue
+                val last = change?.let { owner.engine.run { e -> e.lawLastPositions(it, listOf(owner.id)) } }.orEmpty()
+                if (last.isNotEmpty()) { gated { persist(last, owner.engine) }; continue }
                 // A later home can supply a record the first home had not seen.
                 settled = sweep.signingInputs
                 if (settled != null) break

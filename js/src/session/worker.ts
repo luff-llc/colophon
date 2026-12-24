@@ -954,7 +954,7 @@ export class SessionWorker {
     return this.withFinalSync(signal, review, keeping, async (owner, custody, ownerId, waiting, check) => {
       if (preview(owner).endsMembership !== !!review) throw new SessionError('staleRevision');
       await this.byLaw(owner, custody, ownerId, change, waiting, check);
-    });
+    }, change);
   }
 
   /** The library as it stands before someone's writing ends. Every home must be reachable from here. */
@@ -966,9 +966,12 @@ export class SessionWorker {
     }
     return { device, head: this.removalHead(device), homes: new Set(homes.map(h => h.id)) };
   }
-  /** One owner operation. With a `review` it ends someone's writing, so the owner key takes in what every home holds first. */
+  /**
+   * One owner operation. With a `review` it ends someone's writing, so the owner key takes in what every home holds first,
+   * and gives every home the last live positions `change` keeps: this device alone may not send another's record later.
+   */
   private async withFinalSync(signal: AbortSignal | undefined, review: FinalReview | undefined, keeping: readonly AsyncKeyProvider[],
-    body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal, check: () => void) => Promise<void>): Promise<SessionSnapshot> {
+    body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal, check: () => void) => Promise<void>, change?: string): Promise<SessionSnapshot> {
     let inputs = review?.homes.size === 0 ? this.signingInputs() : undefined;
     const sign = async (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => {
       const checkInputs = () => {
@@ -996,14 +999,22 @@ export class SessionWorker {
     // exchange outside the gate, then keep the final check and the signature in one gated step.
     return this.withOwner(signal, async (owner, custody, ownerId, waiting) => {
       if (this.removalHead(owner) !== review.head) throw new SessionError('staleRevision');
-      for (let pass = 0; pass < HomeLimits.passes; pass++) {
+      for (let pass = 0; pass < HomeLimits.finalPasses; pass++) {
         const before = this.signingInputs();
         const settled = new Set<string>();
         const sweep = await this.exchange(waiting, 1, undefined, { engine: owner, custody, id: ownerId, settled });
-        if (sweep.failed || sweep.stopped || sweep.unauthorized || sweep.homeUnavailable || sweep.faults.length || sweep.issues.length) break;
+        if (sweep.failed || sweep.stopped || sweep.unauthorized || sweep.homeUnavailable || sweep.issues.length ||
+            sweep.faults.some(f => f.fault.kind !== glue.ExchangeFaultKind.More)) break;
         if (this.removalHead(owner) !== review.head) throw new SessionError('staleRevision');
+        // A long list of changes is read in parts.
+        if (sweep.faults.length) continue;
         // A later home may have supplied work that the first home has not seen yet.
         if (settled.size === review.homes.size && [...settled].every(id => review.homes.has(id)) && before === this.signingInputs()) {
+          const last = change === undefined ? [] : plain<Store[]>(owner.run(e => e.law_last_positions(change, [ownerId])));
+          if (last.length > 0) {
+            await this.gated(() => this.persist(last, owner));
+            continue;
+          }
           inputs = before;
           return this.gated(async () => {
             await sign(owner, custody, ownerId, waiting);

@@ -1061,6 +1061,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_law_last_positions(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_preview_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_show_json(
@@ -1723,6 +1725,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_check_json(`ptr`: Long,`draftJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_graph_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_law_last_positions(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_preview_json(`ptr`: Long,`draftJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2803,6 +2807,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json() and 0xFFFF) != 55211) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_last_positions() and 0xFFFF) != 44328) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_preview_json() and 0xFFFF) != 9933) {
@@ -5430,6 +5437,14 @@ public interface AccountEngineInterface {
     fun `lawGraphJson`(): kotlin.String
     
     /**
+     * The last live position of everyone `change_json` takes writing from, as the record it is
+     * kept as. Store these and send them to every home before the change is signed: a device
+     * that is not an owner may not send another's record, so a copy made with the change could
+     * stay on the device that made it. None once they are held.
+     */
+    fun `lawLastPositions`(`changeJson`: kotlin.String, `signers`: List<kotlin.String>): List<Store>
+    
+    /**
      * What a draft law would newly allow and refuse for every key, what adopting it needs and
      * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
      */
@@ -7271,6 +7286,28 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_graph_json(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The last live position of everyone `change_json` takes writing from, as the record it is
+     * kept as. Store these and send them to every home before the change is signed: a device
+     * that is not an owner may not send another's record, so a copy made with the change could
+     * stay on the device that made it. None once they are held.
+     */
+    @Throws(AccountException::class)override fun `lawLastPositions`(`changeJson`: kotlin.String, `signers`: List<kotlin.String>): List<Store> {
+            return FfiConverterSequenceTypeStore.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_last_positions(
+        it,
+        
+        FfiConverterString.lower(`changeJson`),
+        FfiConverterSequenceString.lower(`signers`),_status)
 }
     }
     )

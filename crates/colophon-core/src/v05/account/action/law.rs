@@ -11,7 +11,7 @@ use crate::v05::descriptor::Controller;
 use crate::v05::history::law as authority;
 use crate::v05::live::LiveHead;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
-use crate::v05::write::authority::prepare_law;
+use crate::v05::write::authority::{prepare_law, PendingBatch};
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
 use colophon_law::modules::{grants, named, places};
@@ -885,7 +885,9 @@ impl Account {
         let (law, effects) = self.d.auth.state().proposed_law(id)?;
         Ok((
             self.ended_readers(&law, &effects.accounts),
-            !effects.retained.is_empty() || !effects.removed.is_empty(),
+            !effects.retained.is_empty()
+                || !effects.removed.is_empty()
+                || !self.writing_scopes(&law, &effects.accounts).is_empty(),
         ))
     }
 
@@ -992,43 +994,15 @@ impl Account {
     }
 
     /// Enact a held change whose delay has passed: a body the home records, with no signature.
-    /// It is refused when someone who loses access wrote during the delay, because the change
-    /// says what is kept and leaves that out: cancel it and propose again, or lose it with
+    /// It is refused when it would take back something written during the delay, because whoever
+    /// signed it could not know of that: cancel it and propose again, or lose it with
     /// [`Account::begin_law_enact_as_signed`].
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
-        let st = self.d.auth.state();
-        let effects = st.proposed_law(proposal)?.1;
-        // Someone ended since stays as they were ended.
-        let out = st.members_ended_since(0);
-        let stays = |row: &Value| row["member"].as_str().is_none_or(|id| !out.contains(id));
-        let removed: Vec<Value> = effects.removed.into_iter().filter(stays).collect();
-        let ended: Vec<String> =
-            removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)).collect();
+        self.require_writable()?;
         require(
-            self.kept_of(&ended)? == (removed, Vec::new()),
-            "a member this removes wrote during the delay: cancel and propose again to keep that",
+            !self.takes_back(self.enactment(proposal)?)?,
+            "someone this takes access from wrote during the delay: cancel and propose again to keep that",
         )?;
-        // What closed since was settled by the entry that closed it.
-        let rows = st.still_to_close(proposal, effects.retained)?;
-        if !rows.is_empty() {
-            let scopes = rows
-                .iter()
-                .map(|row| {
-                    let id = row["member"]
-                        .as_str()
-                        .ok_or_else(|| malformed("missing member"))?;
-                    let ns = row["namespace"]
-                        .as_str()
-                        .ok_or_else(|| malformed("missing namespace"))?;
-                    Ok((id.to_owned(), ns.to_owned(), row["level"] == "propose"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let (current, copies) = self.final_writes(scopes)?;
-            require(
-                current == rows && copies.is_empty(),
-                "writing changed during the delay: cancel and propose again",
-            )?;
-        }
         self.begin_law_enact_as_signed(proposal)
     }
 
@@ -1037,10 +1011,40 @@ impl Account {
     /// by writing.
     pub fn begin_law_enact_as_signed(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
-        let st = self.d.auth.state();
-        let body = authority::enact_body(st, proposal, self.issue_ms())?;
-        let batch = prepare_law(&self.writable_objects(), self.now_ms, body, &[])?;
-        Ok(self.batch_action("law.enact", batch))
+        Ok(self.batch_action("law.enact", self.enactment(proposal)?))
+    }
+
+    fn enactment(&self, proposal: &str) -> Result<PendingBatch> {
+        let body = authority::enact_body(self.d.auth.state(), proposal, self.issue_ms())?;
+        prepare_law(&self.writable_objects(), self.now_ms, body, &[])
+    }
+
+    /// Whether something this device holds that stands now, or still may, would not after the
+    /// unsigned entry in `batch`.
+    fn takes_back(&self, batch: PendingBatch) -> Result<bool> {
+        let mut objects = self.writable_objects().into_owned();
+        objects.entries.extend(batch.finish(Vec::new())?.entries.into_iter().map(|(_, entry)| entry));
+        let (records, live) = self.d.judged_under(&objects, &self.records, &self.live, self.now_ms)?;
+        let mut stands = BTreeSet::new();
+        let mut refused = BTreeSet::new();
+        for r in &records.records {
+            let digest = r.digest.as_deref().unwrap_or_default();
+            match r.outcome {
+                Outcome::Admitted => stands.insert(digest),
+                Outcome::Refused(_) | Outcome::Invalid(_) => refused.insert(digest),
+                Outcome::Held(_) | Outcome::NewerFormat => false,
+            };
+        }
+        let taken = self.d.judgement.records.iter().any(|r| {
+            let digest = r.digest.as_deref().unwrap_or_default();
+            match r.outcome {
+                Outcome::Admitted => !stands.contains(digest),
+                Outcome::Refused(_) | Outcome::Invalid(_) => false,
+                Outcome::Held(_) | Outcome::NewerFormat => !stands.contains(digest) && refused.contains(digest),
+            }
+        });
+        stands.extend(live.heads.iter().map(|head| head.digest.as_str()));
+        Ok(taken || self.live_heads().iter().any(|head| !stands.contains(head.digest.as_str())))
     }
 }
 

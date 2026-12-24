@@ -1984,6 +1984,16 @@ impl State {
             let terms = Terms::parse(item["terms"].clone(), TermsKind::Member)?;
             ends.insert(embedded_request(item)?.member_id(), terms.expires_ms());
         }
+        // An end the change itself sets, longer or shorter: what is written between it and the
+        // change's own moment would be taken back.
+        let now = self.law_in_force();
+        let set = next.grants.iter().filter(|g| {
+            !now.grants.iter().any(|old| old.id == g.id && old.expires == g.expires)
+        });
+        require(
+            set.filter_map(|g| g.expires).all(|end| last_ms(end) > due),
+            "that access ends before the change can take effect: choose a later end",
+        )?;
         for (id, terms) in ends {
             let grant = colophon_law::modules::grants::member_grant(next, &id);
             let granted = grant.and_then(|g| g.expires).map(last_ms);

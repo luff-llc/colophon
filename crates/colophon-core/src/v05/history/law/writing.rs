@@ -78,12 +78,6 @@ impl State {
         })
     }
 
-    /// The rows of a waiting change about writing that is still open.
-    pub(crate) fn still_to_close(&self, proposal: &str, rows: Vec<Value>) -> Result<Vec<Value>> {
-        let signed = self.waiting_proposal(proposal)?.seq;
-        Ok(rows.into_iter().filter(|row| !self.closed_since(row, signed)).collect())
-    }
-
     /// The permissions that need an approved snapshot, in signed row order.
     pub fn writing_lost(
         &self,

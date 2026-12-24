@@ -6109,6 +6109,39 @@ fn a_delayed_removal_does_not_silently_drop_what_was_written_meanwhile() {
     assert!(!notebooks(&f).contains("Later"));
 }
 
+#[test]
+fn a_delayed_end_of_access_does_not_silently_drop_what_was_written_meanwhile() {
+    let (mut f, writer) = with_writer();
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
+    let limit = |f: &Fixture, after: i64| {
+        let expires = (f.account.now_ms() + after) / 1000;
+        json!({"member": writer, "scope": {"notes": "write"}, "expires": expires})
+    };
+    // It would be over before it took effect.
+    let early = limit(&f, HOUR / 2);
+    let refused = f
+        .account
+        .begin_act("member.limit", &early, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap_err();
+    assert!(refused.detail().contains("ends before the change can take effect"), "{refused:?}");
+
+    let end = limit(&f, HOUR + HOUR / 2);
+    assert!(do_act(&mut f, "member.limit", end));
+    let proposal = record_head(&mut f, &home);
+    let ends_writing = |f: &Fixture| f.account.law_waiting()[0].ends_writing;
+    assert!(!ends_writing(&f));
+    // No device put it in force until later, and the member wrote on.
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    member_writes(&mut f, &writer, "b2", "Later");
+    assert!(ends_writing(&f) && notebooks(&f).contains("Later"));
+    let refused = f.account.begin_law_enact(&proposal).unwrap_err();
+    assert!(refused.detail().contains("wrote during the delay"), "{refused:?}");
+    let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(notebooks(&f).contains("Plans") && !notebooks(&f).contains("Later"));
+}
+
 /// Whoever the law lets do that alone ends a member at once. A change that already waited
 /// still takes effect, whatever it says of the member, and never brings it back.
 #[test]
@@ -6506,7 +6539,11 @@ fn writing_given_while_a_recovery_waits_does_not_block_it() {
     assert!(notebooks(&f).contains("Plans"));
 
     f.account.advance(f.account.now_ms() + 30 * 24 * HOUR).unwrap();
-    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    // It would be lost, which is said, and whoever wrote it can't hold the recovery off.
+    assert!(f.account.law_waiting()[0].ends_writing);
+    let refused = f.account.begin_law_enact(&proposal).unwrap_err();
+    assert!(refused.detail().contains("wrote during the delay"), "{refused:?}");
+    let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
     run(&mut f.account, &f.host, enact);
     assert!(!notebooks(&f).contains("Plans"));
 }

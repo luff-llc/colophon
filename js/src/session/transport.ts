@@ -27,6 +27,8 @@ export const HomeLimits = {
   /** Steps (requests and calls) in one pass with one home, and passes in one exchange. */
   stepsPerPass: 20_000,
   passes: 4,
+  /** Rounds with every home before a change that ends someone's writing: it needs one in which nothing moved. */
+  finalPasses: 16,
   /** The longest one exchange with one home may take, transport included. */
   exchangeTimeMs: 180_000,
   /** The longest one request may take, from the first byte sent to the last byte read. */

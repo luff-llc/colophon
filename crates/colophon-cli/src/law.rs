@@ -162,6 +162,7 @@ impl Session {
             let rotate = account.begin_rotate_vault(&me, fresh()?, None, fresh()?)?;
             stores.extend(self.stage_action(rotate)?);
         }
+        let mut rekeyed = false;
         if let Some(done) = &mut binding {
             done.shared = self
                 .engine
@@ -179,7 +180,9 @@ impl Session {
                 stores.extend(self.stage_action(share)?);
             }
         }
-        if !ends.is_empty() {
+        // A removal does not wait for new keys: an owner that may make them does at its next sync.
+        if !ends.is_empty() && self.engine.account().keys_may("rekey", signers) {
+            rekeyed = true;
             let rekey = self
                 .engine
                 .account()
@@ -205,7 +208,7 @@ impl Session {
             ));
         }
         if let Some(done) = binding {
-            done.rekeyed = !ends.is_empty();
+            done.rekeyed = rekeyed;
             done.ends = ends;
         }
         // Store each retained operation before the authority that names it.
@@ -387,6 +390,11 @@ pub fn write(
             if rekeyed {
                 text.push_str(&format!(
                     "\nA reader left {}: what is written there next has a new key.",
+                    ends.join(", ")
+                ));
+            } else if !ends.is_empty() && proposal.is_none() {
+                text.push_str(&format!(
+                    "\nA reader left {}. This key may not start a new key there: sync with an owner's key that may.",
                     ends.join(", ")
                 ));
             } else if !ends.is_empty() {

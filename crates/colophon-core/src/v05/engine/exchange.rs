@@ -1543,8 +1543,14 @@ impl<S: RecordSource> Engine<S> {
         let remote = self.home_mut(home).remote.clone();
         let mut queued = 0usize;
         for (p, sha) in &remote {
-            if let Some(paths::Kind::Live { namespace, .. }) = paths::classify(p) {
+            if let Some(paths::Kind::Live { namespace, author, .. }) = paths::classify(p) {
                 if !super::in_scope(&self.options, &namespace) {
+                    continue;
+                }
+                // The slot of someone removed says nothing any more: their last position was kept
+                // as a record.
+                let gone = self.account.record_authority().member(&author);
+                if gone.is_some_and(|m| m.revoked_seq.is_some()) {
                     continue;
                 }
                 let ours = self.ix.live_have.get(p).map(|h| super::hex(&h.sha));
@@ -3541,8 +3547,13 @@ impl<S: RecordSource> Engine<S> {
         };
         // Verify before anything else: the value is a valid live record of this account, or it
         // is not a value to compare with.
+        let verdict = self.account.preview_live(cand.clone(), false)?;
+        // A value this library refuses its writer is no fault of the home, and no position.
+        if matches!(verdict, crate::v05::live::LiveVerdict::Refused(_)) {
+            return Ok(());
+        }
         let valid = matches!(
-            self.account.preview_live(cand.clone(), false)?,
+            verdict,
             crate::v05::live::LiveVerdict::Current
                 | crate::v05::live::LiveVerdict::Superseded
                 | crate::v05::live::LiveVerdict::Retained

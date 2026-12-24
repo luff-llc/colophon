@@ -248,6 +248,40 @@ fn a_removed_writers_last_position_is_kept() {
 }
 
 #[test]
+fn a_last_position_can_be_kept_before_its_writer_is_removed() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    let owner = s.f.d.clone();
+    let copies = |s: &Shared| {
+        let ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+        let me = std::slice::from_ref(&owner);
+        let evidence = ctl.account().begin_act("device.remove", &json!({"key": id}), vec![], me, None).unwrap();
+        (evidence.copies().to_vec(), evidence)
+    };
+    let (kept, _) = copies(&s);
+    assert_eq!(kept.len(), 1);
+    // Its writer is still in: the copy changes nothing anyone reads, nor what it does next.
+    s.src.put(&kept[0].path, kept[0].bytes.clone());
+    let mut e = s.engine(&id);
+    assert_eq!(seconds(&e), 20.0);
+    s.live(&mut e, position("e1", 30.0));
+    assert_eq!(seconds(&s.engine(&id)), 30.0);
+    let (kept, _) = copies(&s);
+    assert_eq!(kept.len(), 1, "a newer position is kept too");
+    s.src.put(&kept[0].path, kept[0].bytes.clone());
+
+    let (kept, evidence) = copies(&s);
+    assert!(kept.is_empty(), "nothing is left for the change to bring");
+    let vote = s.host.vote(&evidence);
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+    let change = ctl.account().begin_law(evidence, vote).unwrap();
+    engine_finish(&mut ctl, &s.host, &s.src, change);
+    assert_eq!(seconds(&controller_engine(&s.f, &s.host, &s.src, &owner, NOW)), 30.0);
+}
+
+#[test]
 fn only_a_passive_position_may_be_live_and_a_caveated_writer_may_not() {
     let mut s = shared(&[LISTEN]);
     let plain = s.admit(31, terms_for(&[(LISTEN, "write")]));

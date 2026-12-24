@@ -1638,6 +1638,22 @@ impl AccountEngine {
         let signers = names(signers, "signers")?;
         self.run(|e| Ok(law_evidence(e, &change_json, keys, &signers, None)?.statement_bytes()))
     }
+    /// The last live position of everyone `change_json` takes writing from, as the record it is
+    /// kept as. Store these and send them to every home before the change is signed: a device
+    /// that is not an owner may not send another's record, so a copy made with the change could
+    /// stay on the device that made it. None once they are held.
+    pub fn law_last_positions(
+        &self,
+        change_json: String,
+        signers: Vec<String>,
+    ) -> Result<Vec<Store>, AccountError> {
+        let signers = names(signers, "signers")?;
+        self.run(|e| {
+            let evidence = law_evidence(e, &change_json, vec![], &signers, None)?;
+            let copies = evidence.copies().iter();
+            Ok(copies.map(|r| Store { path: r.path.clone(), bytes: r.bytes.clone() }).collect())
+        })
+    }
     /// The bytes each signer of `begin_approve` signs first.
     pub fn approve_statement(
         &self,

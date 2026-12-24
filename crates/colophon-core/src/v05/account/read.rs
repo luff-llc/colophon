@@ -1796,7 +1796,9 @@ impl Account {
                         .filter_map(|m| m["member"].as_str().map(str::to_string))
                         .collect()
                 };
-                let proposed = st.proposed_law(&id).ok().map(|(law, _)| law);
+                let (proposed, accounts) = st
+                    .proposed_law(&id)
+                    .map_or_else(|_| (None, BTreeMap::new()), |(law, with)| (Some(law), with.accounts));
                 let adds_keys: Vec<(String, String)> = list("keys")
                     .iter()
                     .filter_map(|key| {
@@ -1821,6 +1823,10 @@ impl Account {
                 });
                 let next_law = proposed.map(|next| *next);
                 let homes = next_law.as_ref().is_some_and(|next| moves_homes(law, next));
+                // Also what it takes from someone let in, or given more, since it was signed.
+                let ends_writing = !list("removed").is_empty()
+                    || !list("retained").is_empty()
+                    || next_law.as_ref().is_some_and(|next| !self.writing_scopes(next, &accounts).is_empty());
                 // Given more by the entry, or let up by the law to what its terms already give.
                 let mut widens: Vec<String> = ids("access");
                 widens.extend(st.members_let_up(&next_law.unwrap_or_else(|| law.clone())));
@@ -1838,7 +1844,7 @@ impl Account {
                     recovery,
                     admits,
                     removes: ids("removed"),
-                    ends_writing: !list("removed").is_empty() || !list("retained").is_empty(),
+                    ends_writing,
                     widens,
                     adds_keys,
                     adds_owners,

@@ -4145,7 +4145,18 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
             return Err(waits_otherwise(label, &w.id));
         }
         let words = waits.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
-        let value = json!({"ok": true, "key": id, "label": label, "approver": true, "limits": words, "waiting": true});
+        // Its wait is over: the same command finishes what it began, unless the change does more.
+        let over = w.recorded && w.due_ms <= now && !w.ends_writing;
+        let value = json!({"ok": true, "key": id, "label": label, "approver": true, "limits": words, "waiting": !over});
+        if over {
+            if o.has("--dry-run") {
+                return Ok(dry_run());
+            }
+            agree(env, o.yes(), "Its wait is over. Let it approve that much now? [y/N] ", "nothing changed")?;
+            s.enact(&w.id, &mut crate::law::Done::default())?;
+            crate::law::publish_law(env, s)?;
+            return Ok(ok(value, format!("\"{label}\" may let others in now, only to: {words}.")));
+        }
         return Ok(held(s, value, &format!("\"{label}\" may let others in"), &w.id));
     }
     let mut preview = format!("\"{label}\" may let others in, only to: {words}.\n  Its key: {id}");

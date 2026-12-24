@@ -212,7 +212,8 @@ that holds its own verified revocation is `denied`, as before.
     keep that, or `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing.
   * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,
     the removal takes effect all the same: homes stop serving the member at once, and what is written next stays under the old
-    epoch until a device that may make one syncs. Refusing would leave the member in.
+    epoch until an owner that may make one next changes the library, or syncs it from the command line. Refusing would leave
+    the member in.
 
 ## Refresh and the exchange with each home
 

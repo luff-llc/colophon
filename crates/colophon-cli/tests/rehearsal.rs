@@ -668,7 +668,7 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     // An end in the library's rules counts in whole seconds; renewing that, or with no end, is confirmed all the same.
     rig.clock.set(rig.clock.get() + 700);
     rig.owner_ok(&["access", helper, "--until", "1d", "--yes"]);
-    rig.clock.set(rig.clock.get() + 25 * 3_600 * SEC + 300);
+    rig.clock.set(rig.clock.get() + 25 * 3_600 * SEC + 100);
     assert_eq!(current()["readable"], json!([]));
     rig.owner_ok(&["access", helper, "--until", "2d", "--yes"]);
     assert_eq!(current()["readable"], json!(["reading.books", "reading.saved"]));
@@ -1730,8 +1730,10 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     for other in [vec!["--unlimited"], [&limits[..], &["60d"]].concat(), [&limits[..], &["10d"]].concat()] {
         assert_eq!(add(&other).unwrap_err().reason(), "conflict", "{other:?}");
     }
-    // Days later it is still that request; one that only happens to end at the same time is another.
+    // Days later it is still that request; one that only happens to end at the same time is another. Its wait is over by
+    // then, so the same command puts it in force.
     rig.clock.set(rig.clock.get() + 24 * HOUR);
-    assert_eq!(add(&[&limits[..], &["30d"]].concat()).unwrap().value["proposal"], held["proposal"]);
     assert_eq!(add(&[&limits[..], &["29d"]].concat()).unwrap_err().reason(), "conflict");
+    let done = add(&[&limits[..], &["30d"]].concat()).unwrap().value;
+    assert_eq!((&done["waiting"], &done["limits"]), (&json!(false), &held["limits"]), "{done}");
 }
