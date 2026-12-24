@@ -568,17 +568,15 @@ impl FoldPart {
     /// serialized again.
     fn parse(plain: &[u8]) -> Option<(Self, std::sync::Arc<[u8]>)> {
         let part = serde_json::from_slice::<PartIn>(plain).ok()?;
-        let state = part.fold.state.get();
         let fold = crate::v05::account::FoldSnapshot {
             namespace: part.fold.namespace,
             print: part.fold.print,
-            state: serde_json::from_str(state).ok()?,
             order: part.fold.order,
             clock: part.fold.clock,
             applied: part.fold.applied,
             admitted: Vec::new(),
         };
-        Some((Self { fold, prefix: part.prefix }, state.as_bytes().into()))
+        Some((Self { fold, prefix: part.prefix }, part.fold.state.get().as_bytes().into()))
     }
 }
 /// The scope a saved part is sealed for: the engine's, and the part's own name.

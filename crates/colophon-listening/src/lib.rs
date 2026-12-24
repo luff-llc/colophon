@@ -290,10 +290,8 @@ impl DomainModule for ListeningPodcasts {
         Box::new(PodcastsState::default())
     }
 
-    fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
-        Ok(Box::new(serde_json::from_value::<PodcastsState>(
-            checkpoint,
-        )?))
+    fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
+        Ok(Box::new(serde_json::from_str::<PodcastsState>(checkpoint)?))
     }
 
     fn identity_category(&self, kind: &str) -> &'static str {

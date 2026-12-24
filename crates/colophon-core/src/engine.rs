@@ -89,8 +89,7 @@ impl Snapshot {
         kinds: Option<&Arc<crate::v05::kinds::Kinds>>,
         modules: &crate::domain::ModuleRegistry,
     ) -> Option<State> {
-        let value = serde_json::from_slice(&self.state).ok()?;
-        State::restore(ns, kinds, modules, value).ok()
+        State::restore(ns, kinds, modules, std::str::from_utf8(&self.state).ok()?).ok()
     }
 }
 #[derive(Clone)]

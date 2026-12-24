@@ -2764,9 +2764,29 @@ import os
         return false
     }
 
+    /// Starts reading the records now, while the app sets itself up: call it first thing in the app's initializer. The
+    /// launch takes the answer once, and only a fresh one; what is written in between is found as for any launch, by the
+    /// look at the folder after the first rows (`ColophonSession.restore`).
+    public func readAhead() {
+        guard readingAhead == nil, session == nil else { return }
+        let location = app.records, now = settings.now()
+        readingAhead = (app.privateContainer, .now, Task.detached(priority: .userInitiated) {
+            try await LibraryRecords.inspectListed(location, now: now)
+        })
+    }
+    private static let readAheadLife: Duration = .seconds(5)
+    @ObservationIgnored private var readingAhead: (container: URL, started: ContinuousClock.Instant,
+                                                   read: Task<(records: LibraryRecords, listing: [MediumEntry]), any Error>)?
+
     /// The app's records, once all of them are here. Everything a launch or adoption decides follows from this read, so
     /// a file iCloud holds is never taken for a library that isn't there.
     private func arrivedRecords() async throws -> (records: LibraryRecords, listing: [MediumEntry]) {
+        // Any failure of the read ahead is read again here, and answered as ever.
+        if let ahead = readingAhead {
+            readingAhead = nil
+            if ahead.container == app.privateContainer, ahead.started.duration(to: .now) < Self.readAheadLife,
+               let read = try? await ahead.read.value { return read }
+        }
         do { return try await LibraryRecords.inspectListed(app.records, now: settings.now()) }
         catch StorageError.downloading {
             try await downloadRecords()

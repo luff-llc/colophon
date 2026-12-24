@@ -345,8 +345,6 @@ pub struct FoldSnapshot {
     pub namespace: String,
     /// The hash of the verified standing it was made under, hex.
     pub print: String,
-    /// The domain state.
-    pub state: serde_json::Value,
     /// The digests folded, in fold order.
     pub order: Vec<String>,
     /// The highest clock folded.
@@ -2053,7 +2051,7 @@ impl Account {
                 &s.namespace,
                 self.d.auth.kinds(&s.namespace),
                 self.modules(),
-                s.state,
+                std::str::from_utf8(&saved).unwrap_or_default(),
             ) else {
                 continue;
             };
