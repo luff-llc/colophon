@@ -37,8 +37,12 @@ pub fn word(s: &str) -> String {
 
 /// "rule hours (from 9, to 17)".
 pub fn rule_text(r: &RuleUse, n: &dyn Names) -> String {
-    let settings: Vec<String> = r
-        .settings()
+    format!("rule {}", set_text(&n.rule(r.digest()), r.settings()))
+}
+
+/// "hours (from 9, to 17)": something and what it is set to.
+pub fn set_text(name: &str, settings: &Value) -> String {
+    let settings: Vec<String> = settings
         .as_object()
         .into_iter()
         .flatten()
@@ -47,11 +51,10 @@ pub fn rule_text(r: &RuleUse, n: &dyn Names) -> String {
             v => format!("{} {}", word(k), canonical(v)),
         })
         .collect();
-    let name = n.rule(r.digest());
     if settings.is_empty() {
-        format!("rule {name}")
+        name.to_owned()
     } else {
-        format!("rule {name} ({})", settings.join(", "))
+        format!("{name} ({})", settings.join(", "))
     }
 }
 
@@ -65,11 +68,12 @@ fn told_apart(what: &str, name: String) -> String {
     if taken { format!("{what} {}", Value::from(name)) } else { name }
 }
 
-/// A key: by the name someone gave it, or by its own, and then it says that it is a key, since an
-/// account may be called the same.
+/// A key, by the name someone gave it or by its own. It says that it is a key, since an account may
+/// be called the same.
 pub fn key_text(k: &str, n: &dyn Names) -> String {
     let name = n.key(k);
-    if name == k { format!("key {}", word(k)) } else { told_apart("key", name) }
+    let told = if name == k { word(k) } else { told_apart("", name) };
+    format!("key {}", told.trim_start())
 }
 
 /// Acts as a list. One whose name would read as several, or as none, is quoted.

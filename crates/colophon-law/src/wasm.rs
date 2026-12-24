@@ -258,6 +258,9 @@ fn handle(text: &str) -> Result<Value, FileError> {
                     json!({"ok": false, "why": LAST}),
                 );
             }
+            if w.law(&t).is_some_and(|l| l.amend_delay > LARGEST - now(&j).unwrap_or(0).min(LARGEST)) {
+                return Ok(json!({"ok": false, "why": "this law makes changes wait past the last time there is, so none ever takes effect"}));
+            }
             if let Some(l) = w.law(&t).filter(|l| l.amend_delay > 0) {
                 return Ok(
                     json!({"ok": false, "why": format!("this law makes changes wait {}s: propose it, then enact it after the wait", l.amend_delay)}),

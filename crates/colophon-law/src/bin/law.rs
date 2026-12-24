@@ -30,7 +30,7 @@ use colophon_law::modules::without_holder;
 use colophon_law::rules::{
     decided_anew, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
 };
-use colophon_law::show::{act_text, acts_text, edits, key_text, mermaid, rule_text, validator_text, word, Names};
+use colophon_law::show::{act_text, acts_text, edits, key_text, mermaid, rule_text, set_text, validator_text, word, Names};
 use colophon_law::store::{now, short, Store};
 
 /// What the rules of a law are asked about when the law itself is to change: one name for each
@@ -610,7 +610,7 @@ fn show(s: &Store, id: &str) {
         let lv: Vec<String> = law
             .levels
             .iter()
-            .map(|(a, l)| format!("{a}={}", l.name()))
+            .map(|(a, l)| format!("{}={}", act_text(a), l.name()))
             .collect();
         println!(
             "  levels    {} (anything else: {})",
@@ -767,8 +767,8 @@ fn module_text(m: &Module) -> String {
         let held = if ask.rules.is_empty() {
             String::new()
         } else {
-            let names: Vec<&str> = ask.rules.keys().map(String::as_str).collect();
-            format!(", held to {}", names.join(" and "))
+            let rules = ask.rules.iter().map(|(name, settings)| set_text(name, settings));
+            format!(", held to {}", rules.collect::<Vec<_>>().join(" and "))
         };
         let more = powers(ask.reach, ask.pass_on);
         out += &format!("  asks to do {}{more}{held}\n", acts_text(&ask.acts));
@@ -1369,7 +1369,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                 let ids: Vec<AccountId> = s.world.accounts.keys().cloned().collect();
                 for e in colophon_law::model::graph(&s.world, &ids) {
                     let src = match e.source {
-                        Source::Key(k) => s.key_name(&k),
+                        Source::Key(k) => key_text(&k, &N(&s)),
                         Source::Rule(r) => rule_text(&r, &N(&s)),
                         Source::Account(x, Level::Use) => s.account_name(&x),
                         Source::Account(x, l) => format!("{} at {}", s.account_name(&x), l.name()),
@@ -1378,7 +1378,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                         Reason::Level(l) => l.name().to_owned(),
                         Reason::Grant { acts, pass_on } => format!(
                             "grant {}{}",
-                            acts.join(","),
+                            acts_text(&acts),
                             if pass_on { " (pass on)" } else { "" }
                         ),
                         Reason::Recovery => "recovery".to_owned(),

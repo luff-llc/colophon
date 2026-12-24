@@ -67,7 +67,7 @@ fn install<'a>(file: &'a str, more: &[&'a str]) -> Vec<&'a str> {
 fn a_module_goes_in_is_held_to_its_rule_is_upgraded_and_leaves_nothing() {
     let w = World::new("scribe");
     let brings = w.ok(&["module", "read", SCRIBE]);
-    for part in ["notes.tidy", "brings the rule hours", "held to hours"] {
+    for part in ["notes.tidy", "brings the rule hours", "held to hours ("] {
         assert!(brings.contains(part), "{brings}");
     }
     let before = w.law();

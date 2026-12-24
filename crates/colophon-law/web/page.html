@@ -199,7 +199,7 @@ function log(t){ const li = document.createElement("li"); li.textContent = t; $(
 function adopt(){
   const law = readDraft(); if (!law) return;
   const t = $("dtarget").value, who = [...selected].map(nameK).join(" + ") || "no key";
-  const r = call({op:"amend", world, keys:[...selected], target:t, law});
+  const r = call({op:"amend", now:Math.floor(Date.now()/1000), world, keys:[...selected], target:t, law});
   if (r.ok){ world = r.world; log(`${who} changed ${nameA(t)}'s law.`); $("pv").innerHTML = "<p>Adopted. Everything on the page now reads the new law.</p>"; refresh(); }
   else { log(`${who} tried to change ${nameA(t)}'s law: ${r.unknown ? "cannot tell" : "refused"}, ${r.why}.`); $("pv").innerHTML = `<p class="err">${r.unknown ? "Cannot tell" : "Refused"}: ${esc(r.why)}.</p>`; }
 }
