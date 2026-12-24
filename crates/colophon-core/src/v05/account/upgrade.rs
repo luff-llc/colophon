@@ -305,12 +305,13 @@ impl Account {
     /// Whether `into` still has the parts, kinds and policy that a new library made now would have.
     pub fn founds_alike(&self, into: &Account) -> bool {
         let parts = |account: &Account| account.d.auth.namespaces().iter()
-            .map(|ns| {
-                let kinds = account.d.auth.kinds(ns).map(|kinds| crate::catalog::caught_up(ns, &kinds.documents()));
-                (ns.clone(), kinds)
-            })
+            .map(|ns| (ns.clone(), account.d.auth.kinds(ns).map(|kinds| kinds.documents())))
             .collect::<BTreeMap<_, _>>();
-        parts(self) == parts(into) && self.policy_to_carry() == into.policy_to_carry()
+        let mut made_now = parts(self);
+        for (ns, kinds) in &mut made_now {
+            *kinds = kinds.take().map(|kinds| crate::catalog::caught_up(ns, &kinds));
+        }
+        made_now == parts(into) && self.policy_to_carry() == into.policy_to_carry()
     }
 
     /// Every namespace this replica reads, to compare with [`Self::check_merge`] later.

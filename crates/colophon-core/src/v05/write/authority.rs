@@ -1276,7 +1276,7 @@ pub fn prepare_veto(objects: &Objects, now_ms: i64, p: &VetoParams) -> Result<Pe
     super::check_issued(p.issued_ms)?;
     let state = head_state(objects, now_ms)?;
     check_signers_current(&state, &p.signers, i64::MAX)?;
-    if state.adopted() && !state.permits_at(&p.signers, "veto", p.issued_ms) {
+    if state.adopted() && !state.decides_at(&p.signers, "veto", p.issued_ms)? {
         return Err(bad_signature("law does not authorize the veto"));
     }
     for id in &p.signers {

@@ -1,10 +1,11 @@
 //! The law in force, in words and as data, for the drafting tools: the CLI's `colophon law` and
 //! the apps' Access page show the same thing. Nothing here signs or changes the account.
 use super::Account;
-use crate::v05::history::law::ruled_open;
+use crate::v05::history::law::willing;
 use colophon_law::file::law_json;
 use colophon_law::show::{mermaid, validator_text, Names};
-use colophon_law::{law_keys, preview_all, warnings, Law, Level, Warning, World};
+use colophon_law::model::speaks;
+use colophon_law::{law_keys, preview_all, warnings, Law, Level, Validator, Warning, World};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -230,53 +231,66 @@ fn warning_text(w: &Warning, n: &Labels) -> String {
     }
 }
 
-/// The model's warnings, and what it does not count as open: a door that an installed rule opens
-/// by itself, to anyone, whenever it says yes.
-fn warned(after: &World, me: &str, n: &Labels) -> Vec<String> {
+/// The accounts a change is about: the library, and each other one whose law it brings or changes.
+fn touched<'a>(before: &World, after: &'a World, me: &'a str) -> Vec<&'a str> {
+    let others = after.accounts.iter().filter(|(id, law)| *id != me && before.law(id) != Some(*law));
+    std::iter::once(me).chain(others.map(|(id, _)| id.as_str())).collect()
+}
+
+/// A law's doors, by name and by what they are for.
+fn doors(law: &Law) -> [(&'static str, &'static str, &Validator); 5] {
+    [
+        ("use", "do what the rules ask \"use\" for", &law.use_),
+        ("sensitive", "do what the rules ask \"sensitive\" for", &law.sensitive),
+        ("amend", "change these rules", &law.amend),
+        ("veto", "cancel a waiting change", &law.veto),
+        ("recovery", "recover these rules", &law.recovery),
+    ]
+}
+
+/// The model's warnings, and what it does not count as open: a door of these accounts that installed
+/// rules open to anyone whenever they say yes, by themselves or through an account the door names.
+fn warned(after: &World, me: &str, touched: &[&str], n: &Labels) -> Vec<String> {
     let mut found: Vec<String> = warnings(after, me).iter().map(|w| warning_text(w, n)).collect();
-    let Some(law) = after.law(me) else {
-        return found;
-    };
-    let grants = law.grants.iter().map(|g| (format!("use grant {} ({})", g.id, g.acts.join(", ")), &g.holder));
-    let doors = [
-        ("do what the rules ask \"use\" for", &law.use_),
-        ("do what the rules ask \"sensitive\" for", &law.sensitive),
-        ("change these rules", &law.amend),
-        ("cancel a waiting change", &law.veto),
-        ("recover these rules", &law.recovery),
-    ];
-    let doors = doors.into_iter().map(|(what, door)| (what.to_owned(), door));
-    for (what, door) in doors.chain(grants) {
-        if !door.open() && ruled_open(door) {
-            found.push(format!("anyone at all could {what} whenever an installed rule says yes"));
+    let rules = willing(after.rules());
+    for (account, law) in touched.iter().filter_map(|id| Some((*id, after.law(id)?))) {
+        let grants = law.grants.iter().map(|g| (format!("use grant {} ({})", g.id, g.acts.join(", ")), &g.holder));
+        let doors = doors(law).into_iter().map(|(_, what, door)| (what.to_owned(), door));
+        for (what, door) in doors.chain(grants) {
+            if !door.open() && speaks(after, &rules, door) {
+                let of = if account == me { String::new() } else { format!(" of {}", n.account(account)) };
+                let when = if speaks(after, &[], door) { "" } else { " whenever an installed rule says yes" };
+                found.push(format!("anyone at all could {what}{of}{when}"));
+            }
         }
     }
     found
 }
 
-/// What each door of these rules asks for, where the draft asks for something else.
-fn doors_moved(law: &Law, draft: &Law, n: &Labels) -> Vec<Value> {
-    let of = |l: &Law| {
-        [
-            ("use", l.use_.clone()),
-            ("sensitive", l.sensitive.clone()),
-            ("amend", l.amend.clone()),
-            ("veto", l.veto.clone()),
-            ("recovery", l.recovery.clone()),
-        ]
-    };
-    of(law)
-        .into_iter()
-        .zip(of(draft))
-        .filter(|((_, was), (_, now))| was != now)
-        .map(|((door, was), (_, now))| {
-            json!({"door": door, "was": validator_text(&was, n), "now": validator_text(&now, n)})
-        })
-        .collect()
+/// What each door of these accounts asks for, where the change has it ask for something else. An
+/// account the change brings had none.
+fn doors_moved(before: &World, after: &World, me: &str, touched: &[&str], n: &Labels) -> Vec<Value> {
+    let mut moved = Vec::new();
+    for (account, law) in touched.iter().filter_map(|id| Some((*id, after.law(id)?))) {
+        let had = before.law(account).map(doors);
+        for (i, (door, _, now)) in doors(law).into_iter().enumerate() {
+            let was = had.as_ref().map(|had| had[i].2);
+            if was == Some(now) {
+                continue;
+            }
+            let was = was.map(|was| validator_text(was, n));
+            let mut row = json!({"door": door, "was": was, "now": validator_text(now, n)});
+            if account != me {
+                row["account"] = json!(account);
+            }
+            moved.push(row);
+        }
+    }
+    moved
 }
 
 fn check(after: &World, me: &str, n: &Labels) -> LawView {
-    let found = warned(after, me, n);
+    let found = warned(after, me, &[me], n);
     let text = if found.is_empty() {
         "No warnings.".to_owned()
     } else {
@@ -342,14 +356,20 @@ fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &
             changes.push(json!({"key": k, "label": n.key(k), "account": account, "allowed": allowed, "onRule": on_rule, "refused": refused}));
         }
     }
-    let doors = doors_moved(law, draft, n);
+    let touched = touched(before, after, me);
+    let doors = doors_moved(before, after, me, &touched, n);
     for door in &doors {
         let of = |field: &str| door[field].as_str().unwrap_or_default().to_owned();
-        text.push_str(&format!("{} asked for {}, and will ask for {}.\n", of("door"), of("was"), of("now")));
+        let whose = door["account"].as_str().map_or_else(String::new, |id| format!(" of {}", n.account(id)));
+        text.push_str(&if door["was"].is_null() {
+            format!("{}{whose}, which is new, will ask for {}.\n", of("door"), of("now"))
+        } else {
+            format!("{}{whose} asked for {}, and will ask for {}.\n", of("door"), of("was"), of("now"))
+        });
     }
     let asks = validator_text(&law.amend, n);
     text.push_str(&format!("Adopting it needs {asks}."));
-    let warned = warned(after, me, n);
+    let warned = warned(after, me, &touched, n);
     for w in &warned {
         text.push_str(&format!("\nWarning: {w}"));
     }
@@ -425,5 +445,28 @@ mod tests {
         assert_eq!(view.value["doors"].as_array().unwrap().len(), 1);
         let warnings = view.value["warnings"].to_string();
         assert!(warnings.contains("anyone at all could change these rules whenever"), "{warnings}");
+
+        // Nor does it matter which account names the rule: a new one, or one whose rules change.
+        let holder = |v: Value| world(&v).accounts["library"].grants[0].holder.clone();
+        let mut through = before.clone();
+        through.accounts.get_mut("library").unwrap().sensitive =
+            holder(json!({"either": [{"key": "owner"}, {"account": "desk", "level": "use"}]}));
+        let mut desk = before.accounts["library"].clone();
+        desk.grants.clear();
+        let mut kept = through.clone();
+        kept.accounts.insert("desk".into(), desk.clone());
+        desk.use_ = holder(rule.clone());
+        through.accounts.insert("desk".into(), desk);
+        for (before, rows) in [(&before, 6), (&kept, 1)] {
+            let (law, draft) = (&before.accounts["library"], &through.accounts["library"]);
+            let view = preview(before, &through, law, draft, "library", &names);
+            let desks: Vec<_> = view.value["doors"].as_array().unwrap().iter().filter(|d| d["account"] == "desk").collect();
+            assert_eq!(view.value["doors"].as_array().unwrap().len(), rows, "{}", view.text);
+            assert_eq!((&desks[0]["door"], desks[0]["was"].is_null()), (&json!("use"), rows == 6));
+            let warnings = view.value["warnings"].to_string();
+            for what in ["ask \\\"sensitive\\\" for whenever", "ask \\\"use\\\" for of desk whenever"] {
+                assert!(warnings.contains(what), "{what}: {warnings}");
+            }
+        }
     }
 }

@@ -1608,13 +1608,18 @@ fn an_answer_counts_only_from_who_may_write_what_the_proposal_holds() {
     }
     let (found, _) = state(&mut w, std::slice::from_ref(&taken_back));
     assert!(matches!(found, ProposalState::Declined { ref by, .. } if *by == asker.sign.id));
-    let (found, _) = state(&mut w, &[taken_back, yes]);
+    let (found, _) = state(&mut w, &[taken_back.clone(), yes.clone()]);
     assert!(matches!(found, ProposalState::Accepted { ref by, .. } if *by == owner.sign.id));
     // The owner's no stands, whatever comes after it.
     let no = answer(&w, &owner, false, 4, 0xA5);
     let late = answer(&w, &third, true, 5, 0xA6);
-    let (found, _) = state(&mut w, &[no, late]);
+    let (found, _) = state(&mut w, &[no.clone(), late]);
     assert!(matches!(found, ProposalState::Declined { ref by, .. } if *by == owner.sign.id));
+    // So does it when the proposer took it back before, and a yes follows from another device.
+    for answers in [[&taken_back, &no, &yes], [&yes, &no, &taken_back]] {
+        let (found, _) = state(&mut w, &answers.map(Clone::clone));
+        assert!(matches!(found, ProposalState::Declined { ref by, .. } if *by == owner.sign.id));
+    }
 }
 
 #[test]

@@ -71,7 +71,7 @@ fn named<'a>(laws: impl IntoIterator<Item = &'a Law>) -> BTreeSet<String> {
 }
 
 /// These rules as if each said yes: what the law could allow at some hour.
-pub(super) fn willing(rules: impl IntoIterator<Item = RuleUse>) -> Vec<KeyId> {
+pub(crate) fn willing(rules: impl IntoIterator<Item = RuleUse>) -> Vec<KeyId> {
     rules.into_iter().map(|rule| rule.voice().to_owned()).collect()
 }
 
@@ -329,7 +329,7 @@ impl State {
 }
 
 /// Whether nobody but these rules is needed to speak for `v`.
-pub(crate) fn ruled_open(v: &Validator) -> bool {
+pub(super) fn ruled_open(v: &Validator) -> bool {
     v.speaks_with(&willing(v.rules()), &|_: &str, _: Level| false)
 }
 

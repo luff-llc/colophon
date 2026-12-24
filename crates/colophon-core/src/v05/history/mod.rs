@@ -825,9 +825,10 @@ pub(crate) fn later_marker(marker: &str) -> bool {
 }
 
 fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure> {
-    // Nothing else of a library that starts in a later format is this reader's to judge.
+    // Nothing else of a library that starts in a later format is this reader's to judge, its
+    // signature included: this is what the entry says of itself, and no proof that it is so.
     if env.value["seq"] == 1 && env.value["protocol"].as_str().is_some_and(later_marker) {
-        return Err(Failure::NewerFormat("the library is in a later format".into()));
+        return Err(Failure::NewerFormat("the first entry says it is in a later format, which this version cannot check".into()));
     }
     let (h, _) = crate::v05::members::AuthorityHeader::split(env.value.clone())?;
     // Whether the marker is this library's is judged in the state, which has read its genesis.

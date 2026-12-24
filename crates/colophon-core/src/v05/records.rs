@@ -3183,7 +3183,7 @@ fn fold_proposals(
                 })
             });
             let settles = may_settle(auth, p, resolver, accept, r.authority);
-            // Its proposer may take it back, which holds until someone who may says yes.
+            // Its proposer may take it back, which holds until someone who may settles it, either way.
             let takes_back = !settles
                 && !accept
                 && *resolver == p.proposer
@@ -3192,10 +3192,11 @@ fn fold_proposals(
                 p.ignored.push(rid.clone());
                 continue;
             }
+            let this = (ns.clone(), p.id.clone());
+            let taken_back = withdrawn.remove(&this);
             if takes_back {
-                withdrawn.insert((ns.clone(), p.id.clone()));
+                withdrawn.insert(this);
             }
-            let taken_back = accept && withdrawn.remove(&(ns.clone(), p.id.clone()));
             if p.state == ProposalState::Pending || taken_back {
                 p.state = if accept {
                     ProposalState::Accepted {

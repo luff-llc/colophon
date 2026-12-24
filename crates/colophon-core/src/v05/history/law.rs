@@ -28,7 +28,7 @@ mod ruling;
 mod writing;
 
 pub use ruling::RULES;
-pub(crate) use ruling::{may_give_up, ruled_open, LAW_AMEND, LAW_RECOVER, LAW_VETO};
+pub(crate) use ruling::{may_give_up, willing, LAW_AMEND, LAW_RECOVER, LAW_VETO};
 use ruling::{decided, permitted, Rules};
 pub(crate) use writing::Retained;
 pub use writing::MAX_RETAINED_HEADS;
