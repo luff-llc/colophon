@@ -95,25 +95,27 @@ internal data class SessionSnapshot(
  * A member's readiness, judged as the core judges a member current (spec §10.1): a member that is missing, revoked,
  * provisional or past its expiry (inclusive: denied only once `nowMs > expiresMs`) is `Denied` before any namespace is
  * asked about, so a service or identity-only grant, or one with no namespace in [namespaces], cannot come out `Ready`.
- * Then each library namespace: a `NOT_GRANTED` one its verified grant does not name is skipped (a wider library, or an
- * approval that narrowed the request, is not a loss of access); a missing epoch key is `Unavailable`; any other
- * reason, including one this SDK does not know, is `Denied`.
+ * Then each library namespace: a `NOT_GRANTED` one its verified grant does not let it read now is skipped (a wider library, an
+ * approval that narrowed the request, or one section taken away: the others stay open), unless that leaves none of those
+ * the grant names; a missing epoch key is `Unavailable`; any other reason, including one this SDK does not know, is `Denied`.
  */
 internal suspend fun memberReadiness(member: AccountMember?, nowMs: Long, namespaces: List<String>,
                                      access: suspend (String) -> AccountDenial?): Pair<SessionPhase, List<String>> {
     if (member == null || member.revokedAt != null || member.provisional || member.expiresMs?.let { nowMs > it } == true)
         return SessionPhase.Denied to emptyList()
     val granted = member.grant?.namespaces ?: emptyList()
+    val inForce = member.grant?.readable ?: emptyList()
+    var lost = false
     val readable = ArrayList<String>()
     for (namespace in namespaces) {
         val denial = access(namespace)
         if (denial == null) { readable.add(namespace); continue }
-        if (denial.reason == AccountDenialReason.NOT_GRANTED && namespace !in granted) continue
+        if (denial.reason == AccountDenialReason.NOT_GRANTED && namespace !in inForce) { lost = lost || namespace in granted; continue }
         val phase = if (denial.reason == AccountDenialReason.NOT_READABLE || denial.reason == AccountDenialReason.UNAVAILABLE)
             SessionPhase.Unavailable(denial.detail) else SessionPhase.Denied
         return phase to emptyList()
     }
-    return SessionPhase.Ready to readable
+    return (if (lost && readable.isEmpty()) SessionPhase.Denied else SessionPhase.Ready) to readable
 }
 
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */

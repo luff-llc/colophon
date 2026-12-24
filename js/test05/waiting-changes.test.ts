@@ -61,6 +61,27 @@ test('a member given more while changes wait has the keys once the change takes 
   } finally { owner.close(); reader.close(); }
 }, 60_000);
 
+test('a member who loses one section keeps the others open', async () => {
+  const { owner, relay, clock, settle } = await library();
+  const reader = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes', 'tasks'],
+    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+  try {
+    await note(owner.session, 'kept');
+    await reader.session.restore();
+    reader.session.stopSync();
+    await approveByCode(reader.session, owner.session, '{"records":[{"access":"read","namespace":"notes"},{"access":"read","namespace":"tasks"}]}');
+    await settle(owner); await settle(reader); await settle(reader);
+    equal(await admitted(reader.session, 'tasks'), 0, 'both are open');
+    const limit = (scope: Record<string, string>) => owner.session.performAct('member.limit', { member: reader.session.memberId, scope });
+    await limit({ notes: 'read' });
+    await settle(owner);
+    for (let n = 0; n < 2; n++) await settle(reader);
+    equal(reader.session.phase.kind, 'ready', 'still in');
+    equal(await admitted(reader.session), 1, 'and reads what it may');
+    await expect(admitted(reader.session, 'tasks')).rejects.toThrow();
+  } finally { owner.close(); reader.close(); }
+}, 60_000);
+
 test('a change stays waiting where this device can’t hand out the keys it gives', async () => {
   const { owner, relay, clock, settle, later } = await library();
   const reader = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes', 'tasks'],

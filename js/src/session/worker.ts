@@ -1952,22 +1952,23 @@ function withExclusiveLock<T>(name: string, body: () => Promise<T>): Promise<T> 
  * A member's readiness, judged as the core judges a member current (spec §10.1): a member that is missing, revoked,
  * provisional or past its expiry (inclusive: denied only once `nowMs > expiresMs`) is `denied` before any namespace is
  * asked about, so a service or identity-only grant, or one with no namespace in `namespaces`, cannot come out `ready`.
- * Then each library namespace: a `notGranted` one its verified grant does not name is skipped (a wider library, or an
- * approval that narrowed the request, is not a loss of access); a missing epoch key is `unavailable`; any other
- * reason, including one this SDK does not know, is `denied`.
+ * Then each library namespace: a `notGranted` one its verified grant does not let it read now is skipped (a wider library, an
+ * approval that narrowed the request, or one section taken away: the others stay open), unless that leaves none of those
+ * the grant names; a missing epoch key is `unavailable`; any other reason, including one this SDK does not know, is `denied`.
  */
 export function memberReadiness(member: AccountMember | undefined, nowMs: bigint, namespaces: readonly string[],
   access: (namespace: string) => AccountDenial | undefined): { phase: SessionPhase; readable: string[] } {
   if (!member || member.revokedAt !== undefined || member.provisional || (member.expiresMs !== undefined && nowMs > member.expiresMs))
     return { phase: { kind: 'denied' }, readable: [] };
-  const granted = member.grant?.namespaces ?? [];
+  const granted = member.grant?.namespaces ?? [], inForce = member.grant?.readable ?? [];
   const readable: string[] = [];
+  let lost = false;
   for (const namespace of namespaces) {
     const denial = access(namespace);
     if (!denial) { readable.push(namespace); continue; }
-    if (denial.reason === glue.AccountDenialReason.NotGranted && !granted.includes(namespace)) continue;
+    if (denial.reason === glue.AccountDenialReason.NotGranted && !inForce.includes(namespace)) { lost ||= granted.includes(namespace); continue; }
     const unavailable = denial.reason === glue.AccountDenialReason.NotReadable || denial.reason === glue.AccountDenialReason.Unavailable;
     return { phase: unavailable ? { kind: 'unavailable', reason: denial.detail } : { kind: 'denied' }, readable: [] };
   }
-  return { phase: { kind: 'ready' }, readable };
+  return { phase: { kind: lost && readable.length === 0 ? 'denied' : 'ready' }, readable };
 }
