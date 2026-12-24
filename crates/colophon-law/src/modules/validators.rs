@@ -39,7 +39,7 @@ impl Standing {
     }
 }
 
-fn key(id: &str) -> Result<Validator, Refused> {
+pub(crate) fn key(id: &str) -> Result<Validator, Refused> {
     if id.is_empty() {
         return refuse("a key needs an id");
     }

@@ -194,40 +194,48 @@ fn handle(text: &str) -> Result<Value, FileError> {
             let t = u(&j, "target")?;
             let new_law = parse_law(&j["law"])?;
             let mut after = before.clone();
-            after.accounts.insert(t.clone(), new_law.clone());
-            let mut acts = before
-                .law(&t)
-                .map(model::Law::named_acts)
-                .unwrap_or_default();
-            for a in new_law.named_acts() {
-                if !acts.contains(&a) {
-                    acts.push(a);
+            let installed = before.law(&t).map_or(new_law.clone(), |old| old.install(&new_law));
+            after.accounts.insert(t.clone(), installed);
+            // Every act any law names, on every account: a change here is felt where others lean on it.
+            let acts: std::collections::BTreeSet<String> = before
+                .accounts
+                .values()
+                .chain([&new_law])
+                .flat_map(model::Law::named_acts)
+                .collect();
+            let time = now(&j)?;
+            let (was, is) = (before.at(time), after.at(time));
+            let on = |account: &AccountId| {
+                if *account == t {
+                    String::new()
+                } else {
+                    format!(" on {}", names.account(account))
                 }
-            }
-            let mut out = vec![];
-            let old_amend = before
-                .law(&t)
-                .map(|l| l.amend.clone())
-                .unwrap_or(model::Validator::Nobody);
-            let can = |w: &World, k: &KeyId, act: &str| {
+            };
+            let can = |w: &World, k: &KeyId, account: &str, act: &str| {
                 settle(w.rules(), &vec![], |rules| {
-                    model::permits(w, &[std::slice::from_ref(k), rules].concat(), &t, act)
+                    model::permits(w, &[std::slice::from_ref(k), rules].concat(), account, act)
                 })
             };
-            let amends = |w: &World, k: &KeyId, v: &model::Validator| {
-                ruled_speaks(w, &vec![], std::slice::from_ref(k), v)
+            let amends = |w: &World, k: &KeyId| match w.law(&t) {
+                Some(law) if law.can_change() => {
+                    ruled_speaks(w, &vec![], std::slice::from_ref(k), &law.amend)
+                }
+                _ => Answer::No,
             };
+            let mut out = vec![];
             for k in keys(&j, "speakers")? {
-                let mut changed: [Vec<&str>; 3] = Default::default();
-                for act in &acts {
-                    let is = can(&after, &k, act);
-                    if is != can(&before, &k, act) {
-                        changed[is as usize].push(act);
+                let mut changed: [Vec<String>; 3] = Default::default();
+                for account in is.accounts.keys() {
+                    for act in &acts {
+                        let answer = can(&is, &k, account, act);
+                        if answer != can(&was, &k, account, act) {
+                            changed[answer as usize].push(format!("{act}{}", on(account)));
+                        }
                     }
                 }
                 let [allowed, refused, waits] = changed;
-                let a0 = amends(&before, &k, &old_amend);
-                let a1 = amends(&after, &k, &new_law.amend);
+                let (a0, a1) = (amends(&was, &k), amends(&is, &k));
                 if ![&allowed, &refused, &waits].iter().all(|c| c.is_empty()) || a0 != a1 {
                     out.push(json!({"key": k, "name": names.key(&k), "allowed": allowed, "refused": refused,
                         "waitsOnRule": waits, "amend": if a0 == a1 { Value::Null } else { json!(answer(a1)) }}));
@@ -235,7 +243,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
             }
             let moved: Vec<String> = rules_moved(&before, &after)
                 .into_iter()
-                .map(|(account, what)| if account == t { what } else { format!("{what} on {}", names.account(&account)) })
+                .map(|(account, what)| format!("{what}{}", on(&account)))
                 .collect();
             let asks = before
                 .law(&t)

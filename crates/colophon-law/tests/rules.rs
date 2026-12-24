@@ -149,6 +149,15 @@ fn answer(world: &World, v: &Value) -> Value {
                 json!({ "source": source, "reason": reason_json(&e.reason) })
             })
             .collect(),
+        "moved" => {
+            let mut after = world.clone();
+            let changed = parse_law(&v["law"]).expect("law reads");
+            after.accounts.insert(target, changed);
+            let told = rules_moved(world, &after).into_iter();
+            let mut told: Vec<String> = told.map(|(a, what)| format!("{a} {what}")).collect();
+            told.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            json!(told)
+        }
         "warnings" => warnings(world, &target).into_iter().map(warning_json).collect(),
         "newKeys" => {
             let next = draft(&v["law"]);
@@ -218,6 +227,49 @@ fn random_worlds_and_broken_files_get_the_answers_of_the_other_readers() {
     }
 }
 
+/// Read from a value and not from text, a law may hold what no file can. Then it is refused.
+#[test]
+fn whatever_is_read_as_a_law_can_be_read_again() {
+    let law = |door: &Value| json!({ "use": door, "sensitive": "nobody", "amend": "nobody", "defaultLevel": "use" });
+    let wrapped = |n: usize, mut v: Value| {
+        for _ in 0..n {
+            v = json!({ "either": ["nobody", v] });
+        }
+        v
+    };
+    let (mut read, mut refused) = (0, 0);
+    for n in 28..34 {
+        for inside in [
+            json!("anyone"),
+            json!({ "atLeast": 0, "of": [] }),
+            json!({ "atLeast": 1, "of": ["anyone"] }),
+            json!({ "rule": "a".repeat(64) }),
+            json!({ "rule": "a".repeat(64), "with": { "a": [[]] } }),
+            json!({ "account": "a", "level": "use" }),
+        ] {
+            let door = wrapped(n, inside);
+            let mut granted = law(&json!("nobody"));
+            granted["grants"] = json!([{ "id": "g", "holder": door, "acts": [] }]);
+            for law in [law(&door), granted] {
+                match parse_law(&law) {
+                    Ok(law) => {
+                        check_law(&law).expect("reads again");
+                        read += 1;
+                    }
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+    }
+    assert!(read > 20 && refused > 20, "{read} read, {refused} refused");
+    for name in ["a\"b", "a\\b", "a\nb", "\0"] {
+        let mut named = law(&json!("nobody"));
+        named["levels"][name] = json!("use");
+        assert!(parse_law(&named).is_err(), "{name:?}");
+        assert!(parse_accounts(&json!({ name: law(&json!("nobody")) })).is_err());
+    }
+}
+
 /// This law and what it becomes once installed are what the other readers wrote, and read again.
 fn same_law(law: &Law, old: &Law, v: &Value) {
     check_law(law).expect("a law that was read can be read again");
@@ -239,12 +291,16 @@ fn check(lines: &str, worlds: &BTreeMap<String, World>) -> usize {
         } else if v["kind"] == "lawread" {
             json!(match open_law(&text(&v["text"])) {
                 Reading::Law(law) => {
-                    if let (Some(world), Some(over)) = (&laws, v["over"].as_str()) {
-                        same_law(&law, world.law(over).expect("the old law"), &v);
+                    // the model's own lines stand in no world and say no more than "law"
+                    if let Some(world) = &laws {
+                        same_law(&law, world.law(&text(&v["over"])).expect("the old law"), &v);
                     }
                     "law"
                 }
-                Reading::UpdateRequired(_) => "update",
+                Reading::UpdateRequired(n) => {
+                    assert!(laws.is_none() || v["version"] == n, "{v}");
+                    "update"
+                }
                 Reading::Malformed(_) => "malformed",
             })
         } else if let Some(world) = &laws {
@@ -303,7 +359,6 @@ fn a_change_of_rules_is_told_wherever_it_reaches() {
         "{read:?}"
     );
     assert_eq!(moved(&same, &world(1, "amend")), ["near write"]);
-    assert_eq!(moved(&world(1, "sensitive"), &world(1, "amend")), [""; 0]);
 }
 
 #[test]

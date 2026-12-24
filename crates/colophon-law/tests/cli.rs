@@ -361,7 +361,7 @@ fn recovery_and_locked_out() {
     std::fs::write(&draft, j.to_string()).expect("write");
     let p = ok(&["preview", "mike", &path]);
     assert!(
-        p.contains("locked out") && p.contains("nobody can ever change"),
+        p.contains("locked out") && p.contains("nobody can ever amend"),
         "{p}"
     );
     // A later version of the language is "update", not a broken file.

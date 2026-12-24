@@ -245,6 +245,20 @@ pub(crate) fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
         .ok_or_else(|| FileError(format!("{what} must be a whole number up to 2^53 - 1, got {j}")))
 }
 
+/// Is this field name written without an escape? A key with one is refused in a law, so nothing that
+/// stands before a colon may need one: an act, a setting, an account.
+pub(crate) fn written_as_is(name: &str) -> bool {
+    name.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\')
+}
+
+fn as_is(name: &str) -> Result<String, FileError> {
+    if written_as_is(name) {
+        Ok(name.to_owned())
+    } else {
+        err(format!("the name {name:?} needs an escape"))
+    }
+}
+
 pub fn parse_level(j: &Value) -> Result<Level, FileError> {
     let s = j
         .as_str()
@@ -302,6 +316,9 @@ fn validator_within(j: &Value, left: usize) -> Result<Validator, FileError> {
                 Ok(Validator::either(v, w))
             } else if let Some(k) = m.get("atLeast") {
                 only_fields(m, &["atLeast", "of"], "\"atLeast\"")?;
+                if left < 2 {
+                    return err("a validator is nested too deep");
+                }
                 let k = nat(k, "\"atLeast\"")?;
                 let of = m
                     .get("of")
@@ -467,7 +484,7 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
         None => {}
         Some(Value::Object(kvs)) => {
             for (name, l) in kvs {
-                levels.insert(name.clone(), parse_level(l)?);
+                levels.insert(as_is(name)?, parse_level(l)?);
             }
         }
         Some(other) => return err(format!("\"levels\" must be an object, got {other}")),
@@ -560,8 +577,7 @@ fn plainly_serializable(value: &Value, depth: u32) -> bool {
         Value::Number(n) => n.as_u64().is_some_and(|n| n <= LARGEST),
         Value::Array(values) => values.iter().all(|v| plainly_serializable(v, depth - 1)),
         Value::Object(fields) => fields.iter().all(|(key, value)| {
-            key.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\')
-                && plainly_serializable(value, depth - 1)
+            written_as_is(key) && plainly_serializable(value, depth - 1)
         }),
         _ => true,
     }
@@ -681,7 +697,7 @@ pub fn parse_accounts(j: &Value) -> Result<World, FileError> {
     let mut world = World::default();
     for (id, law) in accts {
         let law = parse_law(law).map_err(|e| FileError(format!("account {id}: {e}")))?;
-        world.accounts.insert(id.clone(), law);
+        world.accounts.insert(as_is(id)?, law);
     }
     Ok(world)
 }
@@ -888,7 +904,7 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
         None => {}
         Some(Value::Object(kvs)) => {
             for (name, l) in kvs {
-                levels.insert(name.clone(), parse_level(l)?);
+                levels.insert(as_is(name)?, parse_level(l)?);
             }
         }
         Some(other) => return err(format!("\"levels\" must be an object, got {other}")),

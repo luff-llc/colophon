@@ -171,7 +171,7 @@ function readDraft(){
 }
 function preview(){
   const law = readDraft(); if (!law) return;
-  const r = call({op:"preview", world, target:$("dtarget").value, law, speakers:Object.keys(NAMES.keys)});
+  const r = call({op:"preview", now:Math.floor(Date.now()/1000), world, target:$("dtarget").value, law, speakers:Object.keys(NAMES.keys)});
   if (r.error){ $("pv").innerHTML = `<p class="err">${esc(r.error)}</p>`; return; }
   const items = r.changes.map(c => {
     const bits = [];

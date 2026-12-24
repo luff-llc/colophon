@@ -13,10 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use crate::file::{canonical, err, FileError, LARGEST};
+use crate::file::{canonical, err, grant_json, written_as_is, FileError, LARGEST};
 use crate::leaving::{may_leave, Departure, LeaveStatement};
 use crate::model::{
-    permits_at, permits_via, speaks, AccountId, KeyId, Law, Level, Link, Validator, World,
+    permits_at, permits_via, speaks, AccountId, Grant, KeyId, Law, Level, Link, Validator, World,
 };
 
 /// What the names of rules begin with. No key may have such a name. Lean: `rulePrefix`.
@@ -44,8 +44,6 @@ fn plain(v: &Value, left: usize) -> bool {
         Value::Number(n) => n.as_u64().is_some_and(|n| n <= LARGEST),
         Value::Array(vs) => left > 0 && vs.iter().all(|v| plain(v, left - 1)),
         Value::Object(m) => {
-            let written_as_is =
-                |name: &String| name.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\');
             left > 0
                 && m.iter()
                     .all(|(name, v)| written_as_is(name) && plain(v, left - 1))
@@ -358,8 +356,9 @@ pub fn ruled_leave(
     may(&[keys, &rules].concat()) && (may(keys) || !may(&rules))
 }
 
-/// A way to do something: who must hold it, and until when.
-type Way<'a> = (&'a Validator, Option<u64>);
+/// A way to do something: who must hold it, and the terms of the grant if it is one. A link or an
+/// amount asks for those too.
+type Way<'a> = (&'a Validator, String);
 
 /// These ways as text with every level of every account they lead to, or nothing if no rule stands
 /// anywhere in it.
@@ -383,7 +382,7 @@ fn written(w: &World, ways: Vec<Way>) -> String {
     let text = |v: &Validator| canonical(&crate::file::validator_json(v));
     let mut ways: Vec<String> = ways
         .into_iter()
-        .map(|(v, until)| format!("{} {until:?}", text(v)))
+        .map(|(v, terms)| format!("{} {terms}", text(v)))
         .collect();
     ways.sort();
     for (account, level) in reached.into_keys() {
@@ -399,27 +398,38 @@ fn written(w: &World, ways: Vec<Way>) -> String {
 /// changes. It looks at how the laws are written, so it may name an act for which nothing changes; it
 /// leaves none out.
 pub fn rules_moved(before: &World, after: &World) -> Vec<(AccountId, String)> {
-    type Doors = fn(&Law) -> &Validator;
+    type Doors = fn(&Law) -> Vec<&Validator>;
     let doors: [(&str, Doors); 4] = [
-        ("any act not listed", |law| law.validator(law.default_level)),
-        ("changing its law", |law| &law.amend),
-        ("cancelling a change", |law| &law.veto),
-        ("recovery", |law| &law.recovery),
+        ("any act not listed", |law| {
+            vec![law.validator(law.default_level)]
+        }),
+        ("changing its law", |law| vec![&law.amend]),
+        ("cancelling a change", |law| vec![&law.amend, &law.veto]),
+        ("recovery", |law| vec![&law.recovery]),
     ];
+    let terms = |g: &Grant| {
+        let mut j = grant_json(g);
+        if let Some(fields) = j.as_object_mut() {
+            fields.retain(|k, _| !["holder", "since", "acts"].contains(&k.as_str()));
+        }
+        canonical(&j)
+    };
     let by_act = |w: &World, account: &str, act: &str| {
         w.law(account).map_or(String::new(), |law| {
             let level = law.level_of(act);
-            let mut ways: Vec<Way> = vec![(law.validator(level), None)];
+            let mut ways: Vec<Way> = vec![(law.validator(level), String::new())];
             if level != Level::Amend {
                 let reaching = law.grants.iter().filter(|g| g.covers(level, act));
-                ways.extend(reaching.map(|g| (&g.holder, g.expires)));
+                ways.extend(reaching.map(|g| (&g.holder, terms(g))));
             }
             written(w, ways)
         })
     };
     let by_door = |w: &World, account: &str, door: Doors| {
-        w.law(account)
-            .map_or(String::new(), |law| written(w, vec![(door(law), None)]))
+        w.law(account).map_or(String::new(), |law| {
+            let ways = door(law).into_iter().map(|v| (v, String::new()));
+            written(w, ways.collect())
+        })
     };
     let laws = || before.accounts.iter().chain(&after.accounts);
     let acts: BTreeSet<String> = laws().flat_map(|(_, law)| law.named_acts()).collect();

@@ -317,6 +317,17 @@ impl Law {
             .collect()
     }
 
+    /// Would installing `new` leave every grant and every door as it is? The order of the grants
+    /// and the stamps an author wrote say nothing.
+    pub fn stays(&self, new: &Law) -> bool {
+        let sorted = |mut law: Law| {
+            law.revision = self.revision;
+            law.grants.sort_by(|a, b| a.id.cmp(&b.id));
+            law
+        };
+        sorted(self.install(new)) == sorted(self.clone())
+    }
+
     /// Is there a revision left to move to? A file holds none past 2^53 - 1, and a law nobody could
     /// read back would be worse than a refusal. Every way to change a law asks this first. An
     /// account starts at revision 0, so only a law written to begin near the end gets there.

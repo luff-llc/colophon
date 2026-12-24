@@ -201,17 +201,22 @@ fn refusal_text(s: &Store, law: &Law, act: &str) -> String {
 /// The model's warnings (`Tools.lean`, `Recovery.lean`) in words. Every law is legal; these are
 /// for the author.
 fn warning_lines(s: &Store, w: &World, target: &str) -> Vec<String> {
+    // What there is to say of changing a law at its last revision is that nothing does.
+    let last = w.law(target).is_some_and(|l| !l.can_change());
+    let note = "  note: this law has the last revision there is, so nothing changes it any more";
     colophon_law::model::warnings(w, target)
         .into_iter()
+        .filter(|x| !last || matches!(x, Warning::GrantToBareKey { .. } | Warning::NamesMissingAccount(_)))
         .map(|x| match x {
             Warning::GrantToBareKey { grant, key } => format!("  note: grant {grant} is held by the bare key {}; name its account so it follows key changes", s.key_name(&key)),
-            Warning::LawFrozen => "  note: nobody can ever change this law".to_owned(),
+            Warning::LawFrozen => "  note: nobody can ever amend this law".to_owned(),
             Warning::LawOpen => "  note: anyone at all can change this law".to_owned(),
             Warning::NamesMissingAccount(a) => format!("  note: it leans on {}, which does not exist here", short(&a)),
             Warning::ChangeWaitsOnRule => "  note: this law can be changed only when a rule says yes; if it says no, or cannot be run, nobody can change it".to_owned(),
             Warning::VetoOpen => "  note: anyone at all can cancel what is waiting (the veto is open)".to_owned(),
             Warning::LockedOut => "  note: no key named anywhere in this world can change this law, by amendment or recovery: locked out".to_owned(),
         })
+        .chain(last.then(|| note.to_owned()))
         .collect()
 }
 
@@ -342,9 +347,9 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             }
         }
         let amends = |law: &Law, w: &World| {
-            can(w, ks, &|w, ks| Speakers::compute(w, ks).speaks(ks, &law.amend))
+            can(w, ks, &|w, ks| law.can_change() && Speakers::compute(w, ks).speaks(ks, &law.amend))
         };
-        let is = amends(new_law, &aw);
+        let is = amends(&after.accounts[target], &aw);
         if is != amends(&old, &bw) {
             parts.push(
                 match is {
@@ -1050,7 +1055,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             let there = modules_of(&s, &t, &law).contains_key(&module.name);
             let next = with_module(&law, &module.mark(), grants).map_err(|e| FileError(e.0))?;
             s.keep_module(&document)?;
-            if next == law && law.amend_delay > 0 {
+            if law.amend_delay > 0 && law.stays(&next) {
                 note_module(&mut s, &t, a.who()?, &module.name, Some(module.digest.clone()))?;
                 println!("Installed {}. The law stays as it is.", module.name);
                 return Ok(());
@@ -1067,7 +1072,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                 return Err(FileError(format!("{target} has no module {name}")));
             }
             let next = without_module(&law, &mark(name)).map_err(|e| FileError(e.0))?;
-            if next == law && law.amend_delay > 0 {
+            if law.amend_delay > 0 && law.stays(&next) {
                 note_module(&mut s, &t, a.who()?, name, None)?;
                 println!("Removed {name}. It had no grants, so the law stays as it is.");
                 return Ok(());

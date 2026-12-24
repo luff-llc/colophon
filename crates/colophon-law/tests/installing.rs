@@ -528,3 +528,45 @@ fn a_name_that_begins_with_dashes_can_still_be_said() {
     w.ok(&["module", "remove", "--as", "ada", "--", "ada", "--scribe"]);
     assert_eq!(w.ok(&["module", "list", "ada"]), "");
 }
+
+#[test]
+fn a_module_that_went_in_after_a_wait_can_be_tied_to_its_document() {
+    let w = World::new("tied");
+    make_changes_wait(&w);
+    let file = changed(&w, |m| {
+        m["asks"].as_array_mut().expect("asks").remove(1);
+    });
+    assert!(w.no(&install(&file, &[])).contains("law propose"));
+    let mut law = w.law();
+    law["grants"] = serde_json::json!([{ "id": "module:scribe/read", "acts": ["notes.read"],
+        "holder": { "account": helper(&w), "level": "use" } }]);
+    change_after_the_wait(&w, &law);
+    assert!(w
+        .ok(&["module", "list", "ada"])
+        .contains("unknown document"));
+    let before = w.law();
+    w.ok(&install(&file, &[]));
+    assert!(!w
+        .ok(&["module", "list", "ada"])
+        .contains("unknown document"));
+    assert_eq!(w.law(), before);
+}
+
+/// The id of the account `helper`, as a grant to it names it.
+fn helper(w: &World) -> String {
+    let world = std::fs::read_to_string(w.0.join("world.json")).expect("the world");
+    let world: serde_json::Value = serde_json::from_str(&world).expect("JSON");
+    let accounts = world["accounts"].as_object().expect("accounts");
+    let found = accounts.iter().find(|(_, a)| a["name"] == "helper");
+    found.expect("helper").0.clone()
+}
+
+#[test]
+fn a_setting_nothing_would_use_is_refused() {
+    let w = World::new("unused");
+    let file = changed(&w, |m| {
+        m["asks"].as_array_mut().expect("asks").remove(1);
+    });
+    let out = w.no(&install(&file, &["--set", "hours.from=7h"]));
+    assert!(out.contains("nothing to set"), "{out}");
+}

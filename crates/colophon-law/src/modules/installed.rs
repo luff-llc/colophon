@@ -177,6 +177,15 @@ impl Module {
         if let Some(rule) = settings.keys().find(|r| !self.rules.contains_key(*r)) {
             return refuse(format!("{} brings no rule called {rule}", self.name));
         }
+        if let Some(rule) = settings
+            .keys()
+            .find(|r| self.asks.iter().all(|a| !a.rules.contains_key(*r)))
+        {
+            return refuse(format!(
+                "nothing {} asks for is held to its rule {rule}, so there is nothing to set",
+                self.name
+            ));
+        }
         let mut out = vec![];
         for a in &self.asks {
             let mut holder = actor.clone();
