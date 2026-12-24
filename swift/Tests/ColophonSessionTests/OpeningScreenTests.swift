@@ -20,6 +20,15 @@ import ColophonKitStorage
     private func add(_ title: String, to session: ColophonSession) async throws {
         _ = try await session.perform(try .saveLink(url: try #require(URL(string: "https://example.org/\(title)")), title: title), observed: session.observedRevision)
     }
+    /// A write asks for two saves of its own, one second and two seconds later. Both have run, or never will, so none
+    /// changes the files a test looks at, however slow the machine.
+    private func quiet(_ session: ColophonSession) async throws {
+        await session.drainSync()
+        let scheduler = await session.worker.configuration.scheduler
+        await scheduler.pause(session.resealJob)
+        await scheduler.settled(session.resealJob)
+        try await session.flushCheckpoint()
+    }
     /// A library this app made and left as a person leaves it, with its first rows kept.
     private func kept(_ fixture: DeviceLibraryFlowTests.Fixture) async throws -> (app: DeviceApp, flow: DeviceLibraryFlow, session: ColophonSession, library: String) {
         let app = fixture.app("Reader")
@@ -27,8 +36,7 @@ import ColophonKitStorage
         await flow.start()
         let session = try #require(flow.session)
         try await add("First", to: session)
-        // The save every write asks for a second later goes first, so none runs while a test looks at the files.
-        try await Task.sleep(for: .milliseconds(1_300))
+        try await quiet(session)
         await session.saveForNextOpen()
         // The flow adds the collections every app reads: that is the scope the rows are sealed for.
         return (flow.app, flow, session, try #require(session.libraryID))
@@ -89,6 +97,7 @@ import ColophonKitStorage
 
         // The state was saved again without rows (an older build does this): the rows left behind are of another saving.
         try await add("Second", to: session)
+        try await quiet(session)
         await session.worker.saveForNextOpen()
         #expect(await answer() == nil)
         // And saved again with them.
@@ -110,8 +119,8 @@ import ColophonKitStorage
         try await add("Second", to: session)
         #expect(session.namespaceRevisions["reading.saved"] != shown)
         session.stopSync()
-        // The save a second after the write has run; put back what a kill before it leaves.
-        try await Task.sleep(for: .seconds(2))
+        // The saves after the write have run; put back what a kill before them leaves.
+        try await quiet(session)
         for file in before { try file.bytes.write(to: folder.appendingPathComponent(file.name)) }
 
         #expect(await DeviceLibraryFlow.keptScreen(of: library, in: app) == rows)
