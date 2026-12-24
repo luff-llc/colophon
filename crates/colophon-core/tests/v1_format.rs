@@ -494,6 +494,30 @@ fn the_core_answers_every_law_case() {
     assert_eq!(seen, results, "every listed result has a case");
 }
 
+#[test]
+fn a_library_starts_with_the_entries_the_cases_say() {
+    let path = home().join("founding/genesis.json");
+    let built = cases::limits::founding(&format());
+    if writes("vectors") {
+        return std::fs::write(path, built).unwrap();
+    }
+    assert!(std::fs::read(path).unwrap() == built, "founding/genesis.json differs from what the generator builds");
+    let file: Value = serde_json::from_slice(&built).unwrap();
+    let now = parse_date(file["now"].as_str().unwrap()).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let objects = Objects { entries: vec![env_bytes(&case["entry"])], ..Objects::default() };
+        let verdict = verify_history(&objects, &Persisted::default(), now);
+        let got = match verdict.stop {
+            None if verdict.state.is_none() => "nothing read".to_owned(),
+            None => "ok".to_owned(),
+            Some(Stop::Held { .. }) => "held".to_owned(),
+            Some(Stop::Failed { failure, .. }) => failure.code(),
+            Some(Stop::Fork { .. }) => "fork".to_owned(),
+        };
+        assert_eq!(got, case["expect"], "{}", case["why"]);
+    }
+}
+
 /// Every file of every pinned suite, and the list itself, by SHA-256.
 fn digests(format: &Value) -> BTreeMap<String, String> {
     let root = repo();

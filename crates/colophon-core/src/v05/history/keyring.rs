@@ -5,6 +5,9 @@ use crate::v05::{malformed, require, Result, Unknown};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The most keys a keyring entry or a genesis names.
+pub const MAX_CONTROLLERS: usize = 64;
+
 /// A validated keyring.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Keyring {
@@ -50,12 +53,20 @@ impl Keyring {
     /// Parse and check a keyring under §6.2. `min_slots` is 1 at genesis, 0 after an
     /// activation drops slots.
     pub fn parse(value: Value, min_slots: usize) -> Result<Self> {
+        Self::parse_of(value, min_slots, MAX_CONTROLLERS)
+    }
+    /// The keyring a library keeps beside its law. It still names keys that are gone, which would
+    /// sooner or later leave no room for a new one, so how many it names is no reason to refuse it.
+    pub fn parse_kept(value: Value, min_slots: usize, v1: bool) -> Result<Self> {
+        Self::parse_of(value, min_slots, if v1 { usize::MAX } else { MAX_CONTROLLERS })
+    }
+    fn parse_of(value: Value, min_slots: usize, most: usize) -> Result<Self> {
         let raw = value.clone();
         let mut unknown = Unknown::default();
         let mut o = Obj::new(value, "keyring")?;
         let list = o.array("controllers")?;
         require(
-            (1..=64).contains(&list.len()),
+            (1..=most).contains(&list.len()),
             "keyring must have 1–64 controllers",
         )?;
         let mut controllers = BTreeMap::new();

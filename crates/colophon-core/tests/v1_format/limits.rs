@@ -1,0 +1,164 @@
+//! How much a library takes in: in a day, and over its life.
+
+use super::epochs::{adds, epoch_in, plain};
+use super::*;
+
+const DAY: i64 = 86_400;
+
+pub fn cases(out: &mut Out) {
+    keys_without_end(out);
+    a_day_of_a_key(out);
+    a_day_of_a_library(out);
+}
+
+fn founded_with(title: &'static str, rule: &'static str, signer: u64, account: u64) -> Case {
+    let rate = |entries: u64, bytes: u64| json!({"entries": entries, "bytes": bytes});
+    let rates = json!({"signer": rate(signer, 4_194_304), "account": rate(account, 16_777_216)});
+    let ring = Kr { policy: Some(policy_with(&[("rate", rates)])), ..Kr::default() };
+    let mut c = Case::founded(title, rule, &A, &["approve", "control"], ring);
+    c.now = 3 * DAY;
+    c
+}
+
+fn keys_without_end(out: &mut Out) {
+    let mut c = founded_with(
+        "A library whose only key was replaced seventy times",
+        "How many keys a library has had is never a reason to refuse the next one.",
+        1_024,
+        4_096,
+    );
+    let mut last = A.clone();
+    for n in 0..70 {
+        let new = derived(&format!("v1/again/{n}"));
+        let l = c.next(json!({"use": key(&new), "sensitive": key(&new), "amend": key(&new)}));
+        c.amend_with(&l, vec![descriptor(&new, "Next")], sg![last, new], 60 + n);
+        last = new;
+    }
+    c.answer(sg![last], "publish", 200, true);
+    c.answer(sg![A], "publish", 200, false);
+    c.write(out, "key-replaced-seventy-times");
+}
+
+const DAILY: &str = "In any 24 hours a key signs first at most as many entries, of at most as many bytes in all, as the policy the library was founded with says for a signer. The law entries and renewals of all keys together stay within what it says for the account. One more is malformed; it may be signed again later.";
+
+/// A change of law that says what the law says already.
+fn again(c: &Case, signers: &[&dyn Signer], at: i64) -> Value {
+    c.sign(&c.change("amend", &c.law.clone(), signers, at))
+}
+fn passes(c: &mut Case, signers: &[&dyn Signer], at: i64) {
+    let env = again(c, signers, at);
+    c.installed(env, &c.law.clone());
+}
+
+/// Either of two keys changes the law.
+fn of_two(c: &mut Case) {
+    let either = at_least(1, &[key(&*A), key(&*B)]);
+    let l = c.next(json!({"use": either, "sensitive": either, "amend": either}));
+    c.amend_with(&l, vec![descriptor(&B, "Other")], sg![A, B], 60);
+}
+
+fn a_day_of_a_key(out: &mut Out) {
+    let mut c = founded_with("A key signs as many entries as it may in a day", DAILY, 16, 256);
+    of_two(&mut c);
+    for n in 0..15 {
+        passes(&mut c, sg![A], 61 + n);
+    }
+    c.refuse(again(&c, sg![A], 80), "malformed");
+    c.refuse(plain(&c, "namespace.add", adds(epoch_in(&c, "notes", 1)), sg![A], 81), "malformed");
+    // Who signs beside another is not counted, and neither is the other key.
+    passes(&mut c, sg![B, A], 80);
+    c.refuse(again(&c, sg![A], 59 + DAY), "malformed");
+    // The first of them is a day old.
+    passes(&mut c, sg![A], 60 + DAY);
+    c.refuse(again(&c, sg![A], 60 + DAY), "malformed");
+    passes(&mut c, sg![A], 61 + DAY);
+    c.write(out, "a-day-of-a-key");
+}
+
+fn a_day_of_a_library(out: &mut Out) {
+    let mut c = founded_with("A library takes as many entries as it may in a day", DAILY, 40, 64);
+    of_two(&mut c);
+    for n in 0..63 {
+        let by: &dyn Signer = if n % 2 == 0 { &*A } else { &*B };
+        passes(&mut c, &[by], 61 + n);
+    }
+    c.refuse(again(&c, sg![B], 130), "malformed");
+    // Epoch keys count for their signer alone.
+    let made = epoch_in(&c, "notes", 1);
+    let check = made["check"].as_str().unwrap().to_owned();
+    let env = plain(&c, "namespace.add", adds(made), sg![B], 131);
+    c.accept(env);
+    c.epochs.insert("notes".into(), vec![check]);
+    c.refuse(again(&c, sg![B], 132), "malformed");
+    passes(&mut c, sg![B], 60 + DAY);
+    c.write(out, "a-day-of-a-library");
+}
+
+/// First entries, and whether a library may start with each.
+pub fn founding(format: &Value) -> Vec<u8> {
+    let now = 86_400;
+    let rule = "A library starts with one entry its first key signs. What it says of the library's policy stays for good, each number within its range. A field or a word this version does not have asks for a newer reader, and one dated more than 60 seconds ahead of the reader's clock is held.";
+    let mut chain = Chain::new();
+    let mut ring = keyring(vec![ctrl(&*A, &["approve", "control"], Some("Owner"), json!({}))], Kr::default());
+    ring["slots"][0]["controllers"] = json!([A.id]);
+    found(&mut chain, &ring, &A);
+    let good = body_json(&chain.envs[0]);
+    let mut cases = Vec::new();
+    let mut add = |why: &str, body: &Value, signer: &dyn Signer, expect: &str| {
+        let raw = canonical(body);
+        let entry = json!({"body": b64(&raw), "signature": signer.sig_item(&raw, None, PLAIN)["signature"]});
+        cases.push(json!({"why": why, "entry": entry, "expect": expect}));
+    };
+    let edit = |at: &str, v: Value| {
+        let mut body = good.clone();
+        let (parent, field) = at.rsplit_once('/').unwrap();
+        let parent = body.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        if v.is_null() { drop(parent.remove(field)) } else { drop(parent.insert(field.into(), v)) }
+        body
+    };
+    add("as every case founds one", &good, &*A, "ok");
+    add("another key signs", &good, &*B, "badSignature");
+    add("dated 60 seconds ahead", &edit("/issued", json!(ts(now + 60))), &*A, "ok");
+    add("dated 61 seconds ahead", &edit("/issued", json!(ts(now + 61))), &*A, "held");
+    let ranges = format["founding"]["policy"].as_object().unwrap().iter().map(|(f, r)| (format!("/{f}"), r));
+    let rates = format["founding"]["rate"].as_object().unwrap().iter().flat_map(|(who, limits)| {
+        limits.as_object().unwrap().iter().map(move |(f, r)| (format!("/rate/{who}/{f}"), r))
+    });
+    for (field, range) in ranges.chain(rates) {
+        let [least, most] = [0, 1].map(|i| range[i].as_u64().unwrap());
+        let at = format!("/keyring/policy{field}");
+        add(&format!("{field} at its least"), &edit(&at, json!(least)), &*A, "ok");
+        add(&format!("{field} at its most"), &edit(&at, json!(most)), &*A, "ok");
+        add(&format!("{field} above its most"), &edit(&at, json!(most + 1)), &*A, "malformed");
+        if least > 0 {
+            add(&format!("{field} below its least"), &edit(&at, json!(least - 1)), &*A, "malformed");
+        }
+        add(&format!("{field} left out"), &edit(&at, json!(null)), &*A, "malformed");
+    }
+    for (at, v, expect) in [
+        ("/label", json!(""), "malformed"),
+        ("/label", json!("x".repeat(201)), "malformed"),
+        ("/label", json!(null), "malformed"),
+        ("/note", json!("more"), "newerFormat"),
+        ("/keyring/note", json!("more"), "newerFormat"),
+        ("/keyring/policy/note", json!("more"), "newerFormat"),
+        ("/keyring/policy/rate/note", json!("more"), "newerFormat"),
+        ("/keyring/policy/rate/signer/note", json!("more"), "newerFormat"),
+        ("/keyring/policy/history", json!("nobody"), "newerFormat"),
+        ("/keyring/policy/history", json!("public"), "ok"),
+        ("/keyring/policy/memberRule", json!("two"), "newerFormat"),
+        ("/keyring/policy/primaryHome", json!(B.id), "malformed"),
+        ("/keyring/countBy", json!("hands"), "newerFormat"),
+        ("/keyring/threshold", json!(0), "malformed"),
+        ("/keyring/threshold", json!(2), "malformed"),
+        ("/keyring/addThreshold", json!(0), "malformed"),
+        ("/keyring/recoverThreshold", json!(1), "malformed"),
+        ("/keyring/vault/note", json!("more"), "malformed"),
+        ("/keyring/vault/agreement", good["keyring"]["vault"]["signing"].clone(), "malformed"),
+        ("/keyring/vault/signing", A.descriptor()["signing"].clone(), "malformed"),
+        ("/by", json!(B.id), "badSignature"),
+    ] {
+        add(&format!("{at} is {v}").chars().take(80).collect::<String>(), &edit(at, v), &*A, expect);
+    }
+    pretty(&json!({"rule": rule, "now": ts(now), "cases": cases}))
+}
