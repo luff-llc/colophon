@@ -111,7 +111,8 @@ class AndroidSessionTest {
         val second = session(medium, SoftwareKeys())
         try {
             first.create()
-            assertEquals("${first.state.value}", SessionPhase.Ready, first.phase)
+            // Watching may start a pass at any moment after the library is made.
+            assertTrue("${first.state.value}", first.phase in setOf(SessionPhase.Ready, SessionPhase.Refreshing))
             second.restore()
             first.refresh()
             // Approval spends a confirmed pairing (spec §7.3, §9.1): the owner scans the request the new device shows.

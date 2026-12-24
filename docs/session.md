@@ -156,7 +156,8 @@ that holds its own verified revocation is `denied`, as before.
   * **Six-digit code:** the joining device calls `beginJoinPairing()` and sends `commitment()` (with its request); the owner
     device's person starts the ceremony with `beginApproval(commitment:)` and sends back its `nonce`; the joining device's
     `receiveNonce(na:)` gives the reveal; `approvalCode(pairing:e:nb:)` gives the owner's digits; both screens show the same
-    six digits, the person confirms (`pairing.confirm()`) and the owner calls `approve(_:pairing:grant:)`. Different digits:
+    six digits, the person confirms (`pairing.confirm()`; in JavaScript and Kotlin
+    `confirmPairing(pairing)`, which also keeps the ledger at once) and the owner calls `approve(_:pairing:grant:)`. Different digits:
     `rejectPairing(_:)` on both devices. `abandonApproval(_:)` ends a ceremony the person cancelled.
   * **Check (JavaScript and Kotlin):** a request that came any other way than from the owner device's camera (a home, a
     message, a link, a pasted line) goes to `relayedRequest(bytes)`. It returns the request, its pairing and its `check`,

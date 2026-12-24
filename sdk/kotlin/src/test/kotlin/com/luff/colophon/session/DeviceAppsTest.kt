@@ -358,9 +358,15 @@ class DeviceAppsTest {
             owner.allow(onScreen)
             assertEquals(LibraryFlowNotice.CompareCheckFirst(onScreen.name), owner.notice.value)
             owner.confirmCheck(onScreen)
+            for (answer in listOf<suspend (DeviceAsking) -> Unit>(owner::allow, owner::refuse, owner::checksDiffer)) {
+                answer(onScreen.copy(request = "another"))
+                assertEquals(LibraryFlowNotice.CouldNotFinish, owner.notice.value, "not this request")
+            }
             owner.refuse(onScreen)
-            assertEquals(setOf<String>("records", "expires", "writes", "conditions"),
-                owner.shownTerms("""{"records":[],"services":[],"depth":1,"serves":["home"],"import":true,"expires":"x","writes":1,"conditions":[],"later":1}""").keys.toSet())
+            assertEquals(null, owner.notice.value, "the one on the screen was still there to answer")
+            val limits = """"conditions":[{"prefix":["args.slot","ci-"]}],"expires":"2027-01-01T00:00:00Z","records":[{"access":"write","kinds":["note"],"namespace":"notes"}],"writes":5"""
+            assertEquals(Json.parse("{$limits}"),
+                owner.shownTerms("""{$limits,"services":[],"depth":1,"serves":["home"],"import":true,"later":1}"""))
 
             // The screen doesn't list what a request asks to sign for, so Let In gives none of it, also with an end.
             val service = ServiceTerms("https://door.test/v1/provision", listOf("home.provision"))

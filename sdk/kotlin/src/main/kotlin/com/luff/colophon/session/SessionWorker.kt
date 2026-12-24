@@ -661,17 +661,19 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     suspend fun scanRequest(data: ByteArray): ScannedRequest = gated {
         if (engine == null) reconcile()
         val account = accountId ?: throw SessionError.NotReady()
+        val request = accessRequest(accountRequestInfo(data)) // before the ceremony: one that can't be read holds up no other
         val at = nowMs
         val pairing = withLedger(account) { AccountPairing.scanRequest(account, data, it, at) }
-        ScannedRequest(accessRequest(accountRequestInfo(data)), pairing)
+        ScannedRequest(request, pairing)
     }
     /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
     suspend fun relayedRequest(data: ByteArray): RelayedRequest = gated {
         if (engine == null) reconcile()
         val account = accountId ?: throw SessionError.NotReady()
+        val request = accessRequest(accountRequestInfo(data)) // before the ceremony: one that can't be read holds up no other
         val at = nowMs
         val pairing = withLedger(account) { AccountPairing.relayedRequest(account, data, it, at) }
-        RelayedRequest(accessRequest(accountRequestInfo(data)), pairing, pairing.digits())
+        RelayedRequest(request, pairing, pairing.digits())
     }
 
     // Owner operations

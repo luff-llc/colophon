@@ -745,9 +745,10 @@ export class SessionWorker {
       if (!this.engine) await this.reconcile();
       const account = this.accountId;
       if (account === undefined) throw new SessionError('notReady');
+      const request = accessRequest(plain<RequestInfo>(glue.account_request_info(data))); // before the ceremony: one that can't be read holds up no other
       const at = BigInt(this.nowMs);
       const pairing = await this.withLedger(account, limiter => glue.AccountPairing.scan_request(account, data, limiter, at));
-      return { request: accessRequest(plain<RequestInfo>(glue.account_request_info(data))), pairing };
+      return { request, pairing };
     });
   }
   /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
@@ -756,9 +757,10 @@ export class SessionWorker {
       if (!this.engine) await this.reconcile();
       const account = this.accountId;
       if (account === undefined) throw new SessionError('notReady');
+      const request = accessRequest(plain<RequestInfo>(glue.account_request_info(data))); // before the ceremony: one that can't be read holds up no other
       const at = BigInt(this.nowMs);
       const pairing = await this.withLedger(account, limiter => glue.AccountPairing.relayed_request(account, data, limiter, at));
-      return { request: accessRequest(plain<RequestInfo>(glue.account_request_info(data))), pairing, check: pairing.digits() };
+      return { request, pairing, check: pairing.digits() };
     });
   }
 

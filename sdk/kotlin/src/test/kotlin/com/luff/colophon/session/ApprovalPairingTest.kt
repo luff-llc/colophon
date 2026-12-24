@@ -187,6 +187,15 @@ class ApprovalPairingTest {
         } finally { again.session.shutdown(); first.close(); second.close() }
     }
 
+    /** Bytes that are no request start no ceremony, so the next one isn't held up. */
+    @Test fun aRequestThatCannotBeReadHoldsUpNoOther() = runBlocking<Unit> {
+        val (first, second) = world()
+        try {
+            repeat(6) { assertFails { first.session.relayedRequest("{}".toByteArray()) } }
+            first.session.rejectPairing(first.session.relayedRequest(second.session.exportRequest()).pairing)
+        } finally { first.close(); second.close() }
+    }
+
     /** Many starts through one session (its worker serializes them; the core lets one live) get one nonce. */
     @Test fun manyStartsThroughOneSessionYieldOneNonce() = runBlocking<Unit> {
         val (first, second) = world()

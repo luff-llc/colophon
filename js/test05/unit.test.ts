@@ -1169,6 +1169,13 @@ describe('approval and pairing', () => {
     first.close(); second.close(); again.close();
   });
 
+  test('a request that cannot be read holds up no other', async () => {
+    const { first, second } = await ledgerWorld();
+    for (let n = 0; n < 6; n++) await expect(first.session.relayedRequest(new TextEncoder().encode('{}'))).rejects.toThrow();
+    await first.session.rejectPairing((await first.session.relayedRequest(await second.session.exportRequest())).pairing);
+    first.close(); second.close();
+  });
+
   test('many starts through one session yield one nonce (its worker serializes them; the core lets one live)', async () => {
     const { first, second } = await ledgerWorld();
     const commitments: Uint8Array[] = [];
