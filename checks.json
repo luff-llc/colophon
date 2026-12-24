@@ -58,6 +58,7 @@
       "definedBy": [
         "checks.json",
         "scripts/test-format.sh",
+        "scripts/fuzz-format.sh",
         "conformance/1.0/",
         "crates/colophon-law/conformance/",
         "crates/colophon-core/tests/v1_format.rs",

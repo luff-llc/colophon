@@ -566,13 +566,21 @@ pub(crate) fn snapshot_lock(dir: &MemberDir) -> CliResult<MemberLock> {
     let file = File::from(fd);
     file.try_lock_shared()
         .map_err(|_| CliError::local("the source member is in use"))?;
-    Ok(MemberLock { _file: file })
+    Ok(MemberLock { file })
 }
 
 /// The exclusive lock a process holds while it acts as a member. Dropped, it is released.
 #[derive(Debug)]
 pub struct MemberLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for MemberLock {
+    /// Said outright, because closing the file is not enough: a program started meanwhile by
+    /// another thread has a copy of it until it runs, and the copy would keep the lock.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Take the member's lock without waiting: a second process acting as the same member is
@@ -591,7 +599,7 @@ pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
             let _ = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| {
                 write!(file, "{} {since} {}", std::process::id(), running_command())
             });
-            Ok(MemberLock { _file: file })
+            Ok(MemberLock { file })
         }
         Err(std::fs::TryLockError::WouldBlock) => {
             use std::io::Read;
@@ -658,7 +666,7 @@ pub fn owner_run_lock(owner: &MemberDir) -> CliResult<MemberLock> {
     let d = owner.open(true)?;
     let file = d.lock("run-lock")?;
     match file.try_lock() {
-        Ok(()) => Ok(MemberLock { _file: file }),
+        Ok(()) => Ok(MemberLock { file }),
         Err(std::fs::TryLockError::WouldBlock) => Err(CliError::local(
             "another owner command is changing this library: run this one when it has finished",
         )),
@@ -848,6 +856,19 @@ mod tests {
         assert!(!valid_store_path("a/./b"));
         assert!(!valid_store_path("a/.hidden"));
         assert!(!valid_store_path(""));
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_while_a_program_being_started_still_has_a_copy_of_it() {
+        let d = MemberDir::new(&scratch("lock-copy"), ACCT, "agent").unwrap();
+        for take in [lock, owner_run_lock] {
+            let held = take(&d).unwrap();
+            let copy = held.file.try_clone().unwrap();
+            assert!(take(&d).is_err());
+            drop(held);
+            drop(take(&d).unwrap());
+            drop(copy);
+        }
     }
 
     #[test]

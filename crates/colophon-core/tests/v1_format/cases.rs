@@ -128,6 +128,14 @@ fn cast() -> Vec<Box<dyn Signer>> {
         Box::new(passkey()),
     ]
 }
+/// Whoever signs anything in the cases.
+pub fn everyone() -> Vec<Box<dyn Signer>> {
+    let names = ["home", "other-home", "late", "stranger", "app/next", "hands/first", "hands/second"];
+    let mut all = cast();
+    all.push(Box::new(AGENT_K.clone()));
+    all.extend(names.map(|name| Box::new(derived(&format!("v1/{name}"))) as Box<dyn Signer>));
+    all
+}
 fn passkey() -> Authenticator {
     Authenticator::new("v1/passkey", "id.example", json!({}))
 }
@@ -855,10 +863,12 @@ fn keys(out: &mut Out) {
         vec![with(&good, json!({"roles": ["owner"]}))],
         vec![with(&good, json!({"roles": ["control", "approve"]}))],
         vec![with(&good, json!({"roles": ["sign"]}))],
+        vec![with(&good, json!({"roles": ["sign"], "audiences": [AUD]}))],
         vec![with(&good, json!({"audiences": [AUD]}))],
         vec![with(&good, json!({"verification": true}))],
         vec![with(&good, json!({"holder": ""}))],
         vec![with_key(&good, json!({"agreement": good["key"]["signing"]}))],
+        vec![with_key(&good, json!({"agreement": ""}))],
         vec![with_key(&pass, json!({"rp": "ID.example"}))],
         vec![with_key(&pass, json!({"credential": ""}))],
         vec![with_key(&pass, json!({"origins": []}))],
@@ -2169,7 +2179,13 @@ fn approvers(out: &mut Out) {
     grants.push(member_grant(&late));
     let mut e = c.change("proposeRecovery", &wanted, sg![b], 120);
     e.keys = vec![descriptor(&new_owner, "New phone")];
-    e.fields["members"] = json!([asks(&c.id(), &late, &late_agree, reads(90_000))]);
+    // The same member twice, and two members with one agreement key: it could never take effect.
+    let brings = asks(&c.id(), &late, &late_agree, reads(90_000));
+    for other in [brings.clone(), asks(&c.id(), &AGENT_K, &late_agree, reads(90_000))] {
+        e.fields["members"] = json!([brings, other]);
+        c.refuse(c.sign(&e), "malformed");
+    }
+    e.fields["members"] = json!([brings]);
     let p = c.sign(&e);
     c.accept(p.clone());
     c.waiting.push(sha(&body_of(&p)));

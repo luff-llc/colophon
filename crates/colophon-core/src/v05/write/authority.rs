@@ -300,6 +300,8 @@ fn immediate_rule(
             Ok(state.immediate_signature_rule(kind.name()))
         }
         Kind::Keyring { .. } | Kind::Vault { .. } | Kind::Suspend { .. } if state.adopted() => {
+            let alone = !state.is_v1() || !matches!(kind, Kind::Vault { .. }) || signers.len() == 1;
+            require(alone, "vault: one signer")?;
             state.check_immediate_votes(kind.name(), signers, issued_ms)?;
             Ok(if matches!(kind, Kind::Suspend { .. }) {
                 AuthorityRule::Suspend
@@ -2468,8 +2470,12 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
                 .as_deref()
                 .map(|e| crate::v05::encoding::date(e, "expires"))
                 .transpose()?;
-            let act = state.renew_act(ends.is_some(), signers, issued_ms)?;
-            state.check_extension(act, signers, issued_ms, member(id)?, ends, &[], None)?;
+            let known = member(id)?;
+            // As in the fold: shares alone need nobody to have let the member in.
+            if !state.is_v1() || ends.is_some() {
+                let act = state.renew_act(ends.is_some(), signers, issued_ms)?;
+                state.check_extension(act, signers, issued_ms, known, ends, &[], None)?;
+            }
         }
         Kind::Widen {
             member: id,

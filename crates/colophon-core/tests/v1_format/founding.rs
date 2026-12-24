@@ -57,6 +57,12 @@ fn given_twice(out: &mut Out) {
         .find(|bad| env_bytes(bad) < env_bytes(&genesis))
         .unwrap();
     c.refuse(bad, "badSignature");
+    // And one that somebody else signed too.
+    let over = body_json(&genesis);
+    let both = (0..200)
+        .map(|n| c.seal(&over, &[&*A, &derived(&format!("v1/nobody/{n}"))], PLAIN))
+        .find(|both| env_bytes(both) < env_bytes(&genesis));
+    c.refuse(both.unwrap(), "badSignature");
     c.write(out, "entry-given-twice");
 }
 
@@ -136,6 +142,10 @@ fn waits_need_a_home(out: &mut Out) {
     c.refuse(lets_in(&c, &at_amend, &item), "malformed");
     let elsewhere = edit(&|g| if g["id"] == format!("home:{}", home.id) { g["id"] = json!("orders") });
     c.refuse(lets_in(&c, &elsewhere, &item), "malformed");
+    // Its member grant reaches less than the level the law gives membership.
+    let mut short = edit(&|g| if g["id"] == home.id.as_str() { g["reach"] = json!("use") });
+    short["levels"]["member"] = json!("sensitive");
+    c.refuse(lets_in(&c, &short, &item), "malformed");
     // The wait and the home it needs may come together.
     let env = lets_in(&c, &law, &item);
     c.installed(env, &law);
@@ -159,6 +169,16 @@ fn waits_need_a_home(out: &mut Out) {
     };
     c.refuse(swaps(&c, serves.clone(), &ends), "malformed");
     c.refuse(swaps(&c, serves.clone(), &carries), "malformed");
+    // Who comes in has its member grant in the same law, though the home before it stays.
+    c.refuse(
+        swaps(&c, serves.clone(), &|mut law, other| {
+            let grants = law["grants"].as_array_mut().unwrap();
+            grants.retain(|g| g["id"] != other.id.as_str());
+            grants.extend([grant(&format!("home:{}", home.id), key(&home), &["home.carry", "home.order"]), member_grant(&home)]);
+            law
+        }),
+        "malformed",
+    );
     c.refuse(swaps(&c, with(&serves, json!({"expires": ts(90_000)})), &|law, _| law), "malformed");
     c.accept(swaps(&c, serves.clone(), &|law, _| law));
     // Without a wait the home may go.

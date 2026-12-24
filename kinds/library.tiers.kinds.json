@@ -1,0 +1,22 @@
+[
+  {
+    "name": "tier",
+    "version": 2,
+    "merge": "replace",
+    "maxBytes": 1024,
+    "required": ["tier"],
+    "fields": { "tier": { "type": "string", "max": 16 } },
+    "rules": {
+      "writers": { "tier": ["controllers"] },
+      "transitions": {
+        "tier": {
+          "": ["local", "public", "tailnet", "tunnel"],
+          "local": ["public", "tailnet", "tunnel"],
+          "public": ["local", "tailnet", "tunnel"],
+          "tailnet": ["local", "public", "tunnel"],
+          "tunnel": ["local", "public", "tailnet"]
+        }
+      }
+    }
+  }
+]

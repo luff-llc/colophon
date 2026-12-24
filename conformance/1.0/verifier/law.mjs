@@ -12,7 +12,7 @@ export const need = (ok, why, code = "malformed") => {
 };
 
 export const LEVELS = ["use", "sensitive", "amend"];
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+export const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isNat = (v) => Number.isSafeInteger(v) && v >= 0;
 
 /** An object with every `required` field, and no field outside `required` and `optional`. */
@@ -34,11 +34,12 @@ export function canonical(v) {
 }
 export const same = (a, b) => canonical(a) === canonical(b);
 
-/** Objects and lists inside one another, the outermost counted. */
-const NESTING = 16;
-/** Plain JSON that every reader reads alike: whole numbers, none negative, and not nested too deep. */
-export const isPlain = (v, left = NESTING) => (typeof v === "number" ? isNat(v)
-  : v === null || typeof v !== "object" || (left > 0 && Object.values(v).every((x) => isPlain(x, left - 1))));
+/** Objects and lists inside one another, the outermost counted: in a rule's settings or its document, and in a law. */
+const [NESTING, DEEPEST] = [16, 64];
+/** Plain JSON that every reader reads alike: whole numbers, none negative, no name that needs an escape, not too deep. */
+export const isPlain = (v, left = NESTING) => (typeof v === "number" ? isNat(v) : v === null || typeof v !== "object" ||
+  (left > 0 && Object.entries(v).every(([name, x]) =>
+    JSON.stringify(name).length === name.length + 2 && isPlain(x, left - 1))));
 /** A rule speaks beside the keys, under a name made of its digest and its settings. */
 const VOICE = "rule:";
 export const voiceOf = ({ rule, with: settings }) => VOICE + canonical({ rule, with: settings });
@@ -91,7 +92,7 @@ export const isShallow = (v, left) => v === null || typeof v !== "object" ||
 export function readLaw(file) {
   need(isObject(file), "a law is an object");
   // In any version, so that no reader runs out of room before it knows which one this is.
-  need(isShallow(file, 64), "nested too deep");
+  need(isPlain(file, DEEPEST), "a number that is not whole, a name that needs an escape, or nested too deep");
   if ("version" in file) {
     need(isNat(file.version) && file.version > 0, "version");
     need(file.version === 1, `law version ${file.version}`, "newerFormat");
@@ -120,6 +121,7 @@ export function readLaw(file) {
     return g;
   });
   need(new Set(law.grants.map((g) => g.id)).size === law.grants.length, "two grants with one id");
+  need(isShallow(law, DEEPEST), "nested too deep with everything written out");
   return law;
 }
 

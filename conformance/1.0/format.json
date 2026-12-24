@@ -318,7 +318,8 @@
     "foundingNonce": 128,
     "retainedHeads": 16,
     "largestInteger": 9007199254740991,
-    "nesting": 64
+    "nesting": 64,
+    "namespaces": 64
   },
   "suites": [
     "conformance/0.5",
