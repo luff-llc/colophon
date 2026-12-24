@@ -361,6 +361,13 @@ pub(crate) fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> 
         .collect()
 }
 
+/// The acts a grant or an ask names. Each may stand as a field name in `levels`, so it is written as
+/// it is everywhere: whatever a grant names can be given a level. Lean: `parseAct`.
+pub(crate) fn act_names(j: Option<&Value>) -> Result<Vec<String>, FileError> {
+    let acts = str_list(j.unwrap_or(&Value::Null), "\"acts\"")?;
+    acts.iter().map(|act| as_is(act)).collect()
+}
+
 pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     let m = obj(j, "a grant")?;
     only_fields(
@@ -392,11 +399,7 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
             .ok_or_else(|| FileError("a grant needs a \"holder\"".into()))?,
         DEEPEST - 3,
     )?;
-    let acts = str_list(
-        m.get("acts")
-            .ok_or_else(|| FileError("a grant needs \"acts\"".into()))?,
-        "\"acts\"",
-    )?;
+    let acts = act_names(m.get("acts"))?;
     let pass_on = match m.get("passOn") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -893,6 +896,12 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
         ],
         "a layer",
     )?;
+    if let Some(v) = m.get("version") {
+        let n = nat(v, "\"version\"")?;
+        if n != LANGUAGE_VERSION {
+            return err(format!("version {n} is not readable here"));
+        }
+    }
     let v = |k: &str| m.get(k).map(parse_validator).transpose();
     let n = |k: &str| m.get(k).map(|x| nat(x, k)).transpose();
     let mut levels = BTreeMap::new();
@@ -942,14 +951,7 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
 /// Lean `LawFile.lean`: `readLayer`: as strictly as a law; a later version is not read.
 pub fn read_layer(text: &str) -> Result<crate::model::Layer, FileError> {
     scan(text, DEEPEST)?;
-    let j = parse_strict(text)?;
-    if let Some(v) = j.as_object().and_then(|m| m.get("version")) {
-        let n = nat(v, "\"version\"")?;
-        if n == 0 || n > LANGUAGE_VERSION {
-            return err(format!("version {n} is not readable here"));
-        }
-    }
-    parse_layer(&j)
+    parse_layer(&parse_strict(text)?)
 }
 
 /// Lean `LawFile.lean`: `resolveTexts`: read layers, nearest first, and fold them into one law;

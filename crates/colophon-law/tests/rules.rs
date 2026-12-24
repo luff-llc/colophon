@@ -14,8 +14,8 @@ use colophon_law::model::{
 use colophon_law::modules::installed::{with_module, without_module};
 use colophon_law::modules::Refused;
 use colophon_law::rules::{
-    ruled_at, ruled_leave, ruled_speaks, ruled_via, rules_moved, turned, turns_on, Answer, RuleUse,
-    Says,
+    edited, ruled_at, ruled_leave, ruled_speaks, ruled_via, rules_moved, turned, turns_on, Answer,
+    RuleUse, Says,
 };
 use colophon_law::sealing::readers;
 use colophon_law::signed::new_keys_proven;
@@ -207,7 +207,7 @@ fn every_vector_about_rules_and_modules_matches_the_lean_model() {
         .iter()
         .map(|(n, w)| (n.clone(), parse_accounts(w).expect("world reads")))
         .collect();
-    let count = check(include_str!("../conformance/rules.jsonl"), &worlds);
+    let count = check(include_str!("../conformance/rules.jsonl"), Some(&worlds));
     assert!(count >= 3_252, "expected the full set, read {count}");
 }
 
@@ -215,14 +215,11 @@ fn every_vector_about_rules_and_modules_matches_the_lean_model() {
 /// here, and `node tools/attack.mjs --write FILE` beside the model writes more.
 #[test]
 fn random_worlds_and_broken_files_get_the_answers_of_the_other_readers() {
-    let kept = check(
-        include_str!("../conformance/attack.jsonl"),
-        &BTreeMap::new(),
-    );
+    let kept = check(include_str!("../conformance/attack.jsonl"), None);
     assert!(kept >= 1_000, "expected the kept ones, read {kept}");
     if let Some(file) = std::env::var_os("COLOPHON_LAW_ATTACK") {
         let lines = std::fs::read_to_string(file).expect("the lines");
-        let read = check(&lines, &BTreeMap::new());
+        let read = check(&lines, None);
         assert!(read > kept, "only {read} lines");
         println!("{read} lines agree");
     }
@@ -279,7 +276,7 @@ fn same_law(law: &Law, old: &Law, v: &Value) {
     assert_eq!(Some(&json!(installed)), v.get("installed"), "{v}");
 }
 
-fn check(lines: &str, worlds: &BTreeMap<String, World>) -> usize {
+fn check(lines: &str, worlds: Option<&BTreeMap<String, World>>) -> usize {
     let (mut count, mut wrong, mut laws) = (0, vec![], None);
     for line in lines.lines() {
         let v: Value = serde_json::from_str(line).expect("line reads");
@@ -287,6 +284,8 @@ fn check(lines: &str, worlds: &BTreeMap<String, World>) -> usize {
             laws = Some(parse_accounts(&v["laws"]).expect("world reads"));
             continue;
         }
+        // a file without worlds beside it holds each before the lines about it
+        assert_eq!(worlds.is_none(), laws.is_some(), "{v}");
         let got = if v["kind"] == "ruleText" {
             json!(rule_text(&text(&v["text"])))
         } else if v["kind"] == "lawread" {
@@ -310,6 +309,7 @@ fn check(lines: &str, worlds: &BTreeMap<String, World>) -> usize {
         } else {
             answer(
                 worlds
+                    .expect("worlds")
                     .get(v["world"].as_str().unwrap_or_default())
                     .unwrap_or(&World::default()),
                 &v,
@@ -450,4 +450,56 @@ fn a_module_that_says_when_it_began_elsewhere_goes_into_a_young_law() {
     let next = with_module(&old, "module:m/", vec![grant.expect("a grant")]).expect("goes in");
     assert_eq!(next.grants[0].since, 0);
     assert_eq!(parse_law(&law_json(&next)).expect("a file holds it"), next);
+}
+
+#[test]
+fn a_preview_names_what_no_question_about_who_may_shows() {
+    let law = |levels: Value, grants: Value| {
+        parse_law(&json!({ "use": "nobody", "sensitive": "nobody", "amend": "nobody", "defaultLevel": "use",
+            "levels": levels, "grants": grants }))
+        .expect("a law")
+    };
+    let g = |id: &str, more: Value| {
+        let mut g = json!({ "id": id, "holder": { "key": "k" }, "acts": ["pay"] });
+        g.as_object_mut()
+            .expect("fields")
+            .extend(more.as_object().expect("fields").clone());
+        g
+    };
+    let old = law(
+        json!({}),
+        json!([g("a", json!({ "cap": 10 })), g("b", json!({}))]),
+    );
+    for new in [
+        law(
+            json!({}),
+            json!([g("a", json!({ "cap": 20 })), g("b", json!({}))]),
+        ),
+        law(
+            json!({}),
+            json!([g("b", json!({})), g("a", json!({ "cap": 10 }))]),
+        ),
+        law(
+            json!({}),
+            json!([
+                g("a", json!({ "cap": 10, "passOn": true })),
+                g("b", json!({}))
+            ]),
+        ),
+        law(
+            json!({ "pay": "sensitive" }),
+            json!([g("a", json!({ "cap": 10 })), g("b", json!({}))]),
+        ),
+    ] {
+        assert_eq!(edited(&old, &new), ["pay"]);
+    }
+    assert_eq!(edited(&old, &old), [""; 0]);
+}
+
+#[test]
+fn a_layer_of_another_version_is_read_from_no_object_either() {
+    for (version, fine) in [(0, false), (1, true), (2, false)] {
+        let layer = json!({ "version": version, "use": "nobody" });
+        assert_eq!(colophon_law::file::parse_layer(&layer).is_ok(), fine);
+    }
 }

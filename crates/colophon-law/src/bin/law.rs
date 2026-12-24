@@ -28,7 +28,7 @@ use colophon_law::model::{
 use colophon_law::modules::installed::{installed, mark, with_module, without_module, Module};
 use colophon_law::modules::without_holder;
 use colophon_law::rules::{
-    ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
+    edited, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
 };
 use colophon_law::show::{mermaid, rule_text, validator_text, Names};
 use colophon_law::store::{now, short, Store};
@@ -371,6 +371,17 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     if !moved.is_empty() {
         lines.push(format!("  may be decided by other rules, or other settings: {}", moved.join(", ")));
     }
+    let edited = edited(&old, new_law);
+    if !edited.is_empty() {
+        lines.push(format!(
+            "  decided otherwise, so amounts, links and signed statements may fare differently: {}",
+            edited.join(", ")
+        ));
+    }
+    if old.prove_new_keys != new_law.prove_new_keys {
+        let is = if new_law.prove_new_keys { "must" } else { "need not" };
+        lines.push(format!("  new keys {is} prove that they are held"));
+    }
     if lines.is_empty() {
         lines.push("  nothing changes for any key, alone or all together".into());
     }
@@ -654,6 +665,13 @@ fn show(s: &Store, id: &str) {
         );
     }
     for p in s.proposals.iter().filter(|p| p.target == id) {
+        if p.revision != law.revision {
+            println!(
+                "  void      a change proposed at {} against revision {}: the law has moved since",
+                p.made_at, p.revision
+            );
+            continue;
+        }
         println!(
             "  waiting   a change proposed at {} against revision {}, takes effect from {}",
             p.made_at,
@@ -1079,6 +1097,9 @@ fn run(a: &Args) -> Result<(), FileError> {
                 println!("{l}");
             }
             let old = law_of(&s, &t)?;
+            if !old.can_change() {
+                return Ok(());
+            }
             println!(
                 "Adopting it asks for {}{}.",
                 validator_text(&old.amend, &N(&s)),

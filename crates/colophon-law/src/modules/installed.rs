@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{refuse, Refused};
-use crate::file::{canonical, check_law, name, only_fields, parse_level, str_list, FileError};
+use crate::file::{act_names, canonical, check_law, name, only_fields, parse_level, FileError};
 use crate::model::{Act, Grant, Law, Level, Validator};
 use crate::rules::{RuleDocument, RuleUse};
 
@@ -81,7 +81,7 @@ fn ask(j: &Value, rules: &BTreeMap<String, RuleDocument>) -> Result<Ask, FileErr
     only_fields(m, &["id", "acts", "passOn", "reach", "rules"], "an ask")?;
     let id = name(m.get("id").unwrap_or(&Value::Null), "an ask's \"id\"")?;
     plain_name(&id)?;
-    let acts = str_list(m.get("acts").unwrap_or(&Value::Null), "\"acts\"")?;
+    let acts = act_names(m.get("acts"))?;
     let pass_on = match m.get("passOn") {
         None => false,
         Some(Value::Bool(b)) => *b,

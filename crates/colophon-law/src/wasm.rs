@@ -12,7 +12,7 @@ use crate::file::{
     law_json, parse_accounts, parse_json, parse_law, read_law, validator_json, FileError,
 };
 use crate::model::{self, AccountId, Because, KeyId, Level, World};
-use crate::rules::{ruled_speaks, rules_moved, settle, turned, Answer};
+use crate::rules::{edited, ruled_speaks, rules_moved, settle, turned, Answer};
 use crate::show::{mermaid, validator_text, Names};
 
 const LAST: &str = "this law has the last revision there is, so nothing changes it any more";
@@ -91,6 +91,23 @@ fn now(j: &Value) -> Result<u64, FileError> {
 
 fn world(j: &Value) -> Result<World, FileError> {
     parse_accounts(&j["world"])
+}
+
+/// What a change of this law decides otherwise though no key gains or loses an act by it.
+fn told_apart(old: &model::Law, new: &model::Law) -> Vec<String> {
+    let mut out = edited(old, new);
+    for (what, was, is) in [
+        ("a change waits", old.amend_delay, new.amend_delay),
+        ("a recovery waits", old.recovery_delay, new.recovery_delay),
+    ] {
+        if was != is {
+            out.push(format!("{what} {is}s, not {was}s"));
+        }
+    }
+    if old.prove_new_keys != new.prove_new_keys {
+        out.push("whether new keys must prove that they are held".into());
+    }
+    out
 }
 
 fn world_json(w: &World) -> Value {
@@ -231,6 +248,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
                 .map(|(account, what)| format!("{what}{}", on(&account)))
                 .collect();
             Ok(json!({"changes": out, "adoptionAsks": validator_text(&old.amend, &names), "rulesMoved": moved,
+                "edited": told_apart(old, &new_law), "linksEnd": old.restamped(&new_law),
                 "last": !after.accounts[&t].can_change()}))
         }
         "amend" => {

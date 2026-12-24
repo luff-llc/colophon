@@ -385,7 +385,6 @@ fn written(w: &World, ways: Vec<Way>) -> String {
         .into_iter()
         .map(|(v, terms)| format!("{} {terms}", text(v)))
         .collect();
-    ways.sort();
     for (account, level) in reached.into_keys() {
         let door = w.accounts[&account].validator(level);
         ways.push(format!("{account:?} {} {}", level.name(), text(door)));
@@ -473,6 +472,28 @@ pub fn turned(before: &World, after: &World, keys: &[KeyId]) -> Vec<(AccountId, 
     out
 }
 
+/// The acts this change of one law decides otherwise in a way that asking who may do them cannot
+/// show: the act's level, and all a grant says beside its acts, in the order in which grants pay.
+/// Amounts, links and signed statements turn on those.
+pub fn edited(old: &Law, new: &Law) -> Vec<String> {
+    let acts: BTreeSet<String> = [old, new].into_iter().flat_map(Law::named_acts).collect();
+    let decided = |law: &Law, act: &str| {
+        let mut grants: Vec<Grant> = law.grants.clone();
+        grants.retain(|g| g.acts.iter().any(|a| a == act));
+        for g in &mut grants {
+            g.acts.clear();
+            g.since = 0;
+        }
+        (law.level_of(act), grants)
+    };
+    let mut out: Vec<String> = acts.into_iter().collect();
+    out.retain(|act| decided(old, act) != decided(new, act));
+    if old.default_level != new.default_level {
+        out.push(UNLISTED.to_owned());
+    }
+    out
+}
+
 /// What may be decided by other rules in `after` than in `before`: another rule, other settings, or
 /// the same one standing somewhere else, here or in an account this one leans on. For each, the
 /// account and what, in words, for a preview: no reader can say from the laws alone what this
@@ -482,14 +503,14 @@ pub fn rules_moved(before: &World, after: &World) -> Vec<(AccountId, String)> {
     let terms = |g: &Grant| {
         let mut j = grant_json(g);
         if let Some(fields) = j.as_object_mut() {
-            fields.retain(|k, _| !["holder", "since"].contains(&k.as_str()));
+            fields.retain(|k, _| k != "holder");
         }
         canonical(&j)
     };
     let by_act = |w: &World, account: &str, act: &str| {
         w.law(account).map_or(String::new(), |law| {
             let level = law.level_of(act);
-            let mut ways: Vec<Way> = vec![(law.validator(level), String::new())];
+            let mut ways: Vec<Way> = vec![(law.validator(level), level.name().to_owned())];
             if level != Level::Amend {
                 let reaching = law.grants.iter().filter(|g| g.covers(level, act));
                 ways.extend(reaching.map(|g| (&g.holder, terms(g))));
