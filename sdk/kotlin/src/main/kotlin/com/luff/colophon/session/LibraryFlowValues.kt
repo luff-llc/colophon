@@ -50,6 +50,14 @@ sealed class LibraryFlowNotice {
     data object HomeCannotRemove : LibraryFlowNotice()
     /** The last key that changes keys can't be removed. */
     data object LastKey : LibraryFlowNotice()
+    /** This app's own key is a key of the library now. */
+    data object BecameKey : LibraryFlowNotice()
+    /** No passkey is held here and no computer holds the library's key: only [device] could make this one a key, and it can't yet. */
+    data class KeyFromDeviceNotYet(val device: String) : LibraryFlowNotice()
+    /** Another key is still being added; it is finished first. */
+    data object KeyPending : LibraryFlowNotice()
+    /** The new key is in, and the one it replaces is still a key: Replace again finishes. */
+    data object ReplacementUnfinished : LibraryFlowNotice()
     data object CouldNotFinish : LibraryFlowNotice()
 }
 
@@ -73,6 +81,24 @@ data class LibraryKey(
 ) {
     enum class Kind { THIS_DEVICE, OTHER_DEVICE, PASSKEY, SECURITY_KEY }
 }
+
+/** How this app's own key can become a key of the library ([DeviceLibraryFlow.makeThisDeviceAKey]). */
+sealed class BecomeKey {
+    /** With the library's passkey, which this app holds. */
+    data object WithPasskey : BecomeKey()
+    /** By one command on [computer], which has the library's key ("MacBook", or "the computer that made your library"). */
+    data class AtComputer(val computer: String) : BecomeKey()
+    /** Not from here: only [device], another device with an app, holds a key, and it can't make this one a key yet. */
+    data class NotYet(val device: String) : BecomeKey()
+}
+
+/** The one moment a computer approves: this app's key becomes a key of the library. */
+data class LibraryKeyApproval(
+    /** What the computer is called, or "the computer that made your library". */
+    val computer: String,
+    /** The one command to run there, for a Copy button. */
+    val command: String,
+)
 
 /** A device in the library, with what it may do. */
 data class LibraryDevice(
@@ -173,4 +199,6 @@ data class LibraryPageFacts(
     val unsentItemsIfLeft: Int?,
     /** The parts this app can give access to. */
     val accessParts: List<String>,
+    /** How this app's own key can become a key of the library; null when it is one, or its change waits. */
+    val becomeKey: BecomeKey? = null,
 )

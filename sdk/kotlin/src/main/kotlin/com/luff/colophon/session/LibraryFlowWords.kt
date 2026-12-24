@@ -141,6 +141,10 @@ class LibraryFlowWords(
         LibraryFlowNotice.HomeRefused -> "That home didn’t take your library. Check the address and setup code, then try again."
         LibraryFlowNotice.HomeCannotRemove -> "The main home can’t be removed. Make another home the main one first."
         LibraryFlowNotice.LastKey -> "This is the last key that can change your library’s keys, so it can’t be removed. Add another key first."
+        LibraryFlowNotice.BecameKey -> "$capitalThisDevice is a key of your library now."
+        is LibraryFlowNotice.KeyFromDeviceNotYet -> "$capitalThisDevice can’t become a key from ${kind.device} yet. Nothing changed. ${kind.device.capitalized()} and your passkey can still change your library’s keys."
+        LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first."
+        LibraryFlowNotice.ReplacementUnfinished -> "Your new key was added, but the old one still opens your library. Choose Replace Key on the old one again to finish."
         LibraryFlowNotice.CouldNotFinish -> "That didn’t finish. Nothing changed. Try again."
     }
 
@@ -159,6 +163,10 @@ class LibraryFlowWords(
         const val securityKeyNameHint = "A name you’ll recognise, such as “Blue key”"
         const val finishKey = "Finish"
         const val removeKey = "Remove Key"
+        const val replaceKey = "Replace Key"
+        const val makeThisDeviceAKey = "Make This Device a Key"
+        const val copyCommand = "Copy Command"
+        const val checkKeys = "Check Now"
         const val removeDevice = "Remove Device"
         const val editAccess = "Edit Access"
         const val removeAccess = "End Access"
@@ -192,6 +200,21 @@ class LibraryFlowWords(
         LibraryProtection.SECURITY_KEYS_ONLY -> "Your security keys change your library’s keys."
         LibraryProtection.KEY_HELD_ELSEWHERE -> "Another device or a computer holds the key that changes your library’s keys."
     }
+
+    /** Make This Device a Key, before it: what it does and where. */
+    fun becomeKey(b: BecomeKey): Screen = when (b) {
+        BecomeKey.WithPasskey -> Screen("Make $thisDevice a key", listOf(
+            "$appName gets its own key on $thisDevice, so it can let devices in and change your library’s keys. You’re asked for your passkey twice; after that $appName doesn’t need it for this."))
+        is BecomeKey.AtComputer -> Screen("Make $thisDevice a key", listOf(
+            "${b.computer.capitalized()} has your library’s key. Run one command there, and $thisDevice can let devices in and change your library’s keys."))
+        is BecomeKey.NotYet -> Screen("Make $thisDevice a key", listOf(
+            "$capitalThisDevice can’t become a key from ${b.device} yet. ${b.device.capitalized()} and your passkey can change your library’s keys."))
+    }
+
+    /** The command for the computer that has the library's key. */
+    fun keyApproval(a: LibraryKeyApproval): Screen = Screen("Approve on ${a.computer}", listOf(
+        "On ${a.computer}, run this command. It asks you before it makes $thisDevice a key of your library.",
+        "Then come back here and choose ${Page.checkKeys}."))
 
     fun testLibraryEnds(endsMs: Long): String = "Test library: ends ${moment(endsMs)}. After that it no longer syncs."
 

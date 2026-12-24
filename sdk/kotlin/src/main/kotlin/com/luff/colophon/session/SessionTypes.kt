@@ -147,7 +147,9 @@ sealed class HomesAppointment {
     data class Pending(val changes: List<String>) : HomesAppointment()
 }
 
-class AdditionalController(val provider: AsyncKeyProvider, val label: String, val roles: List<ControllerRole> = listOf(ControllerRole.APPROVE, ControllerRole.CONTROL))
+/** A key to add to the library. [holder]: the member of the library that holds it (a device's own key), so removing that member can remove its key too. */
+class AdditionalController(val provider: AsyncKeyProvider, val label: String,
+                           val roles: List<ControllerRole> = listOf(ControllerRole.APPROVE, ControllerRole.CONTROL), val holder: String? = null)
 
 /** The session's configuration: one per process and account. */
 class SessionConfiguration(

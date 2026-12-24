@@ -495,7 +495,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         restore()
         val added = adding?.let { a ->
             val d = a.provider.keyDescriptor()
-            ControllerSpec(d, a.label, a.roles, d.form == SignForm.WEBAUTHN, null, listOf()) to a.provider
+            ControllerSpec(d, a.label, a.roles, d.form == SignForm.WEBAUTHN, a.holder, listOf()) to a.provider
         }
         val outcome = try { val (o, s) = worker.appointHomes(homes, added); apply(s); o }
         catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }

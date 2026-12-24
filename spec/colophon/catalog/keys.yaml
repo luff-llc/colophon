@@ -52,9 +52,13 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#finishWaitingKey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aKeyThatWaitsIsFinishedLater"
+        ]
       },
       "js": {
         "status": "missing",
@@ -240,7 +244,7 @@
   {
     "id": "keys.become-key",
     "title": "A device made a key from the computer can change keys at once",
-    "summary": "Make This Device a Key: the request names this device as its key's holder; once the key is current the device signs with it without a relaunch and says so. Under a law the computer says there is nothing to paste.",
+    "summary": "Make This Device a Key: the request names this device as its key's holder; once the key is current the device signs with it without a relaunch and says so. Under a law the computer says there is nothing to paste. On Android each app has its own key, and an app that holds the library's passkey needs no computer: the passkey agrees to the key.",
     "surfaces": [
       "library"
     ],
@@ -288,9 +292,16 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowKeys.kt#becomeKeyNow",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowKeys.kt#keyRequestLine",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowKeys.kt#checkKeysNow"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aComputerMakesAnAppAKey",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#thePasskeyMakesAnAppAKeyAndIsReplaced"
+        ]
       },
       "js": {
         "status": "missing",
@@ -310,6 +321,11 @@
         "given": "A phone let in to read",
         "when": "The computer adds its key and the phone syncs",
         "then": "canChangeKeys becomes true without a relaunch"
+      },
+      {
+        "given": "An Android app let in with the passkey",
+        "when": "Make This Device a Key is chosen and the passkey is used",
+        "then": "The app's own key is a key of the library, and letting a device in asks for no passkey, after a relaunch too"
       }
     ]
   },
@@ -364,9 +380,13 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeDevice"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#thePasskeyMakesAnAppAKeyAndIsReplaced"
+        ]
       },
       "js": {
         "status": "missing",

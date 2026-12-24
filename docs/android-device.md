@@ -30,6 +30,8 @@ val flow = AndroidDevice.flow(context, app, settings, CredentialManagerAdapter(a
 flow.start()             // Open at once (first app), Open (already in), or NeedsPasskey (another app made the library)
 flow.letIn()             // NeedsPasskey: one passkey prompt, then Open
 flow.addPasskey()        // Open with hasPasskey == false: the nudge; makes the passkey and gives the library its home
+flow.makeThisDeviceAKey()  // this app's own key becomes a key of the library (below)
+flow.replaceKey(id)      // a new passkey or security key in the place of an old one
 flow.leave()             // this app only; the other apps stay in
 ```
 
@@ -39,6 +41,28 @@ went wrong (`PASSKEY_CANCELLED`, `NO_PASSKEY_YET`, `PENDING`, `COULD_NOT_FINISH`
 
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member
 is done from another device or with the passkey.
+
+## Make This Device a Key
+
+An app that was let in reads and writes, but it can't change the library's keys or let devices in without the passkey.
+`facts(state).becomeKey` says how its own Keystore key can become a key of the library (null once it is one, or while the
+change waits), and `makeThisDeviceAKey()` does it:
+
+- **`WithPasskey`**: this app holds the library's passkey (it was let in with it, or added it). The passkey signs one change
+  of law that adds the app's key, in two prompts: the first agrees to the change and opens the library, the second signs its
+  entry. (The protocol signs the two separately, so one prompt can't do both.) The app's key then makes its own way in.
+- **`AtComputer(name)`**: no passkey here, but a computer has the library's key. `keyApproval` holds the one command to run
+  there (`colophon keys add <line>`, the same line an iPhone shows); `checkKeys()` syncs and takes the key once it is in.
+- **`NotYet(device)`**: only another device holds a key, and it can't make this one a key yet.
+
+From then on the app's own key signs, with no prompt, in this process and after a relaunch: the choice is read from the
+verified history at each open, not from a file. The passkey's descriptor is kept, so the passkey still works. The key names
+the app's member as its holder, so removing the app in Devices removes its key too. Where the library's rules make changes
+wait, Keys lists the key as waiting with its date, and `finishWaitingKey()` finishes it after that (one prompt).
+
+`replaceKey(id)` registers the new passkey or security key, adds it, then removes the old one. The new key's registration
+is kept until it is done, so a call after a closed prompt or a crash goes on with the same one. The other apps on the device
+take the new passkey from the history the next time they open.
 
 ## Chat apps through the relay
 

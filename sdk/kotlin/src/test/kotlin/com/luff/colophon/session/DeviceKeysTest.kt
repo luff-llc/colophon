@@ -1,0 +1,304 @@
+package com.luff.colophon.session
+
+import com.luff.colophon.ControllerRole
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * An Android app's own key becomes a key of the library (`DeviceLibraryFlowKeys.kt`): with the passkey it was let in by,
+ * by a computer's `colophon keys add <line>`, and after the library's waiting time; and a passkey is replaced without
+ * leaving a second one behind. With a home (the REAL relay) where another app or device is involved.
+ */
+class DeviceKeysTest {
+    private val homeBase = "https://home-keys.test/v1/libraries/"
+    private class PromptClosed : Exception("the person closed the prompt")
+
+    /** A passkey that counts every system prompt: an assertion, or a PRF evaluation of its own. */
+    private class Prompted(val key: TestPasskey, val prompts: AtomicInteger) : AsyncKeyProvider by key {
+        var closes = false
+        private fun prompt() { prompts.incrementAndGet(); if (closes) throw PromptClosed() }
+        override suspend fun assert(challenge: String, prfSalt: ByteArray?): KeyAssertion? { prompt(); return key.assert(challenge, prfSalt) }
+        override suspend fun prf(salt: ByteArray): SecretBytes? { prompt(); return key.prf(salt) }
+    }
+
+    /** The phone's passkeys, stored and restored by descriptor as Credential Manager's are. */
+    private class Passkeys : LibraryPasskeys {
+        val prompts = AtomicInteger()
+        val made = ArrayList<Prompted>()
+        /** The next passkey is made, but its first prompt after that is closed. */
+        var closesNext = false
+        override suspend fun register(account: String, name: String): RegisteredPasskey {
+            val key = Prompted(TestPasskey(credential = byteArrayOf(7, made.size.toByte())), prompts)
+            key.closes = closesNext
+            made.add(key)
+            return RegisteredPasskey(key, descriptor(key))
+        }
+        suspend fun descriptor(key: Prompted): ByteArray = OwnerPasskey.of(key.keyDescriptor())!!.registrationDescriptor()
+        override fun authenticator(): PasskeyAuthenticator = made.last().key.authenticator()
+        override fun restore(descriptor: ByteArray): AsyncKeyProvider {
+            val credential = Base64.getDecoder().decode(Json.obj(descriptor.decodeToString())!!.string("credential"))
+            return made.first { it.key.credential.contentEquals(credential) }
+        }
+        override fun isCancellation(error: Throwable) = error is PromptClosed
+    }
+
+    private inner class App(val name: String, private val phone: MutableList<App>, private val transport: HomeTransport?, now: () -> Long = System::currentTimeMillis) {
+        val medium = MemoryMedium()
+        val dir: File = Files.createTempDirectory("colophon-device-keys-").toFile()
+        val notes = FileDeviceNote(File(dir, "note.json"))
+        val owner = SoftwareKeys()
+        private val answers = DeviceSiblingAnswers(notes, medium)
+        val device = DeviceApp(appName = name, deviceLabel = "Pixel", namespaces = listOf("notes"), medium = medium,
+            privateDirectory = File(dir, "session"), memberKeys = SoftwareKeys(), deviceSecrets = MemoryDeviceSecrets(), notes = notes,
+            siblings = { phone.filter { it !== this }.map { it.sibling() } }, homeTransport = transport, now = now)
+        private var flow: DeviceLibraryFlow? = null
+        private fun sibling() = object : DeviceSibling {
+            override val name = this@App.name
+            override suspend fun note() = answers.note()
+            override suspend fun authority(account: String) = answers.authority(account)
+        }
+        /** The app launched (again): the same key, records and files, a new process. */
+        suspend fun launch(settings: LibraryFlowSettings, passkeys: LibraryPasskeys): DeviceLibraryFlow {
+            flow?.session?.shutdown()
+            return DeviceLibraryFlow(device, settings, passkeys, owner).also { flow = it; it.start() }
+        }
+        suspend fun close() { flow?.session?.shutdown(); dir.deleteRecursively() }
+    }
+
+    /** One relay, made when the library that it keeps is known. */
+    private inner class Home(private val clock: (() -> Long)? = null) {
+        var relay: RelayHome? = null
+        val transport = HomeTransport { request -> relay!!.transport().send(request) }
+        fun request(account: String): ByteArray {
+            val home = relay ?: RelayHome("$homeBase$account", clock).also { relay = it; it.start(account) }
+            return home.memberRequest(account)
+        }
+        fun settings(app: String) = LibraryFlowSettings(appName = app, relyingParty = "id.example.com", homeFor = { "$homeBase$it/" },
+            homeLabel = "Test home", homeRequest = { account, _ -> request(account) }, now = clock ?: System::currentTimeMillis)
+    }
+
+    private fun DeviceLibraryFlow.open() = assertIs<LibraryFlowState.Open>(state.value, "${notice.value}").session
+    private fun DeviceLibraryFlow.page() = facts(open().state.value)
+    private fun DeviceLibraryFlow.ownKey() = page().keys.singleOrNull { it.kind == LibraryKey.Kind.THIS_DEVICE }
+
+    @Test(timeout = 600_000)
+    fun thePasskeyMakesAnAppAKeyAndIsReplaced() = runBlocking<Unit> {
+        val home = Home()
+        val phone = ArrayList<App>()
+        try {
+            val passkeys = Passkeys()
+            val taupe = App("Taupe", phone, home.transport).also { phone.add(it) }
+            val first = taupe.launch(home.settings("Taupe"), passkeys)
+            first.startNewLibrary()
+            assertEquals(null, first.page().becomeKey, "the app that made the library is a key of it")
+            first.addPasskey()
+            assertEquals(null, first.notice.value)
+            settle(first.open())
+
+            // Tawny is let in with the passkey, and closes the prompt once: nothing is signed or left waiting.
+            val tawny = App("Tawny", phone, home.transport).also { phone.add(it) }
+            var second = tawny.launch(home.settings("Tawny"), passkeys)
+            second.letIn()
+            assertEquals(BecomeKey.WithPasskey, second.page().becomeKey)
+            passkeys.made[0].closes = true
+            second.makeThisDeviceAKey()
+            assertEquals(LibraryFlowNotice.PasskeyCancelled, second.notice.value)
+            assertEquals(null, second.ownKey())
+            passkeys.made[0].closes = false
+
+            // Its own key: the passkey agrees to the change (opening its slot with the same prompt) and signs it.
+            var prompts = passkeys.prompts.get()
+            second.makeThisDeviceAKey()
+            assertEquals(LibraryFlowNotice.BecameKey, second.notice.value)
+            assertEquals(2, passkeys.prompts.get() - prompts)
+            assertEquals(null, second.page().becomeKey)
+            assertEquals("Tawny on Pixel", second.ownKey()?.name)
+            assertTrue(second.ownKey()!!.let { it.changesKeys && !it.isWaiting && !it.isLastOwner })
+            val own = second.open().libraryKeys.single { it.id == tawny.owner.id }
+            assertEquals(second.open().memberId, own.holder)
+            assertEquals(ColophonDevice.OWNER_ROLES.toSet(), own.roles.toSet())
+            assertEquals(tawny.owner.id, second.page().devices.single { it.isThisDevice }.keyId)
+            settle(second.open())
+
+            // It signs from now on, in this process and after a relaunch, and the passkey is never asked.
+            prompts = passkeys.prompts.get()
+            for (name in listOf("Sepia", "Fawn")) {
+                val asking = App(name, mutableListOf(), home.transport)
+                try {
+                    val address = LibraryAddress.parse(second.page().libraryAddress!!)!!
+                    val read = assertNotNull(second.read(P256.base64url(ColophonDevice.askToJoin(asking.device, address))), "${second.letInProblem.value}")
+                    second.allow(read)
+                    assertEquals(null, second.notice.value)
+                    assertTrue(second.page().devices.any { it.name == "$name on Pixel" })
+                } finally { asking.close() }
+                settle(second.open())
+                second = tawny.launch(home.settings("Tawny"), passkeys)
+            }
+            assertEquals(prompts, passkeys.prompts.get())
+
+            // The passkey is replaced. The first try stops at the new passkey's prompt; the next goes on with the same one.
+            settle(first.open())
+            val old = first.page().keys.single { it.kind == LibraryKey.Kind.PASSKEY }
+            passkeys.closesNext = true
+            first.replaceKey(old.id)
+            assertEquals(LibraryFlowNotice.PasskeyCancelled, first.notice.value)
+            assertEquals(2, passkeys.made.size)
+            passkeys.made[1].closes = false
+            first.replaceKey(old.id)
+            assertEquals(null, first.notice.value)
+            assertEquals(2, passkeys.made.size, "no second new passkey")
+            val new = first.page().keys.single { it.kind == LibraryKey.Kind.PASSKEY }
+            assertEquals(KeyCustody.keyId(passkeys.made[1]), new.id)
+            assertTrue(!new.isWaiting)
+            assertEquals(new.id, taupe.notes.read()?.passkey)
+            settle(first.open())
+
+            // Tawny follows the new passkey, keeps its own key, and loses it with its device.
+            settle(second.open())
+            second = tawny.launch(home.settings("Tawny"), passkeys)
+            assertEquals(new.id, tawny.notes.read()?.passkey)
+            assertTrue(second.ownKey()!!.changesKeys)
+            first.removeDevice(second.open().memberId!!)
+            assertEquals(null, first.notice.value)
+            assertTrue(first.open().libraryKeys.none { it.id == tawny.owner.id })
+        } finally {
+            phone.forEach { it.close() }
+            home.relay?.stop()
+        }
+    }
+
+    @Test(timeout = 600_000)
+    fun aComputerMakesAnAppAKey() = runBlocking<Unit> {
+        val home = Home()
+        val phone = ArrayList<App>()
+        val dir = Files.createTempDirectory("colophon-computer-").toFile()
+        val computer = ColophonSession(SessionConfiguration(memberLabel = "MacBook's device", namespaces = listOf("notes"),
+            memberKind = com.luff.colophon.AccountMemberKind.DEVICE, medium = MemoryMedium(), privateDirectory = dir, keys = SoftwareKeys(),
+            ownerController = SoftwareKeys(), homes = listOf(), createWithoutHome = true, deviceSecrets = MemoryDeviceSecrets()))
+        try {
+            computer.create()
+            val account = computer.libraryId!!
+            computer.appointHomes(listOf(HomeConfiguration("$homeBase$account/", "Test home", request = { home.request(it) }, transport = home.transport)))
+            settle(computer)
+
+            val tawny = App("Tawny", phone, home.transport).also { phone.add(it) }
+            val passkeys = Passkeys()
+            val flow = tawny.launch(home.settings("Tawny"), passkeys)
+            flow.askAnotherDevice("$account https://home-keys.test")
+            val waiting = assertIs<LibraryFlowState.Waiting>(flow.state.value, "${flow.notice.value}")
+            val scanned = computer.scanRequest(DeviceLibraryFlow.requestEnvelope(waiting.code)!!)
+            computer.approve(scanned.request, scanned.pairing)
+            settle(computer)
+            flow.checkAgain()
+            settle(flow.open())
+
+            assertEquals(BecomeKey.AtComputer("MacBook"), flow.page().becomeKey)
+            assertEquals(false, flow.page().canChangeKeys)
+            flow.makeThisDeviceAKey()
+            val approval = assertNotNull(flow.keyApproval.value, "${flow.notice.value}")
+            assertEquals("MacBook", approval.computer)
+            flow.checkKeys()
+            assertEquals(null, flow.notice.value)
+            assertNotNull(flow.keyApproval.value, "still asked while the computer has not answered")
+
+            // What `colophon keys add <line>` does: the change that carries the proven key, then the key's own slot.
+            val line = approval.command.removePrefix("colophon keys add ")
+            val asked = Json.obj(Base64.getUrlDecoder().decode(line).decodeToString())!!
+            assertEquals(1L, asked.long("keyRequest"))
+            assertEquals(account, asked.string("account"))
+            val controller = asked.obj("controller")!!
+            assertEquals(flow.open().memberId, controller.string("holder"))
+            computer.performAct("device.add", Json.write(mapOf("key" to controller + ("proof" to asked["proof"]), "standing" to "owner")))
+            assertEquals(HomesAppointment.Done, computer.appointHomes(listOf(),
+                AdditionalController(tawny.owner, controller.string("label")!!, listOf(ControllerRole.CONTROL))))
+            settle(computer)
+
+            flow.checkKeys()
+            assertEquals(LibraryFlowNotice.BecameKey, flow.notice.value)
+            assertEquals(null, flow.keyApproval.value)
+            assertEquals(null, flow.page().becomeKey)
+            assertTrue(flow.page().canChangeKeys && flow.ownKey()!!.changesKeys)
+            // It changes the library's keys itself: the passkey is added from here.
+            flow.addPasskey()
+            assertEquals(null, flow.notice.value)
+            assertEquals(LibraryProtection.PASSKEY, flow.page().protection)
+        } finally {
+            computer.shutdown(); dir.deleteRecursively()
+            phone.forEach { it.close() }
+            home.relay?.stop()
+        }
+    }
+
+    @Test(timeout = 120_000)
+    fun aKeyThatWaitsIsFinishedLater() = runBlocking<Unit> {
+        val now = AtomicLong(System.currentTimeMillis())
+        val home = Home(now::get)
+        val passkeys = Passkeys()
+        val tawny = App("Tawny", mutableListOf(), home.transport, now::get)
+        /** Heads are published by hand: the delay counts from the home's recording. */
+        suspend fun settleAt(session: ColophonSession) {
+            repeat(6) {
+                now.addAndGet(1000)
+                val ok = session.syncNow()
+                home.relay!!.tick()
+                if (ok && session.homeIssues.isEmpty() && session.homeFaults.isEmpty()) return
+            }
+            fail("did not settle: ${session.phase} ${session.lastError} ${session.homeIssues}")
+        }
+        try {
+            // An app whose owner key is the passkey it holds, in a library whose rules make changes wait an hour.
+            val passkey = passkeys.register("", "").key as Prompted
+            // The library's ID names its home's address, so the home comes once the library is made.
+            val made = ColophonDevice.create(tawny.device, null, passkey)
+            val account = made.libraryId!!
+            made.appointHomes(listOf(HomeConfiguration("$homeBase$account/", "Test home", request = { home.request(it) }, transport = home.transport)))
+            tawny.notes.write(tawny.notes.read()!!.copy(home = "$homeBase$account/", homeLabel = "Test home"))
+            settleAt(made)
+            made.performAct("delay.set", """{"seconds":3600,"veto":{"key":"${KeyCustody.keyId(passkey)}"}}""")
+            settleAt(made)
+            made.shutdown()
+            File(tawny.device.privateDirectory, "library-passkey.json").writeBytes(passkeys.descriptor(passkey))
+            val settings = home.settings("Tawny")
+            val flow = tawny.launch(settings, passkeys)
+            assertEquals(BecomeKey.WithPasskey, flow.page().becomeKey)
+            flow.makeThisDeviceAKey()
+            val notice = assertIs<LibraryFlowNotice.KeyWaiting>(flow.notice.value)
+            assertTrue(notice.untilMs!! >= now.get() + 3_500_000)
+            assertTrue(flow.ownKey()!!.isWaiting)
+            assertEquals(null, flow.page().becomeKey)
+
+            // Before its date nothing is asked; after it, one prompt opens the library for the key's own slot.
+            var prompts = passkeys.prompts.get()
+            flow.finishWaitingKey()
+            assertIs<LibraryFlowNotice.KeyWaiting>(flow.notice.value)
+            assertEquals(prompts, passkeys.prompts.get())
+            settleAt(flow.open())
+            now.addAndGet(2 * 3_600_000)
+            home.relay!!.tick()
+            val again = tawny.launch(settings, passkeys)
+            prompts = passkeys.prompts.get()
+            again.finishWaitingKey()
+            // The hand-ticked relay asks for a moment before it takes the change, so the notice may say it isn't there yet.
+            assertTrue(again.notice.value in listOf(LibraryFlowNotice.BecameKey, LibraryFlowNotice.NotSyncing), "${again.notice.value}")
+            settleAt(again.open())
+            assertEquals(1, passkeys.prompts.get() - prompts)
+            assertTrue(again.ownKey()!!.let { it.changesKeys && !it.isWaiting })
+        } finally { tawny.close(); home.relay?.stop() }
+    }
+
+    private suspend fun settle(session: ColophonSession) {
+        repeat(40) { if (session.syncNow() && session.homeIssues.isEmpty() && session.homeFaults.isEmpty()) return; delay(150) }
+        fail("did not settle: ${session.phase} ${session.lastError} ${session.homeIssues}")
+    }
+}

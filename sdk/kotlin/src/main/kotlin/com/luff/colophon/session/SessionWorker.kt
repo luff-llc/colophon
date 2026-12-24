@@ -42,6 +42,7 @@ import com.luff.colophon.SeenActivation
 import com.luff.colophon.SignForm
 import com.luff.colophon.Signature
 import com.luff.colophon.SignerNeed
+import com.luff.colophon.UnlockKind
 import com.luff.colophon.SlotInfo
 import com.luff.colophon.SlotPlan
 import com.luff.colophon.Standing
@@ -406,12 +407,22 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         return slots.map { s -> s.controllers.map { it.id }.toSet() }.filter { activeIds.containsAll(it) && it.any(owners::contains) }
     }
 
-    private suspend fun ownerId(): String? = try { KeyCustody.keyId(configuration.ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    /** The key owner steps are signed with when it is not the configured one ([useLibraryOwner]). */
+    @Volatile private var replacementOwner: AsyncKeyProvider? = null
+    private val ownerController: AsyncKeyProvider get() = replacementOwner ?: configuration.ownerController
+    /** From now on [key], a current key of the library with its own slot, signs owner steps (a device that became a key, a replaced passkey). */
+    suspend fun useLibraryOwner(key: AsyncKeyProvider) = gated { replacementOwner = key }
+
+    private suspend fun ownerId(): String? = keyIdOrNull(ownerController)
+    /** The owner keys this session signs or signed with: a change the configured key signed is still this device's after [useLibraryOwner]. */
+    private suspend fun ownerIds(): Set<String> = listOfNotNull(ownerId(), keyIdOrNull(configuration.ownerController)).toSet()
+    private suspend fun keyIdOrNull(key: AsyncKeyProvider): String? =
+        try { KeyCustody.keyId(key) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
     private suspend fun localKeyIds(): List<String> {
         val ids = ArrayList<String>()
         memberId?.let { ids.add(it) }
-        ownerId()?.let { ids.add(it) }
+        ids.addAll(ownerIds())
         configuration.recoveryKeys?.let { kit -> try { ids.add(KeyCustody.keyId(kit)) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
         return ids
     }
@@ -660,11 +671,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     // Owner operations
 
-    /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
-    private suspend fun <T> withOwner(expected: ColophonEngine? = null, body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
+    /** Opens a controller engine for the owner, unlocks it by the owner's slot (with [unlock] false, `body` does when it needs to), runs `body`, locks it. */
+    private suspend fun <T> withOwner(expected: ColophonEngine? = null, unlock: Boolean = true, body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
         val account = accountId ?: throw SessionError.NotReady()
         val custody = ownerCustody()
-        val ownerId = KeyCustody.keyId(configuration.ownerController)
+        val ownerId = KeyCustody.keyId(ownerController)
         val entries = storage().listing()
         val owner = tracked(configuration.deviceSecrets.key(account).use { key ->
             ColophonEngine.open(label = "colophon-owner", source = MediumSource(storage()), listing = listed(entries),
@@ -674,22 +685,41 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         try {
             if (owner.run { it.controllers() }.none { it.id == ownerId }) throw SessionError.OwnerRequired()
             if (expected != null && (locked || expected !== engine)) throw SessionError.StaleRevision()
-            unlockOwner(owner, custody, ownerId)
+            if (unlock) unlockOwner(owner, custody, ownerId)
             return body(owner, custody, ownerId)
         } finally {
             release(owner)
         }
     }
     private suspend fun ownerCustody(): KeyCustody =
-        KeyCustody.of(listOfNotNull(SessionKeys(configuration.ownerController), configuration.recoveryKeys?.let { SessionKeys(it) }))
+        KeyCustody.of(listOfNotNull(SessionKeys(ownerController), configuration.recoveryKeys?.let { SessionKeys(it) }))
 
     /** Opens the controller's own slot with the owner's key (a PRF ceremony for a passkey, a silent ECDH for a device key). */
     private suspend fun unlockOwner(owner: ColophonEngine, custody: KeyCustody, ownerId: String) {
+        val slot = ownerSlot(owner, ownerId)
+        val inputs = owner.run { it.beginUnlockSlot(slot) }
+        owner.finishUnlockSlot(slot, custody.answerUnlock(inputs))
+    }
+    private suspend fun ownerSlot(owner: ColophonEngine, ownerId: String): ULong {
         val slots = owner.run { it.slots() }
         val slot = slots.firstOrNull { it.controllers.size == 1 && it.controllers[0].id == ownerId }
             ?: slots.firstOrNull { s -> s.controllers.any { it.id == ownerId } } ?: throw SessionError.OwnerRequired()
-        val inputs = owner.run { it.beginUnlockSlot(slot.index) }
-        owner.finishUnlockSlot(slot.index, custody.answerUnlock(inputs))
+        return slot.index
+    }
+    /** The owner passkey's vote over [statement] and its slot opened, from one assertion: one prompt instead of two. */
+    private suspend fun voteAndUnlock(owner: ColophonEngine, custody: KeyCustody, ownerId: String, statement: ByteArray): Signature {
+        val slot = ownerSlot(owner, ownerId)
+        val input = owner.run { it.beginUnlockSlot(slot) }.singleOrNull()?.takeIf { it.kind == UnlockKind.PRF && it.controller == ownerId }
+        if (input == null) {
+            unlockOwner(owner, custody, ownerId)
+            return vote(custody, ownerId, custody.provider(ownerId).form, statement)
+        }
+        val challenge = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(statement))
+        val answer = custody.provider(ownerId).assert(challenge, input.salt) ?: throw KeyCustodyException.Unsupported()
+        val prf = answer.prf
+        if (prf == null || prf.size != 32) { prf?.close(); throw KeyCustodyException.Unsupported() }
+        owner.finishUnlockSlot(slot, listOf(HostUnlockSecret(UnlockKind.PRF, prf)))
+        return answer.signatureValue
     }
     private suspend fun signers(owner: ColophonEngine, ownerId: String, need: SignerNeed): List<String> {
         val chosen = owner.run { it.suggestSigners(listOf(ownerId), need) }
@@ -721,15 +751,16 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
         owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(raw, terms, listOf(ownerId), listOf(vote), pairing, it) } }
     }
-    /** One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. */
-    private suspend fun byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: String, then: (suspend (Written) -> Unit)?): Written {
+    /** One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. [unlocking]: the owner's slot is not open yet. */
+    private suspend fun byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: String, then: (suspend (Written) -> Unit)?,
+                              unlocking: Boolean = false): Written {
         val statement = owner.run { it.lawStatement(change, listOf(), listOf(ownerId)) }
-        val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
+        val vote = if (unlocking) voteAndUnlock(owner, custody, ownerId, statement) else vote(custody, ownerId, custody.provider(ownerId).form, statement)
         return owner.execute(custody, then) { e -> withEntropy(32) { e.beginLaw(change, listOf(), listOf(ownerId), listOf(vote), it) } }
     }
     /** Named acts (their `{act, args}`) that stand or fall together, persisted, and what they leave owed. */
-    private suspend fun doActs(owner: ColophonEngine, custody: KeyCustody, ownerId: String, acts: List<Map<String, Any?>>) {
-        byLaw(owner, custody, ownerId, Json.write(mapOf("operation" to "do", "acts" to acts)), persistOn(owner))
+    private suspend fun doActs(owner: ColophonEngine, custody: KeyCustody, ownerId: String, acts: List<Map<String, Any?>>, unlocking: Boolean = false) {
+        byLaw(owner, custody, ownerId, Json.write(mapOf("operation" to "do", "acts" to acts)), persistOn(owner), unlocking)
         upkeep(owner, custody, ownerId, persistOn(owner))
     }
     /** The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and the epochs a reader has not been given. */
@@ -741,8 +772,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private suspend fun enactOwnDue(engine: ColophonEngine, then: suspend (Written) -> Unit) {
         val due = engine.run(::waitingChanges).filter { it.dueMs <= nowMs }
         if (due.isEmpty()) return
-        val ownerId = ownerId() ?: return
-        for (change in due) if (change.by == ownerId) {
+        val owners = ownerIds()
+        for (change in due) if (change.by in owners) {
             try { engine.execute(KeyCustody(mapOf()), then) { it.beginLawEnact(change.id, ByteArray(0)) } }
             catch (_: AccountException) { /* The delay counts from the home's recording: it is not over yet, or the change can't be made as signed. */ }
         }
@@ -921,7 +952,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val account = accountId ?: journal.account ?: try { discoverAccount(storage().listing()) } catch (_: Exception) { null } ?: throw SessionError.NotReady()
         accountId = account
         val custody = ownerCustody()
-        val ownerId = KeyCustody.keyId(configuration.ownerController)
+        val ownerId = KeyCustody.keyId(ownerController)
         val owner = tracked(configuration.deviceSecrets.key(account).use { secret ->
             ColophonEngine.open(label = "colophon-owner", source = MediumSource(storage()), listing = listed(storage().listing()),
                 identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), account = account,
@@ -966,11 +997,18 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val addedId = adding?.let { accountKeyId(it.first.key.signing) }
         fun covers(endpoints: List<String>, configured: HomeConfiguration) = endpoints.any { it.trim('/') == configured.endpoint.trim('/') }
         fun isCurrent(configured: HomeConfiguration, current: List<Home>) = current.any { it.status == HomeStatus.HOME && covers(it.endpoints, configured) }
-        val outcome = withOwner<HomesAppointment> { owner, ownerCustody, ownerId ->
+        // A passkey adding a device's own key is asked as seldom as possible: its slot opens with the assertion that agrees
+        // to the change, and not at all when nothing is left to sign or build (the change still waits).
+        val lateUnlock = homes.isEmpty() && adding?.first?.key?.form == SignForm.RAW &&
+            ownerController.form == SignForm.WEBAUTHN && ownerController.supportsPrf
+        val outcome = withOwner<HomesAppointment>(unlock = !lateUnlock) { owner, ownerCustody, ownerId ->
             val custody = if (adding != null && addedId != null) ownerCustody.merging(addedId, SessionKeys(adding.second)) else ownerCustody
             // Changes of this owner that are due take effect; the others say what they already let in.
+            val owners = ownerIds()
+            // A due change is put in force by an open engine; the new key's slot needs it open next anyway.
+            if (lateUnlock && owner.run(::waitingChanges).any { it.by in owners && it.dueMs <= nowMs }) unlockOwner(owner, custody, ownerId)
             enactOwnDue(owner, persistOn(owner))
-            val mine = owner.run(::waitingChanges).filter { it.by == ownerId }
+            val mine = owner.run(::waitingChanges).filter { it.by in owners }
             val inFlight = ArrayList<String>()
             // 1. Each home neither current nor pending: its request for this account, checked, and the terms it asks.
             val current = owner.run { it.homes() }
@@ -1009,7 +1047,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 add?.let { acts.add(keyAct(appointmentCustody, it)) }
                 if (acts.isNotEmpty()) {
                     val before = owner.run(::waitingChanges).map { it.id }.toSet()
-                    doActs(owner, appointmentCustody, ownerId, acts)
+                    doActs(owner, appointmentCustody, ownerId, acts, unlocking = !owner.run { it.isUnlocked() })
                     owner.run(::waitingChanges).map { it.id }.filterTo(inFlight) { it !in before }
                     reached(AppointStep.SIGNED)
                 }
@@ -1020,6 +1058,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 if (!homesDone || !controllerDone) return@withOwner HomesAppointment.Pending(inFlight.toSortedSet().toList())
                 // 3. Give the new controller a slot it can unlock alone.
                 if (adding != null && addedId != null && owner.run { it.slots() }.none { s -> s.controllers.map { it.id } == listOf(addedId) }) {
+                    if (!owner.run { it.isUnlocked() }) unlockOwner(owner, appointmentCustody, ownerId)
                     val entrySigner = owner.run { engine ->
                         val held = engine.controllers().firstOrNull { it.id == ownerId }
                         if (engine.policy().addThreshold == 1uL && held?.form == SignForm.RAW &&

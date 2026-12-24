@@ -23,6 +23,7 @@
 - **A member given another part of the library opens it on its next sync** in the CLI, without joining again.
 - **CLI:** `changes`, `conflicts`, `purchases`, `address`, `homes main`, `homes remove`, key removal, and `access` that narrows as well as widens. `COLOPHON_LOOPBACK_ROOT_PEM` trusts a test home's own certificate authority, for this machine's homes only.
 - **Web and Android** have the same library, waiting and approval screens in the same words.
+- **An Android app can become a key of its library** (`DeviceLibraryFlow.makeThisDeviceAKey`): with the passkey it holds, in two prompts, or by `colophon keys add <line>` on a computer (`keyApproval`, `checkKeys`). Its own Keystore key signs from then on, so letting a device in no longer asks for the passkey. `replaceKey` puts a new passkey or security key in an old one's place, and goes on with the same new key if it is stopped.
 - **The command line is checked end to end** by Concordance chains over the CLI and MCP (`scripts/test-cli.sh`), as part of the release check.
 
 ## 0.7.0 (10 December 2026)
