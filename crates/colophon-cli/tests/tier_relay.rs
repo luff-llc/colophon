@@ -146,22 +146,22 @@ fn a_tier_that_was_not_published_never_reaches_the_home_once_it_is_replaced() {
     run(&owner, p, &["tier", "notes", "tailnet", "--yes"]).unwrap();
     run(&owner, p, &["tier", "notes", "local"]).unwrap();
     assert_eq!(cut(0, &["tier", "notes", "public", "--yes"])["published"], false);
+    assert!(run(&owner, p, &["tier", "--dry-run"]).is_err());
+    assert!(run(&owner, p, &["tier", "notes", "--dry-run"]).is_err());
 
     // Looking first publishes nothing.
     let look = run(&owner, p, &["tier", "notes", "local", "--dry-run"]).unwrap();
     assert_eq!((&look["from"], &look["published"]), (&json!("local"), &json!(false)), "{look}");
     assert_eq!(at_home(), "local");
 
-    // Nor does a reset that is cut off at any point.
-    assert_eq!(cut(0, &["tier", "notes", "local"])["published"], false);
-    assert_eq!(at_home(), "local");
-    cut(1, &["tier", "notes", "local"]);
-    assert_eq!(at_home(), "local");
-
-    let back = run(&owner, p, &["tier", "notes", "local"]).unwrap();
-    assert_eq!(back["published"], true, "{back}");
-    run(&owner, p, &["--as", "device", "sync"]).unwrap();
-    assert_eq!((at_home(), &run(&owner, p, &["tier", "notes"]).unwrap()["tier"]), (json!("local"), &json!("local")));
+    // Nor does a reset, wherever it is cut off: the two tiers are two uploads.
+    for (uploads, published) in [(0, false), (1, false), (2, true)] {
+        assert_eq!(cut(uploads, &["tier", "notes", "local"])["published"], published, "{uploads}");
+        assert_eq!(at_home(), "local", "{uploads}");
+        run(&owner, p, &["--as", "device", "sync"]).unwrap();
+        assert_eq!((at_home(), &run(&owner, p, &["tier", "notes"]).unwrap()["tier"]), (json!("local"), &json!("local")));
+        assert_eq!(cut(0, &["tier", "notes", "public", "--yes"])["published"], false);
+    }
 }
 
 fn device_of(owner: &Path, account: &str) -> String {
@@ -186,11 +186,82 @@ fn a_device_already_marked_as_the_owners_or_kept_to_reading_is_known_before_anyt
     let (relay, owner, account) = library("tier-reads", "notes");
     let p = relay.port;
     run(&owner, p, &["namespace", "add", "library.tiers"]).unwrap();
-    run(&owner, p, &["access", &device_of(&owner, &account), "--read", "library.tiers", "--yes"]).unwrap();
-    let before = run(&owner, p, &["log"]).unwrap();
-    let refused = run(&owner, p, &["tier", "notes", "tailnet", "--yes"]).unwrap_err();
-    assert!(refused.to_string().contains("may read `library.tiers` but not change it"), "{refused}");
-    assert_eq!(run(&owner, p, &["log"]).unwrap(), before);
+    let device = device_of(&owner, &account);
+    let changes = || std::fs::read_dir(owner.join(&account).join("owner/replica/authority")).unwrap().count();
+    for limit in ["--read", "--none"] {
+        run(&owner, p, &["access", &device, limit, "library.tiers", "--yes"]).unwrap();
+        run(&owner, p, &["--as", "owner", "sync"]).unwrap();
+        let before = changes();
+        let refused = run(&owner, p, &["tier", "notes", "tailnet", "--yes"]).unwrap_err();
+        assert!(refused.to_string().contains("may not change `library.tiers`"), "{refused}");
+        run(&owner, p, &["--as", "owner", "sync"]).unwrap();
+        assert_eq!(changes(), before, "{limit}");
+    }
+}
+
+/// Runs `then` once, just before request number `at`.
+struct Before {
+    at: usize,
+    seen: std::rc::Rc<std::cell::Cell<usize>>,
+    then: Option<Box<dyn FnOnce()>>,
+    home: Box<dyn Transport>,
+}
+impl Transport for Before {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if self.seen.get() == self.at {
+            if let Some(then) = self.then.take() {
+                then();
+            }
+        }
+        self.seen.set(self.seen.get() + 1);
+        self.home.send(req)
+    }
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_tier_set_on_another_device_is_seen_before_this_one_changes_it() {
+    let (relay, owner, account) = library("tier-two", "notes");
+    let p = relay.port;
+    let other = owner.with_file_name("other");
+    run(&owner, p, &["namespace", "add", "library.tiers"]).unwrap();
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let request = run(&other, p, &["request", "--account", &account, "--home", &home, "--label", "Other",
+        "--role", "device", "--write", "library.tiers"]).unwrap();
+    run(&owner, p, &["approve", request["request"].as_str().unwrap(), "--yes"]).unwrap();
+    let member = run(&other, p, &["sync"]).and_then(|_| run(&other, p, &["status"])).unwrap();
+    let id = member["members"][0]["memberId"].as_str().unwrap();
+    let proof = run(&owner, p, &["members", "link", id, "--project", &account]).unwrap();
+    run(&owner, p, &["members", "link", id, "--proof", proof["proof"].as_str().unwrap()]).unwrap();
+    let elsewhere = move |tier: &str| {
+        let payload = json!({"id": "notes", "tier": tier}).to_string();
+        run(&other, p, &["write", "library.tiers", "tier", &payload]).unwrap();
+    };
+
+    // This device was never marked, and last saw `local`.
+    elsewhere("public");
+    let set = run(&owner, p, &["tier", "notes", "local", "--yes"]).unwrap();
+    assert_eq!((&set["from"], &set["tier"], &set["linksDevice"]), (&json!("public"), &json!("local"), &json!(true)), "{set}");
+
+    // Bringing it nearer needs no yes, so a tier that moved nearer still in the meantime stands.
+    run(&owner, p, &["tier", "notes", "public", "--yes"]).unwrap();
+    let with = |at: usize, words: &[&str], then: Box<dyn FnOnce()>| {
+        let mut e = env(&owner, p);
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+        let home = colophon_cli::transport::local_home(ORIGIN, p.try_into().unwrap());
+        e.transport = Box::new(Before { at, seen: seen.clone(), then: Some(then), home });
+        let answer = colophon_cli::commands::run(&mut e, &args::parse(&strs(words)).unwrap());
+        (answer.map(|reply| reply.value), seen.get())
+    };
+    let look = &["tier", "notes", "tailnet", "--dry-run"];
+    // A look asks the home only as the library's key. The second one has nothing left to fetch,
+    // so the real change asks as often before it turns to the device.
+    with(usize::MAX, look, Box::new(|| {})).0.unwrap();
+    let (_, asked) = with(usize::MAX, look, Box::new(|| {}));
+    let (answer, _) = with(asked, &["tier", "notes", "tailnet"], Box::new(move || elsewhere("local")));
+    let refused = answer.expect_err("the change was not refused");
+    assert!(refused.to_string().contains("someone else set this tier to local"), "{refused}");
+    assert_eq!(run(&owner, p, &["tier", "notes"]).unwrap()["tier"], "local");
 }
 
 #[test]

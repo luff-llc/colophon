@@ -75,10 +75,12 @@ test('a page in another charset keeps its bytes', async () => {
   const answer = await ask('public', () => new Response(bytes, { headers: { 'Content-Type': 'text/html; charset=windows-1252' } }));
   expect(answer.status).toBe(200);
   expect(new Uint8Array(await answer.arrayBuffer())).toEqual(bytes);
-  const wide = new Uint8Array(Uint16Array.from(tierMark('public'), c => c.charCodeAt(0)).buffer);
-  const utf16 = await ask('public', () => new Response(wide, { headers: { 'Content-Type': 'text/html; charset="utf-16le"' } }));
-  expect(utf16.status).toBe(200);
-  expect(new Uint8Array(await utf16.arrayBuffer())).toEqual(wide);
+  for (const [start, type] of [['', 'text/html; charset="utf-16le"'], ['\ufeff', 'text/html'], ['\ufeff', 'text/html; charset=utf-8']] as const) {
+    const wide = new Uint8Array(Uint16Array.from(start + tierMark('public'), c => c.charCodeAt(0)).buffer);
+    const utf16 = await ask('public', () => new Response(wide, { headers: { 'Content-Type': type } }));
+    expect(utf16.status).toBe(200);
+    expect(new Uint8Array(await utf16.arrayBuffer())).toEqual(wide);
+  }
 });
 
 test('a page of several parts takes the nearest declared tier, and an unreadable one is local', async () => {

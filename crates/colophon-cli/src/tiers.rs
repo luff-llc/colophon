@@ -23,6 +23,9 @@ pub(crate) fn cli(
     yes: bool,
     dry_run: bool,
 ) -> CliResult<Reply> {
+    if dry_run && words.len() < 2 {
+        return Err(usage("--dry-run shows a change: name the part and its new tier"));
+    }
     match words {
         [] => list(env, wanted),
         [ns] => show(env, wanted, ns),
@@ -100,6 +103,13 @@ fn unknown(ns: &str) -> CliError {
     usage(format!("this library keeps no `{ns}` (see `colophon namespaces`)"))
 }
 
+fn changed(now: Tier) -> CliError {
+    CliError::refused(
+        "conflict",
+        &format!("someone else set this tier to {} meanwhile: look again and retry", now.code()),
+    )
+}
+
 fn write(s: &mut Session, ns: &str, to: Tier) -> CliResult<()> {
     match s
         .engine
@@ -144,23 +154,30 @@ fn set(
         .map(|m| effective_scope(&m))
         .unwrap_or_default();
     drop(owner);
-    // Checked before anything is signed: a device that may only read tiers was limited on purpose.
-    if declared && scope.get(tier::NAMESPACE).is_some_and(|level| *level < 2) {
+    let has_part = declared && device.namespaces.iter().any(|n| n == tier::NAMESPACE);
+    let level = scope.get(tier::NAMESPACE);
+    // Checked before anything is signed: a device that had the tiers and may not change them was
+    // limited on purpose.
+    if declared && (has_part || level.is_some()) && level.is_none_or(|level| *level < 2) {
         return Err(CliError::refused(
             "notGranted",
             &format!(
-                "this computer's device may read `{0}` but not change it. Let it with `colophon access {1} --write {0}`",
+                "this computer's device may not change `{0}`. Let it with `colophon access {1} --write {0}`",
                 tier::NAMESPACE, device.member,
             ),
         ));
     }
-    let has_part = declared && device.namespaces.iter().any(|n| n == tier::NAMESPACE);
     // The device signs the tiers, so it may hold one the home does not have, from a publication
-    // that failed. Read without a sync, which would publish it.
-    let kept = match has_part {
-        true => read(&Session::open(env, device_dir.clone())?, ns)?,
-        false => from,
-    };
+    // that failed. Read without a sync, which would publish it. A device that does not know it
+    // may write tiers never signed one.
+    let mut kept = from;
+    if has_part {
+        let s = Session::open(env, device_dir.clone())?;
+        let account = s.engine.account();
+        if account.can_import_display_names() && account.write_denial(tier::NAMESPACE).is_none() {
+            kept = read(&s, ns)?;
+        }
+    }
     if !linked && elsewhere {
         return Err(CliError::refused(
             "outOfScope",
@@ -236,13 +253,19 @@ fn set(
 
     let mut s = Session::open(env, device_dir)?;
     if kept != from {
-        // Signed over what the device kept before anything is sent, so that the home never gets
-        // the old tier without the one that replaces it.
+        // Signed over what the device kept before anything is sent: a push sends the newest tier
+        // first, so the home never has the old one as its latest. When it fails, the sync below
+        // says so.
         write(&mut s, ns, to)?;
-    }
-    if kept == from || s.sync_active(env).is_ok() && read(&s, ns)? != to {
+        let _ = s.sync_active(env);
+    } else {
         s.sync(env)?;
-        write(&mut s, ns, to)?;
+    }
+    match read(&s, ns)? {
+        now if now == to => {}
+        // Still what the person was shown and agreed to change.
+        now if now == from => write(&mut s, ns, to)?,
+        now => return Err(changed(now)),
     }
     let published = match s.sync_active(env) {
         Ok(_) => true,
@@ -253,7 +276,7 @@ fn set(
     };
     let now = read(&s, ns)?;
     if now != to {
-        return Err(CliError::refused("conflict", "another change to this tier won: look again and retry"));
+        return Err(changed(now));
     }
     Ok(reply(
         published,

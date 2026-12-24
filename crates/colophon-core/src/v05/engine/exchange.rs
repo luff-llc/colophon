@@ -1286,7 +1286,16 @@ impl<S: RecordSource> Engine<S> {
         } else {
             BTreeSet::new()
         };
-        for p in self.local_paths(blobs) {
+        let mut paths = self.local_paths(blobs);
+        // Newest first, so that a tier replaced before it was published is never the latest one
+        // at the home, however far this push gets.
+        paths.sort_by_key(|p| match paths::classify(p) {
+            Some(paths::Kind::Op { namespace, clock, .. }) if namespace == crate::tier::NAMESPACE => {
+                (true, std::cmp::Reverse(clock))
+            }
+            _ => (false, std::cmp::Reverse(0)),
+        });
+        for p in paths {
             if remote.contains_key(&p) {
                 continue;
             }

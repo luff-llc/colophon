@@ -74,10 +74,15 @@ export function markedTier(html: string): AccessTier | undefined {
   return marks.length === 0 ? undefined : nearestTier(marks);
 }
 
-/** Reads a page in the charset its type names, or as UTF-8 when it names none this runtime knows. */
-function decoder(type: string | null): TextDecoder {
-  try { return new TextDecoder(/;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(type ?? '')?.[1]); }
-  catch { return new TextDecoder(); }
+/** A page's text as a browser reads it: by its byte-order mark, else the charset its type names, else UTF-8. */
+function textOf(page: ArrayBuffer, type: string | null): string {
+  const [a, b] = new Uint8Array(page, 0, Math.min(2, page.byteLength));
+  const marked = a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xfe && b === 0xff ? 'utf-16be' : undefined;
+  const named = marked ?? /;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(type ?? '')?.[1];
+  let decoder = new TextDecoder();
+  try { decoder = new TextDecoder(named); }
+  catch { /* A charset this runtime does not know. */ }
+  return decoder.decode(page);
 }
 
 const refusal = (status: number, text: string): Response =>
@@ -111,7 +116,7 @@ export function tierGuard(listener: AccessTier,
     const encoded = answer.headers.has('Content-Encoding');
     // The page's own bytes go out: it may be in another charset.
     const page = encoded ? new ArrayBuffer(0) : await answer.arrayBuffer();
-    const tier = markedTier(decoder(answer.headers.get('Content-Type')).decode(page));
+    const tier = markedTier(textOf(page, answer.headers.get('Content-Type')));
     if (tier === undefined) return refusal(500, 'This page does not say who can open it, so it is not shown.');
     if (!tierReaches(tier, arrived)) return refusal(404, 'Nothing here opens from this address.');
     const headers = new Headers(answer.headers);

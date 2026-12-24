@@ -155,10 +155,10 @@ fn carried(header: &str) -> Option<Tier> {
 /// the request came from further away. `peer` is the socket's address and `headers` the names of
 /// the request's headers. A refusal means the listener is reachable from where it should not be.
 ///
-/// This catches a proxy that says what it is. One that adds nothing known here (`ssh -R`, a raw TCP forward),
-/// or on a Tailscale listener only the `X-Forwarded-*` that `tailscale serve` adds too, looks like
-/// the listener's own network. So a listener must sit behind no such proxy, and a tier never
-/// stands in for checking who is asking.
+/// This catches a proxy that says what it is. One that adds nothing known here (`ssh -R`, a raw
+/// TCP forward), or on a Tailscale listener only the `X-Forwarded-For`, `-Host` or `-Proto` that
+/// `tailscale serve` adds too, looks like the listener's own network. So a listener must sit
+/// behind no such proxy, and a tier never stands in for checking who is asking.
 pub fn arrival<'a>(
     listener: Tier,
     peer: IpAddr,
