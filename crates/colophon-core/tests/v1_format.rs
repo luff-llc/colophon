@@ -109,14 +109,17 @@ fn the_list_names_every_version_marker_the_source_has() {
         .cloned()
         .collect();
     let missing: Vec<_> = found.difference(&listed).collect();
-    let gone: Vec<_> = listed.difference(&found).collect();
+    // A marker of libraries from before 1.0 is read only to upgrade them. That reader may leave
+    // the source without any change to 1.0.
+    let earlier = |name: &str| format["markers"][name] == "earlier";
+    let gone: Vec<_> = listed.difference(&found).filter(|name| !earlier(name)).collect();
     assert!(
         missing.is_empty() && gone.is_empty(),
         "conformance/1.0/format.json and the source differ.\n  in the source, not listed: {missing:?}\n  listed, not in the source: {gone:?}"
     );
     for (name, class) in format["markers"].as_object().unwrap() {
         assert!(
-            ["signed", "derived", "carried", "local", "retiring"]
+            ["signed", "derived", "carried", "local", "earlier"]
                 .contains(&class.as_str().unwrap()),
             "{name}: unknown class {class}"
         );
@@ -442,13 +445,6 @@ fn blockers(format: &Value) -> Vec<String> {
     for (kind, what) in entries["retiringInPart"].as_object().unwrap() {
         out.push(format!("retiring part of {kind}: {what}"));
     }
-    let markers = format["markers"].as_object().unwrap();
-    out.extend(
-        markers
-            .iter()
-            .filter(|(_, c)| *c == "retiring")
-            .map(|(m, _)| format!("retiring marker: {m}")),
-    );
     out
 }
 
