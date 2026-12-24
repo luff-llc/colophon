@@ -391,7 +391,7 @@ fn a_request_is_read_only_if_its_words_are_plain_lines() {
     let own_words = |label: &str, purpose: &str| {
         let mut body: Value = serde_json::from_slice(&body).unwrap();
         body["label"] = json!(label);
-        body["terms"]["purposes"] = json!([purpose]);
+        body["terms"]["conditions"] = json!([{"eq": ["args.purpose", purpose]}]);
         let body = canonical(&body).unwrap();
         let mut envelope: Value = serde_json::from_slice(&asked.raw).unwrap();
         envelope["signature"] = json!(b64(&f.host.ids[&m].sign(&body)));

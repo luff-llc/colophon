@@ -13,7 +13,7 @@ use colophon_core::v05::encoding::{decode_base64, encode_base64url};
 use colophon_core::v05::engine::exchange::{Method, Response};
 use colophon_core::v05::ids::is_key_id;
 use colophon_core::v05::inbox::INBOX_REQUEST_BYTES;
-use colophon_core::v05::pairing::check_of_request;
+use colophon_core::v05::pairing::{check_of_request, request_is_plain};
 use serde_json::{json, Value};
 
 const HELP: &str = "colophon requests                 the devices waiting to be let in\n\
@@ -24,7 +24,7 @@ const HELP: &str = "colophon requests                 the devices waiting to be 
 /// words, so one that holds more than plain lines is refused: it could draw a false answer.
 pub(crate) fn read(raw: &[u8]) -> CliResult<AccessRequest> {
     let info = request_info(raw).map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
-    if !crate::words::is_plain(&json!([info.label, info.terms])) {
+    if !request_is_plain(raw) {
         return Err(CliError::refused(
             "malformed",
             "that request's own words hold characters that change what a terminal shows, which no app of ours \
@@ -136,7 +136,7 @@ pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<Report> {
         let mut lines = Vec::new();
         for w in &all {
             lines.push(format!(
-                "Its check: {} (let it in only if the device shows the same)\n  \"{}\" asks to {}.\n  Asked {}; the request ends {}.\n  Let it in: colophon approve {}\n  Don't allow: colophon requests decline {}",
+                "Its check: {} (let it in only if the device shows the same)\n  “{}” asks to {}.\n  Asked {}; the request ends {}.\n  Let it in: colophon approve {}\n  Don't allow: colophon requests decline {}",
                 w.check,
                 crate::words::name(&w.label),
                 crate::join::asks_text(&w.terms),
@@ -159,7 +159,7 @@ fn decline(env: &mut Env, s: &mut Session, id: &str) -> CliResult<Reply> {
     let r = send(env, s, Method::Post, &format!("/requests/{id}/decline"))?;
     let answer: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
     let at = answer["declinedMs"].as_i64().unwrap_or_else(|| env.now());
-    let who = label.map_or_else(|| "The device".to_string(), |l| format!("\"{l}\""));
+    let who = label.map_or_else(|| "The device".to_string(), |l| format!("“{}”", crate::words::name(&l)));
     Ok(ok(
         json!({"ok": true, "declined": id, "declinedAt": colophon_core::v05::write::format_date(at)}),
         format!("Not let in. {who} shows \"Not let in on {}\" and can ask again.", crate::words::when(at)),

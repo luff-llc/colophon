@@ -751,8 +751,8 @@ impl AccountPairing {
     }
 }
 
-/// Whether a membership request can be read and its label and terms are plain lines of text, as it
-/// was signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
+/// Whether a membership request can be read and every text in it is one plain line, as it was
+/// signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn account_request_is_plain(request: Vec<u8>) -> bool {

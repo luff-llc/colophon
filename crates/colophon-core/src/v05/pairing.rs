@@ -679,7 +679,7 @@ fn read_request(expected: &AccountId, request: &[u8]) -> Result<super::members::
     Ok(request)
 }
 
-/// Its label and terms are shown where the person decides, so each is one plain line.
+/// Its label and terms are shown where the person decides, so every text it signed is one plain line.
 fn plain_words(request: &super::members::Request) -> bool {
     serde_json::from_slice(&request.body).is_ok_and(|shown| super::names::is_plain(&shown))
 }
