@@ -512,7 +512,9 @@ import os
         }
         try await showKept(pair.kept)
         // The kept library's own record is the newer side: a return the person started is written there first.
-        await loadDecisions(pair, from: session)
+        // Unread, what is held stays: it says brought in, which is this library.
+        do { try await loadDecisions(pair, from: session) }
+        catch { Self.trace("reopen kept: its record couldn't be read, keeping \(Self.describe(decisions(pair)))") }
         let records = try await checkAside(pair)
         let head = records.verifiedHead
         combineState = .idle
@@ -582,7 +584,7 @@ import os
     private func openAsideSourceAnew(_ id: String, localOnly: Bool) async throws -> ColophonSession {
         let note = try originalApp.keychain.savedLibrary(id)
         let credentials = adoptedEarlier?.account == id ? adoptedEarlier?.session.worker.configuration : nil
-        if credentials == nil, try !originalApp.keychain.hasMemberKey() { throw SessionError.notReady }
+        if credentials == nil, try !originalApp.keychain.hasMemberKey() { throw NoAccessToEarlier() }
         let home = credentials?.homes.first?.endpoint ?? note?.home
         let folder = originalApp.privateContainer.appendingPathComponent("Sources", isDirectory: true)
             .appendingPathComponent(id, isDirectory: true)
@@ -601,7 +603,11 @@ import os
             let source = ColophonSession(configuration: config, expectedAccount: id)
             source.stopSync()
             await source.restore()
-            guard source.libraryID == id, source.hasUsableContent || source.combinedInto != nil else { throw SessionError.notReady }
+            guard source.libraryID == id, source.hasUsableContent || source.combinedInto != nil else {
+                Self.trace("earlier library didn't open: \(Self.label(source.phase))")
+                if [.waitingForApproval, .denied].contains(source.phase) { throw NoAccessToEarlier() }
+                throw SessionError.notReady
+            }
             return source
         }
         var source = try await read(home: home)
@@ -617,6 +623,10 @@ import os
         }
         return source
     }
+
+    /// The earlier library's own history says this device's key reads nothing in it, so it holds nothing this device
+    /// recorded either. Any other failure to open says neither.
+    struct NoAccessToEarlier: Error {}
 
     /// The earlier library's home didn't answer while it was read for a bring-in (not the kept library's home).
     struct EarlierHomeUnreachable: Error {}
@@ -1729,8 +1739,9 @@ import os
 
     /// This device's record for the pair in its own copy of the kept library (`keptApp`), read without opening that
     /// library for use: a read-only reader of the decisions namespace, with its own journal, no home and no owner.
-    /// Nil when the device has no copy yet (no bring-in or switch happened) or the record isn't there.
-    private func keptCopyDecisions(_ pair: LibraryPair) async -> PairDecisions? {
+    /// Nil when the device has no copy yet (no bring-in or switch happened) or the record isn't there; throws when the
+    /// copy couldn't be read.
+    private func keptCopyDecisions(_ pair: LibraryPair) async throws -> PairDecisions? {
         guard let kept = try? keptApp(pair.kept), FileManager.default.fileExists(atPath: kept.privateContainer.path) else { return nil }
         var config = SessionConfiguration(memberLabel: kept.deviceLabel, namespaces: [ColophonSession.deviceNamespace],
             access: [.read], location: kept.records,
@@ -1743,17 +1754,41 @@ import os
         let reader = ColophonSession(configuration: config, expectedAccount: pair.kept)
         reader.stopSync()
         await reader.restore()
-        let read = reader.libraryID == pair.kept ? await reader.pairDecisions(pair) : nil
+        let read: PairDecisions?
+        do {
+            read = switch reader.phase {
+            // An empty folder, or a library that never let this device in or removed it: it holds nothing this device recorded.
+            case .noLibrary, .denied, .waitingForApproval: nil
+            case .updateRequired: throw ColophonError.newerFormat(code: "newerFormat", detail: "")
+            default: try await reader.pairDecisions(pair)
+            }
+        } catch {
+            await reader.lock()
+            Self.trace("kept copy of \(pair.kept.prefix(8)): pair decisions couldn't be read: \(Self.kind(of: error))")
+            throw error
+        }
         await reader.lock()
         Self.trace("kept copy of \(pair.kept.prefix(8)): pair decisions \(read == nil ? "absent" : "found")")
         return read
     }
 
+    /// The earlier library's local copy, for this device's record in it. Nil when this device has no access there; throws
+    /// when it couldn't be opened, after a second try.
+    private func earlierRecords(_ pair: LibraryPair) async throws -> ColophonSession? {
+        do {
+            do { return try await openAsideSource(pair.source, localOnly: true) }
+            catch let error where !(error is NoAccessToEarlier || error is CancellationError) {
+                try await Task.sleep(for: .milliseconds(400))
+                return try await openAsideSource(pair.source, localOnly: true)
+            }
+        } catch is NoAccessToEarlier { return nil }
+    }
+
     /// Reads this device's record for the pair from `library` (the earlier library's local copy at arrival, the kept one
     /// once it is open). The kept library's record wins: it is the newer side, and a return is written there first.
-    private func loadDecisions(_ pair: LibraryPair, from library: ColophonSession?) async {
+    private func loadDecisions(_ pair: LibraryPair, from library: ColophonSession?) async throws {
         guard let library, library.libraryID == pair.source || library.libraryID == pair.kept,
-              let read = await library.pairDecisions(pair) else { return }
+              let read = try await library.pairDecisions(pair) else { return }
         if library.libraryID == pair.kept || heldDecisions[Self.pairKey(pair)] == nil {
             if read != heldDecisions[Self.pairKey(pair)] {
                 Self.trace("pair decisions read from \(library.libraryID == pair.kept ? "kept" : "earlier"): \(Self.describe(read)), held \(Self.describe(heldDecisions[Self.pairKey(pair)]))")
@@ -1856,7 +1891,8 @@ import os
             guard current() else { return false }
             var missing: ObservedRevision?
             if replaying {
-                if let signed = await kept.pairDecisions(pair) {
+                guard let read = try? await kept.pairDecisions(pair) as PairDecisions?? else { return false }
+                if let signed = read {
                     Self.trace("pair decisions: the kept library already has a record (\(Self.describe(signed)))")
                     if signed == decided, current() { forgetUnkeptDecisions(pair) }
                     return false
@@ -2085,7 +2121,7 @@ import os
             if canRecord {
                 guard await kept.keepPairDecisions(switched, pair: pair, declaring: false)
                 else { throw SessionError.notReady }
-            } else if let previous = await kept.pairDecisions(pair), previous != switched {
+            } else if let previous = try await kept.pairDecisions(pair), previous != switched {
                 // A reader can see a signed choice before it can write device records.
                 throw SessionError.notReady
             }
@@ -2149,7 +2185,8 @@ import os
         guard let kept = await opening.value else { return }
         defer { Task { await self.letGo(kept) } }
         guard current() else { return }
-        if let signed = await kept.pairDecisions(pair) {
+        guard let read = try? await kept.pairDecisions(pair) as PairDecisions?? else { return }
+        if let signed = read {
             guard current() else { return }
             heldDecisions[Self.pairKey(pair)] = signed
             forgetUnkeptDecisions(pair)
@@ -2183,7 +2220,9 @@ import os
         // After a switch the decisions are only in the kept library: read this device's copy of it, when it has one.
         let waiting = unkeptDecisions(pair)
         var stopped = false
-        if let kept = await keptCopyDecisions(pair) {
+        // A record that couldn't be read stops the open with Try Again (`cannotOpen`): never the question again, and never
+        // a library picked without it.
+        if let kept = try await keptCopyDecisions(pair) {
             // The two histories have no shared revision order. If a recorded copy conflicts
             // with a signed stop, ask again without writing either side. A completed switch
             // still follows the kept library.
@@ -2193,8 +2232,7 @@ import os
                 stopped = true
                 heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
             } else if kept.bringing, kept.choice == .bringIn, !kept.broughtIn,
-               let source = try? await openAsideSource(pair.source, localOnly: true),
-               let earlier = await source.pairDecisions(pair),
+               let earlier = try await earlierRecords(pair)?.pairDecisions(pair),
                !earlier.bringing, !earlier.broughtIn, earlier.choice == .notNow || earlier.choice == .separate {
                 heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
             } else {
@@ -2202,7 +2240,7 @@ import os
             }
         }
         if decisions(pair) == nil {
-            await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
+            try await loadDecisions(pair, from: try await earlierRecords(pair))
         }
         if let waiting, !stopped {
             if decisions(pair) != nil { forgetUnkeptDecisions(pair) }
@@ -2996,7 +3034,8 @@ import os
                 // The kept library's own copy on this device must answer reads before the app is handed it, or the
                 // app's first read fails ("Couldn't open your library").
                 let declared = try await candidate.worker.declaredNamespaces()
-                for space in app.namespaces where declared.contains(space) { _ = try await candidate.view(namespace: space) }
+                // The worker's own read: the session's is refused when a refresh lands in it, and a finished bring-in went back.
+                for space in app.namespaces where declared.contains(space) { _ = try await candidate.worker.view(namespace: space) }
             }
             let firstOpenHere = !(launchRecords?.hasRecords ?? false) && !note.apps.contains(settings.appName)
             // A test library's end is read from the loaded library: with the load deferred, after it (`open`).
@@ -3384,8 +3423,8 @@ import os
         // The library's first entry, read from the records (a pack read at 40,000 records): with the nudge, off the first screen.
         let records = app.records
         let made = await Task.detached { LibraryRecords.creationDate(in: records) }.value
-        let recorded = await library.deviceNudge()
-        guard session === library else { return }
+        // Unread is not "never shown": the nudge stays off for this run rather than come back.
+        guard let recorded = try? await library.deviceNudge(), session === library else { return }
         created = made
         nudge = recorded
         nudgeLoaded = true
@@ -4161,11 +4200,11 @@ import os
     }
 
     /// The kind of each failure, in every build. Its detail goes to the developer's console in debug builds only.
-    static let log = Logger(subsystem: "works.luff.colophon", category: "library-flow")
+    nonisolated static let log = Logger(subsystem: "works.luff.colophon", category: "library-flow")
 
     /// The kind of a failure, for the unified log: a type and case, and a home's status and result code. Never a
     /// detail string, which may name a library or key.
-    static func kind(of error: any Error) -> String {
+    nonisolated static func kind(of error: any Error) -> String {
         switch error {
         case let error as KeyProviderError: return "KeyProviderError.\(error.rawValue)"
         case let error as PasskeyNotMade: return "PasskeyNotMade KeyProviderError.\(error.cause.rawValue)"
@@ -4214,7 +4253,7 @@ import os
 
     static func cause(of error: any Error) -> LibraryNotice.Cause? {
         switch error {
-        case SessionError.notReady: .libraryDidNotOpen
+        case SessionError.notReady, is NoAccessToEarlier: .libraryDidNotOpen
         case SessionError.destinationChanged, SessionError.staleRevision: .changedMeanwhile
         case StorageError.downloading: .iCloudStopped
         case is EarlierHomeUnreachable: .earlierHomeUnreachable
@@ -4223,14 +4262,14 @@ import os
         }
     }
 
-    static func trace(_ error: any Error) {
+    nonisolated static func trace(_ error: any Error) {
         let kind = kind(of: error)
         log.error("failed: \(kind, privacy: .public)")
         #if DEBUG
         NSLog("LibraryFlow: %@", String(reflecting: error))
         #endif
     }
-    static func trace(_ text: @autoclosure () -> String) {
+    nonisolated static func trace(_ text: @autoclosure () -> String) {
         #if DEBUG
         NSLog("LibraryFlow: %@", text())
         #else

@@ -538,8 +538,8 @@ import ColophonHosts
             // A signed decision on the earlier side is for one destination only.
             let different = LibraryPair(source: id, kept: String(repeating: "a", count: 64))
             try #require(await source.keepPairDecisions(stopped, pair: different, declaring: true))
-            #expect(await source.pairDecisions(different) == stopped)
-            #expect(await source.pairDecisions(intended) == nil)
+            #expect(try await source.pairDecisions(different) == stopped)
+            #expect(try await source.pairDecisions(intended) == nil)
             // Both local reads will miss. The kept library already has a signed stop for this pair.
             try #require(await kept.keepPairDecisions(stopped, pair: intended, declaring: true))
             try #require(await kept.syncNow())
@@ -556,7 +556,7 @@ import ColophonHosts
             try #require(repair.decisions(pair) == stopped)
             #expect(!FileManager.default.fileExists(atPath: deferredFile.path))
             try #require(await kept.syncNow())
-            #expect(await kept.pairDecisions(pair) == stopped)
+            #expect(try await kept.pairDecisions(pair) == stopped)
         }
         if remoteOwner {
             // A stop reached the earlier library while the destination still records a copy.
@@ -564,14 +564,14 @@ import ColophonHosts
             copying.bringing = true
             await repair.keepDecisionsForTesting(copying, for: pair)
             try #require(await source.keepPairDecisions(stopped, pair: pair, declaring: true))
-            try #require(await source.pairDecisions(pair) == stopped)
+            try #require(try await source.pairDecisions(pair) == stopped)
             repair = fixture.flow(reader, named: "Reader")
             await repair.adopt(prior)
             try #require(repair.decisions(pair)?.choice == nil)
             #expect(repair.journey?.step == .found)
             await repair.refreshJourney()
             #expect(repair.journey?.step == .found)
-            #expect(await source.pairDecisions(pair) == stopped)
+            #expect(try await source.pairDecisions(pair) == stopped)
         }
         let firstReview = try await repair.previewCombineAside(pair)
         if projectOnly {
@@ -838,7 +838,7 @@ import ColophonHosts
         await flow.choiceCheckFinished()
         #expect(!device.waits)
         try #require(await device.kept.syncNow())
-        #expect(await device.kept.pairDecisions(device.pair) == waiting)
+        #expect(try await device.kept.pairDecisions(device.pair) == waiting)
         #expect(flow.session?.libraryID == device.pair.source)
     }
 
@@ -875,7 +875,7 @@ import ColophonHosts
         await device.home.answer()
         await flow.choiceCheckFinished()
         try #require(await device.kept.syncNow())
-        let signed = await device.kept.pairDecisions(device.pair)
+        let signed = try await device.kept.pairDecisions(device.pair)
         #expect(signed == nil || signed == chosen)
         let next = await device.launch()
         await next.choiceCheckFinished()
@@ -900,7 +900,7 @@ import ColophonHosts
         #expect(flow.decisions(device.pair) == signed)
         #expect(flow.journey?.step == .notNow)
         #expect(!device.waits)
-        #expect(await device.kept.pairDecisions(device.pair) == signed)
+        #expect(try await device.kept.pairDecisions(device.pair) == signed)
     }
 
     /// The person's stop never reached the signed Bring Them In: no launch may start that copy or ask Found again.
@@ -2819,6 +2819,14 @@ import ColophonHosts
     /// The library journey end to end on simulated homes: two libraries on one device, Not Now keeps the app on its own
     /// library (writable, not asked again), Bring In asks the kept library's key elsewhere, the safety period runs with
     /// the app still on its own library, and the records come in by themselves after it, with a relaunch at each step.
+    /// A read as an app makes it: refused by a refresh that lands in it, it reads again.
+    private func settledView(_ session: ColophonSession, _ namespace: String) async throws -> Data {
+        for _ in 0..<5 {
+            do { return try await session.view(namespace: namespace) } catch SessionError.staleRevision { continue }
+        }
+        return try await session.view(namespace: namespace)
+    }
+
     @Test(arguments: [false, true])
     func theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive(newOverlap: Bool) async throws {
         let fixture = try Fixture()
@@ -2907,6 +2915,30 @@ import ColophonHosts
         #expect(flow.session?.libraryID == earlier)
         #expect(flow.journey?.step == .notNow)
 
+        // What was decided can't be read, in either library or in one: Try Again, never the question again and never a
+        // library picked without it. Once it reads, the choice is as it was.
+        for unread in [[earlier, keptID], [earlier], [keptID]] {
+            await flow.session?.lock()
+            for library in unread { ColophonSession.deviceReadRefusalsForTests[library] = .max }
+            flow = await launch()
+            for library in unread { ColophonSession.deviceReadRefusalsForTests[library] = nil }
+            if unread != [earlier] { // the kept library's copy answers alone when it holds the choice
+                #expect(flow.session == nil, "\(unread.count) unread: \(flow.state)")
+                guard case .cannotOpen = flow.state else { Issue.record("Expected Try Again, got \(flow.state)"); return }
+            }
+            #expect(flow.journey?.step != .found)
+            flow = await launch()
+            #expect(flow.session?.libraryID == earlier)
+            #expect(flow.journey?.step == .notNow)
+        }
+        // Refused for a moment only, as by a refresh that lands in the read: the launch waits and opens.
+        await flow.session?.lock()
+        ColophonSession.deviceReadRefusalsForTests[keptID] = 4
+        flow = await launch()
+        #expect(ColophonSession.deviceReadRefusalsForTests.removeValue(forKey: keptID) == 0)
+        #expect(flow.session?.libraryID == earlier)
+        #expect(flow.journey?.step == .notNow)
+
         // 5 and 6. Review, then Bring Them In: the kept library's key is elsewhere, so the device asks it.
         let review = try await flow.previewCombineAside(pair)
         #expect(!review.canBringIn)
@@ -2992,7 +3024,9 @@ import ColophonHosts
         clock.set(Int64(wait.due.timeIntervalSince1970 * 1_000) + 1_000)
         _ = try await kept.worker.recordDue()
         try #require(await kept.syncNow())
-        try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces)
+        // An approval made while the Mac's own sync moves the history is refused with nothing signed: approved again.
+        do { try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces) }
+        catch SessionError.staleRevision { try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces) }
         try #require(await kept.syncNow())
         if newOverlap {
             // Copy was confirmed but the app stopped before its first write. While it was closed,
@@ -3027,9 +3061,9 @@ import ColophonHosts
         #expect(flow.journey?.working == .kept)
         let arrived = try #require(flow.session)
         #expect(arrived.libraryID == keptID)
-        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved while waiting".utf8)) != nil)
-        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved before".utf8)) != nil)
-        #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved after the restart".utf8)) != nil)
+        #expect(try await settledView(arrived, "reading.saved").range(of: Data("Saved while waiting".utf8)) != nil)
+        #expect(try await settledView(arrived, "reading.saved").range(of: Data("Saved before".utf8)) != nil)
+        #expect(try await settledView(arrived, "reading.saved").range(of: Data("Saved after the restart".utf8)) != nil)
         await arrived.lock()
 
         // From now on the app opens the kept library.
