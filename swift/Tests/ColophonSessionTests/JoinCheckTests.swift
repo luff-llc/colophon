@@ -253,6 +253,24 @@ import Testing
         await world.lock()
     }
 
+    /// What this run itself is comparing, as in another window, is left alone.
+    @Test func aComparisonOfThisRunIsLeftAlone() async throws {
+        let world = try await World()
+        let asks = world.fixture.app("Asks", items: MemoryKeychainItems())
+        let request = SessionWorker.base64url(try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: world.library,
+                                                                        nowMs: Int64(Date().timeIntervalSince1970 * 1000)))
+        let run = SessionWorker.ProgramRun(program: "app", isApp: true)
+        await (try #require(world.owner.session)).worker.setProgramRunForTests(run)
+        let asking = try #require(await world.owner.read(code: request, from: .relayed))
+        let window = world.fixture.flow(world.ownerApp, named: "Owner")
+        await window.start()
+        await (try #require(window.session)).worker.setProgramRunForTests(run)
+        #expect(await window.read(code: request, from: .relayed) == nil && window.letInProblem == .comparingAnother)
+        #expect(await world.owner.confirmCheck(of: asking) != nil)
+        await window.session?.lock()
+        await world.lock()
+    }
+
     @Test func aComparisonOfAnExtensionIsLeftAlone() async throws {
         let world = try await World()
         let asks = world.fixture.app("Asks", items: MemoryKeychainItems())

@@ -152,7 +152,7 @@ that holds its own verified revocation is `denied`, as before.
   yet is `waitingForApproval` (it carries no code); its engine is loaded without keys so the exchange can bring the approval in.
 * **A device that asks for access** publishes its signed request (`requests/<id>.json` in the library folder) and shows it
   as a QR code (`exportRequest()`, the canonical request envelope). Approving it spends a **confirmed pairing** for exactly its
-  key (spec §7.3, §9.1); no code is derived from a key ID and a listed request cannot be approved by itself. Three ways:
+  key (spec §7.3, §9.1); no code is derived from a key ID alone and a listed request cannot be approved by itself. Three ways:
   * **Scan:** the owner device's camera reads the request from the joining device's screen; `scanRequest(_:)` returns the
     request and its confirmed pairing (nothing is stored), and `approve(_:pairing:grant:)` spends it.
   * **Compare:** the request came another way than the camera: from the home, a link, a message or a paste.
@@ -169,12 +169,16 @@ that holds its own verified revocation is `denied`, as before.
   * **One ceremony at a time, five failures an hour.** The core keeps the owner device's ledger: while one ceremony is live
     (not confirmed, rejected or abandoned, and younger than ten minutes) another start is refused (`pairing:busy`), and every
     start counts toward five an hour until it confirms (`pairing:limit`). A ceremony starts only when the person starts it;
-    traffic alone burns nothing. The session keeps the ledger sealed under the device key (`pairing-ledger.bin`, its
-    generation in `pairing-ledger.generation`) and persists it before the nonce exists: if it cannot, no nonce is produced. A
-    missing, edited or older ledger opens as a spent budget. Every session and process over the same private container takes one lock
-    (`flock` on `pairing-ledger.lock`) and reloads the ledger under it, so two instances never hold two live ceremonies.
-    A ceremony that an app was closed in ends when that app next starts one (`pairing-ledger.run` names the run that started
-    it); it stays counted. One that an extension started ends after its ten minutes.
+    traffic alone burns nothing. Each library has its own ledger, which stays when the device leaves
+    the library. The session keeps it sealed under the device key (`pairing-ledger-<library ID>.bin`, its generation in the
+    `.generation` file beside it) and persists it before the nonce exists: if it cannot, no nonce is produced. A missing,
+    edited or older ledger, or one under another device key (the app forgot its keys and joined this library again), opens as a
+    spent budget, which is kept and clears after an hour. Every session and process over the same private container takes one lock
+    (`flock` on `pairing-ledger.lock`) and reloads the ledger under it, so two instances never start a second ceremony while
+    one is live. A ceremony that an app was closed in ends when that app next uses the ledger (the `.run` file names the run
+    that started it); it stays counted. One that an extension started ends after its ten minutes. A Mac app that was opened
+    twice on purpose counts as an app that was closed: the second one ends the first one's ceremony in the ledger, but the
+    first can still finish it.
     A clock outside 1970 to 9999 starts nothing (`pairing:clock`); a forward clock mistake clears an hour after the
     clock is corrected. **Residual limit:** a host or backup that restores the whole
     private container (the ledger and its recorded generation together) restores the budget; the device key in the Keychain

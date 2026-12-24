@@ -3881,7 +3881,10 @@ import os
         // Hide the library immediately. Drain the old session before reopening or moving records.
         session = nil
         let revokedAt = current.members.first { $0.id == member }?.revokedAt
+        let review = pendingApproval
+        pendingApproval = nil
         removalLock = Task { [weak self] in
+            if let review { try? await current.abandonApproval(review.pairing) }
             var since: Date?
             if let seq = revokedAt { since = await Self.entryDates(of: current)[seq] }
             await current.lock()

@@ -255,8 +255,8 @@ struct SyncOutcome: Sendable {
     @ObservationIgnored var form: Settings?
     /// One join at a time: an older one that fails late would save its settings over the newer one's.
     @ObservationIgnored private var joining = false
-    /// A request scanned from the joining device's screen, with the confirmed pairing the scan made (spec §7.3, §9.1),
-    /// shown in Devices until the person approves or rejects it. Nothing is stored for it.
+    /// A request scanned from the joining device's screen, with the confirmed pairing the scan made (spec §7.3, §9.1), or
+    /// one that was pasted, whose pairing is confirmed once its check was compared. Shown in Devices until the person approves or rejects it. Nothing is stored for it.
     private(set) var scanned: Asking?
     struct Asking: Identifiable {
         let id = UUID()

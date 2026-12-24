@@ -917,7 +917,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Passkey sign-in is not offered because this device's library has a home: it is left first.
     var signInNeedsLeaveFirst: Bool { get }
     /// They Match: the asking device shows the same check. The result is the request `allow` now takes, to show in place
-    /// of `asking`; nil when it is no longer the one being reviewed (a notice says so).
+    /// of `asking`; nil when it is no longer the one being reviewed: a notice says
+    /// why, unless the person turned it away meanwhile or the library is no longer open.
     func confirmCheck(of asking: DeviceAsking) async -> DeviceAsking?
     /// They Don’t Match: the request is turned away, and a notice says not to let it in.
     func checkDoesNotMatch(of asking: DeviceAsking) async

@@ -14,6 +14,9 @@ import ColophonSession
         await second.session.restore()
         return (first, second)
     }
+    private func ledgerFile(_ device: Device, _ part: String) throws -> URL {
+        device.home.appendingPathComponent("pairing-ledger-\(try #require(device.session.libraryID)).\(part)")
+    }
     private func requestView(_ raw: Data) throws -> AccessRequest {
         let info = try accountRequestInfo(raw: raw)
         return AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: info.raw)
@@ -166,11 +169,42 @@ import ColophonSession
         } catch AccountError.Refused(let code, _, _) { #expect(code == "pairing:limit") }
     }
 
+    /// The count belongs to a library: a device that spent it in one still lets devices into the next, in the same private
+    /// container, and the first library's count is as it was.
+    @Test func eachLibraryHasItsOwnCount() async throws {
+        let (first, second) = await world()
+        for _ in 0..<5 {
+            let start = try await first.session.beginApproval(commitment: try await commitment(second.session))
+            try await first.session.abandonApproval(start.pairing)
+        }
+        await first.session.lock()
+        let journal = first.home.appendingPathComponent("session.json"), kept = try Data(contentsOf: journal)
+        try FileManager.default.removeItem(at: journal)
+        let c = first.configuration
+        let next = ColophonSession(configuration: SessionConfiguration(
+            memberLabel: c.memberLabel, namespaces: c.namespaces, location: .memory(MemoryMedium()), privateContainer: first.home,
+            keys: c.keys, ownerController: c.ownerController, createWithoutHome: true, deviceSecrets: first.secrets))
+        await next.create()
+        try #require(next.phase == .ready, "\(next.phase) \(next.lastError ?? "")")
+        #expect(next.libraryID != first.session.libraryID)
+        let started = try await next.beginApproval(commitment: try await commitment(second.session))
+        try await next.abandonApproval(started.pairing)
+        await next.lock()
+
+        try kept.write(to: journal)
+        let back = first.relaunch()
+        await back.restore()
+        do {
+            _ = try await back.beginApproval(commitment: try await commitment(second.session))
+            Issue.record("the first library's count is gone")
+        } catch AccountError.Refused(let code, _, _) { #expect(code == "pairing:limit") }
+    }
+
     /// When the ledger cannot be persisted, no nonce is produced.
     @Test func withoutAPersistedLedgerThereIsNoNonce() async throws {
         let (first, second) = await world()
         // A directory where the ledger file goes: every write of it fails.
-        try FileManager.default.createDirectory(at: first.home.appendingPathComponent("pairing-ledger.bin/blocked"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: ledgerFile(first, "bin").appendingPathComponent("blocked"), withIntermediateDirectories: true)
         await #expect(throws: (any Error).self) { _ = try await first.session.beginApproval(commitment: try await commitment(second.session)) }
     }
 
@@ -178,7 +212,7 @@ import ColophonSession
     /// budget after a relaunch.
     @Test func aRolledBackLedgerAloneDoesNotRestoreTheBudget() async throws {
         let (first, second) = await world()
-        let ledger = first.home.appendingPathComponent("pairing-ledger.bin")
+        let ledger = try ledgerFile(first, "bin")
         let start = try await first.session.beginApproval(commitment: try await commitment(second.session))
         try await first.session.abandonApproval(start.pairing)
         let early = try Data(contentsOf: ledger)
@@ -194,6 +228,38 @@ import ColophonSession
         let again = first.relaunch()
         await again.restore()
         await #expect(throws: (any Error).self) { _ = try await again.beginApproval(commitment: try await commitment(second.session)) }
+    }
+
+    /// A ledger that can't be read closes the hour, once: later attempts and relaunches don't start the hour again.
+    @Test func aLostLedgerClosesOneHour() async throws {
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var ahead: TimeInterval = 0
+            func advance(minutes: Double) { lock.withLock { ahead += minutes * 60 } }
+            var now: Date { Date().addingTimeInterval(lock.withLock { ahead }) }
+        }
+        let clock = Clock()
+        let first = Device(clock: { clock.now })
+        await first.session.create()
+        let second = Device(medium: first.medium)
+        await second.session.restore()
+        let start = try await first.session.beginApproval(commitment: try await commitment(second.session))
+        try await first.session.abandonApproval(start.pairing)
+        try FileManager.default.removeItem(at: try ledgerFile(first, "bin"))
+        for minutes in [0.0, 30, 25] {
+            clock.advance(minutes: minutes)
+            let again = first.relaunch()
+            await again.restore()
+            do {
+                _ = try await again.beginApproval(commitment: try await commitment(second.session))
+                Issue.record("a lost ledger restored the budget")
+            } catch AccountError.Refused(let code, _, _) { #expect(code == "pairing:limit") }
+        }
+        clock.advance(minutes: 10)
+        let later = first.relaunch()
+        await later.restore()
+        let started = try await later.beginApproval(commitment: try await commitment(second.session))
+        try await later.abandonApproval(started.pairing)
     }
 
     /// The attack across instances: two sessions over one private container (two processes, an app and its extension)
@@ -221,8 +287,8 @@ import ColophonSession
     /// restore of the private container) restores the budget. Nothing on the device can tell; the docs say so.
     @Test func aWholesaleRestoreOfLedgerAndGenerationRestoresTheBudget() async throws {
         let (first, second) = await world()
-        let ledger = first.home.appendingPathComponent("pairing-ledger.bin")
-        let floor = first.home.appendingPathComponent("pairing-ledger.generation")
+        let ledger = try ledgerFile(first, "bin")
+        let floor = try ledgerFile(first, "generation")
         let start = try await first.session.beginApproval(commitment: try await commitment(second.session))
         try await first.session.abandonApproval(start.pairing)
         let (early, earlyFloor) = (try Data(contentsOf: ledger), try Data(contentsOf: floor))

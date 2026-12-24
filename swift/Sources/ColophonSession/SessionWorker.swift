@@ -1327,10 +1327,12 @@ actor SessionWorker {
 
     // MARK: Pairing before approval (§7.3, §9.1)
 
-    /// The pairing ledger of this device (§7.3): five failed sessions an hour and one ceremony at a time, enforced by
-    /// the core. Kept sealed under the device key in the private container (`pairing-ledger.bin`), with its generation
-    /// recorded beside it (`pairing-ledger.generation`): a missing, edited or older ledger opens as a spent budget. It
-    /// records sessions only, never a request.
+    /// The pairing ledger of this device for its library (§7.3): five failed sessions an hour and one ceremony at a time,
+    /// enforced by the core. Kept sealed under the device key in the private container (`pairing-ledger-<library>.bin`),
+    /// with its generation recorded beside it (`.generation`). Each library has its own, so the count of one this device
+    /// left never closes the next. A library's ledger stays when the device leaves it. One that is
+    /// missing, edited, older or under another device key (an app that forgot its keys, `DeviceKeychain.forget()`, and joined
+    /// the same library again) opens as a spent budget, for an hour. It records sessions only, never a request.
     ///
     /// Every change happens under `withLedger`: an exclusive `flock` on `pairing-ledger.lock` in the private container,
     /// which every process and every session over that container takes, so two instances never change the ledger at
@@ -1338,10 +1340,10 @@ actor SessionWorker {
     /// another instance started is seen live (`pairing:busy`), and a change is sealed and written before the lock goes.
     /// The ledger held, and the stored generation it was loaded at or last persisted as.
     private var ledger: (account: String, limiter: PairingFailureLimiter, base: UInt64)?
-    private var ledgerURL: URL { configuration.privateContainer.appendingPathComponent("pairing-ledger.bin") }
-    private var ledgerFloorURL: URL { configuration.privateContainer.appendingPathComponent("pairing-ledger.generation") }
+    private func ledgerFile(_ account: String, _ part: String) -> URL {
+        configuration.privateContainer.appendingPathComponent("pairing-ledger-\(account).\(part)")
+    }
     private var ledgerLockURL: URL { configuration.privateContainer.appendingPathComponent("pairing-ledger.lock") }
-    private var ceremonyRunURL: URL { configuration.privateContainer.appendingPathComponent("pairing-ledger.run") }
 
     /// The run of a program that started the live ceremony, kept beside the ledger. An app runs once at a time, so a
     /// ceremony of an earlier run of the same app is one nobody can finish any more. An extension can run several times at
@@ -1357,21 +1359,21 @@ actor SessionWorker {
     func setProgramRunForTests(_ run: ProgramRun) { programRun = run }
 
     /// Ends a live ceremony that an earlier run of this app started (the lock is held). It stays counted.
-    private func endCeremonyLeftBehind(_ limiter: PairingFailureLimiter) throws {
-        guard programRun.isApp, try limiter.isLive(nowMs: nowMs), let bytes = try? AtomicFile.read(ceremonyRunURL, maximumBytes: 4096),
+    private func endCeremonyLeftBehind(_ account: String, _ limiter: PairingFailureLimiter) throws {
+        guard programRun.isApp, try limiter.isLive(nowMs: nowMs), let bytes = try? AtomicFile.read(ledgerFile(account, "run"), maximumBytes: 4096),
               let started = try? JSONDecoder().decode(ProgramRun.self, from: bytes),
               started.isApp, started.program == programRun.program, started.run != programRun.run else { return }
         try limiter.endLive(nowMs: nowMs)
     }
-    private func storedGeneration() -> UInt64 {
-        (try? AtomicFile.read(ledgerFloorURL, maximumBytes: 64)).flatMap { UInt64(String(decoding: $0, as: UTF8.self)) } ?? 0
+    private func storedGeneration(_ account: String) -> UInt64 {
+        (try? AtomicFile.read(ledgerFile(account, "generation"), maximumBytes: 64)).flatMap { UInt64(String(decoding: $0, as: UTF8.self)) } ?? 0
     }
     /// The ledger as stored now (the lock is held).
     private func loadLedger(_ account: String) throws -> PairingFailureLimiter {
-        let sealed = (try? AtomicFile.read(ledgerURL, maximumBytes: 1 << 20)) ?? Data()
+        let sealed = (try? AtomicFile.read(ledgerFile(account, "bin"), maximumBytes: 1 << 20)) ?? Data()
         let key = try configuration.deviceSecrets.key(for: account)
         let opened = try key.withUnsafeData {
-            try PairingFailureLimiter.open(sealed: sealed, deviceKey: $0, account: account, floor: storedGeneration(), nowMs: nowMs)
+            try PairingFailureLimiter.open(sealed: sealed, deviceKey: $0, account: account, floor: storedGeneration(account), nowMs: nowMs)
         }
         ledger = (account, opened, try opened.generation())
         return opened
@@ -1381,9 +1383,9 @@ actor SessionWorker {
     private func keepLedger(_ account: String, _ limiter: PairingFailureLimiter) throws {
         let key = try configuration.deviceSecrets.key(for: account)
         let sealed = try key.withUnsafeData { k in try withEntropy(32) { try limiter.seal(deviceKey: k, account: account, entropy: $0) } }
-        try AtomicFile.write(sealed, to: ledgerURL)
+        try AtomicFile.write(sealed, to: ledgerFile(account, "bin"))
         let generation = try limiter.generation()
-        try AtomicFile.write(Data(String(generation).utf8), to: ledgerFloorURL)
+        try AtomicFile.write(Data(String(generation).utf8), to: ledgerFile(account, "generation"))
         ledger = (account, limiter, generation)
     }
     /// Runs `body` on the ledger under the cross-instance lock; a change it made is persisted before the lock is released,
@@ -1402,15 +1404,16 @@ actor SessionWorker {
         var limiter: PairingFailureLimiter
         // The held ledger is current when the store still has the generation it was loaded or persisted at; its own
         // later changes (a confirmed pairing's release) are then kept. Otherwise another instance wrote: reload.
-        if let held = ledger, held.account == account, held.base == storedGeneration() { limiter = held.limiter }
+        if let held = ledger, held.account == account, held.base == storedGeneration(account) { limiter = held.limiter }
         else { limiter = try loadLedger(account) }
-        let before = ledger?.base ?? 0
-        try endCeremonyLeftBehind(limiter)
+        // Also a ledger that opened as spent is kept: its hour runs from now, not from every later look at it.
+        let before = storedGeneration(account)
+        try endCeremonyLeftBehind(account, limiter)
         let wasLive = try limiter.isLive(nowMs: nowMs)
         do {
             let out = try body(limiter)
             // Before the ledger says that a ceremony is live.
-            if !wasLive, try limiter.isLive(nowMs: nowMs) { try AtomicFile.write(JSONEncoder().encode(programRun), to: ceremonyRunURL) }
+            if !wasLive, try limiter.isLive(nowMs: nowMs) { try AtomicFile.write(JSONEncoder().encode(programRun), to: ledgerFile(account, "run")) }
             if try limiter.generation() != before { try keepLedger(account, limiter) }
             return out
         } catch {
