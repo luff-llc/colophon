@@ -475,22 +475,25 @@ pub fn write(
             s.sync_required(env)?;
             let (ends, check_writes) = s.engine.account().proposal_effects(proposal)?;
             let newcomers = s.engine.account().newcomers_ended(proposal)?;
+            // Named now: who goes with it may have changed while it waited.
+            let names = s.engine.account().key_names();
+            for id in s.engine.account().members_it_ends(proposal)? {
+                let name = names.get(&id).unwrap_or(&id);
+                let since = if newcomers.contains(&id) { " It was let in after this change was signed." } else { "" };
+                env.say(&format!("\"{name}\" loses access.{since}"));
+            }
             if drop_late && !newcomers.is_empty() {
-                let names = s.engine.account().key_names();
-                for id in &newcomers {
-                    let name = names.get(id).map_or(id.as_str(), String::as_str);
-                    env.say(&format!("{} was let in after this change was signed, and loses access.", name));
-                }
                 crate::owner::agree(env, yes, "Put the change in force all the same? [y/N] ", "proposal remains pending")?;
             }
             // The proposal already fixes the approved records. Check this device
             // for any later writing before installing that decision.
-            let _writer = if check_writes {
+            // An owner's computer without a device of its own has no writing to take in.
+            let _writer = if check_writes && (!drop_late || device.path.exists()) {
                 crate::owner::agree(
                     env,
                     yes,
                     if drop_late {
-                        "Sync this device before enacting? What was written since the change was signed is left out. [y/N] "
+                        "Sync this device before enacting? Where this change ends someone's writing, all it does not list is left out, even what was written before it was signed. [y/N] "
                     } else {
                         "Sync this device before enacting? New writing requires a new proposal. [y/N] "
                     },

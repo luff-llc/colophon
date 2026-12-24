@@ -965,16 +965,22 @@ impl State {
     }
 
     /// The members let in while the change `id` waited, whom it would end: whoever signed it could not know of them.
-    /// One whose time is up by `now_ms` loses nothing.
     pub(crate) fn newcomers_ended(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
         let signed = self.waiting_proposal(id)?.seq;
+        let mut ended = self.ended_by_waiting(id, now_ms)?;
+        ended.retain(|id| self.latest_member(id).is_some_and(|m| m.granted_seq > signed));
+        Ok(ended)
+    }
+
+    /// The members the waiting change `id` ends if it takes effect at `now_ms`. One whose time is up loses nothing.
+    pub(crate) fn ended_by_waiting(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
         let (law, effects) = self.proposed_law(id)?;
         let mut ended = self.members_ended(&law, &effects.accounts);
         ended.retain(|id| {
             self.member_granted_at(id, false, now_ms)
                 && self
                     .latest_member(id)
-                    .is_some_and(|m| m.granted_seq > signed && m.expires_ms.is_none_or(|end| now_ms <= end))
+                    .is_some_and(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
         });
         Ok(ended)
     }

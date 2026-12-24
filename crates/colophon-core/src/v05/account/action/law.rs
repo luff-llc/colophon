@@ -942,6 +942,11 @@ impl Account {
         self.d.auth.state().newcomers_ended(id, self.now_ms)
     }
 
+    /// Every member the waiting change `id` would end now, those let in since it was signed too.
+    pub fn members_it_ends(&self, id: &str) -> Result<Vec<String>> {
+        self.d.auth.state().ended_by_waiting(id, self.now_ms)
+    }
+
     /// Namespaces to rekey on enactment and whether to check for new writing first.
     pub fn proposal_effects(&self, id: &str) -> Result<(Vec<String>, bool)> {
         let (law, effects) = self.d.auth.state().proposed_law(id)?;

@@ -150,8 +150,8 @@ than `--longest` at a time is refused. Without `--expires` it gives the most it 
 days. It opens none of the library, so it can't give anyone the library's records. `colophon keys`
 shows its limits and how many are in through it; their number is not limited, only what each may do
 and for how long. `colophon keys remove 'Lead agent'` ends it and everyone in through it,
-and names them first; adding it again with other limits does the same. Someone you renewed or changed yourself since is
-in on your word, and stays. `--unlimited` gives a key the right to let anyone in to anything.
+and names them first; adding it again with other limits does the same. Someone you renewed yourself since is in on your
+word, and stays. `--unlimited` gives a key the right to let anyone in to anything.
 
 ## Check a call before acting on it
 
@@ -260,7 +260,9 @@ Enactment first syncs the owner replica to find the recorded proposal. If
 the signed proposal ends writing, the CLI asks to sync this device again
 (`--yes` for scripts). Pause playback first. A new playback position or other
 new work in the affected permissions requires cancelling, syncing and proposing
-again, or `law enact <proposal> --drop-late-writes`, which leaves that newer work out. The same goes for a change that would put out someone let in since it was signed. Edits still offline elsewhere stay excluded even if access returns.
+again, or `law enact <proposal> --drop-late-writes`, which takes the change as it was signed:
+where it ends someone's writing, all it doesn't list is left out, even work written before it was signed that arrived
+later. The same goes for a change that would put out someone let in since it was signed. Edits still offline elsewhere stay excluded even if access returns.
 
 A single change can name up to 15,405 record digests. The whole authority body
 must also fit in 1 MiB. Narrow fewer permissions at once if the change is too

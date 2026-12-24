@@ -4270,6 +4270,15 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     if replaces {
         preview.push_str("\n  It is an approver already: this replaces its limits.");
     }
+    // Rules that leave the level of an act out have it put back, by which any other key given that act gains.
+    let law = &world.accounts[&me];
+    let others = |act: &String| law.grants.iter().any(|g| g.id != grant && g.acts.contains(act));
+    let put_back: Vec<&str> = built.law.levels.iter()
+        .filter(|(act, level)| law.levels.get(*act) != Some(level) && others(act))
+        .map(|(act, _)| act.as_str()).collect();
+    if !put_back.is_empty() {
+        preview.push_str(&format!("\n  It also puts into the library's rules, so other keys given them may use them too: {}.", put_back.join(", ")));
+    }
     if ends {
         preview.push_str(&format!("\n  {}", goes_with(account, &grant).1));
     }
