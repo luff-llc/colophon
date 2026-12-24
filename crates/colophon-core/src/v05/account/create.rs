@@ -334,6 +334,7 @@ impl Creation {
         let mut controllers = BTreeMap::new();
         for c in &params.controllers {
             let c = Controller::parse(c.clone(), "controller")?;
+            crate::v05::names::check_label(c.label())?;
             require(
                 controllers.insert(c.id(), c).is_none(),
                 "a controller appears twice",

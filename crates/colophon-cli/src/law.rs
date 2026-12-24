@@ -227,7 +227,12 @@ impl Session {
 /// Internal grants and member removals have no approval to close other permissions.
 pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliResult<Done> {
     let seen = s.engine.account().head();
-    named(env, s, act, args, &seen, None)
+    do_act_seen(env, s, act, args, &seen)
+}
+
+/// [`do_act`] for a decision made at the head `seen`, with a sync since.
+pub(crate) fn do_act_seen(env: &mut Env, s: &mut Session, act: &str, args: &Value, seen: &(u64, String)) -> CliResult<Done> {
+    named(env, s, act, args, seen, None)
 }
 
 /// [`do_act`] for acts signed as one change that may end someone's writing (holding a member to

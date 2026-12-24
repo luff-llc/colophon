@@ -654,9 +654,10 @@ fn create(
         return Err(usage("an expiring library needs the home origin so its slot uses its library ID"));
     }
     let label = o.get("--label").unwrap_or("Owner").to_string();
-    if label.is_empty() || label.len() > 200 || check_label(&label).is_err() {
+    // This computer's device is named after it (`…'s device`), and a name holds 200 bytes.
+    if label.is_empty() || label.len() > 191 || check_label(&label).is_err() {
         return Err(usage(
-            "a label is 1 to 200 bytes, without control characters",
+            "a label is 1 to 191 bytes, without control characters",
         ));
     }
     let modules = crate::modules();
@@ -2072,6 +2073,8 @@ fn ensure_catalog(
     unreached: &[colophon_core::catalog::CatalogNamespace],
 ) -> CliResult<()> {
     let me = owner.id().to_string();
+    // The person decided at this head; only the declarations below may follow it.
+    let mut seen = owner.engine.account().head();
     if !missing.is_empty() {
         let declarations: Vec<_> = missing.iter().map(|n| n.declaration()).collect();
         let action = owner
@@ -2081,6 +2084,7 @@ fn ensure_catalog(
         // Publish first: another program on this library may declare the catalog at the same
         // seq. Only the entry the home takes is saved here; a lost race saves nothing.
         let stores = owner.stage_action(action)?;
+        seen = owner.engine.account().head();
         owner.sync_required(env).map_err(|e| e.with_detail(|d| {
             format!("{d}. The catalog was not saved. Run the approval again: it reads the library first.")
         }))?;
@@ -2100,11 +2104,12 @@ fn ensure_catalog(
         .iter()
         .map(|n| json!({"namespace": n.namespace, "access": "write"}))
         .collect();
-    let done = crate::law::do_act(
+    let done = crate::law::do_act_seen(
         env,
         owner,
         "member.access",
         &json!({"member": device, "records": records}),
+        &seen,
     ).map_err(|e| e.with_detail(|d| {
         format!("{d}. The catalog is saved. Check this device’s access before retrying. Import approval did not start.")
     }))?;
@@ -4165,7 +4170,14 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         .map_err(|e| usage(e.0))?;
     let asked = limits(&built.law);
     let words = asked.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
-    if let Some(w) = waiting_for_key(s, id) {
+    // New limits for an approver bring no key in: their wait shows in its grant alone.
+    let now_held = limits(&world.accounts[&me]);
+    let regrants = || {
+        account.law_waiting().into_iter().filter(|_| replaces).find(|w| {
+            account.waiting_law(&w.id).is_ok_and(|law| limits(&law).is_some_and(|g| Some(g) != now_held))
+        })
+    };
+    if let Some(w) = waiting_for_key(s, id).or_else(regrants) {
         // The same request again: its length, counted from when the waiting one was signed, comes
         // to the same end. Another length is another request.
         let waits = limits(&account.waiting_law(&w.id)?);
@@ -4368,25 +4380,22 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     s.sync_required(env)?;
     let me = s.id().to_string();
     let labels = s.engine.account().key_labels();
-    let approvers: Vec<String> = crate::second_key::approver_grants(s.engine.account())
-        .into_iter()
-        .map(|(id, _)| id)
-        .filter(|id| id.starts_with(target) || labels.get(id).is_some_and(|l| *l == shown(target)))
-        .collect();
     let keys = s.engine.account().controllers();
-    if let ([id], false) = (approvers.as_slice(), keys.iter().any(|k| k.id.starts_with(target) || shown(&k.label) == shown(target))) {
-        return remove_approver(env, &mut s, o, id, labels.get(id).map_or("a key", String::as_str));
-    }
-    let exact: Vec<_> = keys.iter().filter(|k| k.id == target).collect();
-    let found: Vec<_> = if exact.is_empty() {
-        keys.iter()
-            .filter(|k| k.id.starts_with(target) || shown(&k.label) == shown(target))
-            .collect()
+    // Keys without limits and approvers alike: a name that fits one of each fits several.
+    let mut ids: Vec<String> = keys.iter().map(|k| k.id.clone()).collect();
+    ids.extend(crate::second_key::approver_grants(s.engine.account()).into_iter().map(|(id, _)| id));
+    ids.sort();
+    ids.dedup();
+    if ids.iter().any(|id| id == target) {
+        ids.retain(|id| id == target);
     } else {
-        exact
-    };
-    let key = match found.as_slice() {
-        [one] => (*one).clone(),
+        ids.retain(|id| id.starts_with(target) || labels.get(id).is_some_and(|l| *l == shown(target)));
+    }
+    let key = match ids.as_slice() {
+        [one] => match keys.iter().find(|k| k.id == *one) {
+            Some(key) => key.clone(),
+            None => return remove_approver(env, &mut s, o, one, labels.get(one).map_or("a key", String::as_str)),
+        },
         [] => {
             return Err(CliError::refused(
                 "unknownKey",

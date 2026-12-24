@@ -167,12 +167,16 @@ class MemoryMedium(files: Map<String, ByteArray> = mapOf()) : RecordMedium {
  * process; one process per folder (Android app-private storage).
  */
 class FolderMedium(val root: File) : RecordMedium {
-    private val lock = Any()
+    private val lock = locks.computeIfAbsent(root.canonicalPath) { Any() }
     private val control = File(root, ".colophon")
     private val staging = File(control, "staging")
     private val hints = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     /** True while a committed batch may be waiting (at the first call, and after a failure past the commit point). */
     @Volatile private var unsettled = true
+    private companion object {
+        /** One lock per folder: every session of this process on it takes turns, whichever object it holds. */
+        val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    }
     /** Test hook: called before each step (`stage:<path>`, `commit`, `move:<path>`); a throw is an injected failure. */
     internal var fault: ((String) -> Unit)? = null
 

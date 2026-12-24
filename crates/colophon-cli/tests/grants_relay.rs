@@ -82,6 +82,12 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     }
     let keys = run(&owner, p, &["keys"]).to_string();
     assert!(keys.contains("Lead agent") && keys.contains(STAGING), "{keys}");
+    // A name that fits a key of each kind says so instead of picking one.
+    let desk = tmp.join("desk");
+    let desk = run(&desk, p, &["keys", "request", &address, "--label", "Lead agent"]);
+    run(&owner, p, &["keys", "add", desk["request"].as_str().unwrap(), "--yes"]);
+    assert!(refused(&owner, p, &["keys", "remove", "Lead agent", "--yes"]).contains("several keys"));
+    run(&owner, p, &["keys", "remove", desk["key"].as_str().unwrap(), "--yes"]);
 
     // An agent asks for both places; the lead can give it staging, for two days at most.
     let ask = |label: &str, root: &Path, service: &str, purposes: &str| {
