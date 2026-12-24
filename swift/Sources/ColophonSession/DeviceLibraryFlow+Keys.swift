@@ -76,8 +76,14 @@ extension DeviceLibraryFlow {
             device.changes = member.grant?.writable ?? []
             device.suggests = member.grant?.proposalOnly ?? []
             device.ends = Self.end(member.expiresMs)
+            device.services = services(of: member)
             return device
         }
+    }
+
+    /// The services a member may sign for; nil when they can't be listed. A member that only brings another library in has none.
+    private func services(of member: AccountMember) -> [ServiceTerms]? {
+        member.grant?.import == true ? [] : session?.memberServices[member.id]
     }
 
     /// The key of the library a device holds: the one that names it as its holder (`keyRequest` does), or, for a key
@@ -102,6 +108,8 @@ extension DeviceLibraryFlow {
                                        ends: Self.end($0.expiresMs))
             // Access that ran out stays listed, so the person sees when it ended and can give it again.
             access.hasEnded = access.ends.map { $0 < now } ?? false
+            // They are read from what a renewal would give back: none holds once the access ended.
+            access.services = access.hasEnded ? [] : services(of: $0)
             access.isAgent = $0.kind == .agent
             access.account = session?.libraryID
             access.grantSequence = $0.since

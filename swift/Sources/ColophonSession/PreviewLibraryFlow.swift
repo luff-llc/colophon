@@ -240,7 +240,11 @@ import Observation
 
     public func allow(_ asking: DeviceAsking) async {
         calls.append("allow")
-        await work { devices.append(LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())) }
+        await work {
+            var device = LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())
+            device.services = asking.allowedServices
+            devices.append(device)
+        }
     }
     public func refuse(_ asking: DeviceAsking) async { calls.append("refuse") }
     public func dontAllow(_ request: LibraryJoinRequest) async {

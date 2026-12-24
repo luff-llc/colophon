@@ -44,8 +44,8 @@ extension DeviceLibraryFlow {
               OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now else { return nil }
         let asked = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: entry.request)
         return LibraryJoinRequest(id: info.member, name: info.label, reads: asked.namespaces, changes: asked.writeNamespaces,
-                                  suggests: asked.proposeNamespaces, asked: entry.asked, ends: ends,
-                                  code: SessionWorker.base64url(entry.request))
+                                  suggests: asked.proposeNamespaces, services: asked.services, asksForMore: asked.asksForMore,
+                                  asked: entry.asked, ends: ends, code: SessionWorker.base64url(entry.request))
     }
 
     public func dontAllow(_ request: LibraryJoinRequest) async {
@@ -237,6 +237,7 @@ extension DeviceLibraryFlow {
                                   changes: request.writeNamespaces, suggests: request.proposeNamespaces,
                                   ends: request.requestedEnd)
         asking.services = request.services
+        asking.asksForMore = request.asksForMore
         if kind == .agent {
             guard let records = try? request.readRecords() else {
                 try? await session.abandonApproval(scanned.pairing)
@@ -274,6 +275,8 @@ extension DeviceLibraryFlow {
 
     /// Allows the request read by `read(code:)`. `asking.ends` may be earlier than the end the request asked for, never
     /// later and never removed when it asked for one; the access then ends at that time (`terms.expires`).
+    /// Of the services it asks for, exactly `asking.allowedServices` are given: one the request doesn't hold is refused.
+    /// A notice says when the request got less than it asked for, or nothing.
     public func allow(_ asking: DeviceAsking) async {
         if let session, let due = await ownKeyWaits(in: session) {
             notice = LibraryNotice(kind: .waitsForKeyChange(due: due))
@@ -289,16 +292,32 @@ extension DeviceLibraryFlow {
                 throw SessionError.destinationChanged
             }
             if let asked = approval.asking.askedEnd, asking.ends.map({ $0 > asked }) ?? true { throw SessionError.invalidCommand }
-            pendingApproval = nil
+            // What the flow read decides what was asked, never the caller's copy; the caller says only what it showed.
+            var answered = approval.asking
+            answered.allowedServices = asking.allowedServices
+            if answered.reads.isEmpty, answered.allowedServices.isEmpty, !answered.services.isEmpty {
+                notice = LibraryNotice(kind: .noServiceAllowed(name: answered.name))
+                return
+            }
             let grant = asking.ends.map {
                 RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
             }
-            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
+            // Refused before the review is spent, so the screen can still answer it.
+            _ = try SessionWorker.letInTerms(requestTerms: approval.scanned.request.termsJSON, services: answered.allowedServices, grant: grant)
+            pendingApproval = nil
+            try await session.letIn(approval.scanned.request, pairing: approval.scanned.pairing,
+                                    services: answered.allowedServices, grant: grant)
             waitingRequests.removeAll { $0.id == asking.id }
+            var sent = true
             if session.hasConfiguredHomes {
                 await session.syncNow()
                 // The other device reads its admission from the home: until the change is there, it keeps waiting.
-                if isOffline || !session.homeFaults.isEmpty { notice = LibraryNotice(kind: .letInNotSent(name: asking.name)) }
+                sent = !isOffline && session.homeFaults.isEmpty
+            }
+            if !answered.servicesLeftOut.isEmpty || answered.asksForMore {
+                notice = LibraryNotice(kind: .letInWithLess(name: asking.name, sent: sent))
+            } else if !sent {
+                notice = LibraryNotice(kind: .letInNotSent(name: asking.name))
             }
         }
     }

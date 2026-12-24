@@ -183,14 +183,19 @@ import Testing
             }
         }
         let key = LibraryKey(id: "k", kind: .passkey, name: "Passkey", made: Date(), lastUsed: Date(), changesKeys: true, isLastOwner: false)
-        let access = LibraryAccess(id: "a", name: "Agent", reads: ["books"], changes: ["notes"], ends: Date(timeIntervalSinceNow: 86_400))
-        let device = LibraryDevice(id: "d", name: "Mac", isThisDevice: false, added: Date(), lastSeen: Date())
+        var access = LibraryAccess(id: "a", name: "Agent", reads: ["books"], changes: ["notes"], ends: Date(timeIntervalSinceNow: 86_400))
+        access.services = nil
+        var device = LibraryDevice(id: "d", name: "Mac", isThisDevice: false, added: Date(), lastSeen: Date())
+        device.services = nil
         let waiting = WaitingForDevice(code: "c", link: nil, approvers: ["iPad"], canUsePasskey: true)
-        let asking = DeviceAsking(id: "x", name: "iPad", reads: ["books"], changes: [])
+        var asking = DeviceAsking(id: "x", name: "iPad", reads: ["books"], changes: [],
+                                  services: [ServiceTerms(audience: "urn:a", purposes: ["x", "y"])])
+        asking.allowedServices = [ServiceTerms(audience: "urn:a", purposes: ["x"])]
+        asking.asksForMore = true
         var sentences = words.arrivalLines(otherApps: ["Sepia"]) + words.arrivalLines(otherApps: []) + words.arrivalLines(otherApps: ["A", "B"])
         sentences += [words.welcomeBack(itemsOnTheirWay: 2).title, words.welcomeBack(itemsOnTheirWay: 2).line, words.nudgeTitle, words.nudgeLine,
                       words.noPasskeyHere, words.codeLabel, words.waitingFor([]), words.waitingFor(["iPad"]), words.stopped, words.homeNone,
-                      words.keyLine(key), words.deviceLine(device), words.letInDone("iPad"),
+                      words.keyLine(key), words.deviceLine(device), words.letInDone("iPad"), words.letInDone(DeviceAsking(id: "x", name: "iPad", reads: [], changes: [])),
                       words.rowStatus(.synced(at: nil), home: LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true))]
         for found in [FoundLibrary(canUsePasskey: true, unsentItems: 2), FoundLibrary(canUsePasskey: false, unsentItems: 0)] {
             sentences += [words.foundRecords(found).title] + words.foundRecords(found).lines
@@ -210,7 +215,7 @@ import Testing
                                          .homeFull, .notALibraryAddress,
                                          .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
                                          .joinStopped(restored: true), .joinStopped(restored: false),
-                                         .letInNotSent(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
+                                         .letInNotSent(name: "iPad"), .letInWithLess(name: "iPad", sent: false), .noServiceAllowed(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),

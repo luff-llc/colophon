@@ -369,7 +369,12 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .joinStopped(let restored):
             return restored ? "Stopped asking. Your library on \(thisDevice) is back as it was." : "Stopped asking. \(appName) started a new library on \(thisDevice)."
         case .letInNotSent(let name):
-            return "Allowed. \(name) can open your library once \(thisDevice) is online and syncs."
+            return "Allowed. \(name) gets its access once \(thisDevice) is online and syncs."
+        case .letInWithLess(let name, let sent):
+            return "“\(name)” was let in, but not with everything it asked for."
+                + (sent ? "" : " It gets its access once \(thisDevice) is online and syncs.")
+        case .noServiceAllowed(let name):
+            return "“\(name)” wasn’t let in. It asks only to sign for services, and none was allowed."
         case .cannotLetIn:
             return Page.onlyKeysLetIn
         case .hostedLookup(let failure):
@@ -548,6 +553,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if let added = device.added { parts.append("added \(Self.day(added, now: now))") }
         if !device.isThisDevice, let seen = device.lastSeen { parts.append("seen \(Self.day(seen, now: now))") }
         if device.keyID != nil { parts.append("a key of your library") }
+        if let services = device.services {
+            parts += services.map { "signs for \(Self.service($0))" }
+        } else {
+            parts.append("may sign for services \(thisDevice) can’t list")
+        }
         if let ends = device.ends { parts.append(ends > now ? "works until \(Self.day(ends, now: now))" : "stopped \(Self.day(ends, now: now))") }
         return Self.sentenceCase(parts.joined(separator: " · "))
     }
@@ -571,6 +581,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !access.reads.isEmpty { lines.append("Reads " + Self.parts(access.reads)) }
         if !access.changes.isEmpty { lines.append("Changes " + Self.parts(access.changes)) }
         if !access.suggests.isEmpty { lines.append(Self.suggestionLine(access.suggests)) }
+        if let services = access.services {
+            lines += services.map { "Signs for \(Self.service($0))" }
+        } else {
+            lines.append("May sign for services \(thisDevice) can’t list")
+        }
         if lines.isEmpty { lines.append("Nothing in your library") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
@@ -678,6 +693,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !request.reads.isEmpty { lines.append("Asks to read \(Self.parts(request.reads)).") }
         if !request.changes.isEmpty { lines.append("Asks to change \(Self.parts(request.changes)).") }
         if !request.suggests.isEmpty { lines.append(Self.suggestionLine(request.suggests)) }
+        lines += request.services.map { "Asks to sign for \(Self.service($0))." }
+        if request.asksForMore { lines.append("Asks for more than can be given here.") }
         if lines.isEmpty { lines.append("It asks for nothing in your library.") }
         lines.append("Asked \(Self.when(request.asked, now: now)). The request ends \(Self.when(request.ends, now: now)).")
         return ("“\(request.name)”", lines)
@@ -714,17 +731,25 @@ public struct LibraryFlowWords: Sendable, Equatable {
                 lines.append("Outside the usual \(level) permissions for \(part) — \(Self.andList(scope.extra)).")
             }
         }
-        for service in asking.services {
-            let purposes = service.purposes == ["*"] ? "all purposes" : Self.andList(service.purposes)
-            lines.append("It can sign for \(service.audience) — \(purposes).")
+        lines += asking.allowedServices.map { "It can sign for \(Self.service($0))." }
+        lines += asking.servicesLeftOut.map { "It asks to sign for \(Self.service($0)). It won’t get that." }
+        if asking.asksForMore {
+            lines.append("It asks for more than can be given here, such as letting sessions it starts sign for it. It won’t get that.")
         }
-        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty && asking.services.isEmpty {
+        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty && asking.services.isEmpty && !asking.asksForMore {
             lines.append("It asks for nothing in your library.")
         }
         if let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
         return ("Let “\(asking.name)” in?", lines)
     }
+    private static func service(_ terms: ServiceTerms) -> String {
+        "\(terms.audience) — \(terms.purposes == ["*"] ? "all purposes" : andList(terms.purposes))"
+    }
     public func letInDone(_ name: String) -> String { "\(name) can now open your library." }
+    /// The same, also for a request without records: it can't open the library, only sign for services.
+    public func letInDone(_ asking: DeviceAsking) -> String {
+        asking.reads.isEmpty ? "\(asking.name) can now sign for the services you allowed." : letInDone(asking.name)
+    }
     public func letInProblem(_ problem: LetInProblem, now: Date = Date()) -> String {
         switch problem {
         case .notARequest: LetIn.notForThisLibrary

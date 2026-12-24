@@ -43,6 +43,7 @@ struct SessionSnapshot: Sendable {
     var duties: HostDuties = .none
     var combinedInto: LibrarySuccessor? = nil
     var everyday: [String] = []
+    var memberServices: [String: [ServiceTerms]] = [:]
     /// The folder holds saved changes (`ops/`, `state/`), by the worker's last listing and what it wrote since.
     var hasItems = false
     var usable: Bool { [.ready, .refreshing, .waitingForDownload, .retry].contains(phase) || phase.isStopped }
@@ -119,6 +120,11 @@ actor SessionWorker {
     /// The namespaces this device's key writes as an everyday act of an app the library granted them to, as the law
     /// in force says (`lawShowJson`'s `everyday`). Read at every reconcile.
     private var everyday: [String] = []
+    /// What each device, app and agent may sign for, by member. One whose terms the renewal review doesn't describe
+    /// (conditions, sessions of its own) is left out.
+    private var memberServices: [String: [ServiceTerms]] = [:]
+    /// The authority head and the members `memberServices` was read for: what they may sign for changes with these only.
+    private var servicesReadFor: (head: String, members: [String])?
     /// A replacement of already accepted authority cannot be used for credential discovery in
     /// this worker, even when the regular session subsequently follows the new branch.
     private var reorganizedAuthority: Set<String> = []
@@ -252,8 +258,10 @@ actor SessionWorker {
         guard var terms = (try? JSONSerialization.jsonObject(with: Data(requestTerms.utf8))) as? [String: Any] else { throw SessionError.invalidCommand }
         if let granted = grant.services {
             let asked = requestedServices(requestTerms)
+            guard Set(granted.map(\.audience)).count == granted.count else { throw SessionError.invalidCommand }
             for g in granted {
-                guard let a = asked.first(where: { $0.audience == g.audience }), purposesCover(a.purposes, g.purposes) else { throw SessionError.invalidCommand }
+                guard let a = asked.first(where: { $0.audience == g.audience }), purposesCover(a.purposes, g.purposes),
+                      Set(g.purposes).count == g.purposes.count else { throw SessionError.invalidCommand }
             }
             if granted.isEmpty { terms.removeValue(forKey: "services") } else { terms["services"] = servicesValue(granted) }
         }
@@ -270,6 +278,18 @@ actor SessionWorker {
         }
         guard terms["records"] != nil || terms["services"] != nil || terms["serves"] != nil, let out = canonicalJSON(terms) else { throw SessionError.invalidCommand }
         return out
+    }
+    /// What Let a Device In can give: what its screen says, and the limits a request puts on itself.
+    nonisolated static let letInFields: Set<String> = ["records", "services", "expires", "writes", "conditions"]
+    /// What Let a Device In grants: the request's records with their limits, and of its services exactly `services`, those
+    /// the screen showed. Nothing else a request can ask for (`letInFields`). One the request doesn't hold, or a grant of
+    /// nothing, is `invalidCommand`.
+    nonisolated static func letInTerms(requestTerms: String, services: [ServiceTerms], grant: RecordGrantOptions?) throws -> String {
+        if let grant { try checkBounds(requestTerms: requestTerms, options: grant) }
+        let limited = grant.map { narrowed(requestTerms: requestTerms, options: $0) } ?? requestTerms
+        guard let terms = (try? JSONSerialization.jsonObject(with: Data(limited.utf8))) as? [String: Any],
+              let given = canonicalJSON(terms.filter { letInFields.contains($0.key) }) else { throw SessionError.invalidCommand }
+        return try narrowed(requestTerms: given, grant: ServiceGrant(services: services))
     }
     /// The request's own terms, narrowed by `options` (spec §9.1: a grant is covered by its request). A nil field keeps
     /// the request's; `namespaces` keeps only those record entries; `access` without `.write` lowers each entry to read;
@@ -845,13 +865,29 @@ actor SessionWorker {
                           controllers: [Controller] = [], ownerSlots: [Set<String>] = [], notices: SessionNotices = .empty, revisions: [String: UInt64] = [:], homes: [Home] = [], duties: HostDuties = .none, combinedInto: LibrarySuccessor? = nil) -> SessionSnapshot {
         advanceRevision(phase: phase, revisions: revisions)
         return SessionSnapshot(phase: phase, revision: revision, namespaceRevisions: revisions, libraryID: accountID, memberID: memberID,
-                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties, combinedInto: combinedInto, everyday: everyday, hasItems: hasItems)
+                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties, combinedInto: combinedInto, everyday: everyday, memberServices: memberServices, hasItems: hasItems)
     }
 
     /// The revision counter moves whenever the published phase or namespace revisions change.
     private func advanceRevision(phase: SessionPhase, revisions: [String: UInt64]) {
         if phase != lastPhase || revisions != lastRevisions { revision &+= 1 }
         lastPhase = phase; lastRevisions = revisions
+    }
+
+    /// Every write builds a snapshot, and each review reads the whole authority history: only when something changed.
+    private func readServices(_ engine: ColophonEngine, members: [AccountMember]) async throws {
+        let ids = members.filter { [.device, .app, .agent].contains($0.kind) && $0.revokedAt == nil && !$0.provisional }.map(\.id)
+        let head = try await engine.run { try $0.headDigest() }
+        if let read = servicesReadFor, read.head == head, read.members == ids { return }
+        memberServices = try await engine.run { engine in
+            var services: [String: [ServiceTerms]] = [:]
+            for id in ids {
+                guard let scope = try? Self.renewalReview(engine, member: id) else { continue }
+                services[id] = scope.services.map { ServiceTerms(audience: $0.audience, purposes: $0.purposes ?? ["*"]) }
+            }
+            return services
+        }
+        servicesReadFor = (head, ids)
     }
 
     private func build() async throws -> SessionSnapshot {
@@ -865,6 +901,7 @@ actor SessionWorker {
         }
         everyday = combine.everyday ?? []
         let members = try await engine.run { try $0.members() }
+        try await readServices(engine, members: members)
         if combine.combinedFrozen == true {
             // A source reader can still need the verified endpoint to publish the signed freeze.
             let homes = configuration.combineSourceOnly ? try await engine.run { try $0.exchangeHomes() } : []
@@ -953,6 +990,7 @@ actor SessionWorker {
         // The moment the stop is verified it is persisted (the sealed saved state carries it as a floor).
         if !lastPhase.isStopped, let account = accountID { try await persistSaved(engine, account: account, force: true) }
         let members = try await engine.run { try $0.members() }
+        try await readServices(engine, members: members)
         let homes = try await engine.run { try $0.homes() }
         var revisions: [String: UInt64] = [:]
         if standing.kind == .member, standing.member?.revokedAt == nil {
@@ -2216,13 +2254,14 @@ actor SessionWorker {
         let unreachable = catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
         // Every other device keeps its own decisions here too: one approved before the library declared that namespace
         // had it dropped from its grant, so this key gives it back once the namespace is (or is about to be) declared.
+        // One let in for services alone has no records, and gets none.
         let devices = ColophonSession.deviceNamespace
         var withoutDecisions: [String] = []
         if catalog.contains(where: { $0.namespace == devices }) {
             withoutDecisions = members.filter {
                 $0.id != member && $0.kind == .device && $0.revokedAt == nil && !$0.provisional
                     // A write budget spans its grant: widening it would leave replicas reading only part of it.
-                    && $0.grant.map { !$0.limited && !$0.import && !$0.namespaces.contains(devices) && $0.writeBudget == nil } == true
+                    && $0.grant.map { !$0.limited && !$0.import && !$0.namespaces.isEmpty && !$0.namespaces.contains(devices) && $0.writeBudget == nil } == true
             }.map(\.id)
         }
         guard !missing.isEmpty || !unreachable.isEmpty || !withoutDecisions.isEmpty else { return nil }
@@ -2315,7 +2354,8 @@ actor SessionWorker {
     }
     /// An answer that does not parse is a failed read, never an empty library.
     /// The terms without their `library.devices` record when the library doesn't declare it (as the CLI's approve does,
-    /// `drop_undeclared_device_notes`). Never wider than asked: only removes.
+    /// `drop_undeclared_device_notes`). Never wider than asked: only removes. When that is every record it asked for,
+    /// nothing is let in (`notReady`): with its services alone it would never get them back.
     nonisolated static func droppingUndeclaredDeviceRecords(_ terms: String, declared: Set<String>) throws -> String {
         let namespace = ColophonSession.deviceNamespace
         guard !declared.contains(namespace),
@@ -2323,7 +2363,8 @@ actor SessionWorker {
               let records = object["records"] as? [[String: Any]],
               records.contains(where: { $0["namespace"] as? String == namespace }) else { return terms }
         let kept = records.filter { $0["namespace"] as? String != namespace }
-        if kept.isEmpty { object.removeValue(forKey: "records") } else { object["records"] = kept }
+        guard !kept.isEmpty else { throw SessionError.notReady }
+        object["records"] = kept
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
     }
     nonisolated static func declaredNames(_ json: String) throws -> Set<String> {

@@ -262,9 +262,17 @@ growth about 35 MiB), and the blob executor stops on `dispatchPrecondition` if i
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [ServiceTerms(audience:
 purposes:)]` in `SessionConfiguration`. Its member request then carries them (`records` too when `namespaces` is not
-empty; a rig that only signs calls passes `namespaces: []`). The stock Swift approval sheet lists each audience and purpose from `AccessRequest.services`. Each purpose starts off.
-The sheet shows access and kinds for each namespace, requested expiry, write limits and conditions, and refuses requests with fields it cannot display.
-The default session approval omits services. A custom approver can grant
+empty; a rig that only signs calls passes `namespaces: []`).
+
+In `LibraryFlow`, `read(code:)` lists them as `DeviceAsking.services`, and `allow(_:)` gives only the ones the screen puts in
+`allowedServices`: those it showed the person, with the purposes it showed. It starts empty, so a screen that shows no services
+gives none. Naming one the request doesn't hold is refused. `LibraryFlowWords.letIn(_:)` says which services the request gets and
+which it doesn't, so set `allowedServices` before asking for those words. A notice says when a request got less than it asked for
+(`letInWithLess`), or nothing because it asks only for services and none was allowed (`noServiceAllowed`). Allow never gives
+sessions of the asker's own (`terms.depth`), importing or serving the library; `DeviceAsking.asksForMore` says when a request asks
+for one of those. The services a device, app or agent holds are listed on its row (`LibraryDevice.services`, `LibraryAccess.services`).
+
+`ColophonSession.approve(_:pairing:grant:)` omits services. A custom approver can grant
 them with `approve(_:pairing:services:grant:)` and a `ServiceGrant`: the services granted (each an audience the request
 names, with purposes it asks; nil: as requested), `expires`, and `conditionsJSON` (a JSON array of §10.4 predicates).
 A grant wider than the request is `SessionError.invalidCommand`, and the pairing is not spent. The `RecordGrantOptions`

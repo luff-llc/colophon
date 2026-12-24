@@ -1904,6 +1904,164 @@ import ColophonHosts
 
     /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
     /// signed request), with an end it chooses, and the agent then shows under Access with that end.
+    /// A request signed by a new key, asking for `terms`, as the line `read(code:)` takes.
+    private func requestLine(_ fixture: Fixture, account: String, label: String, kind: AccountMemberKind, terms: [String: Any]) async throws -> String {
+        let requester = fixture.app(label, items: MemoryKeychainItems()).keychain.keys
+        let keys = try await requester.publicKeys()
+        let spec = RequestSpec(account: account, signing: keys.signing, agreement: keys.agreement, label: label,
+                               kind: kind, termsJson: try #require(SessionWorker.canonicalJSON(terms)),
+                               created: try accountFormatDate(ms: Int64(Date().timeIntervalSince1970 * 1000) - 1000),
+                               custody: nil, operator: nil, endpoints: [])
+        let request = try AccountRequest.prepare(spec: spec)
+        let sig = try await requester.sign(body: try request.step().body)
+        return SessionWorker.base64url(try request.finish(signature: Signature(signature: sig, authenticatorData: nil, clientData: nil)).raw)
+    }
+
+    /// Setting up the catalog gives other devices the part their own choices are kept in, but not one that has no records.
+    @Test func aDeviceLetInForAServiceAloneIsGivenNoRecordsLater() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("First"), named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let line = try await requestLine(fixture, account: try #require(session.libraryID), label: "Frame", kind: .device,
+                                         terms: ["services": [["audience": "https://service.test", "purposes": ["photos.read"]]]])
+        let scanned = try await session.scanRequest(try #require(DeviceLibraryFlow.requestEnvelope(line)))
+        try await session.approve(scanned.request, pairing: scanned.pairing, services: ServiceGrant())
+        try await session.ensureCatalog()
+        await session.refresh()
+        let member = try #require(session.members.first { $0.id == scanned.request.id })
+        #expect(member.grant?.namespaces == [])
+        await session.lock()
+    }
+
+    /// Sessions of its own are asked for with the services, and Allow never gives them: the review of what it holds would
+    /// be nil if it did.
+    @Test func allowNeverLetsAnAgentStartSessions() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("First"), named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let line = try await requestLine(fixture, account: try #require(session.libraryID), label: "Helper", kind: .agent, terms: [
+            "records": [["namespace": "reading.saved", "access": "read"]],
+            "services": [["audience": "https://service.test", "purposes": ["photos.read"]]], "depth": 2,
+        ])
+        let asking = try #require(await flow.read(code: line))
+        await flow.allow(asking)
+        await session.refresh()
+        let entry = try #require(flow.access.first { $0.id == asking.id })
+        let held = try #require(await flow.renewalReview(for: entry))
+        #expect(held.services.isEmpty)
+        #expect(held.records.map(\.namespace) == ["reading.saved"])
+        // Nothing was named, as by an app that shows no services: none is given, and that is said.
+        #expect(asking.asksForMore && asking.allowedServices.isEmpty)
+        #expect(entry.services == [])
+        #expect(flow.notice?.kind == .letInWithLess(name: "Helper", sent: true))
+        await session.lock()
+    }
+
+    /// Allow gives the services the screen named with the purposes it named, and none it didn't name.
+    @Test func allowGivesOnlyTheServicesTheScreenShowed() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        let flow = fixture.flow(app, named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let photos = ServiceTerms(audience: "https://photos.test", purposes: ["photos.read", "photos.write"])
+        let mail = ServiceTerms(audience: "https://mail.test", purposes: ["*"])
+        let terms: [String: Any] = ["records": [["namespace": "reading.saved", "access": "read"]],
+                                    "services": SessionWorker.servicesValue([photos, mail])]
+        let line = try await requestLine(fixture, account: try #require(session.libraryID), label: "Helper", kind: .agent, terms: terms)
+        let words = LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone")
+        var asking = try #require(await flow.read(code: line))
+        #expect(Set(asking.services) == [photos, mail] && asking.allowedServices.isEmpty && !asking.asksForMore)
+        #expect(words.letIn(asking).lines.contains("It asks to sign for https://mail.test — all purposes. It won’t get that."))
+        #expect(!words.letIn(asking).lines.contains { $0.hasPrefix("It can sign") })
+
+        // Naming what the request doesn't hold is refused, and the request can still be answered.
+        for wrong in [[ServiceTerms(audience: "https://other.test", purposes: ["photos.read"])],
+                      [ServiceTerms(audience: photos.audience, purposes: ["photos.delete"])],
+                      [ServiceTerms(audience: photos.audience, purposes: ["*"])],
+                      [ServiceTerms(audience: photos.audience, purposes: [])],
+                      [ServiceTerms(audience: photos.audience, purposes: ["photos.read"]), photos]] {
+            asking.allowedServices = wrong
+            await flow.allow(asking)
+            #expect(flow.notice?.kind == .couldNotFinish)
+            #expect(!flow.access.contains { $0.id == asking.id })
+        }
+
+        let shown = ServiceTerms(audience: photos.audience, purposes: ["photos.read"])
+        asking.allowedServices = [shown]
+        let lines = words.letIn(asking).lines
+        #expect(lines.contains("It can sign for https://photos.test — photos.read."))
+        #expect(lines.contains("It asks to sign for https://photos.test — photos.write. It won’t get that."))
+        #expect(lines.contains("It asks to sign for https://mail.test — all purposes. It won’t get that."))
+        await flow.allow(asking)
+        #expect(flow.notice?.kind == .letInWithLess(name: "Helper", sent: true))
+        await session.refresh()
+        let entry = try #require(flow.access.first { $0.id == asking.id })
+        #expect(entry.services == [shown] && entry.reads == ["reading.saved"])
+        #expect(words.accessLines(entry).contains("Signs for https://photos.test — photos.read"))
+        let held = try #require(await flow.renewalReview(for: entry))
+        #expect(held.services == [.init(audience: shown.audience, purposes: shown.purposes)])
+        await session.lock()
+    }
+
+    /// A device that asks for a service only: the row and the review name it, Allow without it lets nothing in and leaves
+    /// the request to be answered, and with it the device gets that service and no records.
+    @Test func aDeviceThatAsksForAServiceOnlyGetsItOnlyWhenItWasShown() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("First"), named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        let line = try await requestLine(fixture, account: account, label: "Frame", kind: .device,
+                                         terms: ["services": [["audience": "https://service.test", "purposes": ["*"]]], "depth": 1])
+        let bytes = try #require(DeviceLibraryFlow.requestEnvelope(line))
+        let id = try accountRequestInfo(raw: bytes).member
+        let now = Date()
+        let waiting = try #require(DeviceLibraryFlow.joinRequest(.init(id: id, request: bytes, asked: now, ends: now + 600), library: account, now: now))
+        let words = LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone")
+        #expect(words.joinRequest(waiting, now: now).lines.prefix(2) == [
+            "Asks to sign for https://service.test — all purposes.", "Asks for more than can be given here.",
+        ])
+        var asking = try #require(await flow.read(code: waiting.code))
+        await flow.allow(asking)
+        #expect(flow.notice?.kind == .noServiceAllowed(name: "Frame"))
+        await session.refresh()
+        #expect(!session.members.contains { $0.id == id })
+
+        asking.allowedServices = asking.services
+        let lines = words.letIn(asking, now: now).lines
+        #expect(lines.contains("It can sign for https://service.test — all purposes."))
+        #expect(lines.contains("It asks for more than can be given here, such as letting sessions it starts sign for it. It won’t get that."))
+        await flow.allow(asking)
+        #expect(flow.notice?.kind == .letInWithLess(name: "Frame", sent: true))
+        try await session.ensureCatalog()
+        await session.refresh()
+        #expect(session.members.first { $0.id == id }?.grant?.namespaces == [])
+        let device = try #require(flow.devices.first { $0.id == id })
+        #expect(device.services == asking.services)
+        #expect(words.deviceLine(device).localizedCaseInsensitiveContains("signs for https://service.test — all purposes"))
+        await session.lock()
+    }
+
+    @Test func letInTermsKeepWhatWasShownAndNothingElse() throws {
+        let asked = #"{"conditions":[{"prefix":["args.slot","ci-"]}],"depth":1,"expires":"2027-06-01T00:00:00Z","import":true,"records":[{"access":"read","kinds":["note.put"],"namespace":"notes"}],"serves":["home"],"services":[{"audience":"urn:a","purposes":["x"]}],"writes":5}"#
+        let shown = [ServiceTerms(audience: "urn:a", purposes: ["x"])]
+        let earlier = RecordGrantOptions(namespaces: nil, access: nil, expires: "2027-01-01T00:00:00Z", writeBudget: nil)
+        let given = try SessionWorker.letInTerms(requestTerms: asked, services: shown, grant: earlier)
+        #expect(given == #"{"conditions":[{"prefix":["args.slot","ci-"]}],"expires":"2027-01-01T00:00:00Z","records":[{"access":"read","kinds":["note.put"],"namespace":"notes"}],"services":[{"audience":"urn:a","purposes":["x"]}],"writes":5}"#)
+        let later = RecordGrantOptions(namespaces: nil, access: nil, expires: "2027-12-01T00:00:00Z", writeBudget: nil)
+        #expect(throws: SessionError.invalidCommand) { try SessionWorker.letInTerms(requestTerms: asked, services: shown, grant: later) }
+        #expect(throws: SessionError.invalidCommand) { try SessionWorker.letInTerms(requestTerms: #"{"serves":["home"]}"#, services: [], grant: nil) }
+        func more(_ terms: String) -> Bool { AccessRequest(id: "a", label: "a", kind: .agent, termsJSON: terms, record: Data()).asksForMore }
+        #expect(more(asked))
+        #expect(more(#"{"records":[{"access":"read","namespace":"notes"}],"import":true}"#))
+        // Sessions sign only for services: without one, depth asks for nothing.
+        #expect(!more(#"{"records":[{"access":"read","namespace":"notes"}],"depth":1}"#))
+        #expect(!more(#"{"services":[{"audience":"urn:a","purposes":["x"]}],"depth":0,"writes":5}"#))
+    }
+
     @Test func aLibraryAddressParsesOnlyAsAnIDAndAnHTTPSHome() {
         let id = String(repeating: "ab", count: 32)
         let parsed = DeviceLibraryFlow.parseAddress("  \(id.uppercased())  https://home.example/v1/libraries/slot0001\n")
@@ -2228,9 +2386,10 @@ import ColophonHosts
 
         let agent = fixture.app("Agent", items: MemoryKeychainItems())
         let base = agent.configuration(home: nil)
+        let service = ServiceTerms(audience: "https://service.test", purposes: ["photos.read"])
         let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
                                                  requestNamespaces: base.requestNamespaces, access: [.read, .write],
-                                                 proposeNamespaces: ["notes"], libraryNamespaces: app.libraryNamespaces,
+                                                 proposeNamespaces: ["notes"], services: [service], libraryNamespaces: app.libraryNamespaces,
                                                  location: base.location,
                                                  privateContainer: base.privateContainer, keys: base.keys,
                                                  ownerController: base.ownerController, createWithoutHome: true)
@@ -2248,6 +2407,7 @@ import ColophonHosts
         #expect(unlimited.contains("No operation limit for suggestions in notes. Each suggestion still needs approval."))
         let end = Date().addingTimeInterval(86_400)
         asking.ends = end
+        asking.allowedServices = asking.services
         await flow.allow(asking)
         #expect(flow.notice == nil)
         await session.refresh()
@@ -2255,6 +2415,7 @@ import ColophonHosts
         #expect(Set(entry.reads) == ["notes", "reading.saved"])
         #expect(entry.changes == ["reading.saved"])
         #expect(entry.suggests == ["notes"])
+        #expect(entry.services == [service])
         let ends = try #require(entry.ends)
         #expect(abs(ends.timeIntervalSince(end)) < 2)
         #expect(!flow.devices.contains { $0.id == asking.id })
@@ -2282,6 +2443,7 @@ import ColophonHosts
             await renewal.start()
             let expired = try #require(renewal.access.first { $0.id == asking.id })
             try #require(expired.hasEnded && expired.reads.isEmpty && expired.suggests.isEmpty && expired.changes.isEmpty)
+            #expect(expired.services == [])
             let preview = try #require(await renewal.renewalReview(for: expired))
             #expect(preview.records.first { $0.namespace == "notes" }?.access == .propose)
             #expect(preview.records.first { $0.namespace == "reading.saved" }?.access == .write)

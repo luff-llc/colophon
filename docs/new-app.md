@@ -224,7 +224,8 @@ only after recording the failure. Record whether that recovered the link separat
 
 The address is a locator. Access comes from the owner’s approval. In an app that already controls
 the library, the owner can instead inspect `await flow.read(code:)`, review the device and access,
-and explicitly call `await flow.allow(_:)`. The two sample phones are members. Neither can approve
+and explicitly call `await flow.allow(_:)`. Services it asks to sign for are given only when the screen
+shows them and names them in `allowedServices`. The two sample phones are members. Neither can approve
 the other. This sample uses the owner’s address and `useLibrary(address:)`. See [session.md](session.md) for the other SDK flows.
 
 ## 6. Tests

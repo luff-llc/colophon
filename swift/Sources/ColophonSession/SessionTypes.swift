@@ -359,6 +359,16 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
+    /// It asks for something Let a Device In never gives (`SessionWorker.letInTerms`): sessions of its own that sign for its
+    /// services (`terms.depth`), importing, serving the library, or a term this version doesn't know.
+    var asksForMore: Bool {
+        guard let terms = (try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8))) as? [String: Any] else { return false }
+        return terms.contains { key, value in
+            // Sessions sign only for services, so `depth` asks for nothing without them.
+            if key == "depth" { return (value as? NSNumber)?.intValue != 0 && !services.isEmpty }
+            return !SessionWorker.letInFields.contains(key)
+        }
+    }
     struct Record: Decodable, Sendable {
         let namespace: String
         let access: String

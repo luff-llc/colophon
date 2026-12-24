@@ -244,13 +244,18 @@ public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
     public var reads: [String]
     public var changes: [String]
     public var suggests: [String]
+    /// The services it asks to sign for. A row that names them allows none: that is `DeviceAsking.allowedServices`.
+    public var services: [ServiceTerms]
+    /// It also asks for something that is never given here (`DeviceAsking.asksForMore`).
+    public var asksForMore: Bool
     public var asked: Date
     public var ends: Date
     /// Its request as one line, for `read(code:)`.
     public var code: String
-    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], asked: Date, ends: Date,
-                code: String) {
+    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], services: [ServiceTerms] = [],
+                asksForMore: Bool = false, asked: Date, ends: Date, code: String) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes; self.suggests = suggests
+        self.services = services; self.asksForMore = asksForMore
         self.asked = asked; self.ends = ends; self.code = code
     }
 }
@@ -350,6 +355,12 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case joinStopped(restored: Bool)
         /// The device was let in, but the change has not reached the home yet: it gets in once this device syncs.
         case letInNotSent(name: String)
+        /// It was let in without everything it asked for: a service the screen didn't allow, or something never given here.
+        /// Not `sent`: it gets in once this device syncs.
+        case letInWithLess(name: String, sent: Bool)
+        /// It asks only for services, and none was allowed (`DeviceAsking.allowedServices`): it was not let in, and the
+        /// request can still be answered.
+        case noServiceAllowed(name: String)
         /// Find My Library found no library, or could not look: why (`HomeProvisioning.find(setupCode:)`).
         case hostedLookup(HomeLookupFailure)
         /// Only a device that can change the library's keys, or its passkey, lets another device in.
@@ -413,6 +424,9 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     public var reads: [String] = []
     public var changes: [String] = []
     public var suggests: [String] = []
+    /// The services it may sign for; nil when this device can't list them (its access has conditions, or it may start
+    /// sessions of its own).
+    public var services: [ServiceTerms]? = []
     /// When its access ends, if it was let in for a while.
     public var ends: Date?
     public init(id: String, name: String, isThisDevice: Bool, added: Date?, lastSeen: Date?) {
@@ -428,6 +442,9 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var changes: [String]
     /// The parts where changes need the person's approval.
     public var suggests: [String]
+    /// The services it may sign for, none once its access ended; nil when this device can't list them (its access has
+    /// conditions, or it may start sessions of its own).
+    public var services: [ServiceTerms]? = []
     public var ends: Date?
     /// Its access ended (`ends` passed): it stays listed so it can be given access again.
     public var hasEnded = false
@@ -519,15 +536,31 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
         let extra: [String]
     }
     var operations: [OperationScope] = []
-    var services: [ServiceTerms] = []
+    /// The services it asks to sign for.
+    public var services: [ServiceTerms]
+    /// The services Allow gives it. None until the screen sets this to those of `services` it shows the person, each with the
+    /// purposes it shows (all of them, or fewer). `LibraryFlowWords.letIn` says which are given and which are not, so set it
+    /// before asking for those words.
+    public var allowedServices: [ServiceTerms] = []
+    /// It also asks for something that is never given here: to let sessions it starts sign for its services, to bring
+    /// another library in, or something this version doesn't know.
+    public internal(set) var asksForMore = false
+    /// What Allow leaves out of the services it asks for.
+    var servicesLeftOut: [ServiceTerms] {
+        services.compactMap { asked in
+            let given = allowedServices.filter { $0.audience == asked.audience }.flatMap(\.purposes)
+            let left = given.contains("*") ? [] : asked.purposes.filter { !given.contains($0) }
+            return left.isEmpty ? nil : ServiceTerms(audience: asked.audience, purposes: left)
+        }
+    }
     /// The end of its access. Starts as the end the request asks for (nil: none); the approving screen may set an earlier
     /// one before `allow`, never a later one.
     public var ends: Date?
     /// The end the request itself asked for, kept so the screen cannot offer a later one.
     public let askedEnd: Date?
     public init(id: String, name: String, kind: Kind = .device, reads: [String], changes: [String],
-                suggests: [String] = [], ends: Date? = nil) {
-        self.id = id; self.name = name; self.kind = kind; self.reads = reads; self.changes = changes
+                suggests: [String] = [], services: [ServiceTerms] = [], ends: Date? = nil) {
+        self.id = id; self.name = name; self.kind = kind; self.reads = reads; self.changes = changes; self.services = services
         self.suggests = suggests; self.ends = ends; self.askedEnd = ends
     }
 }
@@ -747,6 +780,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func contentsIfSetAside() async -> LibraryContents?
     /// Passkey sign-in is not offered because this device's library has a home: it is left first.
     var signInNeedsLeaveFirst: Bool { get }
+    /// Lets it in with the records it asks for, and of its services with `asking.allowedServices` only.
     func allow(_ asking: DeviceAsking) async
     func refuse(_ asking: DeviceAsking) async
     /// Removes a device and, when it holds one, its key of the library.
