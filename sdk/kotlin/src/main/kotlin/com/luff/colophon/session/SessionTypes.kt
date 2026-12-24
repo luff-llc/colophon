@@ -193,12 +193,13 @@ class SessionConfiguration(
 
 /**
  * A member's request for access, as an approver sees it. It carries no code: approving it spends a confirmed pairing for
- * exactly its key (spec §9.1), from the six-digit code (`beginApproval`, `approvalCode`) or from scanning the request on
- * the joining device's screen (`scanRequest`).
+ * exactly its key (spec §9.1), from the six-digit code (`beginApproval`, `approvalCode`), from scanning the request on
+ * the joining device's screen (`scanRequest`), or from comparing the check of a request that came any other way (`relayedRequest`).
  */
 data class AccessRequest(
     /** The member's key ID. */
     val id: String,
+    /** The member's own text, whoever signed it: it can hold line breaks and characters that hide or turn text, so clean and cut it before showing it, and never put it before a check. */
     val label: String,
     val kind: AccountMemberKind,
     val termsJson: String,
@@ -231,6 +232,12 @@ class ApprovalStart(val pairing: AccountPairing, val nonce: ByteArray)
 
 /** A request scanned from the joining device's screen, with the confirmed pairing that scan made (§7.3, §9.1). Nothing is stored for it. */
 class ScannedRequest(val request: AccessRequest, val pairing: AccountPairing)
+/**
+ * A request that someone else carried (a home, a message, a link, a pasted line), with its [check]: twelve characters in
+ * three groups that the joining device shows too (`accountRequestCheck` of its own request). `approve` refuses [pairing]
+ * until `confirmPairing(pairing)`, called only when the person says both screens show the same; otherwise `rejectPairing(pairing)`.
+ */
+class RelayedRequest(val request: AccessRequest, val pairing: AccountPairing, val check: String)
 
 /** A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect (`cancelChanges`). */
 data class WaitingChange(

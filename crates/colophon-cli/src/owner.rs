@@ -109,8 +109,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
     } else {
         None
     };
-    // A key asked for here (`keys request`) that was added since is taken up first.
-    if name != "create" && !(name == "keys" && rest.first().is_some_and(|v| v == "request")) {
+    // A key asked for here (`keys request`) that was added since is taken up first, except for a
+    // rehearsal, which asks no home and changes nothing.
+    let rehearsal = name == "upgrade" && rest.iter().any(|a| a == "--rehearse");
+    if name != "create" && !rehearsal && !(name == "keys" && rest.first().is_some_and(|v| v == "request")) {
         if let Ok((owner, _)) = dirs(env, wanted) {
             if wanted.is_none_or(|w| w.rsplit('/').next() == Some(OWNER)) && !MemberFile::load(&owner)?.joined {
                 drop(crate::join::open(env, owner)?);
@@ -582,6 +584,8 @@ pub(crate) struct InitialImport<'a> {
     pub policy: Option<Value>,
     /// Ask no home for a place and appoint none: a rehearsal's library, kept only on disk.
     pub homeless: bool,
+    /// A file left beside the library's key once the library is whole here, before its home has it.
+    pub note: Option<(&'static str, Vec<u8>)>,
 }
 
 pub(crate) fn create_import_destination(
@@ -595,7 +599,7 @@ pub(crate) fn create_import_destination(
 ) -> CliResult<Reply> {
     let rows = declarations.as_array().ok_or_else(|| CliError::local("invalid namespaces"))?;
     found_for_import(env, origin, label, spaces,
-        InitialImport { declarations: rows, copy, expires, policy: None, homeless: false })
+        InitialImport { declarations: rows, copy, expires, policy: None, homeless: false, note: None })
 }
 
 pub(crate) fn found_for_import(
@@ -800,7 +804,7 @@ fn create(
         appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
     }
     let (device_dir, device_member) = make_device(
-        &env.root, &mut owner, &account_id, &home, &format!("{label}'s device"),
+        &env.root, &mut owner, &account_id, &home, &device_label(&label),
         &spaces, DEVICE, if copy { deadline.map(|end| end as i64) } else { None }, now,
     )?;
 
@@ -820,9 +824,12 @@ fn create(
         if !homeless {
             appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
         }
-        // Each holds records only an owner's member may write.
-        let owned = [names::NAMESPACE, colophon_core::tier::NAMESPACE, colophon_core::catalog::LIBRARY];
-        if spaces.iter().any(|ns| owned.contains(&ns.as_str())) {
+        // These hold records only an owner's member may write, and so may a kind of the library's own.
+        let guarded = declarations.iter()
+            .flat_map(|d| &d.kinds)
+            .flat_map(|kind| kind["rules"]["writers"].as_object().into_iter().flatten())
+            .any(|(_, who)| who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers")));
+        if guarded || spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(&mut owner, member)?;
         }
@@ -831,6 +838,11 @@ fn create(
         if let Some((dir, _)) = importer {
             Replica::open(&dir)?.store(&stores)?;
         }
+    }
+
+    // The library is whole here from now on: a run that stops goes on with it, not with another.
+    if let Some((name, bytes)) = import.as_ref().and_then(|setup| setup.note.as_ref()) {
+        owner.dir.open(false)?.write_atomic(name, bytes)?;
     }
 
     // 7. The first upload, then the device catches up.
@@ -862,6 +874,16 @@ fn create(
         ));
     }
     Ok(ok(value, text))
+}
+
+/// This computer's device beside a key called `label`: at most the 200 bytes a label may have.
+fn device_label(label: &str) -> String {
+    const OF: &str = "'s device";
+    let mut end = label.len().min(200 - OF.len());
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{OF}", &label[..end])
 }
 
 // ---------------------------------------------------------------------------------------------
