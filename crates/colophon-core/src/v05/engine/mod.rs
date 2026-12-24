@@ -536,6 +536,7 @@ struct PendingChunk {
     sealed: Vec<u8>,
 }
 /// A fold part: the fold and the prefix hash of the operations it folded.
+#[derive(Deserialize)]
 struct FoldPart {
     fold: crate::v05::account::FoldSnapshot,
     prefix: String,
@@ -546,37 +547,21 @@ struct FoldPartOut<'a> {
     fold: crate::v05::account::FoldOut<'a>,
     prefix: String,
 }
-/// A [`FoldPart`] with its state's bytes unparsed.
-#[derive(Deserialize)]
-struct PartIn<'a> {
-    #[serde(borrow)]
-    fold: PartFoldIn<'a>,
-    prefix: String,
-}
-#[derive(Deserialize)]
-struct PartFoldIn<'a> {
-    namespace: String,
-    print: String,
-    #[serde(borrow)]
-    state: &'a serde_json::value::RawValue,
-    order: Vec<String>,
-    clock: u64,
-    applied: u64,
+impl FoldPartOut<'_> {
+    fn text(&self) -> Result<Vec<u8>> {
+        let mut text = serde_json::to_vec(self).map_err(|e| malformed(e.to_string()))?;
+        text.reserve_exact(1 + self.fold.state.len());
+        text.push(b'\n');
+        text.extend_from_slice(self.fold.state.as_bytes());
+        Ok(text)
+    }
 }
 impl FoldPart {
     /// The part, and its state's own bytes: those are where a late record rewinds to, copied as they are and never
-    /// serialized again.
+    /// serialized again. The part's own JSON is the first line, the state is the rest ([`FoldPartOut::text`]).
     fn parse(plain: &[u8]) -> Option<(Self, std::sync::Arc<[u8]>)> {
-        let part = serde_json::from_slice::<PartIn>(plain).ok()?;
-        let fold = crate::v05::account::FoldSnapshot {
-            namespace: part.fold.namespace,
-            print: part.fold.print,
-            order: part.fold.order,
-            clock: part.fold.clock,
-            applied: part.fold.applied,
-            admitted: Vec::new(),
-        };
-        Some((Self { fold, prefix: part.prefix }, part.fold.state.get().as_bytes().into()))
+        let end = plain.iter().position(|b| *b == b'\n')?;
+        Some((serde_json::from_slice(&plain[..end]).ok()?, plain[end + 1..].into()))
     }
 }
 /// What a saved state held, read back before anything checks it against the folder or the history.
@@ -2419,7 +2404,7 @@ impl<S: RecordSource> Engine<S> {
             let Some(fold) = self.account.export_fold(ns) else { continue };
             let Some(prefix) = self.account.fold_prefix(ns, *len) else { continue };
             let part = FoldPartOut { fold, prefix: hex(&prefix) };
-            let plain = serde_json::to_vec(&part).map_err(|e| malformed(e.to_string()))?;
+            let plain = part.text()?;
             let name = snapshot::fold_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
             let tag = seal::tag(&sealed);

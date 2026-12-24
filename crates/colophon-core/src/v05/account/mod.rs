@@ -327,12 +327,13 @@ pub struct Work {
     pub fold_applied: u64,
 }
 
-/// A [`FoldSnapshot`] as a save writes it: the state as JSON text written straight from the fold, the order borrowed.
+/// A [`FoldSnapshot`] as a save writes it, the order borrowed. The state's text is written after it, not inside it.
 #[derive(Serialize)]
 pub(crate) struct FoldOut<'a> {
     pub namespace: &'a str,
     pub print: String,
-    pub state: Box<serde_json::value::RawValue>,
+    #[serde(skip)]
+    pub state: String,
     pub order: &'a [String],
     pub clock: u64,
     pub applied: u64,
@@ -1476,7 +1477,7 @@ impl Account {
                 .checkpoint()
                 .map_err(|e| crate::v05::malformed(e.0))?;
             require(
-                state.get() == overlay_state.get() && admitted == serde_json::to_string(&all).unwrap_or_default(),
+                state == overlay_state && admitted == serde_json::to_string(&all).unwrap_or_default(),
                 "the live overlay differs from a fold of the merged order",
             )?;
         }
@@ -2064,7 +2065,7 @@ impl Account {
     /// Take namespace folds back from a checkpoint whose seal verified. They are used only
     /// when the verified standing they were made under (the print) and the operations folded
     /// are exactly those the judgement now yields, as a prefix.
-    /// Takes back the folds of a saved state. `saved` is the state's JSON as the part held it: kept as the fold's
+    /// Takes back the folds of a saved state. `saved` is the state's text as the part held it: kept as the fold's
     /// snapshot at its length, so a late record rewinds there and resuming serializes nothing.
     pub(crate) fn import_folds(&mut self, folds: Vec<FoldBack>) {
         for FoldBack { snap: s, saved, state, hashes } in folds {

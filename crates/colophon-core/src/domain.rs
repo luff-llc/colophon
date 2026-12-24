@@ -432,12 +432,9 @@ pub(crate) enum ProjectionState {
 }
 
 #[derive(Deserialize)]
-enum ProjectionCheckpoint<'a> {
-    Module {
-        namespace: String,
-        #[serde(borrow)]
-        state: &'a serde_json::value::RawValue,
-    },
+enum ProjectionCheckpoint {
+    /// The module's own state follows on the checkpoint's second line.
+    Module { namespace: String },
     Kinds {
         state: Box<KindState>,
         invalid_operations: Vec<Value>,
@@ -445,12 +442,11 @@ enum ProjectionCheckpoint<'a> {
     Unknown,
 }
 
-/// [`ProjectionCheckpoint`] as a checkpoint writes it: a module's state is its own JSON text.
+/// [`ProjectionCheckpoint`] as a checkpoint writes it.
 #[derive(Serialize)]
 enum ProjectionOut<'a> {
     Module {
         namespace: &'a str,
-        state: Box<serde_json::value::RawValue>,
     },
     Kinds {
         state: &'a KindState,
@@ -546,9 +542,8 @@ pub(crate) fn role_allows(
 }
 
 #[derive(Deserialize)]
-struct StateCheckpoint<'a> {
-    #[serde(borrow)]
-    projection: ProjectionCheckpoint<'a>,
+struct StateCheckpoint {
+    projection: ProjectionCheckpoint,
     sidecar: crate::imports::ImportState,
 }
 
@@ -610,20 +605,21 @@ impl State {
         }
     }
 
-    /// The state as JSON text, written straight from it: no value tree is built (what saves and rewind points keep).
-    pub fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>> {
-        Ok(serde_json::value::to_raw_value(&self.checkpoint_view()?)?)
-    }
-
-    fn checkpoint_view(&self) -> crate::Result<StateOut<'_>> {
+    /// The state as text, written straight from it: no value tree is built (what saves and rewind points keep).
+    /// The first line is JSON for all but a module's own state, which is the second line. Compact JSON holds no line
+    /// break, so each line is read once, where JSON inside JSON is read once more for every level around it.
+    pub fn checkpoint(&self) -> crate::Result<String> {
+        let mut own = None;
         let projection = match &self.projection {
-            ProjectionState::Module(state) => ProjectionOut::Module {
-                namespace: self
-                    .module
-                    .expect("module projection has a module")
-                    .namespace(),
-                state: state.checkpoint()?,
-            },
+            ProjectionState::Module(state) => {
+                own = Some(state.checkpoint()?);
+                ProjectionOut::Module {
+                    namespace: self
+                        .module
+                        .expect("module projection has a module")
+                        .namespace(),
+                }
+            }
             ProjectionState::Kinds {
                 state,
                 invalid_operations,
@@ -633,10 +629,20 @@ impl State {
             },
             ProjectionState::Unknown => ProjectionOut::Unknown,
         };
-        Ok(StateOut {
+        let mut text = serde_json::to_string(&StateOut {
             projection,
             sidecar: &self.sidecar,
-        })
+        })?;
+        if let Some(own) = own {
+            // A module's text comes from its own writer, so the one line is made sure of here.
+            if own.get().contains('\n') {
+                return Err(crate::Error("a module's checkpoint holds a line break".into()));
+            }
+            text.reserve_exact(1 + own.get().len());
+            text.push('\n');
+            text.push_str(own.get());
+        }
+        Ok(text)
     }
 
     pub fn restore(
@@ -645,36 +651,36 @@ impl State {
         modules: &ModuleRegistry,
         checkpoint: &str,
     ) -> crate::Result<Self> {
+        let (head, own) = match checkpoint.split_once('\n') {
+            Some((head, own)) => (head, Some(own)),
+            None => (checkpoint, None),
+        };
         let StateCheckpoint {
             projection,
             sidecar,
-        } = serde_json::from_str(checkpoint)?;
+        } = serde_json::from_str(head)?;
         let module = if kinds.is_none() {
             modules.module(namespace)
         } else {
             None
         };
-        let projection = match (projection, kinds, module) {
-            (
-                ProjectionCheckpoint::Module {
-                    namespace: tag,
-                    state,
-                },
-                None,
-                Some(module),
-            ) if tag == namespace => ProjectionState::Module(module.restore_state(state.get())?),
+        let projection = match (projection, own, kinds, module) {
+            (ProjectionCheckpoint::Module { namespace: tag }, Some(own), None, Some(module)) if tag == namespace => {
+                ProjectionState::Module(module.restore_state(own)?)
+            }
             (
                 ProjectionCheckpoint::Kinds {
                     state,
                     invalid_operations,
                 },
+                None,
                 Some(_),
                 None,
             ) => ProjectionState::Kinds {
                 state,
                 invalid_operations,
             },
-            (ProjectionCheckpoint::Unknown, None, None) => ProjectionState::Unknown,
+            (ProjectionCheckpoint::Unknown, None, None, None) => ProjectionState::Unknown,
             _ => {
                 return Err(crate::Error(
                     "checkpoint projection does not match the namespace".into(),
@@ -798,11 +804,11 @@ mod checkpoint_tests {
             .with(&Example("example.second"));
         let empty = ModuleRegistry::default();
         let checkpoint = State::new(ns, None, &modules).checkpoint()?;
-        assert!(State::restore(ns, None, &modules, checkpoint.get()).is_ok());
-        assert!(State::restore(other, None, &modules, checkpoint.get()).is_err());
-        assert!(State::restore(ns, None, &empty, checkpoint.get()).is_err());
+        assert!(State::restore(ns, None, &modules, &checkpoint).is_ok());
+        assert!(State::restore(other, None, &modules, &checkpoint).is_err());
+        assert!(State::restore(ns, None, &empty, &checkpoint).is_err());
         let unknown = State::new(ns, None, &empty).checkpoint()?;
-        assert!(State::restore(ns, None, &modules, unknown.get()).is_err());
+        assert!(State::restore(ns, None, &modules, &unknown).is_err());
         Ok(())
     }
 }
