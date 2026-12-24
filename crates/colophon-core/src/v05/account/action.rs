@@ -530,7 +530,7 @@ impl Account {
 
     /// The time an entry made now is given: never before the last entry's, which another device
     /// may have dated a little ahead of this clock.
-    pub(super) fn issue_ms(&self) -> i64 {
+    pub fn issue_ms(&self) -> i64 {
         self.now_ms.max(self.d.auth.state().last_issued_ms())
     }
 

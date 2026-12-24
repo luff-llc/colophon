@@ -1043,7 +1043,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val addedId = adding?.let { accountKeyId(it.first.key.signing) }
         // What this owner signed for these homes and this key takes effect once due. One that can't yet stays waiting, and
         // is answered so.
-        for (id in gated { if (engine == null) reconcile(); dueToAppoint(homes, adding, addedId) }) {
+        for (id in gated { reconcile(); dueToAppoint(homes, adding, addedId) }) {
             try { enactChange(id, listOfNotNull(adding?.second)) } catch (_: SessionError.NotReady) {
             } catch (_: HomeTransportException.Offline) {
             } catch (_: SessionError.StaleRevision) {
@@ -1051,7 +1051,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             } catch (_: AccountException) {}
         }
         gated {
-            dueToAppoint(homes, adding, addedId) // Its refusals again: the library may have moved on.
+            // Its refusals again: the library may have moved on.
+            reconcile()
+            dueToAppoint(homes, adding, addedId)
             appoint(homes, adding, addedId)
         }
     }

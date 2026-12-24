@@ -168,6 +168,7 @@ impl Request {
         require(signing != agreement, "member points must be distinct")?;
         let label = o.string("label")?;
         require(byte_len_in(&label, 1, 200), "label must be 1–200 bytes")?;
+        let label = super::names::shown(&label);
         let kind = match o.string("kind")?.as_str() {
             "device" => MemberKind::Device,
             "app" => MemberKind::App,

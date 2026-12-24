@@ -3430,7 +3430,9 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let account = s.engine.account();
     let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me) {
         // Owners decide together who comes in; each may end a member's access alone.
-        let evidence = account.begin_end_member(&m.member.id, &me)?;
+        let evidence = crate::law::send_last_positions(env, &mut s, |s| {
+            Ok(s.engine.account().begin_end_member(&m.member.id, &me)?)
+        })?;
         s.adopt(evidence)?;
         s.sync_required(env)?;
         crate::law::Done::default()
@@ -3747,7 +3749,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     }
     if !lost_reading.is_empty() {
         env.say(&format!(
-            "It stops reading {}: what is written there next has a new key it doesn't get.",
+            "It stops reading {}: what is written there once an owner's key has made the new key stays closed to it.",
             crate::words::parts(&lost_reading)
         ));
     }
@@ -4118,7 +4120,8 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     }
     let services = service_terms(o.get("--service"), o.get("--purposes"))?
         .ok_or_else(|| usage("say what it may let others in to: --service <audience> --purposes <a,b>"))?;
-    let now = account.now_ms();
+    // Counted from the time the change is dated, so the same request again comes to the same end.
+    let now = account.issue_ms();
     let end = expiry(
         o.get("--expires").ok_or_else(|| usage("say when its own access ends: --expires 30d"))?,
         now,
@@ -4148,14 +4151,13 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     let words = asked.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
     if let Some(w) = waiting_for_key(s, id) {
         // The same request again: its length, counted from when the waiting one was signed, comes
-        // to the same end, but for the rounding to a second. Another length is another request.
+        // to the same end. Another length is another request.
         let waits = limits(&account.waiting_law(&w.id)?);
-        let length = (end - now).div_euclid(1_000);
         let same = waits.as_ref().zip(asked).is_some_and(|(have, mut asked)| {
-            let signed = w.issued_ms.div_euclid(1_000) + length;
+            let again = (w.issued_ms + (end - now)).div_euclid(1_000);
             let ends = have.expires.and_then(|at| i64::try_from(at).ok());
             asked.expires = have.expires;
-            asked == *have && ends.is_some_and(|at| (-2..=2).contains(&(signed - at)))
+            asked == *have && ends == Some(again)
         });
         if !same {
             return Err(waits_otherwise(label, &w.id));
@@ -4165,7 +4167,14 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         let over = w.recorded && w.due_ms <= now && !w.ends_writing;
         let value = json!({"ok": true, "key": id, "label": label, "approver": true, "limits": words, "waiting": !over});
         if over {
-            if waits.as_ref().and_then(|g| g.expires).is_some_and(|at| i64::try_from(at).is_ok_and(|at| at <= now.div_euclid(1_000))) {
+            let ends = waits.as_ref().and_then(|g| g.expires).and_then(|at| i64::try_from(at).ok());
+            // Its last second is still its own.
+            if !o.has("--dry-run") {
+                agree(env, o.yes(), "Its wait is over. Let it approve that much now? [y/N] ", "nothing changed")?;
+                // Answering takes a while: the clock and the library may have moved on.
+                s.sync_required(env)?;
+            }
+            if ends.is_some_and(|at| at < s.engine.account().issue_ms().div_euclid(1_000)) {
                 return Err(CliError::refused(
                     "expired",
                     &format!("what \"{label}\" was to approve ended while it waited. Call it off (colophon law cancel) and ask again"),
@@ -4174,7 +4183,6 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
             if o.has("--dry-run") {
                 return Ok(dry_run());
             }
-            agree(env, o.yes(), "Its wait is over. Let it approve that much now? [y/N] ", "nothing changed")?;
             s.enact(&w.id, &mut crate::law::Done::default())?;
             crate::law::publish_law(env, s)?;
             return Ok(ok(value, format!("\"{label}\" may let others in now, only to: {words}.")));

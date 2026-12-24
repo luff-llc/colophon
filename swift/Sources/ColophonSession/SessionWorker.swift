@@ -1912,7 +1912,8 @@ actor SessionWorker {
             let device = try await requireOpenEngine()
             guard !asSigned else { return nil }
             let homes = try await device.run { try $0.exchangeHomes() }
-            return homes.isEmpty ? nil : try await finalReview(device, homes: homes)
+            // The owner's key acts here: this app's own access may have ended, and this may be what renews it.
+            return homes.isEmpty ? nil : try await finalReview(device, homes: homes, memberReady: false)
         }
         guard let review else {
             return try await gated {
@@ -2191,8 +2192,9 @@ actor SessionWorker {
     }
 
     /// The library as it stands before a change that can end someone's writing. Every home must be reachable from here.
-    private func finalReview(_ device: ColophonEngine, homes: [Home], preview: Data = Data(), scopes: [[String: String]] = []) async throws -> FinalSync {
-        guard phaseIsReady, homes.allSatisfy({ home in
+    private func finalReview(_ device: ColophonEngine, homes: [Home], preview: Data = Data(), scopes: [[String: String]] = [],
+                             memberReady: Bool = true) async throws -> FinalSync {
+        guard phaseIsReady || !memberReady, homes.allSatisfy({ home in
             home.status == .home && transport(for: home)?.isAllowed == true && !waiting(for: home.id)
         }) else { throw SessionError.syncRequired }
         // Skipped reads accumulate for the lifetime of an engine. Only the fresh
@@ -2578,7 +2580,7 @@ actor SessionWorker {
     struct AppointStopped: Error {}
     private func reached(_ step: AppointStep) throws { if appointStopForTests == step { throw AppointStopped() } }
 
-    private func covers(_ endpoints: [String], _ configured: HomeConfiguration) -> Bool {
+    private nonisolated func covers(_ endpoints: [String], _ configured: HomeConfiguration) -> Bool {
         endpoints.contains { Self.base($0) == Self.base(configured.endpoint.absoluteString) }
     }
     /// The due changes that let in these homes or this key. A key already here, or waiting, with another label or standing
@@ -2620,7 +2622,7 @@ actor SessionWorker {
         // What this owner signed for these homes and this key takes effect once due. One that can't yet stays waiting, and
         // is answered so.
         let due = try await gated { () -> [String] in
-            if engine == nil { _ = try await reconcile() }
+            _ = try await reconcile()
             return try await dueToAppoint(homes, adding: adding?.spec, id: addedID)
         }
         for id in due {
@@ -2629,7 +2631,9 @@ actor SessionWorker {
             catch SessionError.syncRequired, SessionError.staleRevision, SessionError.notReady, SessionError.destinationChanged, HomeTransportError.offline {}
         }
         return try await gated {
-            _ = try await dueToAppoint(homes, adding: adding?.spec, id: addedID) // Its refusals again: the library may have moved on.
+            // Its refusals again: the library may have moved on.
+            _ = try await reconcile()
+            _ = try await dueToAppoint(homes, adding: adding?.spec, id: addedID)
             guard let account = accountID else { throw SessionError.notReady }
             let outcome = try await withOwner { owner, ownerCustody, ownerID -> HomesAppointment in
                 var custody = ownerCustody

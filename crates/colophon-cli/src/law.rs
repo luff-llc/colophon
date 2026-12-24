@@ -34,7 +34,7 @@ pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply>
                 .filter(|v| !v.is_empty())
             {
                 view.text.push_str(&format!(
-                    "\nReaders leave {}. Each namespace gets a new key afterwards.\n",
+                    "\nReaders leave {}. Each namespace gets a new key afterwards, from an owner's key that may make one.\n",
                     ends.iter()
                         .filter_map(Value::as_str)
                         .collect::<Vec<_>>()
@@ -265,7 +265,7 @@ fn named(
 
 /// The change `make` prepares, once every home holds the last live positions it keeps of whoever it
 /// takes writing from: a home that has no room for them is found out before anything is signed.
-fn send_last_positions(
+pub(crate) fn send_last_positions(
     env: &mut Env,
     s: &mut Session,
     make: impl Fn(&Session) -> CliResult<LawEvidence>,
@@ -434,6 +434,8 @@ pub fn write(
             ));
         }
     }
+    // A whole set of rules replaces what is there: someone let in after it was looked at would be put out unseen.
+    let seen = s.engine.account().law_revision();
     let (action, done, approval) = match rest {
         [cmd, file] if cmd == "adopt" || cmd == "propose" => {
             let draft = read_draft(file)?;
@@ -514,6 +516,12 @@ pub fn write(
     };
     let me = [s.id().to_owned()];
     let evidence = send_last_positions(env, &mut s, |s| {
+        if !matches!(action, LawChange::Cancel) && s.engine.account().law_revision() != seen {
+            return Err(CliError::refused(
+                "conflict",
+                "the library's rules changed while this was prepared: look at them again (`colophon law show`), then repeat this",
+            ));
+        }
         Ok(s.engine.account().begin_law_evidence(action.clone(), vec![], &me)?)
     })?;
     let account = s.engine.account();

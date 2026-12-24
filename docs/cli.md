@@ -461,10 +461,11 @@ when you make it: `colophon create --home "$HOME_ORIGIN" --expires 1d
 waits an hour instead of three days. `--recovery-delay` needs `--expires`, and
 the shortest is 1h, the least a library with a home may have.
 
-The local MCP tools are `combine_bring_in`, `combine_take_back` and
-`combine_close`. Pass `from` and use the member serving the tool as the
-kept key. Repeat with both `yes: true` and the returned `review` to apply.
-Scoped agent and relay connections do not offer these tools.
+The local MCP tools are `combine_bring_in` and `combine_take_back`. Closing a
+library is for good, so only a person does it, with `colophon combine
+--close`. Pass `from` and use the member serving the tool as the kept key.
+Repeat with both `yes: true` and the returned `review` to apply. Scoped agent
+and relay connections do not offer these tools.
 
 ### Move a whole library into a new one
 

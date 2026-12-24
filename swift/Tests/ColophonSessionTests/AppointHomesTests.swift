@@ -435,6 +435,44 @@ import ColophonSavedKit
         #expect(try await reader.session.view(namespace: "notes").range(of: Data("Earlier notebook".utf8)) != nil, "the reader opens what was written before")
     }
 
+    /// A member who loses one section keeps the others, and nothing of the lost one stays on screen.
+    @Test func aSectionTakenAwayLeavesNothingOnScreen() async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-section-lost", clock: { clock.now })
+        defer { relay.stop() }
+        let names = ["reading.saved", "notes"]
+        let first = Device(homes: [appointable(relay)], createWithoutHome: false, namespaces: names, clock: { clock.date })
+        await first.session.create()
+        first.session.stopSync()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        try await settle(first, relay, clock)
+        let reader = Device(medium: MemoryMedium(files: first.medium.snapshot().filter { $0.key.hasPrefix("authority/") }),
+                            homes: [joining(relay)], createWithoutHome: false, namespaces: names, clock: { clock.date })
+        await reader.session.restore()
+        reader.session.stopSync()
+        try await approveByCode(joining: reader.session, approving: first.session,
+                                grant: RecordGrantOptions(namespaces: names, access: [.read], expires: nil, writeBudget: nil))
+        try await settle(first, relay, clock)
+        for _ in 0..<2 { try await settle(reader, relay, clock) }
+        let session = reader.session
+        let notes = NamespaceStore<Int, Data>(session: session, namespace: "notes") { _ in try await session.view(namespace: "notes") }
+        let saved = NamespaceStore<Int, Data>(session: session, namespace: "reading.saved") { _ in try await session.view(namespace: "reading.saved") }
+        _ = try await notes.load(1); _ = try await saved.load(1)
+        let member = try #require(session.memberID)
+        try await first.session.performAct("member.limit", arguments: Data(#"{"member":"\#(member)","scope":{"reading.saved":"read"}}"#.utf8))
+        try await settle(first, relay, clock)
+        // The section goes while a read of it is on its way back.
+        session.afterViewForTests = {
+            session.afterViewForTests = nil
+            for _ in 0..<2 { try? await self.settle(reader, relay, clock) }
+        }
+        await #expect(throws: SessionError.staleRevision) { try await session.view(namespace: "notes") }
+        #expect(session.phase == .ready, "the other section stays open")
+        #expect(session.namespaceRevisions["notes"] == nil)
+        #expect(notes.latest(1) == nil && notes.state == .unavailable)
+        #expect(saved.latest(1) != nil)
+    }
+
     /// A home that answers with another identity after a crash (same endpoint, another member) is not appointed again: the
     /// appointment already made names its endpoint. A request that does not name the configured endpoint is refused unsigned.
     @Test func aHomeIsBoundByItsEndpointNotByTheMemberItAnswersWith() async throws {

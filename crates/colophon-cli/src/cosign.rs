@@ -98,10 +98,17 @@ pub fn ask(s: &Session, evidence: &LawEvidence, signature: &[u8]) -> CliResult<C
 }
 
 /// The parts of what a member is given that [`crate::join::asks_text`] doesn't say: the kinds
-/// beyond the usual, that it is a home, how far it may hand on. A part this version has no words
+/// it may write, that it is a home, how far it may hand on. A part this version has no words
 /// for is shown as it is written.
 fn more_text(terms: &Value) -> Vec<String> {
-    let mut out: Vec<String> = crate::join::exceptions(terms).into_iter().map(|k| format!("Also {k}.")).collect();
+    let mut out = Vec::new();
+    for entry in terms["records"].as_array().into_iter().flatten() {
+        let ns = entry["namespace"].as_str().unwrap_or("?");
+        if let Some(kinds) = entry["kinds"].as_array() {
+            let kinds: Vec<_> = kinds.iter().map(|k| k.as_str().unwrap_or("?")).collect();
+            out.push(format!("In {ns} it may only write: {}.", if kinds.is_empty() { "nothing".into() } else { kinds.join(", ") }));
+        }
+    }
     let rest = |v: &Value, said: &[&str]| -> Vec<String> {
         v.as_object()
             .into_iter()
@@ -124,7 +131,7 @@ fn more_text(terms: &Value) -> Vec<String> {
 fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
     let account = s.engine.account();
     let mut view = account.law_change_preview(evidence)?;
-    let names = account.key_labels();
+    let names = account.key_names();
     let name = |id: &Value| {
         let id = id.as_str().unwrap_or("?");
         names.get(id).cloned().unwrap_or_else(|| id.to_owned())

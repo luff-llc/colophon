@@ -1900,6 +1900,11 @@ impl Account {
         out
     }
 
+    /// [`Self::key_labels`] with the id beside a label more than one key has: what a person signs names one key.
+    pub fn key_names(&self) -> BTreeMap<String, String> {
+        distinct(self.key_labels())
+    }
+
     /// One change of law in the story: what it did to people and keys, or that the rules changed.
     fn law_line(
         &self,
@@ -2202,4 +2207,17 @@ pub enum Standing {
     Member(Box<MemberInfo>),
     /// Not in the verified history (a prospective identity).
     Unknown(String),
+}
+
+pub(super) fn distinct(mut names: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut times: BTreeMap<String, usize> = BTreeMap::new();
+    for label in names.values() {
+        *times.entry(label.clone()).or_default() += 1;
+    }
+    for (id, label) in &mut names {
+        if times[label.as_str()] > 1 {
+            *label = format!("{label} ({id})");
+        }
+    }
+    names
 }

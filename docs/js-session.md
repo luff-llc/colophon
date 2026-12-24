@@ -224,9 +224,10 @@ before any namespace is asked about, so a service or identity-only member, or on
 `libraryNamespaces`, is `denied` too and never `ready`. Then, for each namespace in `libraryNamespaces`, the session asks
 the engine's `access`: no denial, the namespace is readable; `notReadable` or `unavailable`, the phase is
 `unavailable(reason)`; `notGranted` for a namespace that the member's verified grant (`me().member.grant.namespaces`)
-does not name is not this member's namespace and is skipped (neither denied nor published); anything else (`revoked`,
-`expired`, `budgetSpent`, `notGranted` on a granted namespace, or a reason the SDK does not know) is `denied`. Revisions
-are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
+does not name is not this member's namespace and is skipped (neither denied nor published), and so is a granted one that
+an owner has since taken away while others are left; anything else (`revoked`, `expired`, `budgetSpent`, `notGranted` on
+every granted namespace, or a reason the SDK does not know) is `denied`. What a session holds of a namespace that was
+taken away is cleared, and a read of it that is still running is `staleRevision`. Revisions are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
 `GrantedNamespacesTests` and `MemberReadinessTests` (Swift), `LibraryNamespacesTest`, `GrantedNamespacesTest` and
 `MemberReadinessTest` (Kotlin), `library-namespaces.test.ts`, `granted-namespaces.test.ts` and
 `member-readiness.test.ts` (JS).

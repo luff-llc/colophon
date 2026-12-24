@@ -68,6 +68,23 @@ object RecordPaths {
     /** Live slots and head marks are replaced by newer bytes; everything else is immutable. */
     fun isReplaceable(path: String) = path.startsWith("state/") || path.startsWith("heads/")
     fun isBlob(path: String) = path.startsWith("blobs/")
+
+    /**
+     * Whether [held] at [path] is a live value newer than [new]: a slot never goes back to a lower clock. Another
+     * session on the same store may have saved a newer position since this one read it.
+     */
+    fun isNewer(path: String, held: ByteArray, new: ByteArray): Boolean {
+        if (!path.startsWith("state/")) return false
+        val a = liveClock(held) ?: return false
+        val b = liveClock(new) ?: return false
+        return a > b
+    }
+
+    private fun liveClock(bytes: ByteArray): Long? {
+        val body = Json.obj(bytes.toString(Charsets.UTF_8))?.get("body") as? String ?: return null
+        val text = try { java.util.Base64.getDecoder().decode(body) } catch (_: IllegalArgumentException) { return null }
+        return (Json.obj(text.toString(Charsets.UTF_8))?.get("clock") as? Number)?.toLong()
+    }
 }
 
 /** The record source the engine reads through: the medium, nothing else. It never calls the engine. */
@@ -115,6 +132,7 @@ class MemoryMedium(files: Map<String, ByteArray> = mapOf()) : RecordMedium {
                     val old = files[w.path]
                     if (old != null && old.contentEquals(w.bytes)) continue
                     if (old != null && !RecordPaths.isReplaceable(w.path)) throw StorageException.Conflict(w.path)
+                    if (old != null && RecordPaths.isNewer(w.path, old, w.bytes)) continue
                     undo.add(w.path to old)
                     files[w.path] = w.bytes
                 }
@@ -283,6 +301,7 @@ class FolderMedium(val root: File) : RecordMedium {
                 val existing = if (target.isFile) Files.readAllBytes(target.toPath()) else null
                 if (existing != null && existing.contentEquals(w.bytes)) continue
                 if (existing != null && !RecordPaths.isReplaceable(w.path)) throw StorageException.Conflict(w.path)
+                if (existing != null && RecordPaths.isNewer(w.path, existing, w.bytes)) continue
                 val earlier = changes[w.path]
                 if (earlier != null && !earlier.contentEquals(w.bytes) && !RecordPaths.isReplaceable(w.path)) throw StorageException.Conflict(w.path)
                 changes[w.path] = w.bytes

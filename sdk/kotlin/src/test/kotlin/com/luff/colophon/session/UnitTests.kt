@@ -115,6 +115,25 @@ class MediumTest {
         }
     }
 
+    /** Two apps share the store: one that heard an older position from a home doesn't write it over a newer one. */
+    @Test fun aSlotNeverGoesBackToAnOlderPosition() {
+        fun at(clock: Int): ByteArray {
+            val body = java.util.Base64.getEncoder().encodeToString("""{"clock":$clock}""".toByteArray())
+            return """{"body":"$body","signature":""}""".toByteArray()
+        }
+        for (m in both()) {
+            val other = if (m is FolderMedium) FolderMedium(m.root) else m
+            m.write(listOf(MediumWrite("state/x.json", at(5))))
+            other.write(listOf(MediumWrite("state/x.json", at(9))))
+            m.write(listOf(MediumWrite("state/x.json", at(7)), MediumWrite("ops/a.json", byteArrayOf(1))))
+            assertContentEquals(at(9), m.read("state/x.json"))
+            assertContentEquals(byteArrayOf(1), m.read("ops/a.json"), "the rest of the save is written")
+            m.write(listOf(MediumWrite("state/x.json", at(10))))
+            assertContentEquals(at(10), other.read("state/x.json"))
+            if (m is FolderMedium) m.root.deleteRecursively()
+        }
+    }
+
     @Test fun folderFinishesACommittedBatchAndDiscardsAnUncommittedOne() {
         val root = Files.createTempDirectory("colophon-kotlin-folder-").toFile()
         try {

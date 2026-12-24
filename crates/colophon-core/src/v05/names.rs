@@ -30,6 +30,20 @@ fn invisible(c: char) -> bool {
         '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
+/// A label as it is shown. It is what another device called itself, and it is read beside what that device asks for:
+/// a line break, a terminal control or a turn of the writing direction in it could hide or restyle the words around
+/// it. Each becomes a space; the signed bytes keep the label as written.
+pub(crate) fn shown(label: &str) -> String {
+    label
+        .chars()
+        .map(|c| match c {
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
 /// Normalize input to NFC and reject blank, oversized, control, invisible and compatibility text.
 pub fn normalize(name: &str) -> Result<String> {
     if name.len() > MAX_NAME_BYTES * 4
@@ -87,6 +101,12 @@ pub(crate) fn verified_label(record: &Value, id: &str) -> Option<String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_is_shown_without_what_could_hide_the_words_beside_it() {
+        assert_eq!(super::shown("Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}"), "Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}");
+        assert_eq!(super::shown("Phone\u{1b}[2K\r\nreads: nothing\u{202e}"), "Phone [2K  reads: nothing ");
+    }
 
     #[test]
     fn names_normalize_and_reject_invisible_or_oversized_input() {

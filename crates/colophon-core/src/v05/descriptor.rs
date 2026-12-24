@@ -385,6 +385,7 @@ impl Controller {
         let mut unknown = key.unknown().clone();
         let label = o.string("label")?;
         require(byte_len_in(&label, 1, 200), "label must be 1–200 bytes")?;
+        let label = super::names::shown(&label);
         let raw_roles = o.array("roles")?;
         require(!raw_roles.is_empty(), "roles must not be empty")?;
         let mut names = Vec::with_capacity(raw_roles.len());

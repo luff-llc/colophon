@@ -711,10 +711,10 @@ import Observation
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
-        let observed = namespaceRevisions[namespace, default: 0]
+        let observed = namespaceRevisions[namespace]
         do {
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
-            guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
+            guard context == lease, hasUsableContent, namespaceRevisions[namespace] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
             if context == lease { handleReadError(error) }
@@ -732,7 +732,9 @@ import Observation
         let observed = observedRevision
         do {
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
-            guard context == lease, hasUsableContent else { throw SessionError.staleRevision }
+            // A namespace taken away while the query ran is no earlier state to show: it is no longer this member's to read.
+            let taken = observed.namespaces[namespace] != nil && namespaceRevisions[namespace] == nil && phase == .ready
+            guard context == lease, hasUsableContent, !taken else { throw SessionError.staleRevision }
             return (bytes, observed)
         } catch {
             if context == lease { handleReadError(error) }
@@ -746,11 +748,11 @@ import Observation
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
-        let observed = namespaceRevisions[namespace, default: 0]
+        let observed = namespaceRevisions[namespace]
         do {
             let bytes = try await worker.view(namespace: namespace)
             if let afterViewForTests { await afterViewForTests() }
-            guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
+            guard context == lease, hasUsableContent, namespaceRevisions[namespace] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
             if context == lease { handleCommandError(error) }
