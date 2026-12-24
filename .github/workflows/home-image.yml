@@ -138,7 +138,8 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # The gate may wait 90 minutes for a CI run that started after the first answer.
+    timeout-minutes: 125
     permissions:
       contents: read
       actions: read
@@ -152,12 +153,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Ask again, since CI may have been re-run after the gate
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/home-image-gate.sh
-      - name: Build
-        id: build
+      - name: Build, and push nothing yet
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
@@ -169,11 +165,29 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha,scope=home-${{ matrix.arch }}
           cache-to: type=gha,scope=home-${{ matrix.arch }},mode=max
-          # Published by digest; the manifest job gives the two digests their tags.
+          outputs: type=cacheonly
+      - name: Ask again, since CI may have been re-run after the gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/home-image-gate.sh
+      - name: Push what was built
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: relay/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=home-${{ matrix.arch }}
+          # The builder still holds every layer from the step above, so this only pushes. It is published by digest; the
+          # manifest job gives the two digests their tags.
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Keep the digest
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::unexpected digest"; exit 1; }
@@ -189,7 +203,7 @@ jobs:
   manifest:
     needs: [gate, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 105
     permissions:
       contents: read
       actions: read

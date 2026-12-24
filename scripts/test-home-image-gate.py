@@ -1,101 +1,170 @@
 #!/usr/bin/env python3
-"""Runs scripts/home-image-gate.sh against a stand-in for the GitHub API, one case at a time."""
+"""Runs scripts/home-image-gate.sh against a stand-in for the GitHub API, and checks that the workflow obeys it."""
 import json, os, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GATE = ROOT / "scripts/home-image-gate.sh"
-# Each poll of the gate reads the run, its jobs, then the run again. `answers` holds the replies in that order; the last
-# two or three repeat for ever. A reply of None is an API failure.
-GH = """#!/usr/bin/env python3
-import json, os, pathlib, subprocess, sys
-d = pathlib.Path(os.environ["CASE"])
-kind = "runs" if "head_sha=" in sys.argv[2] else "jobs"
-answers = json.loads((d / kind).read_text())
-seen = d / (kind + ".seen"); n = int(seen.read_text()) if seen.exists() else 0
-seen.write_text(str(n + 1))
-reply = answers[min(n, len(answers) - 1)]
-if reply is None: sys.exit("HTTP 502")
-query = sys.argv[sys.argv.index("--jq") + 1]
-sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(reply), text=True).returncode)
-"""
+SHA = "5e1f" * 10
 NEEDED = ("rust-core", "wasm-and-js", "home-and-relay")
 
-
-def run(status, number=1, attempt=1, event="push", at="2026-01-01T00:00:00Z"):
-    return dict(id=number * 10, run_number=number, run_attempt=attempt, event=event, status=status, created_at=at)
-
-
-def runs(*items):
-    return {"workflow_runs": list(items)}
+# `gh` and `sleep` over a world: the runs that exist, each with its jobs. A request that names another commit, event, run
+# or attempt gets what GitHub would give it, which is nothing or a 404. A case is a list of worlds; the next one begins
+# when the gate sleeps, or right after it read some jobs when the world says so. The last one lasts.
+STAND_IN = r'''#!/usr/bin/env python3
+import json, os, pathlib, re, subprocess, sys
+case = pathlib.Path(os.environ["CASE"])
+worlds, now = json.loads((case / "worlds").read_text()), int((case / "now").read_text())
+world = worlds[now]
+def move_on(): (case / "now").write_text(str(min(now + 1, len(worlds) - 1)))
+if sys.argv[0].endswith("sleep"):
+    move_on(); sys.exit()
+path, query = sys.argv[2], sys.argv[sys.argv.index("--jq") + 1]
+listing = re.fullmatch(r"repos/o/r/actions/workflows/ci\.yml/runs\?(.*)", path)
+jobs = re.fullmatch(r"repos/o/r/actions/runs/(\d+)/attempts/(\d+)/jobs\?per_page=100", path)
+kind = "runs" if listing else "jobs"
+if world["down"] in (kind, "all"): sys.exit("HTTP 502")
+if listing:
+    asked = dict(part.split("=") for part in listing[1].split("&"))
+    reply = {"workflow_runs": [r for r in world["runs"] if r["head_sha"] == asked.get("head_sha", r["head_sha"])
+                               and r["event"] == asked.get("event", r["event"])][:int(asked.get("per_page", 30))]}
+elif jobs:
+    found = [r["attempts"].get(jobs[2]) for r in world["runs"] if str(r["id"]) == jobs[1]]
+    if not found or found[0] is None: sys.exit("HTTP 404")
+    reply = {"jobs": found[0]}
+    if world["moves"] == "after jobs": move_on()
+else:
+    sys.exit("HTTP 404: " + path)
+sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(reply), text=True).returncode)
+'''
 
 
 def jobs(swift=None, **changed):
-    """Every needed job passed, except those named: rust_core="failure", or None for one still queued."""
-    out = []
-    for name in NEEDED:
-        end = changed.get(name.replace("-", "_"), "success")
-        if end != "absent":
-            out.append(dict(name=name, status="completed" if end else "queued", conclusion=end))
-    out.append(dict(name="swift-apple", status="completed" if swift else "queued", conclusion=swift))
-    return {"jobs": out}
+    """Every needed job passed, except those named: rust_core="failure", None for queued, "absent" for not listed."""
+    ends = {name: changed.get(name.replace("-", "_"), "success") for name in NEEDED} | {"swift-apple": swift}
+    return [dict(name=name, status="completed" if end else "queued", conclusion=end)
+            for name, end in ends.items() if end != "absent"]
 
 
-going, over = runs(run("in_progress")), runs(run("completed"))
+def run(status, *attempts, number=1, event="push", sha=SHA):
+    """A run and the jobs of each of its attempts; the last attempt is the current one. Ids do not follow numbers."""
+    return dict(id=1000 - number, run_number=number, run_attempt=len(attempts), event=event, status=status, head_sha=sha,
+                created_at="2026-01-01T00:00:00Z", attempts={str(n): a for n, a in enumerate(attempts, 1)})
+
+
+def world(*items, moves="on sleep", down=None):
+    return dict(runs=list(items), moves=moves, down=down)
+
+
+GOOD, BAD_RUST = jobs(), jobs(rust_core="failure")
 CASES = {
-    "Swift still queued": ([going], [jobs()], True),
-    "Swift cancelled": ([over], [jobs(swift="cancelled")], True),
-    "Swift failed": ([over], [jobs(swift="failure")], True),
-    "Rust failed": ([going], [jobs(rust_core="failure")], False),
-    "home job cancelled": ([over], [jobs(home_and_relay="cancelled")], False),
-    "web job skipped": ([over], [jobs(wasm_and_js="skipped")], False),
-    "a job missing from a finished run": ([over], [jobs(home_and_relay="absent")], False),
-    "a job not listed yet": ([going], [jobs(home_and_relay="absent"), jobs()], True),
-    "no jobs listed yet": ([going], [{"jobs": []}, jobs()], True),
-    "all queued, never finish": ([going], [jobs(rust_core=None, wasm_and_js=None, home_and_relay=None)], False),
-    "CI starts late": ([runs(), going], [jobs()], True),
-    "only a pull request's run": ([runs(run("completed", event="pull_request"))], [jobs()], False),
-    "same second, the newer run failed": (
-        [runs(run("completed", number=2), run("completed", number=1))], [jobs(rust_core="failure")], False),
-    "a re-run starts between two reads": (
-        [over, runs(run("in_progress", attempt=2))], [jobs(rust_core="failure"), jobs()], True),
-    "a newer run starts between two reads": (
-        [over, runs(run("in_progress", number=2), run("completed"))], [jobs(), jobs(rust_core="failure")], False),
-    "one API failure": ([None, going], [jobs()], True),
-    "jobs unreadable once": ([going], [None, jobs()], True),
-    "the API stays down": ([None], [None], False),
+    "Swift still queued": ([world(run("in_progress", GOOD))], True),
+    "Swift cancelled": ([world(run("completed", jobs(swift="cancelled")))], True),
+    "Swift failed": ([world(run("completed", jobs(swift="failure")))], True),
+    "a manual run passed": ([world(run("completed", GOOD, event="workflow_dispatch"))], True),
+    "Rust failed": ([world(run("in_progress", BAD_RUST))], False),
+    "web job skipped": ([world(run("completed", jobs(wasm_and_js="skipped")))], False),
+    "home job cancelled": ([world(run("completed", jobs(home_and_relay="cancelled")))], False),
+    "a job missing from a finished run": ([world(run("completed", jobs(home_and_relay="absent")))], False),
+    "a job not listed yet": ([world(run("in_progress", jobs(home_and_relay="absent"))),
+                              world(run("in_progress", GOOD))], True),
+    "no jobs listed yet": ([world(run("queued", [])), world(run("in_progress", GOOD))], True),
+    "never finishes": ([world(run("in_progress", jobs(rust_core=None, wasm_and_js=None, home_and_relay=None)))], False),
+    "CI starts late": ([world(), world(run("in_progress", GOOD))], True),
+    "no CI run": ([world()], False),
+    "only a pull request's run": ([world(run("completed", GOOD, event="pull_request"))], False),
+    "only another commit's run": ([world(run("completed", GOOD, sha="0" * 40))], False),
+    "the newer push failed, listed first": ([world(run("completed", BAD_RUST, number=12),
+                                                   run("completed", GOOD, number=9))], False),
+    "the newer push failed, listed last": ([world(run("completed", GOOD, number=9),
+                                                  run("completed", BAD_RUST, number=12))], False),
+    "the newer push passed": ([world(run("completed", GOOD, number=12), run("completed", BAD_RUST, number=9))], True),
+    "a newer manual run failed": ([world(run("completed", GOOD), run("completed", BAD_RUST, number=2,
+                                                                      event="workflow_dispatch"))], False),
+    "a newer push failed after a manual run": ([world(run("completed", GOOD, event="workflow_dispatch"),
+                                                      run("completed", BAD_RUST, number=2))], False),
+    "a re-run passed": ([world(run("completed", BAD_RUST, GOOD))], True),
+    "a re-run failed": ([world(run("completed", GOOD, BAD_RUST))], False),
+    "a passing re-run starts while its jobs are read": (
+        [world(run("completed", BAD_RUST), moves="after jobs"), world(run("in_progress", BAD_RUST, GOOD))], True),
+    "a failing run starts while the jobs are read": (
+        [world(run("completed", GOOD), moves="after jobs"),
+         world(run("completed", GOOD), run("completed", BAD_RUST, number=2))], False),
+    "many pull request runs first": ([world(*[run("completed", BAD_RUST, number=n, event="pull_request")
+                                              for n in range(2, 130)], run("completed", GOOD))], True),
+    "runs unreadable once": ([world(down="runs"), world(run("in_progress", GOOD))], True),
+    "jobs unreadable once": ([world(run("in_progress", GOOD), down="jobs"), world(run("in_progress", GOOD))], True),
+    "the API stays down": ([world(down="all")], False),
 }
 
+ASK = """
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/home-image-gate.sh
+"""
+WAIT = "      - name: Wait for the Colophon CI jobs that cover the image" + ASK
+AGAIN = "      - name: Ask again, since CI may have been re-run after the gate" + ASK
 
-def main():
-    bad = []
+
+def gate_cases():
+    wrong = []
     with tempfile.TemporaryDirectory() as tmp:
-        tools = pathlib.Path(tmp) / "bin"; tools.mkdir()
-        for name, text in (("gh", GH), ("sleep", "#!/bin/sh\n")):
-            (tools / name).write_text(text); (tools / name).chmod(0o755)
-        for number, (name, (run_answers, job_answers, publishes)) in enumerate(CASES.items()):
-            case = pathlib.Path(tmp) / str(number); case.mkdir()
-            (case / "runs").write_text(json.dumps(run_answers)); (case / "jobs").write_text(json.dumps(job_answers))
-            env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "CASE": str(case),
-                   "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "0" * 40}
-            done = subprocess.run(["bash", str(GATE)], env=env, capture_output=True, text=True)
-            right = (done.returncode == 0) == publishes and (publishes or "::error::" in done.stdout)
+        tools = pathlib.Path(tmp) / "bin"
+        tools.mkdir()
+        for name in ("gh", "sleep"):
+            (tools / name).write_text(STAND_IN)
+            (tools / name).chmod(0o755)
+        started = []
+        for number, (name, (worlds, publishes)) in enumerate(CASES.items()):
+            case = pathlib.Path(tmp) / str(number)
+            case.mkdir()
+            (case / "worlds").write_text(json.dumps(worlds))
+            (case / "now").write_text("0")
+            env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "CASE": str(case), "GITHUB_REPOSITORY": "o/r",
+                   "GITHUB_SHA": SHA, "HOME_IMAGE_GATE_POLLS": "12"}
+            gate = os.environ.get("HOME_IMAGE_GATE", str(ROOT / "scripts/home-image-gate.sh"))
+            started.append((name, publishes, subprocess.Popen(["bash", gate], env=env, text=True, stdout=subprocess.PIPE,
+                                                              stderr=subprocess.STDOUT)))
+        for name, publishes, process in started:
+            said, _ = process.communicate()
+            right = process.returncode == 0 if publishes else process.returncode != 0 and "::error::" in said
+            if name == "a job missing from a finished run":
+                right = right and "is missing" in said  # refused at once, not after 90 minutes
             print("ok " if right else "BAD", name)
             if not right:
-                bad.append(name); print(done.stdout + done.stderr)
+                wrong.append(name)
+                print(said)
+    return wrong
 
-    # The jobs it waits for exist, and the workflow asks before each job that writes to the registry.
+
+def workflow_obeys():
+    """The gate's steps are written exactly as above (no `if`, no `|| true`), each right before the write it guards."""
+    wrong = []
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
-    bad += [f"ci.yml has no job {job}" for job in NEEDED if not re.search(rf"^  {job}:$", ci, re.M)]
+    wrong += [f"ci.yml has no job {job}" for job in NEEDED if not re.search(rf"^  {job}:$", ci, re.M)]
     image = (ROOT / ".github/workflows/home-image.yml").read_text()
-    parts = dict(zip(*[iter(re.split(r"^  ([a-z]+):$", image.split("\njobs:\n")[1], flags=re.M)[1:])] * 2))
-    for job, write in (("gate", None), ("build", "id: build"), ("manifest", "imagetools create")):
-        asked = parts[job].find("run: scripts/home-image-gate.sh")
-        if asked < 0 or (write and asked > parts[job].find(write)):
-            bad.append(f"home-image.yml: {job} does not ask the gate first")
-    for problem in bad:
-        print("FAILED:", problem)
-    sys.exit(bool(bad))
+    parts = re.split(r"^  ([a-z]+):$", image.split("\njobs:\n")[1], flags=re.M)[1:]
+    part = dict(zip(parts[::2], parts[1::2]))
+    if not part["gate"].rstrip("\n").split("\n\n")[0].endswith(WAIT.rstrip("\n")):
+        wrong.append("the gate job does not end by running the gate")
+    if part["build"].count(AGAIN + "      - name: Push what was built\n") != 1 or part["build"].count("push=true") != 1:
+        wrong.append("the build job does not ask the gate right before its only push")
+    if "push=true" in part["build"].split(AGAIN)[0]:
+        wrong.append("the build job pushes before it asks the gate")
+    if part["manifest"].count(AGAIN + "      - name: Publish the multi-architecture image\n") != 1 or \
+            "imagetools create" in part["manifest"].split(AGAIN)[0]:
+        wrong.append("the manifest job does not ask the gate right before it tags")
+    for job, needs in (("build", "    needs: gate\n"), ("manifest", "    needs: [gate, build]\n")):
+        if needs not in part[job]:
+            wrong.append(f"the {job} job does not need the gate")
+    for job in ("gate", "build", "manifest"):
+        if re.search(r"continue-on-error|always\(\)|!cancelled\(\)|failure\(\)", part[job]):
+            wrong.append(f"the {job} job goes on after a failure")
+        if job != "gate" and re.search(r"^ +(- )?if:", part[job], re.M):
+            wrong.append(f"the {job} job has a condition")
+    return wrong
 
 
 if __name__ == "__main__":
-    main()
+    problems = gate_cases() + workflow_obeys()
+    for problem in problems:
+        print("FAILED:", problem)
+    sys.exit(bool(problems))

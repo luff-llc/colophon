@@ -8,13 +8,23 @@ set -euo pipefail
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
 required=(rust-core wasm-and-js home-and-relay)
 actions="repos/$GITHUB_REPOSITORY/actions"
-# The newest run for this commit from a branch push or a manual run; a pull request's run tests a merge that is not
-# this commit. Run numbers only grow, and a re-run keeps its number and raises its attempt.
-newest='[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | max_by(.run_number)
-        | if . == null then "none" else "\(.id) \(.run_attempt) \(.status)" end'
+# How often to look, every 30 seconds: 90 minutes, longer than Colophon CI takes. The jobs that call this allow for it.
+polls="${HOME_IMAGE_GATE_POLLS:-180}"
 
 refuse() { echo "::error::$1"; exit 1; }
-read_run() { gh api "$actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" --jq "$newest"; }
+# The newest run for this commit from a branch push or a manual run, as "<number> <id> <attempt> <status>", or "none". A
+# pull request's run tests a merge that is not this commit. Run numbers only grow, and a re-run keeps its number and
+# raises its attempt.
+read_run() {
+  local event found all=""
+  for event in push workflow_dispatch; do
+    found="$(gh api "$actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=$event&per_page=100" \
+      --jq '.workflow_runs[] | "\(.run_number) \(.id) \(.run_attempt) \(.status)"')" || return 1
+    if [[ -n "$found" ]]; then all+="$found"$'\n'; fi
+  done
+  if [[ -z "$all" ]]; then echo none; return; fi
+  sort -n <<< "${all%$'\n'}" | tail -n 1
+}
 read_jobs() {
   gh api "$actions/runs/$1/attempts/$2/jobs?per_page=100" \
     --jq '.jobs[] | "\(.name) \(.status) \(.conclusion // "none")"'
@@ -39,10 +49,10 @@ judge() {
 }
 
 failures=0
-for _ in $(seq 1 180); do
+for _ in $(seq 1 "$polls"); do
   # An answer counts only if the same attempt is still the newest, in the same state, after its jobs were read.
   if run="$(read_run)" && { [[ "$run" == none ]] || {
-    read -r id attempt status <<< "$run" && jobs="$(read_jobs "$id" "$attempt")" && again="$(read_run)"; }; }; then
+    read -r _ id attempt status <<< "$run" && jobs="$(read_jobs "$id" "$attempt")" && again="$(read_run)"; }; }; then
     failures=0
     if [[ -z "$run" ]]; then refuse "GitHub's answer about Colophon CI could not be read"; fi
     if [[ "$run" != none && "$again" == "$run" ]]; then
