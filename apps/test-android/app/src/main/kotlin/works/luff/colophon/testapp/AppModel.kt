@@ -241,7 +241,7 @@ class AppModel(private val app: Context) {
             val now = System.currentTimeMillis()
             val verified = withContext(Dispatchers.Default) {
                 val entries = invite.history.toSortedMap().values.map { ByteString(it) }
-                accountVerifyHistory(AuthorityObjects(entries, listOf(), listOf(), listOf()), now).account
+                accountVerifyHistory(AuthorityObjects(entries, listOf(), listOf()), now).account
             }
             if (verified != invite.account) {
                 countFailure()
