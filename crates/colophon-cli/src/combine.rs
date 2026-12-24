@@ -152,7 +152,7 @@ pub(crate) fn reviewed(
     result: &mut Value,
     expected: Option<&str>,
 ) -> CliResult<bool> {
-    let review = digest(colophon_law::file::canonical(&json!([operation, subject, &*result])).as_bytes());
+    let review = digest(colophon_law::evidence::canonical(&json!([operation, subject, &*result])).as_bytes());
     if expected.is_some_and(|token| token != review) {
         return Err(CliError::refused(
             "conflict",

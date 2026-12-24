@@ -4,14 +4,16 @@
 //! library knows. `law adopt|propose <file>`, `law cancel` and `law enact <proposal>` are the
 //! law acts. Enactment applies the proposal the owner already signed.
 use crate::commands::{ok, Reply};
+use crate::cosign::LATE;
 use crate::dir::MemberDir;
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
-use colophon_core::v05::account::{LawChange, LawEvidence, LawView, PendingAction};
+use colophon_core::v05::account::{Account, LawChange, LawEvidence, LawView, PendingAction};
 use colophon_core::v05::write::SignatureResult;
 use colophon_law::file::{parse_json, parse_law};
 use colophon_law::Law;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 /// `colophon law show|graph|check|preview`: the views the core draws (`Account::law_*`).
 pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply> {
@@ -63,8 +65,9 @@ pub struct Done {
     pub ends: Vec<String>,
     /// Those namespaces got a new key.
     pub rekeyed: bool,
-    /// The members that were sealed keys they were owed.
-    pub shared: std::collections::BTreeSet<String>,
+    /// The members that were sealed keys they were owed with this change. A later sync gives
+    /// the others theirs.
+    pub shared: BTreeSet<String>,
 }
 
 impl Session {
@@ -124,13 +127,14 @@ impl Session {
         self.sign_and_install(evidence, None, None)
     }
 
-    /// Prepare every dependent action on the locked session before the first file write.
-    /// A proposal has no follow-up until it takes effect.
+    /// Prepare the change and the new keys it needs on the locked session before the first file
+    /// write, and store them together. The keys members are owed follow, as far as the library
+    /// takes them now. A proposal has no follow-up until it takes effect.
     pub(crate) fn install_law(
         &mut self,
         action: PendingAction,
         others: &[(String, Vec<u8>)],
-        mut binding: Option<&mut Done>,
+        binding: Option<&mut Done>,
     ) -> CliResult<()> {
         let already_retiring = self.engine.account().retiring_vault_namespaces().is_some();
         let mut stores = self.stage_action_with(action, others)?;
@@ -155,33 +159,11 @@ impl Session {
             let rotate = account.begin_rotate_vault(&me, fresh()?, None, fresh()?)?;
             stores.extend(self.stage_action(rotate)?);
         }
-        if let Some(done) = &mut binding {
-            done.shared = self
-                .engine
-                .account()
-                .owed_shares()
-                .into_iter()
-                .filter(|o| !o.provisional)
-                .map(|o| o.member)
-                .collect();
-            for member in &done.shared {
-                let share = self
-                    .engine
-                    .account()
-                    .begin_renew_shares(member, signers, fresh()?)?;
-                stores.extend(self.stage_action(share)?);
-            }
-        }
         if !ends.is_empty() {
-            let rekey = self
-                .engine
-                .account()
-                .begin_rekey(&ends, signers, fresh()?)?;
-            stores.extend(self.stage_action(rekey)?);
-        }
-        if let Some(done) = binding {
-            done.rekeyed = !ends.is_empty();
-            done.ends = ends;
+            for part in self.engine.account().rekey_parts(&ends) {
+                let rekey = self.engine.account().begin_rekey(&part, signers, fresh()?)?;
+                stores.extend(self.stage_action(rekey)?);
+            }
         }
         // Store each retained operation before the authority that names it.
         // Keep the original order within each group, including dependent entries.
@@ -192,8 +174,54 @@ impl Session {
                     "{d}. Local save incomplete. Review the library before repeating this change."
                 )
             })
-        })
+        })?;
+        if let Some(done) = binding {
+            done.rekeyed = !ends.is_empty();
+            done.ends = ends;
+            done.shared = self.share_owed().map_err(|e| {
+                e.with_detail(|d| format!("{d}. The change itself is saved here. Run `colophon sync`"))
+            })?;
+        }
+        Ok(())
     }
+
+    /// Seal the keys each member is owed. The answer is who got some: a refusal, as past the
+    /// day's limit, leaves that member's to a later sync.
+    fn share_owed(&mut self) -> CliResult<BTreeSet<String>> {
+        let me = [self.id().to_owned()];
+        let owed: BTreeSet<String> = self
+            .engine
+            .account()
+            .owed_shares()
+            .into_iter()
+            .filter(|o| !o.provisional)
+            .map(|o| o.member)
+            .collect();
+        let mut shared = BTreeSet::new();
+        for member in owed {
+            let share = self.engine.account().begin_renew_shares(&member, &me, fresh()?);
+            if self.act_or_later(share)?.is_none() {
+                shared.insert(member);
+            }
+        }
+        Ok(shared)
+    }
+}
+
+/// The action that puts a held change in force. A member being removed can't hold that off by
+/// writing: with `drop_late` it goes in exactly as it was signed, without what came later.
+fn enact_action(account: &Account, proposal: &str, drop_late: bool) -> CliResult<PendingAction> {
+    if drop_late {
+        return Ok(account.begin_law_enact_as_signed(proposal)?);
+    }
+    account.begin_law_enact(proposal).map_err(|refused| {
+        let refused = CliError::from(refused);
+        // The option is named only where it helps, not while the delay still runs.
+        if account.begin_law_enact_as_signed(proposal).is_err() {
+            return refused;
+        }
+        refused.with_detail(|d| format!("{d}. Or enact it as it was signed, without that, with {LATE}"))
+    })
 }
 
 /// Internal grants and member removals have no approval to close other permissions.
@@ -301,7 +329,9 @@ fn sync_before_change(
     })
 }
 
-fn sync_writer(env: &mut Env, owner: &mut Session, device: MemberDir) -> CliResult<Session> {
+/// Sync this computer's own device, then the owner, so that its latest edits are seen. The device
+/// stays locked for as long as the answer is kept.
+pub(crate) fn sync_writer(env: &mut Env, owner: &mut Session, device: MemberDir) -> CliResult<Session> {
     let head = owner.engine.account().head();
     let mut writer = Session::open(env, device)?;
     writer.sync_required(env)?;
@@ -324,7 +354,11 @@ pub fn write(
     device: MemberDir,
     rest: &[String],
     yes: bool,
+    drop_late: bool,
 ) -> CliResult<Reply> {
+    if drop_late && rest.first().is_none_or(|cmd| cmd != "enact") {
+        return Err(usage(format!("{LATE} goes with `law enact <proposal>`")));
+    }
     if let [cmd, act, args] = rest {
         if cmd == "do" {
             let args = read_args(args)?;
@@ -380,9 +414,7 @@ pub fn write(
             s.sync_required(env)?;
             (LawChange::Cancel, "cancel", None)
         }
-        [cmd, proposal, flags @ ..]
-            if cmd == "enact" && (flags.is_empty() || flags == ["--drop-late-writes"]) =>
-        {
+        [cmd, proposal] if cmd == "enact" => {
             s.sync_required(env)?;
             let (ends, check_writes) = s.engine.account().proposal_effects(proposal)?;
             // The proposal already fixes the approved records. Check this device
@@ -404,13 +436,7 @@ pub fn write(
                 ends,
                 ..Done::default()
             };
-            // A member being removed can't hold that off by writing: the owner may go ahead
-            // with the change exactly as it was signed, without what came later.
-            let action = if flags.is_empty() {
-                account.begin_law_enact(proposal)?
-            } else {
-                account.begin_law_enact_as_signed(proposal)?
-            };
+            let action = enact_action(account, proposal, drop_late)?;
             s.install_law(action, &[], Some(&mut binding))?;
             let rev = publish_law(env, &mut s)?;
             if rev <= before || s.engine.account().retiring_vault_namespaces().is_some() {

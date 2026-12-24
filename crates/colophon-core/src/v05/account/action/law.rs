@@ -6,9 +6,10 @@
 //! signer signs; [`Account::begin_law`] takes those signatures, builds the body and returns the
 //! usual [`PendingAction`] for [`Account::finish`]. An enact has no evidence: its proposal's
 //! signers are checked again, and the home records it.
-use super::{Account, PendingAction};
+use super::{Account, Keeps, PendingAction};
 use crate::v05::descriptor::Controller;
 use crate::v05::history::law as authority;
+use crate::v05::live::LiveHead;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
 use crate::v05::write::authority::prepare_law;
 use crate::v05::write::SignatureResult;
@@ -103,6 +104,8 @@ pub struct LawEvidence {
     carried: authority::Carried,
     approved: bool,
     copies: Vec<HeldRecord>,
+    /// Goes ahead without what came in since it was made.
+    as_made: bool,
     library: String,
     /// Whether the library asks a key the change brings in to prove it is held.
     prove: bool,
@@ -201,6 +204,18 @@ impl LawEvidence {
         self.copies = copies;
         self
     }
+    /// The change exactly as it was made, losing what whoever it takes access from wrote since:
+    /// otherwise someone being removed could put it off for ever by writing.
+    pub fn as_made(mut self) -> Self {
+        self.as_made = true;
+        self
+    }
+    /// The same change without the epoch shares it carries, for one that another owner must sign
+    /// too: whoever holds it could open them before it is in force. The members are owed them.
+    pub fn without_shares(mut self) -> Self {
+        leave_out_shares(&mut self.carried);
+        self
+    }
     /// The laws the change founds (an app's, a machine's), by account id.
     pub(crate) fn founded(&self) -> &BTreeMap<String, Law> {
         &self.carried.accounts
@@ -228,6 +243,28 @@ impl LawEvidence {
     pub fn change(&self) -> &LawChange {
         &self.change
     }
+}
+
+fn leave_out_shares(carried: &mut authority::Carried) {
+    for item in carried.members.iter_mut().chain(&mut carried.access) {
+        item["shares"] = json!([]);
+    }
+}
+
+/// A last position as an operation that stays: a slot says nothing once its writer has lost the
+/// permission.
+fn stored_position(head: &LiveHead) -> HeldRecord {
+    HeldRecord {
+        path: operation_path(&head.author, &head.namespace, head.generation, &head.id),
+        bytes: head.bytes.clone(),
+    }
+}
+
+/// Whether nothing is listed as kept, for a member that ends or a permission that closes.
+fn keeps_nothing(row: &Value) -> bool {
+    ["kept", "digests", "heads"]
+        .iter()
+        .all(|list| row[*list].as_array().is_none_or(Vec::is_empty))
 }
 
 fn signature_proof(signature: &SignatureResult) -> Value {
@@ -349,13 +386,13 @@ impl Account {
                 (carried.retained, copies) = self.final_writes(scopes)?;
             }
             // A member the change ends keeps what this device holds of its writing.
-            carried.removed = self.kept_of(&st.members_ended(law, &carried.accounts))?;
+            let (removed, more) = self.kept_of(&st.members_ended(law, &carried.accounts))?;
+            carried.removed = removed;
+            copies.extend(more);
             if !matches!(change, LawChange::Amend(_)) {
                 // Anyone who holds the entry could open them before it is in force. The member
                 // is owed them from then on.
-                for item in carried.members.iter_mut().chain(&mut carried.access) {
-                    item["shares"] = json!([]);
-                }
+                leave_out_shares(&mut carried);
             }
         }
         if let Signable::Leave(leave) = &statement {
@@ -363,8 +400,11 @@ impl Account {
             if !scopes.is_empty() {
                 (carried.retained, copies) = self.final_writes(scopes)?;
             }
-            carried.removed = self.kept_of(&ended)?;
+            let (removed, more) = self.kept_of(&ended)?;
+            carried.removed = removed;
+            copies.extend(more);
         }
+        crate::v05::write::records::trim_shares(&self.d.auth, &mut carried);
         Ok(LawEvidence {
             statement,
             keys: descriptors,
@@ -377,24 +417,42 @@ impl Account {
             approved: carried.retained.is_empty()
                 || matches!(change, LawChange::Leave { .. }),
             copies,
+            as_made: false,
             carried,
             change,
         })
     }
 
     /// For each member, what is kept of its writing when it ends: all this device holds of it.
-    fn kept_of(&self, members: &[String]) -> Result<Vec<Value>> {
-        members
-            .iter()
-            .map(|member| {
-                crate::v05::write::records::removed_member(
-                    &self.writable_objects(),
-                    &self.records,
-                    self.now_ms,
-                    member,
-                )
-            })
-            .collect()
+    /// Its last positions are kept as operations, and come back as the records to store.
+    fn kept_of(&self, members: &[String]) -> Result<(Vec<Value>, Vec<HeldRecord>)> {
+        let objects = self.writable_objects();
+        let mut rows = Vec::new();
+        let mut copies = Vec::new();
+        for member in members {
+            let theirs = format!("ops/{member}/");
+            let positions: Vec<HeldRecord> = self
+                .live_heads()
+                .iter()
+                .filter(|head| &head.author == member)
+                .map(stored_position)
+                .collect();
+            let held: Vec<HeldRecord> = self
+                .records
+                .iter()
+                .filter(|r| r.path.starts_with(&theirs))
+                .chain(&positions)
+                .cloned()
+                .collect();
+            rows.push(crate::v05::write::records::removed_member(
+                &objects,
+                &held,
+                self.now_ms,
+                member,
+            )?);
+            copies.extend(positions);
+        }
+        Ok((rows, copies))
     }
 
     /// Take only records admitted by the verified local fold after the final
@@ -461,8 +519,6 @@ impl Account {
             )?;
             digests.insert(digest);
         }
-        // Preserve the final verified position under ops/. A mutable slot
-        // itself cannot be an anchor once the writer has lost permission.
         for head in self.live_heads() {
             let Some(digests) =
                 rows.get_mut(&(head.author.as_str(), head.namespace.as_str(), false))
@@ -475,10 +531,7 @@ impl Account {
                     header.created.1 <= issued_ms,
                     "check the playback device clock before reducing access",
                 )?;
-                copies.push(HeldRecord {
-                    path: operation_path(&head.author, &head.namespace, head.generation, &head.id),
-                    bytes: head.bytes.clone(),
-                });
+                copies.push(stored_position(head));
             }
         }
         let mut named = Vec::new();
@@ -617,11 +670,10 @@ impl Account {
             self.keys_may(authority::MEMBER_REMOVE, signers)?,
             "these keys may not end a member alone",
         )?;
-        let carried = authority::Carried {
-            removed: self.kept_of(&self.d.auth.state().ended_with(member)?)?,
-            ..Default::default()
-        };
-        self.law_evidence(LawChange::End, Vec::new(), signers, carried)
+        let (removed, copies) = self.kept_of(&self.d.auth.state().ended_with(member)?)?;
+        let carried = authority::Carried { removed, ..Default::default() };
+        let evidence = self.law_evidence(LawChange::End, Vec::new(), signers, carried)?;
+        Ok(evidence.with_copies(copies))
     }
 
     /// What named acts come to against the law in force: the one place an act is built, for
@@ -841,11 +893,44 @@ impl Account {
 
     /// Namespaces to rekey on enactment and whether to check for new writing first.
     pub fn proposal_effects(&self, id: &str) -> Result<(Vec<String>, bool)> {
-        let (law, effects) = self.d.auth.state().proposed_law(id)?;
+        let st = self.d.auth.state();
+        let (law, effects) = st.proposed_law(id)?;
+        let unsaid = st.unsaid(id, &law, &effects, self.issue_ms())?;
         Ok((
             self.ended_readers(&law, &effects.accounts),
-            !effects.retained.is_empty() || !effects.removed.is_empty(),
+            !effects.retained.is_empty()
+                || !effects.removed.is_empty()
+                || !unsaid.closed.is_empty()
+                || !unsaid.ran_out.is_empty()
+                || !self.ended_unsaid(&law, &effects).is_empty(),
         ))
+    }
+
+    /// The members a waiting change ends without a word of what they wrote: let in after it was
+    /// signed.
+    fn ended_unsaid(&self, law: &Law, effects: &authority::Carried) -> Vec<String> {
+        let mut ended = self.d.auth.state().members_ended(law, &effects.accounts);
+        ended.retain(|id| effects.removed.iter().all(|row| row["member"] != id.as_str()));
+        ended
+    }
+
+    /// Whether this device holds writing dated after the last moment of its permission. What an
+    /// earlier close decided stays as it is.
+    fn wrote_after(&self, ends: &[((String, String, bool), i64)]) -> bool {
+        let st = self.d.auth.state();
+        ends.iter().any(|((id, ns, proposal), until)| {
+            self.d.judgement.records.iter().any(|r| {
+                r.outcome == Outcome::Admitted
+                    && r.created_ms > *until
+                    && (r.level == Some(Level::Propose)) == *proposal
+                    && r.author.as_deref() == Some(id.as_str())
+                    && r.namespace.as_deref() == Some(ns.as_str())
+                    && r.digest.as_deref().is_some_and(|digest| {
+                        st.retained_write(id, ns, *proposal, r.authority, r.created_ms, digest, |_| None)
+                            .is_none()
+                    })
+            })
+        })
     }
 
     pub(crate) fn ended_readers(&self, law: &Law, owned: &BTreeMap<String, Law>) -> Vec<String> {
@@ -894,6 +979,7 @@ impl Account {
             let c = Controller::parse(value.clone(), "keys[]")?;
             added.insert(c.id(), c);
         }
+        self.keeps_what_it_lists(&evidence_for)?;
         let statement_bytes = evidence_for.statement_bytes();
         let mut proofs = BTreeMap::new();
         for (id, sig) in evidence_for.signers.iter().zip(signatures) {
@@ -947,7 +1033,13 @@ impl Account {
             body,
             &evidence_for.signers,
         )?;
-        Ok(self.batch_with_records(evidence_for.change.name(), batch, evidence_for.copies))
+        let name = evidence_for.change.name();
+        let mut action = self.batch_with_records(name, batch, evidence_for.copies);
+        if !evidence_for.as_made {
+            let authority::Carried { removed, retained, .. } = evidence_for.carried;
+            action.only_if(Keeps::Listed { removed, retained });
+        }
+        Ok(action)
     }
 
     /// Enact a held change whose delay has passed: a body the home records, with no signature.
@@ -958,46 +1050,82 @@ impl Account {
         self.keeps_all(proposal)?;
         let mut action = self.begin_law_enact_as_signed(proposal)?;
         // Asked again when it is finished: more may have come in by then.
-        action.keep_all_for(proposal);
+        action.only_if(Keeps::Proposal(proposal.to_owned()));
         Ok(action)
     }
 
     /// Whether the held change keeps everything this device holds of whoever it takes access from.
     pub(super) fn keeps_all(&self, proposal: &str) -> Result<()> {
         let st = self.d.auth.state();
-        let effects = st.proposed_law(proposal)?.1;
+        let (law, effects) = st.proposed_law(proposal)?;
+        let unsaid = st.unsaid(proposal, &law, &effects, self.issue_ms())?;
+        require(
+            self.kept_of(&self.ended_unsaid(&law, &effects))?.0.iter().all(keeps_nothing),
+            "someone let in during the delay wrote: cancel and propose again to keep that",
+        )?;
+        require(
+            unsaid.closed.is_empty()
+                || self.final_writes(unsaid.closed)?.0.iter().all(keeps_nothing),
+            "someone wrote with access given during the delay: cancel and propose again to keep that",
+        )?;
+        require(
+            !self.wrote_after(&unsaid.ran_out),
+            "someone wrote after the end this change gives their access: cancel and propose again to keep that",
+        )?;
         // Someone ended since stays as they were ended.
         let out = st.members_ended_since(0);
         let stays = |row: &Value| row["member"].as_str().is_none_or(|id| !out.contains(id));
         let removed: Vec<Value> = effects.removed.into_iter().filter(stays).collect();
+        // What closed since was settled by the entry that closed it.
+        let retained = st.still_to_close(proposal, effects.retained)?;
+        // An enactment brings no records along, so a last position must be held as one already.
+        require(
+            self.keeps(&removed, &retained)?.is_empty(),
+            "a place in playback changed during the delay: cancel and propose again",
+        )
+    }
+
+    /// Whether a change still keeps everything this device holds of whoever it takes access from:
+    /// [`Account::begin_law`] refuses one that does not, unless it goes [`LawEvidence::as_made`].
+    pub fn keeps_what_it_lists(&self, evidence: &LawEvidence) -> Result<()> {
+        if evidence.as_made {
+            return Ok(());
+        }
+        self.keeps(&evidence.carried.removed, &evidence.carried.retained).map(drop)
+    }
+
+    /// Whether these rows still name everything this device holds of whom they are about, and
+    /// the records to store with them.
+    pub(super) fn keeps(&self, removed: &[Value], retained: &[Value]) -> Result<Vec<HeldRecord>> {
         let ended: Vec<String> =
             removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)).collect();
+        let (current, mut copies) = self.kept_of(&ended)?;
         require(
-            self.kept_of(&ended)? == removed,
-            "a member this removes wrote during the delay: cancel and propose again to keep that",
+            current == removed,
+            "a member this removes wrote since the change was made: make it again to keep that, and cancel it first if it waits",
         )?;
-        // What closed since was settled by the entry that closed it.
-        let rows = st.still_to_close(proposal, effects.retained)?;
-        if !rows.is_empty() {
-            let scopes = rows
-                .iter()
-                .map(|row| {
-                    let id = row["member"]
-                        .as_str()
-                        .ok_or_else(|| malformed("missing member"))?;
-                    let ns = row["namespace"]
-                        .as_str()
-                        .ok_or_else(|| malformed("missing namespace"))?;
-                    Ok((id.to_owned(), ns.to_owned(), row["level"] == "propose"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let (current, copies) = self.final_writes(scopes)?;
-            require(
-                current == rows && copies.is_empty(),
-                "writing changed during the delay: cancel and propose again",
-            )?;
+        if retained.is_empty() {
+            return Ok(copies);
         }
-        Ok(())
+        let scopes = retained
+            .iter()
+            .map(|row| {
+                let id = row["member"]
+                    .as_str()
+                    .ok_or_else(|| malformed("missing member"))?;
+                let ns = row["namespace"]
+                    .as_str()
+                    .ok_or_else(|| malformed("missing namespace"))?;
+                Ok((id.to_owned(), ns.to_owned(), row["level"] == "propose"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (current, more) = self.final_writes(scopes)?;
+        copies.extend(more);
+        require(
+            current == retained,
+            "someone who loses access wrote since the change was made: make it again to keep that, and cancel it first if it waits",
+        )?;
+        Ok(copies)
     }
 
     /// [`Account::begin_law_enact`], losing what was written since the change was signed by

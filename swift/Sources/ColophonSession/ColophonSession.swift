@@ -890,9 +890,11 @@ import Observation
         await submitUntilReceipted(digest, kind: .veto, vetoOf: transition)
     }
     /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself.
-    public func enactChange(_ id: String) async throws {
+    /// It is refused when someone who loses access by it wrote since it was signed. `withoutLateWrites` goes ahead without
+    /// that, so that they can't hold it off by writing.
+    public func enactChange(_ id: String, withoutLateWrites: Bool = false) async throws {
         await restore()
-        do { apply(try await worker.enactChange(id)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.enactChange(id, withoutLateWrites: withoutLateWrites)) } catch { handleCommandError(error); throw error }
         await syncNow()
     }
     /// Calls off every waiting change of law.

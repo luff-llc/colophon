@@ -25,7 +25,8 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{refuse, Refused};
-use crate::file::{act_names, canonical, check_law, name, only_fields, parse_level, FileError};
+use crate::evidence::canonical;
+use crate::file::{act_names, check_law, name, only_fields, parse_level, FileError};
 use crate::model::{Act, Grant, Law, Level, Validator};
 use crate::rules::{RuleDocument, RuleUse};
 

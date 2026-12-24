@@ -15,7 +15,7 @@ use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::file::{canonical, law_json_normal, parse_statement, statement_json};
+use crate::file::{law_json_normal, parse_statement, statement_json};
 use crate::model::{KeyId, Law, Statement};
 
 /// The domain this implementation's statements are made for.
@@ -27,6 +27,27 @@ pub fn hex(bytes: &[u8]) -> String {
 
 pub fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
+}
+
+/// JSON with every object's fields in the order of their names' bytes and no spaces: what is
+/// signed and digested. It says the order itself, because `serde_json` keeps another one when
+/// anything in the build asks it to.
+pub fn canonical(value: &Value) -> String {
+    match value {
+        Value::Object(fields) => {
+            let mut fields: Vec<_> = fields.iter().collect();
+            fields.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+            let fields: Vec<_> = fields
+                .into_iter()
+                .map(|(name, v)| format!("{}:{}", Value::from(name.as_str()), canonical(v)))
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Array(items) => {
+            format!("[{}]", items.iter().map(canonical).collect::<Vec<_>>().join(","))
+        }
+        plain => plain.to_string(),
+    }
 }
 
 /// The digest of a law: SHA-256 of its canonical law file in normal form (every field written,

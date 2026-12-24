@@ -1580,7 +1580,7 @@ actor SessionWorker {
     private func shareCombineAccess(with id: String, using owner: CombineSigningSession) async throws {
         let engine = owner.engine
         guard try await engine.run({ try $0.owedShares().contains(where: { $0.member == id && !$0.provisional }) }) else { return }
-        try await persist(try await upkeep(engine, custody: owner.custody, ownerID: owner.keyID), on: engine)
+        try await upkeep(engine, custody: owner.custody, ownerID: owner.keyID) { try await persist($0, on: engine) }
     }
 
     private static func combineBatches(_ json: String) throws -> [(space: String, json: String)] {
@@ -1845,27 +1845,31 @@ actor SessionWorker {
     private func doActs(_ acts: [[String: Any]], owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
         guard let change = Self.canonicalJSON(["operation": "do", "acts": acts]) else { throw SessionError.invalidCommand }
         try await persist(try await byLaw(change, owner: owner, custody: custody, ownerID: ownerID), on: owner)
-        try await persist(try await upkeep(owner, custody: custody, ownerID: ownerID), on: owner)
+        try await upkeep(owner, custody: custody, ownerID: ownerID) { try await persist($0, on: owner) }
     }
     /// The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and
-    /// the epochs a reader has not been given. Not persisted.
-    private func upkeep(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws -> [Store] {
-        var stores: [Store] = []
+    /// the epochs a reader has not been given. `then` keeps each as soon as it is made, so a later failure loses none.
+    private func upkeep(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String, then: (Written) async throws -> Void) async throws {
         while let written = try await owner.executeIfAny(custody: custody, { engine in
             try withEntropy(32) { try engine.beginUpkeep(signers: [ownerID], entropy: $0) }
-        }) { stores += written.stores }
-        return stores
+        }) { try await then(written) }
     }
     private nonisolated static func waitingChanges(_ engine: AccountEngine) throws -> [WaitingChange] {
         try WaitingChange.list(try engine.lawWaitingJson())
     }
     /// Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature.
-    func enactChange(_ id: String) async throws -> SessionSnapshot {
+    /// `withoutLateWrites`: as it was signed, losing what someone who loses access by it wrote since, so that they can't
+    /// hold it off by writing.
+    func enactChange(_ id: String, withoutLateWrites: Bool = false) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             try await withOwner { owner, custody, ownerID in
-                try await persist(try await owner.execute(custody: custody) { try $0.beginLawEnact(proposal: id, entropy: Data()) }, on: owner)
-                try await persist(try await upkeep(owner, custody: custody, ownerID: ownerID), on: owner)
+                let written = try await owner.execute(custody: custody) { engine in
+                    try withoutLateWrites ? engine.beginLawEnactAsSigned(proposal: id, entropy: Data())
+                        : engine.beginLawEnact(proposal: id, entropy: Data())
+                }
+                try await persist(written, on: owner)
+                try await upkeep(owner, custody: custody, ownerID: ownerID) { try await persist($0, on: owner) }
             }
             return try await reconcile()
         }
@@ -1888,7 +1892,7 @@ actor SessionWorker {
         for change in due where change.by == ownerID {
             do {
                 try await persist(try await engine.execute(custody: KeyCustody(providers: [:])) { try $0.beginLawEnact(proposal: change.id, entropy: Data()) }, on: engine)
-            } catch let refused as AccountError {
+            } catch let refused as ColophonError {
                 // The delay counts from the home's recording, so it may not be over yet; or the change can't be made as signed.
                 NSLog("[colophon] a due change of the library's rules did not take effect: %@", String(reflecting: refused))
             }
@@ -2008,7 +2012,8 @@ actor SessionWorker {
         if owns, spec.key.form == .webauthn { return ["act": "passkey.add", "args": ["key": key]] }
         return ["act": "device.add", "args": ["key": key, "standing": owns ? "owner" : "approve"]]
     }
-    /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds.
+    /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds. The keys owed
+    /// afterwards may be refused, as past the day's limit: the change is kept, and a later upkeep makes the rest.
     private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String,
                         requireImmediate: Bool = false,
                         finalSync: (scopes: [[String: String]], inputs: Set<MediumEntry>)? = nil) async throws {
@@ -2051,7 +2056,11 @@ actor SessionWorker {
             }
             stores += rotated.stores
         }
-        stores += try await upkeep(owner, custody: custody, ownerID: ownerID)
+        do {
+            try await upkeep(owner, custody: custody, ownerID: ownerID) { stores += $0.stores }
+        } catch ColophonError.malformed(_, let detail), ColophonError.refused(_, _, let detail) {
+            NSLog("[colophon] some of the library's new keys wait for a later change: %@", detail)
+        }
         try checkInputs()
         try await persist(stores, on: owner)
     }

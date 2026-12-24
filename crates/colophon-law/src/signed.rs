@@ -186,7 +186,7 @@ impl Signable {
 
     /// The exact bytes a key signs.
     pub fn bytes(&self) -> Vec<u8> {
-        crate::file::canonical(&self.to_json()).into_bytes()
+        crate::evidence::canonical(&self.to_json()).into_bytes()
     }
 }
 

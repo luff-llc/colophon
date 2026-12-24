@@ -137,7 +137,7 @@ pub fn call_result(outcome: Result<&Value, &Value>) -> Value {
         Err(e) => (e.clone(), true),
     };
     json!({
-        "content": [{"type": "text", "text": colophon_law::file::canonical(&value)}],
+        "content": [{"type": "text", "text": colophon_law::evidence::canonical(&value)}],
         "structuredContent": value,
         "isError": is_error,
     })

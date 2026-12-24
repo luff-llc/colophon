@@ -306,7 +306,8 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 * `waiting`: each change of law waiting out the library's delay (`WaitingChange`): the key that signed it, when it is due, whom
   it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges()` calls
   off every waiting change, and `mayCancelWaiting` says whether this device holds a key that may. `enactChange(_:)` puts one in
-  force once it is due; the device that signed it does so by itself. A change is not shown here on the device whose own
+  force once it is due; the device that signed it does so by itself. It is refused when someone who loses access by it wrote
+  since it was signed; `withoutLateWrites: true` goes ahead without what they wrote. A change is not shown here on the device whose own
   bring-in it allows.
 * `pending`: transitions of a library from before changes of law, still waiting, with their signers, veto deadline and
   `vetoable`. `veto(_:)` signs a veto, stores it and submits it to every home, retrying until each has receipted it or 300 s

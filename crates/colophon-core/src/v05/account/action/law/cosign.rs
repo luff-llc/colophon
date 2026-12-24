@@ -196,6 +196,7 @@ impl Account {
             },
             approved: true,
             copies: Vec::new(),
+            as_made: false,
         })
     }
 

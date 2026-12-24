@@ -170,6 +170,27 @@ pub fn founding(format: &Value) -> Vec<u8> {
     let mut body = good.clone();
     body["keyring"]["controllers"][0]["key"]["note"] = json!("more");
     add("a controller's key has a field more", &body, &*A, "newerFormat");
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["roles"].as_array_mut().unwrap().push(json!("zeal"));
+    add("a controller has a role nobody knows", &body, &*A, "newerFormat");
+    let slot = good["keyring"]["slots"][0].clone();
+    for (why, slots) in [
+        ("no slot", json!([])),
+        ("a slot that is nothing", json!([null])),
+        ("a slot of a kind nobody knows", json!([with(&slot, json!({"kind": "written"}))])),
+        ("a slot of another key", json!([with(&slot, json!({"controllers": [B.id]}))])),
+        ("a slot without a label", json!([with(&slot, json!({"label": ""}))])),
+        ("a slot with a field more", json!([with(&slot, json!({"note": "more"}))])),
+        ("too many slots", Value::Array(vec![slot.clone(); 257])),
+    ] {
+        add(why, &edit("/keyring/slots", slots), &*A, "malformed");
+    }
+    for (why, number) in [("whole", json!(9_007_199_254_740_991_u64)), ("negative", json!(-1))] {
+        add(&format!("a field more, a {why} number"), &with(&good, json!({"note": number})), &*A, "newerFormat");
+    }
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["key"]["rp"] = json!("a.example");
+    add("a raw key has a passkey's field", &body, &*A, "malformed");
     let body = with(&good, json!({"label": "", "note": "more"}));
     add("no label, and a field more", &body, &*A, "newerFormat");
     pretty(&json!({"rule": rule, "now": ts(now), "cases": cases}))
