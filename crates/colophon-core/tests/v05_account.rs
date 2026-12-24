@@ -5498,6 +5498,7 @@ fn combine_frozen_law_denies_new_writes_and_amendments() {
 // ---- what a change of law does to who can read and what is kept ----------------------------------
 
 fn sign_law(f: &mut Fixture, evidence: LawEvidence) -> Finished {
+    let evidence = prove_keys(&f.host, evidence);
     let proofs = f.host.vote(&evidence);
     let action = f.account.begin_law(evidence, proofs).unwrap();
     run(&mut f.account, &f.host, action)
@@ -5691,7 +5692,6 @@ fn several_acts_are_one_change_and_the_kit_can_make_them_after_the_recovery_dela
         .account
         .begin_acts(&[one, two], vec![], std::slice::from_ref(&f.d), None)
         .unwrap();
-    let evidence = prove_keys(&f.host, evidence);
     sign_law(&mut f, evidence);
     assert_eq!(f.account.law_revision(), revision + 1);
     assert!([&first, &second].iter().all(|id| f.account.controllers().iter().any(|c| c.id == **id)));
@@ -5707,7 +5707,6 @@ fn several_acts_are_one_change_and_the_kit_can_make_them_after_the_recovery_dela
         .begin_recovery_acts(&acts, vec![], std::slice::from_ref(&f.k), None)
         .unwrap();
     assert!(matches!(evidence.change(), LawChange::ProposeRecovery(_)));
-    let evidence = prove_keys(&f.host, evidence);
     sign_law(&mut f, evidence);
     let proposal = record_head(&mut f, &home);
     let has = |f: &Fixture, id: &str| f.account.controllers().iter().any(|c| c.id == id);
@@ -5730,7 +5729,6 @@ fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
         .account
         .begin_act("approver.add", &args, vec![], std::slice::from_ref(&f.d), None)
         .unwrap();
-    let evidence = prove_keys(&f.host, evidence);
     sign_law(&mut f, evidence);
 
     let agent = f.host.identity(55);
@@ -5827,7 +5825,6 @@ fn a_limited_approver_cannot_undo_or_block_a_waiting_recovery() {
         .account
         .begin_act("approver.add", &args, vec![], std::slice::from_ref(&f.d), None)
         .unwrap();
-    let evidence = prove_keys(&f.host, evidence);
     sign_law(&mut f, evidence);
 
     let date = colophon_core::v05::write::format_date;
@@ -5896,7 +5893,6 @@ fn writing_given_while_a_recovery_waits_does_not_block_it() {
         .account
         .begin_act("approver.add", &args, vec![], std::slice::from_ref(&f.d), None)
         .unwrap();
-    let evidence = prove_keys(&f.host, evidence);
     sign_law(&mut f, evidence);
 
     let agent = f.host.identity(55);
