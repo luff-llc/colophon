@@ -71,6 +71,9 @@ export interface ExchangeResult {
   stopped?: boolean;
   /** A transport was offline, a home was unavailable or it asked us to retry later. */
   homeUnavailable?: boolean;
+  /** How long until the soonest home that asked for time (`Retry-After`, or the engine's time for a busy home) may be
+   *  contacted again, in ms: the next exchange runs then. */
+  retryInMs?: number;
 }
 
 const waitingChanges = (engine: ColophonEngine): WaitingChange[] =>
@@ -1465,6 +1468,10 @@ export class SessionWorker {
             // grammar and bounded (`homeRefusal`), never any other byte of the body. It is the home's word about one
             // request, not a verified state of the account.
             let pendingRefusal: HomeProblem | undefined;
+            // A busy answer from this home (429, or 503 with `Retry-After`) goes to the engine, which ends the pass and names
+            // when to try again (`exchange_retry_at`), capped and jittered.
+            const busy = destination === home.id && (answer.status === 429 || answer.status === 503);
+            let busyProblem: HomeProblem | undefined;
             // A peer head changes the destination, but the engine still labels the request with the pass owner.
             const refusal = request.home === home.id ? homeRefusal(answer) : undefined;
             const authorityReply = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority' &&
@@ -1484,6 +1491,8 @@ export class SessionWorker {
                 // The core decides which authority uploads need an upgrade and which signed refusals deny this device.
                 if (authorityReply || (answer.status === 403 && request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon ')))) {
                   pendingRefusal = problem;
+                } else if (busy && (answer.status === 429 || wait !== undefined)) {
+                  busyProblem = problem;
                 } else {
                   if (wait !== undefined) pause(destination, wait, problem);
                   if (!optionalPeer && (wait !== undefined || problem.kind === 'homeUnavailable')) { stopped = problem; break homeLoop; }
@@ -1493,11 +1502,12 @@ export class SessionWorker {
             }
             throwIfAborted(signal);
             // The answer and the persistence of its stores are one step: never abandoned half way.
-            const report = await this.gated(async () => {
+            const { report, busyUntil } = await this.gated(async () => {
               const headers = answer.headers.slice(0, 256).map(h => new glue.Header(h.name, h.value));
               const r = plain<Report>(engine.run(e => e.exchange_answer(home.id, request.ticket, new glue.HttpAnswer(answer.status, headers, answer.body))));
               await this.persist(r.store, engine);
-              return r;
+              const at = busy ? engine.run(e => e.exchange_retry_at(home.id)) : undefined;
+              return { report: r, busyUntil: at === undefined ? undefined : Number(at) };
             });
             if (request.method === glue.HttpMethod.Put) {
               // The changes pull comes before record PUTs. A new record or a live replacement may leave unread
@@ -1520,6 +1530,13 @@ export class SessionWorker {
             }
             if (report.store.length > 0 || report.changes.reorganized || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
               result.changed = true; progress = true; followUp = true;
+            }
+            if (busyUntil !== undefined) {
+              const problem: HomeProblem = busyProblem
+                ?? { kind: 'homeUnavailable', retryAfterSeconds: Math.max(1, Math.ceil((busyUntil - this.nowMs) / 1000)) };
+              result.homeUnavailable = true;
+              this.retry.set(home.id, { until: busyUntil, problem, denied: false });
+              stopped = problem; break homeLoop;
             }
             if (pendingRefusal) {
               const denied = report.faults.some(f => f.kind === glue.ExchangeFaultKind.Unauthorized);
@@ -1546,6 +1563,9 @@ export class SessionWorker {
       if (result.stopped) break;
       if (stopped) record(destination, stopped);
     }
+    const now = this.nowMs;
+    const soonest = Math.min(...[...this.retry.values()].map(r => r.until).filter(t => t > now));
+    if (Number.isFinite(soonest)) result.retryInMs = soonest - now;
     return result;
   }
 

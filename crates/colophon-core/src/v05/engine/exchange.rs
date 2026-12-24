@@ -393,6 +393,10 @@ struct Home {
     advertised_version: Option<String>,
     deferred_authority: Option<DeferredAuthority>,
     authority_refused: bool,
+    /// The home said it is busy (429, or 503 with `Retry-After`): not before this time (the
+    /// engine's clock, ms), jittered. Kept across passes; [`Engine::exchange_retry_at`] hands it
+    /// to the host, which schedules the next pass with this home for then.
+    busy_until: Option<i64>,
     /// The request being answered.
     inflight: Option<(u64, Tag)>,
     /// Cursor resets this pass.
@@ -439,7 +443,8 @@ struct Home {
     /// rest of the session once it answered one with a 4xx other than 429 (a 0.5 home answers
     /// 405 or 404).
     batch: Option<bool>,
-    /// A batch failed for a reason that may pass (429, 5xx): the rest of this pass reads singly.
+    /// A batch failed for a reason that may pass (5xx without `Retry-After`): the rest of this
+    /// pass reads singly.
     batch_off_pass: bool,
 }
 impl Default for Home {
@@ -458,6 +463,7 @@ impl Default for Home {
             advertised_version: None,
             deferred_authority: None,
             authority_refused: false,
+            busy_until: None,
             inflight: None,
             stalls: 0,
             halted: false,
@@ -1806,6 +1812,36 @@ impl<S: RecordSource> Engine<S> {
             self.on_peer_head(peer, &response, &mut report)?;
             return Ok(report);
         }
+        // A busy home (429, or 503 with `Retry-After`) is asked nothing more this pass, whatever
+        // the request was: a batch is not split into single reads against it. What was pulled is
+        // kept, and the host is handed the time to try again (`exchange_retry_at`).
+        // A head the home says it cannot sign yet (a 503 for `/head` that names a result, as at a
+        // fork) does not end the pass: it goes on to the history, which is how a device learns
+        // why. A busy home answers the next request busy too, and that ends it.
+        let busy = if matches!(tag, Tag::Head | Tag::RefreshHead)
+            && response.status == 503
+            && !response.body.is_empty()
+        {
+            None
+        } else {
+            busy_delay_ms(&response)
+        };
+        if let Some(delay) = busy {
+            let now = self.account.now_ms();
+            let jitter = self.busy_jitter(home, ticket, delay);
+            let h = self.home_mut(home);
+            h.busy_until = Some(now.saturating_add(delay).saturating_add(jitter));
+            h.last_item = None;
+            report.faults.push(Fault::Status {
+                home: home.into(),
+                status: response.status,
+            });
+            self.halt(home);
+            if pulls {
+                self.flush_pulled(home, &mut report)?;
+            }
+            return Ok(report);
+        }
         // A batch carried its own call: its refusal is the batch's (`on_batch`), never a reason
         // to ask for a call or to end the pass.
         if matches!(response.status, 401 | 403)
@@ -1928,6 +1964,24 @@ impl<S: RecordSource> Engine<S> {
             self.flush_pulled(home, &mut report)?;
         }
         Ok(report)
+    }
+
+    /// Up to a quarter of `delay`, at most a minute, from this device's identity, the home, the
+    /// time and the ticket: devices a home turned away together come back spread out.
+    fn busy_jitter(&self, home: &str, ticket: u64, delay: i64) -> i64 {
+        let me = match self.account.me() {
+            crate::v05::account::Standing::Controller(c) => c.id,
+            crate::v05::account::Standing::Member(m) => m.member.id,
+            crate::v05::account::Standing::Unknown(id) => id,
+        };
+        let seed = format!(
+            "colophon/busy-jitter\n{me}\n{home}\n{}\n{ticket}",
+            self.account.now_ms()
+        );
+        let d = super::sha(seed.as_bytes());
+        let x = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
+        let bound = u64::try_from((delay / 4).clamp(0, BUSY_JITTER_CAP_MS)).unwrap_or(0);
+        i64::try_from(x % bound.saturating_add(1)).unwrap_or(0)
     }
 
     fn halt(&mut self, home: &str) {
@@ -3288,7 +3342,8 @@ impl<S: RecordSource> Engine<S> {
     /// a fresh call. Anything else fails the batch as a whole, nothing of it is used, and its
     /// records are read singly in this same pass: a home that does not serve batches (any 4xx
     /// but 429) is not asked again this session; one that failed for a reason that may pass
-    /// (429, 5xx, a malformed answer) is not asked again this pass. A batch never fails a pass.
+    /// (5xx, a malformed answer) is not asked again this pass. A batch never fails a pass, but a
+    /// busy home (429, or 503 with `Retry-After`) ends it before this: nothing is read singly.
     fn on_batch(
         &mut self,
         home: &str,
@@ -3369,6 +3424,21 @@ impl<S: RecordSource> Engine<S> {
         self.unbatch_queue(home);
         self.queue_pulls(home, items, true);
         Ok(())
+    }
+
+    /// When `home` may be asked again, when it answered a request of a pass busy (429, or 503
+    /// with `Retry-After`) and that time is still ahead: the engine's clock, in ms. The home's
+    /// `Retry-After` (whole seconds; 5 s for a 429 without one), capped at an hour, plus up to a
+    /// quarter more (at most a minute) so devices told the same do not return together. The pass
+    /// that met it was ended there; a host runs the next pass with this home at this time, not
+    /// sooner and not only at its next poll.
+    pub fn exchange_retry_at(&self, home: &str) -> Option<i64> {
+        let now = self.account.now_ms();
+        self.exchange
+            .homes
+            .get(home)
+            .and_then(|h| h.busy_until)
+            .filter(|at| *at > now)
     }
 
     /// Whether `home` serves batch record reads, as far as this session has learned: `None`
@@ -3687,6 +3757,27 @@ fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.trim())
 }
 
+/// A 429 without `Retry-After` waits this long.
+const BUSY_DEFAULT_S: i64 = 5;
+/// The longest a busy home's `Retry-After` is honoured.
+const BUSY_CAP_S: i64 = 3_600;
+const BUSY_JITTER_CAP_MS: i64 = 60_000;
+
+/// How long a busy answer asks the device to wait, in ms: a 429 (its `Retry-After`, or 5 s) or a
+/// 503 with a `Retry-After` in whole seconds, from 1 s to an hour. Any other answer is not busy;
+/// a bare 503 stays a single request's fault.
+fn busy_delay_ms(response: &Response) -> Option<i64> {
+    let asked = header(response, "Retry-After")
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .map(|v| v.parse::<i64>().unwrap_or(BUSY_CAP_S).clamp(1, BUSY_CAP_S));
+    match response.status {
+        429 => Some(asked.unwrap_or(BUSY_DEFAULT_S)),
+        503 => asked,
+        _ => None,
+    }
+    .map(|s| s * 1_000)
+}
+
 fn authority_retry_after(response: &Response) -> i64 {
     header(response, "Retry-After")
         .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
@@ -3724,6 +3815,33 @@ mod intake_tests {
         assert!(deferred.waiting(100));
         assert!(deferred.waiting(199));
         assert!(!deferred.waiting(200));
+    }
+
+    #[test]
+    fn a_busy_answer_names_a_capped_wait() {
+        let response = |status: u16, retry: Option<&str>| Response {
+            status,
+            headers: retry
+                .map(|v| vec![("retry-after".into(), v.into())])
+                .unwrap_or_default(),
+            body: Vec::new(),
+        };
+        assert_eq!(busy_delay_ms(&response(503, Some("30"))), Some(30_000));
+        assert_eq!(busy_delay_ms(&response(503, Some(" 0 "))), Some(1_000));
+        assert_eq!(
+            busy_delay_ms(&response(503, Some("172800"))),
+            Some(3_600_000)
+        );
+        assert_eq!(
+            busy_delay_ms(&response(503, Some("99999999999999999999999"))),
+            Some(3_600_000)
+        );
+        assert_eq!(busy_delay_ms(&response(503, None)), None);
+        assert_eq!(busy_delay_ms(&response(503, Some("-1"))), None);
+        assert_eq!(busy_delay_ms(&response(429, None)), Some(5_000));
+        assert_eq!(busy_delay_ms(&response(429, Some("12"))), Some(12_000));
+        assert_eq!(busy_delay_ms(&response(403, Some("12"))), None);
+        assert_eq!(busy_delay_ms(&response(200, Some("12"))), None);
     }
 
     #[test]

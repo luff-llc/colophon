@@ -76,6 +76,7 @@ AccountEngine.exchange_begin_call
 AccountEngine.exchange_homes
 AccountEngine.exchange_next
 AccountEngine.exchange_provide_call
+AccountEngine.exchange_retry_at
 AccountEngine.exchange_want_blob
 AccountEngine.finish
 AccountEngine.finish_live_write

@@ -52,6 +52,9 @@ export class ColophonSession {
   private checkpointTimer: ReturnType<typeof setTimeout> | undefined;
   private syncTail: Promise<unknown> = Promise.resolve();
   private wakeSync: (() => void) | undefined;
+  /** How long until a home that asked for time may be contacted again, from the last exchange (the engine's time for a busy
+   *  home), in ms. */
+  private homeRetryInMs: number | undefined;
   /** In-progress blob downloads by digest. @internal */
   readonly blobDownloads = new Map<string, { completed: number; total: number }>();
 
@@ -534,6 +537,7 @@ export class ColophonSession {
     let more = false;
     try {
       const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
+      this.homeRetryInMs = result.retryInMs;
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
       // Keep records received from a reachable home, but only date a successful exchange.
       const ok = !result.unauthorized && !result.failed && !result.homeUnavailable;
@@ -568,12 +572,15 @@ export class ColophonSession {
     void (async () => {
       let failures = 0;
       while (!signal.aborted) {
+        this.homeRetryInMs = undefined;
         const ok = this.phase.kind === 'locked' ? true : await this.syncNow(signal);
         failures = ok ? 0 : failures + 1;
-        // Success: poll after duties.pollIntervalMs or when a local change arrives. Failure: capped, jittered backoff.
+        const retryIn = this.homeRetryInMs;
+        // Success: poll after duties.pollIntervalMs or when a local change arrives. Failure: capped, jittered backoff, or,
+        // when a home asked for time (`Retry-After`; the engine caps and jitters a busy home's), that time.
         // Stopped: no timer and no backoff. Only an event wakes the loop (the longest timer a runtime keeps), and each pass
         // returns at once without contacting a home.
-        const wait = this.phase.kind === 'stopped' ? 2_147_483_647 : ok ? this.duties.pollIntervalMs : Math.min(60, 2 ** Math.max(0, failures - 1)) * (0.5 + Math.random() / 2) * 1000;
+        const wait = this.phase.kind === 'stopped' ? 2_147_483_647 : ok ? this.duties.pollIntervalMs : retryIn !== undefined ? retryIn : Math.min(60, 2 ** Math.max(0, failures - 1)) * (0.5 + Math.random() / 2) * 1000;
         const woken = new AbortController();
         this.wakeSync = () => woken.abort();
         await sleep(wait, AbortSignal.any([signal, woken.signal]));

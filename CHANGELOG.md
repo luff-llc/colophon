@@ -24,6 +24,7 @@
 - **A member given another part of the library opens it on its next sync** in the CLI, without joining again.
 - **CLI:** `changes`, `conflicts`, `purchases`, `address`, `homes main`, `homes remove`, key removal, and `access` that narrows as well as widens. `COLOPHON_LOOPBACK_ROOT_PEM` trusts a test home's own certificate authority, for this machine's homes only.
 - **Web and Android** have the same library, waiting and approval screens in the same words.
+- **A busy home sets when a device comes back.** A home that answers any exchange request 429, or 503 with `Retry-After`, ends that pass there (a batch read is no longer split into single reads against it), and the engine names when to try again: the home's wait, capped at an hour, plus up to a quarter more so devices do not return together (`exchange_retry_at`). The Swift, Kotlin and JavaScript sessions run their next exchange then, instead of at their own backoff.
 - **The command line is checked end to end** by Concordance chains over the CLI and MCP (`scripts/test-cli.sh`), as part of the release check.
 
 ## 0.7.0 (10 December 2026)
