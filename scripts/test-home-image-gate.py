@@ -103,6 +103,26 @@ ASK = """
 WAIT = "      - name: Wait for the Colophon CI jobs that cover the image" + ASK
 AGAIN = "      - name: Ask again, since CI may have been re-run after the gate" + ASK
 
+# Building and pushing take the same inputs, so the push finds every layer in the builder. It reads no remote cache.
+ACTION = "        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6\n"
+INPUTS = """        with:
+          context: .
+          file: relay/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+"""
+BUILD = "      - name: Build, and push nothing yet\n" + ACTION + INPUTS + """\
+          cache-from: type=gha,scope=home-${{ matrix.arch }}
+          cache-to: type=gha,scope=home-${{ matrix.arch }},mode=max
+          outputs: type=cacheonly
+"""
+PUSH = "      - name: Push what was built\n        id: push\n" + ACTION + INPUTS + """\
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+"""
+
 
 def gate_cases():
     wrong = []
@@ -143,12 +163,12 @@ def workflow_obeys():
     image = (ROOT / ".github/workflows/home-image.yml").read_text()
     parts = re.split(r"^  ([a-z]+):$", image.split("\njobs:\n")[1], flags=re.M)[1:]
     part = dict(zip(parts[::2], parts[1::2]))
-    if not part["gate"].rstrip("\n").split("\n\n")[0].endswith(WAIT.rstrip("\n")):
+    gate = "".join(line for line in part["gate"].splitlines(True) if line.strip() and not line.startswith("  #"))
+    if not gate.endswith(WAIT):
         wrong.append("the gate job does not end by running the gate")
-    if part["build"].count(AGAIN + "      - name: Push what was built\n") != 1 or part["build"].count("push=true") != 1:
-        wrong.append("the build job does not ask the gate right before its only push")
-    if "push=true" in part["build"].split(AGAIN)[0]:
-        wrong.append("the build job pushes before it asks the gate")
+    build = "".join(line for line in part["build"].splitlines(True) if not line.startswith("          #"))
+    if BUILD + AGAIN + PUSH + "      - name: Keep the digest\n" not in build or build.count("uses: docker/build-push") != 2:
+        wrong.append("the build job does not build, ask the gate and then push, exactly as this test has it")
     if part["manifest"].count(AGAIN + "      - name: Publish the multi-architecture image\n") != 1 or \
             "imagetools create" in part["manifest"].split(AGAIN)[0]:
         wrong.append("the manifest job does not ask the gate right before it tags")

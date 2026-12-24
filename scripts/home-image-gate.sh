@@ -8,8 +8,9 @@ set -euo pipefail
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
 required=(rust-core wasm-and-js home-and-relay)
 actions="repos/$GITHUB_REPOSITORY/actions"
-# How often to look, every 30 seconds: 90 minutes, longer than Colophon CI takes. The jobs that call this allow for it.
-polls="${HOME_IMAGE_GATE_POLLS:-180}"
+# How often to look, once a minute: 90 minutes, longer than Colophon CI takes. The jobs that call this allow for it, and
+# two of them waiting at once stay well inside GitHub's 1,000 requests an hour.
+polls="${HOME_IMAGE_GATE_POLLS:-90}"
 
 refuse() { echo "::error::$1"; exit 1; }
 # The newest run for this commit from a branch push or a manual run, as "<number> <id> <attempt> <status>", or "none". A
@@ -50,16 +51,16 @@ judge() {
 
 failures=0
 for _ in $(seq 1 "$polls"); do
-  # An answer counts only if the same attempt is still the newest, in the same state, after its jobs were read.
+  verdict=waiting
+  # A final answer counts only if the same attempt is still the newest, in the same state, after its jobs were read.
   if run="$(read_run)" && { [[ "$run" == none ]] || {
-    read -r _ id attempt status <<< "$run" && jobs="$(read_jobs "$id" "$attempt")" && again="$(read_run)"; }; }; then
+    read -r _ id attempt status <<< "$run" && jobs="$(read_jobs "$id" "$attempt")" &&
+      verdict="$(judge "$status" "$jobs")"; }; } &&
+    { [[ "$verdict" == waiting ]] || again="$(read_run)"; }; then
     failures=0
-    if [[ -z "$run" ]]; then refuse "GitHub's answer about Colophon CI could not be read"; fi
-    if [[ "$run" != none && "$again" == "$run" ]]; then
-      verdict="$(judge "$status" "$jobs")"
+    if [[ "$verdict" != waiting && "$again" == "$run" ]]; then
       case "$verdict" in
         passed) echo "Colophon CI run $id (attempt $attempt): ${required[*]} passed"; exit 0 ;;
-        waiting) ;;
         refused\ *) refuse "${verdict#refused }" ;;
         *) refuse "no verdict on Colophon CI" ;;
       esac
@@ -68,6 +69,6 @@ for _ in $(seq 1 "$polls"); do
     failures=$((failures + 1))
     if ((failures >= 10)); then refuse "Colophon CI could not be read from GitHub"; fi
   fi
-  sleep 30
+  sleep 60
 done
 refuse "Colophon CI's ${required[*]} did not finish on this commit in time"

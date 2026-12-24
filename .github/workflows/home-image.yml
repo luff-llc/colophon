@@ -181,9 +181,9 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
-          cache-from: type=gha,scope=home-${{ matrix.arch }}
-          # The builder still holds every layer from the step above, so this only pushes. It is published by digest; the
-          # manifest job gives the two digests their tags.
+          # The builder still holds every layer from the step above, so this only pushes. It does not read the remote
+          # cache: waiting for it would let CI's answer grow old. It is published by digest; the manifest job gives the
+          # two digests their tags.
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Keep the digest
         env:
