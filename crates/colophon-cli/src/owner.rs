@@ -2671,7 +2671,7 @@ fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let name = names::normalize(name)?;
     let mut s = acting(env, wanted)?;
     write_name(&mut s, id, &name)?;
-    let published = match s.sync_active(env) {
+    let published = match s.publish(env) {
         Ok(_) => true,
         Err(e) => {
             env.say(&format!(
@@ -2894,7 +2894,7 @@ const PACED_TOTAL_S: u64 = 3_600;
 /// waited out in the run and the publish goes on, so a bulk fill ends published instead of exiting
 /// "asked to wait". A refusal, or a wait longer than [`PACED_WAIT_S`], ends it as before.
 fn publish_paced(env: &mut Env, s: &mut Session, value: Value) -> Reply {
-    let result = paced(env, |env| s.sync_active(env).map(|_| ()));
+    let result = paced(env, |env| s.publish(env).map(|_| ()));
     crate::commands::publication_result(env, value, result)
 }
 

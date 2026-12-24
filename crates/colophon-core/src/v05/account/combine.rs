@@ -228,7 +228,11 @@ impl Account {
         self.d.auth.state().combined_into.as_ref()
     }
 
-    /// Whether the signed successor was followed by a freeze.
+    /// Whether its homes take no more records, as it names the library that keeps them.
+    pub fn is_closing(&self) -> bool {
+        self.d.auth.state().closing()
+    }
+    /// Whether the signed successor and the freeze are both in its history.
     pub fn is_combined_frozen(&self) -> bool {
         self.d.auth.state().combined_frozen()
     }

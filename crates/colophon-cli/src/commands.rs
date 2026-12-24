@@ -186,7 +186,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             }
             let account = s.engine.account();
             let (frozen, into) = (account.is_combined_frozen(), account.combined_into().cloned());
-            let text = if let Some(name) = successor(&s) {
+            let text = if let Some(name) = s.successor() {
                 format!(
                     "This library {} into {name}. Anything written here and not sent before that is only on this computer.",
                     if frozen { "was closed" } else { "is closing" },
@@ -288,22 +288,9 @@ pub fn call_tool(
 
 /// The local write is durable even when its publication fails. Keep the receipt
 /// and report the sync error separately for write, call and MCP.
-pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) -> Reply {
-    let result = s.sync_active(env);
-    if let (Ok(_), Some(into)) = (&result, successor(s)) {
-        let detail = format!("This library is closing into {into} and takes no more changes. This one is only on this computer.");
-        env.say(&detail);
-        let error = CliError::refused("notGranted", &detail);
-        value["published"] = json!(false);
-        value["sync"] = error.to_json();
-        return Reply { exit: error.exit_code(), ..Reply::ok(value) };
-    }
+pub(crate) fn publish_write(env: &mut Env, s: &mut Session, value: Value) -> Reply {
+    let result = s.publish(env);
     publication_result(env, value, result)
-}
-
-/// What the library that keeps this one's records is called, once this one names it.
-fn successor(s: &Session) -> Option<String> {
-    s.engine.account().combined_into().map(|into| into.label.clone().unwrap_or_else(|| into.into.as_str().to_owned()))
 }
 
 /// Report the completed exchange without starting another one after a refusal.
@@ -312,7 +299,7 @@ pub(crate) fn publication_result<T>(env: &mut Env, mut value: Value, result: Cli
     let mut reply = Reply::ok(value);
     if let Err(e) = result {
         env.say(&format!(
-            "Saved on this computer, but the library's home has not confirmed it: {} The next sync sends it if it is missing there.",
+            "Saved on this computer, but the library's home has not confirmed it: {} The next sync sends it if it is missing there and still taken.",
             e.detail()
         ));
         reply.value["sync"] = e.to_json();

@@ -590,7 +590,7 @@ fn close_aside(
     let own = if keys.already_closed { Default::default() } else { account.left_to(into.engine.account())? };
     let mut said = String::new();
     if !keys.already_closed {
-        said = format!("Closing can't be undone. The records stay in {}.",
+        said = format!("Closing can't be undone. From its first step on, this library takes no more changes on any device. The records stay in {}.",
             into.engine.account().library_label().unwrap_or_else(|| into.dir.account.clone()));
         if !others.is_empty() {
             said.push_str(&format!("\nThese can still write to the library that closes: {}. What they have not sent \

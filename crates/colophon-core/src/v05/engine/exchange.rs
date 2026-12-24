@@ -1238,8 +1238,8 @@ impl<S: RecordSource> Engine<S> {
 
     /// Whether this session's standing and grants cover a PUT at the home's resolved endpoint.
     fn can_push_path(&self, endpoint: &str, http_path: &str) -> bool {
-        // Its homes take no more records once the library names the one that keeps them.
-        if self.account.combined_into().is_some() {
+        // Its homes take no more records once the library is closing.
+        if self.account.is_closing() {
             return false;
         }
         let identity = self.account.identity();
