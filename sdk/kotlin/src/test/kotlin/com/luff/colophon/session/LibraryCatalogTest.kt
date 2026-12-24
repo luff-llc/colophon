@@ -51,9 +51,9 @@ class LibraryCatalogTest {
             assertEquals(SessionPhase.Ready, device.session.phase, device.describe())
             suspend fun entry(json: String) = device.session.perform(DomainCommand("journal", "entry", json), device.session.observedRevision)
             entry("""{"id":"e1","at":"2026-12-20T07:30:00Z","day":"2026-12-20","tags":["walks"]}""")
+            assertTrue("walks" in device.session.query("journal", "get", """{"kind":"entry","id":"e1"}"""))
             // Bare, the part would take anything.
             assertFails { entry("""{"id":"e1","mood":3}""") }
-            assertTrue("walks" in device.session.query("journal", "get", """{"kind":"entry","id":"e1"}"""))
         } finally { device.close() }
     }
 

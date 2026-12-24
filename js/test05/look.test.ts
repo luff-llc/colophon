@@ -82,10 +82,34 @@ test('one read beside the open library, only once the person let this browser', 
     clock = 600_000;
     expect(await looks.look('journal', names)).toEqual({ outcome: 'looked', value: ['Mornings'] });
     expect(await new LibraryLooks(device.session, new Places()).look('journal', names)).toEqual({ outcome: 'failed' });
-    online = true;
-    clock = 0;
+  } finally { reader?.close(); writer.close(); }
+}, 180_000);
 
-    // The access ends: the next look keeps nothing.
+test('a look after the access ended keeps nothing of the part', async () => {
+  const relay = await RelayHome.make(host, `https://home.test/v1/accounts/look-${crypto.randomUUID().slice(0, 8)}`);
+  const writer = await Device.make({ namespaces: ['journal', 'notes'],
+    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(), request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+  let reader: Device | undefined;
+  try {
+    await writer.session.create();
+    writer.session.stopSync();
+    equal(writer.session.phase.kind, 'ready', writer.describe());
+    await writer.session.perform({ namespace: 'journal', kind: 'journal', payloadJson: '{"id":"j1","name":"Mornings"}' }, writer.session.observedRevision);
+    assert(await settle(writer), () => writer.describe());
+    const device = reader = await Device.make({ medium: authorityOnly(writer.medium as MemoryMedium), homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+    await device.session.restore();
+    device.session.stopSync();
+    await approveByScan(device.session, writer.session);
+    assert(await settle(writer), () => writer.describe());
+    await untilApproved(device);
+    await note(device.session, 'mine');
+
+    const places = new Places();
+    const looks = new LibraryLooks(device.session, places);
+    await writer.session.performAct('member.access', { member: device.session.memberId, records: [{ access: 'read', namespace: 'journal' }] });
+    assert(await settle(writer) && await settle(device), () => device.describe());
+
+    expect(await looks.look('journal', names)).toEqual({ outcome: 'looked', value: ['Mornings'] });
     await writer.session.performAct('member.limit', { member: device.session.memberId, scope: { notes: 'write' } });
     assert(await settle(writer) && await settle(device), () => device.describe());
     expect(await looks.look('journal', names)).toEqual({ outcome: 'needsAccess', canAllow: false });

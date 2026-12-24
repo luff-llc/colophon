@@ -8,6 +8,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -95,7 +96,8 @@ class LibraryLookingTest {
             } } }.awaitAll()
             assertEquals(List(2) { LookOutcome.Looked(listOf("Mornings")) }, both)
             assertEquals(1, most)
-            assertTrue(seen.none { it === open || it.hasUsableContent })
+            assertTrue(seen.none { it === open })
+            for (closed in seen) assertFails { names(closed) }
             assertEquals(LookOutcome.Failed, reader.flow.look("journal") { s ->
                 s.perform(DomainCommand("journal", "journal", """{"id":"j2","name":"No"}"""), s.observedRevision)
             })
