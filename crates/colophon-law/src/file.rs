@@ -92,47 +92,57 @@ impl<'de> Visitor<'de> for StrictVisitor {
 
 /// One reading of the text (model `LawFile.lean`, 6 Dec 2026): a key may not be written with a
 /// backslash escape, and a number is plain digits (no sign, fraction or exponent) no larger than
-/// 2^53 - 1, so every JSON reader in every language reads it the same. Text more than 64 objects
-/// and lists deep is refused before anything walks into it.
-fn scan(text: &str) -> Result<(), FileError> {
-    scan_shape(text)?;
-    scan_sizes(text)
+/// 2^53 - 1, so every JSON reader in every language reads it the same. Text too deep is refused
+/// before anything walks into it.
+fn scan(text: &str, deepest: usize) -> Result<(), FileError> {
+    scan_shape(text, deepest)?;
+    match too_large(text).next() {
+        Some(at) => err(format!("{} is larger than 2^53 - 1", &text[at])),
+        None => Ok(()),
+    }
 }
 
 /// The largest whole number a file can hold: 2^53 - 1.
 pub(crate) const LARGEST: u64 = 9_007_199_254_740_991;
+/// How many objects and lists of a law may stand inside one another, the law itself counted, both as
+/// it is written and in its normal form, where everything left out is written. So a law that can be
+/// read can be written and read again.
 const DEEPEST: usize = 64;
+/// The same for a file with laws in it, or any other. The parser itself stops at 128.
+const DEEPEST_FILE: usize = 120;
 
-/// Is some number too large? Asked after the version of a law, because a later version may allow it.
-fn scan_sizes(text: &str) -> Result<(), FileError> {
+/// The numbers past the largest a file can hold, by where they stand.
+fn too_large(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let b = text.as_bytes();
     let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'"' => {
-                i += 1;
-                while i < b.len() && b[i] != b'"' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-            }
-            c if c.is_ascii_digit() => {
-                let start = i;
-                while i < b.len() && b[i].is_ascii_digit() {
+    std::iter::from_fn(move || {
+        while i < b.len() {
+            match b[i] {
+                b'"' => {
+                    i += 1;
+                    while i < b.len() && b[i] != b'"' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
                     i += 1;
                 }
-                let digits = &text[start..i];
-                if digits.parse::<u64>().map_or(true, |n| n > LARGEST) {
-                    return err(format!("{digits} is larger than 2^53 - 1"));
+                c if c.is_ascii_digit() => {
+                    let start = i;
+                    while i < b.len() && b[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    // one that begins with 0 is no number in JSON, and the parser says so
+                    if b[start] != b'0' && text[start..i].parse::<u64>().map_or(true, |n| n > LARGEST) {
+                        return Some(start..i);
+                    }
                 }
+                _ => i += 1,
             }
-            _ => i += 1,
         }
-    }
-    Ok(())
+        None
+    })
 }
 
-fn scan_shape(text: &str) -> Result<(), FileError> {
+fn scan_shape(text: &str, deepest: usize) -> Result<(), FileError> {
     let mut nested = 0usize;
     let b = text.as_bytes();
     let mut i = 0;
@@ -175,8 +185,8 @@ fn scan_shape(text: &str) -> Result<(), FileError> {
             }
             b'{' | b'[' => {
                 nested += 1;
-                if nested > DEEPEST {
-                    return err("nested more than 64 objects and lists deep");
+                if nested > deepest {
+                    return err(format!("nested more than {deepest} objects and lists deep"));
                 }
                 i += 1;
             }
@@ -192,7 +202,7 @@ fn scan_shape(text: &str) -> Result<(), FileError> {
 
 /// Parse JSON text, refusing duplicate keys, escaped keys and numbers that are not plain.
 pub fn parse_json(text: &str) -> Result<Value, FileError> {
-    scan(text)?;
+    scan(text, DEEPEST_FILE)?;
     parse_strict(text)
 }
 
@@ -247,6 +257,15 @@ pub fn parse_level(j: &Value) -> Result<Level, FileError> {
 }
 
 pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
+    validator_within(j, DEEPEST - 1)
+}
+
+/// `left` is how many objects and lists it may take: 63 in a law itself, and 61 in a grant, which
+/// stands in a list in the law.
+fn validator_within(j: &Value, left: usize) -> Result<Validator, FileError> {
+    if left == 0 {
+        return err("a validator is nested too deep");
+    }
     match j {
         Value::String(s) if s == "anyone" => Ok(Validator::Anyone),
         Value::String(s) if s == "nobody" => Ok(Validator::Nobody),
@@ -262,7 +281,8 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                 only_fields(m, &["rule", "with"], "a rule")?;
                 let none = Value::Object(Map::new());
                 let with = m.get("with").unwrap_or(&none);
-                Ok(Validator::Rule(RuleUse::new(&name(r, "\"rule\"")?, with)?))
+                let digest = name(r, "\"rule\"")?;
+                Ok(Validator::Rule(RuleUse::within(&digest, with, left - 1)?))
             } else if let Some(a) = m.get("account") {
                 only_fields(m, &["account", "level"], "an account validator")?;
                 let lvl = m
@@ -274,11 +294,11 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                 ))
             } else if let Some(b) = m.get("both") {
                 only_fields(m, &["both"], "\"both\"")?;
-                let (v, w) = pair(b, "both")?;
+                let (v, w) = pair(b, "both", left)?;
                 Ok(Validator::both(v, w))
             } else if let Some(e) = m.get("either") {
                 only_fields(m, &["either"], "\"either\"")?;
-                let (v, w) = pair(e, "either")?;
+                let (v, w) = pair(e, "either", left)?;
                 Ok(Validator::either(v, w))
             } else if let Some(k) = m.get("atLeast") {
                 only_fields(m, &["atLeast", "of"], "\"atLeast\"")?;
@@ -290,7 +310,7 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                         FileError("\"atLeast\" needs \"of\", a list of validators".into())
                     })?
                     .iter()
-                    .map(parse_validator)
+                    .map(|v| validator_within(v, left.saturating_sub(2)))
                     .collect::<Result<_, _>>()?;
                 Ok(Validator::AtLeast(k, of))
             } else {
@@ -301,9 +321,12 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
     }
 }
 
-fn pair(j: &Value, name: &str) -> Result<(Validator, Validator), FileError> {
+fn pair(j: &Value, name: &str, left: usize) -> Result<(Validator, Validator), FileError> {
     match j.as_array().map(Vec::as_slice) {
-        Some([v, w]) => Ok((parse_validator(v)?, parse_validator(w)?)),
+        Some([v, w]) => {
+            let inner = left.saturating_sub(2);
+            Ok((validator_within(v, inner)?, validator_within(w, inner)?))
+        }
         _ => err(format!("\"{name}\" takes exactly two validators")),
     }
 }
@@ -347,9 +370,10 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
         None => None,
         Some(e) => Some(nat(e, "\"expires\"")?),
     };
-    let holder = parse_validator(
+    let holder = validator_within(
         m.get("holder")
             .ok_or_else(|| FileError("a grant needs a \"holder\"".into()))?,
+        DEEPEST - 3,
     )?;
     let acts = str_list(
         m.get("acts")
@@ -495,13 +519,25 @@ pub enum Reading {
 
 /// Lean `LawFile.lean`: `open_`: strict scan, JSON, then the version before anything else.
 pub fn open_law(text: &str) -> Reading {
-    let j = match scan_shape(text).and_then(|()| parse_strict(text)) {
+    // A later version may allow larger numbers, and the parser stops at some of them. So each is
+    // read as one that is just too large, and the version says what that means.
+    let mut held = String::with_capacity(text.len());
+    let mut done = 0;
+    for at in too_large(text) {
+        held += &text[done..at.start];
+        held += "9007199254740992";
+        done = at.end;
+    }
+    held += &text[done..];
+    let j = match scan_shape(text, DEEPEST).and_then(|()| parse_strict(&held)) {
         Ok(j) => j,
         Err(e) => return Reading::Malformed(e.0),
     };
-    match (read_law_value(&j), scan_sizes(text)) {
-        (Reading::Law(_), Err(e)) => Reading::Malformed(e.0),
-        (reading, _) => reading,
+    match read_law_value(&j) {
+        Reading::Law(_) if done > 0 => {
+            Reading::Malformed("a number is larger than 2^53 - 1".into())
+        }
+        reading => reading,
     }
 }
 
@@ -554,6 +590,20 @@ pub fn read_law(text: &str) -> Result<Law, FileError> {
             "written in version {n} of the language; this reader knows {LANGUAGE_VERSION}: update"
         )),
         Reading::Malformed(e) => err(e),
+    }
+}
+
+/// Could this law, written down, be read again as itself? A draft that could not is refused before
+/// anyone signs it. Its stamps do not count: installing a law makes its own.
+pub fn check_law(law: &Law) -> Result<(), FileError> {
+    let law = Law {
+        revision: LARGEST,
+        ..law.clone()
+    };
+    match read_law(&canonical(&law_json(&law))) {
+        Ok(read) if read == law => Ok(()),
+        Ok(_) => err("no law file holds this law: it would be read as another"),
+        Err(e) => err(format!("no law file holds this law: {e}")),
     }
 }
 
@@ -879,7 +929,8 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
 
 /// Lean `LawFile.lean`: `readLayer`: as strictly as a law; a later version is not read.
 pub fn read_layer(text: &str) -> Result<crate::model::Layer, FileError> {
-    let j = parse_json(text)?;
+    scan(text, DEEPEST)?;
+    let j = parse_strict(text)?;
     if let Some(v) = j.as_object().and_then(|m| m.get("version")) {
         let n = nat(v, "\"version\"")?;
         if n == 0 || n > LANGUAGE_VERSION {

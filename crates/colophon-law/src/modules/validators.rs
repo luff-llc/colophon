@@ -7,6 +7,7 @@
 use super::approvers::HANDING;
 use super::{names, or, put_grant, refuse, without, Refused};
 use crate::model::{Grant, Law, Level, Validator};
+use crate::rules::RULE_PREFIX;
 
 /// What the id of the grant that leaves housekeeping to one owner alone starts with.
 pub const UPKEEP: &str = "owners.upkeep:";
@@ -41,6 +42,9 @@ impl Standing {
 fn key(id: &str) -> Result<Validator, Refused> {
     if id.is_empty() {
         return refuse("a key needs an id");
+    }
+    if id.starts_with(RULE_PREFIX) {
+        return refuse("a key may not be named like a rule");
     }
     Ok(Validator::Key(id.to_owned()))
 }

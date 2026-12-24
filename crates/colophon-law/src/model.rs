@@ -300,6 +300,9 @@ impl Law {
     /// Lean: `Law.restamped`: grants of this law, in order, that keep their id across the change
     /// to `new` but become new grants, so links under them end. An act preview does not show it.
     pub fn restamped(&self, new: &Law) -> Vec<String> {
+        if !self.can_change() {
+            return vec![];
+        }
         let installed = self.install(new);
         self.grants
             .iter()

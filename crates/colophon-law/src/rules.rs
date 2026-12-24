@@ -9,13 +9,15 @@
 //! rule cannot matter, and otherwise [`Answer::Unknown`]. So two readers with different engines
 //! never say opposite things.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use crate::file::{canonical, err, FileError};
+use crate::file::{canonical, err, FileError, LARGEST};
 use crate::leaving::{may_leave, Departure, LeaveStatement};
-use crate::model::{permits_at, permits_via, speaks, KeyId, Law, Level, Link, Validator, World};
+use crate::model::{
+    permits_at, permits_via, speaks, AccountId, KeyId, Law, Level, Link, Validator, World,
+};
 
 /// What the names of rules begin with. No key may have such a name. Lean: `rulePrefix`.
 pub const RULE_PREFIX: &str = "rule:";
@@ -27,8 +29,6 @@ pub const CEDAR: &str = "cedar/4";
 /// The most bytes a rule's document may take, as canonical text.
 pub const MAX_DOCUMENT: usize = 65_536;
 
-const MAX_NUMBER: u64 = 9_007_199_254_740_991;
-
 fn is_digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -36,18 +36,22 @@ fn is_digest(s: &str) -> bool {
 /// How many objects and lists may stand inside one another, the outermost counted.
 const MAX_NESTING: usize = 16;
 
-/// Settings and documents are plain JSON that every reader reads alike: whole numbers, and no
-/// nesting that would be too deep for one reader and not for another. Lean: `LawFile.plain`.
-fn plain(v: &Value) -> bool {
-    fn within(v: &Value, left: usize) -> bool {
-        match v {
-            Value::Number(n) => n.as_u64().is_some_and(|n| n <= MAX_NUMBER),
-            Value::Array(vs) => left > 0 && vs.iter().all(|v| within(v, left - 1)),
-            Value::Object(m) => left > 0 && m.values().all(|v| within(v, left - 1)),
-            _ => true,
+/// Settings and documents are plain JSON that every reader reads alike: whole numbers, no field name
+/// that needs an escape, and no nesting that would be too deep for one reader and not for another.
+/// Lean: `LawFile.plain`.
+fn plain(v: &Value, left: usize) -> bool {
+    match v {
+        Value::Number(n) => n.as_u64().is_some_and(|n| n <= LARGEST),
+        Value::Array(vs) => left > 0 && vs.iter().all(|v| plain(v, left - 1)),
+        Value::Object(m) => {
+            let written_as_is =
+                |name: &String| name.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\');
+            left > 0
+                && m.iter()
+                    .all(|(name, v)| written_as_is(name) && plain(v, left - 1))
         }
+        _ => true,
     }
-    within(v, MAX_NESTING)
 }
 
 /// One use of a rule in a law. Lean: `RuleUse`.
@@ -66,12 +70,21 @@ impl std::fmt::Debug for RuleUse {
 
 impl RuleUse {
     pub fn new(digest: &str, settings: &Value) -> Result<RuleUse, FileError> {
+        Self::within(digest, settings, MAX_NESTING)
+    }
+
+    /// The same where the law around it leaves only so much room for the settings.
+    pub(crate) fn within(
+        digest: &str,
+        settings: &Value,
+        left: usize,
+    ) -> Result<RuleUse, FileError> {
         if !is_digest(digest) {
             return err("a rule is named by the SHA-256 of its document, in lowercase hex");
         }
-        if !settings.is_object() || !plain(settings) {
+        if !settings.is_object() || !plain(settings, left.min(MAX_NESTING)) {
             return err(format!(
-                "\"with\" must be an object of plain JSON, its numbers whole, at most {MAX_NESTING} deep"
+                "\"with\" must be an object of plain JSON: whole numbers, no field name that needs an escape, at most {MAX_NESTING} deep and 64 with the law around it"
             ));
         }
         let text = canonical(&json!({ "rule": digest, "with": settings }));
@@ -121,9 +134,9 @@ impl RuleDocument {
         {
             return err("a rule's document says its \"format\" and its \"engine\"");
         }
-        if !plain(j) {
+        if !plain(j, MAX_NESTING) {
             return err(format!(
-                "a rule's document is plain JSON, its numbers whole, at most {MAX_NESTING} deep"
+                "a rule's document is plain JSON: whole numbers, no field name that needs an escape, at most {MAX_NESTING} deep"
             ));
         }
         let text = canonical(j);
@@ -236,25 +249,56 @@ pub fn settle(
     says: &Says,
     holds: impl Fn(&[KeyId]) -> bool,
 ) -> Answer {
+    let rules = answered(named, says);
+    if holds(&counting(&rules, false)) {
+        Answer::Yes
+    } else if rules.values().any(|a| *a == Answer::Unknown) && holds(&counting(&rules, true)) {
+        Answer::Unknown
+    } else {
+        Answer::No
+    }
+}
+
+/// What each of these rules says, one that `says` leaves out being unknown.
+fn answered(named: impl IntoIterator<Item = RuleUse>, says: &Says) -> BTreeMap<KeyId, Answer> {
     let mut rules: BTreeMap<KeyId, Answer> = named
         .into_iter()
         .map(|r| (r.voice, Answer::Unknown))
         .collect();
     rules.extend(says.iter().cloned());
-    let counting = |might: bool| -> Vec<KeyId> {
-        rules
-            .iter()
-            .filter(|(_, a)| **a == Answer::Yes || (might && **a == Answer::Unknown))
-            .map(|(r, _)| r.clone())
-            .collect()
-    };
-    if holds(&counting(false)) {
-        Answer::Yes
-    } else if rules.values().any(|a| *a == Answer::Unknown) && holds(&counting(true)) {
-        Answer::Unknown
-    } else {
-        Answer::No
+    rules
+}
+
+/// The rules that say yes, and those that might.
+fn counting(rules: &BTreeMap<KeyId, Answer>, might: bool) -> Vec<KeyId> {
+    rules
+        .iter()
+        .filter(|(_, a)| **a == Answer::Yes || (might && **a == Answer::Unknown))
+        .map(|(r, _)| r.clone())
+        .collect()
+}
+
+/// Why the answer is [`Answer::Unknown`]: unknown rules that would make it a yes together, none of
+/// them for nothing. Another set may do as well.
+pub fn turns_on(
+    named: impl IntoIterator<Item = RuleUse>,
+    says: &Says,
+    holds: impl Fn(&[KeyId]) -> bool,
+) -> Vec<KeyId> {
+    let mut rules = answered(named, says);
+    let unknown: Vec<KeyId> = rules
+        .iter()
+        .filter(|(_, a)| **a == Answer::Unknown)
+        .map(|(r, _)| r.clone())
+        .collect();
+    for rule in &unknown {
+        rules.insert(rule.clone(), Answer::No);
+        if !holds(&counting(&rules, true)) {
+            rules.insert(rule.clone(), Answer::Unknown);
+        }
     }
+    rules.retain(|_, a| *a == Answer::Unknown);
+    rules.into_keys().collect()
 }
 
 /// "Is it allowed, now?" in a law that uses rules. Lean: `ruledAt`.
@@ -314,47 +358,83 @@ pub fn ruled_leave(
     may(&[keys, &rules].concat()) && (may(keys) || !may(&rules))
 }
 
-/// What is decided by other rules under `next` than under `old`: another rule, other settings, or
-/// the same one standing somewhere else. In words, for a preview: no reader can say from the laws
-/// alone what this changes.
-pub fn rules_moved(old: &Law, next: &Law) -> Vec<String> {
-    type Door = fn(&Law) -> &Validator;
-    type Ways<'a> = Vec<(&'a Validator, Option<u64>)>;
-    fn ways<'a>(law: &'a Law, act: &str) -> Ways<'a> {
-        let level = law.level_of(act);
-        let mut out = vec![(law.validator(level), None)];
-        if level != Level::Amend {
-            let reaching = law.grants.iter().filter(|g| g.covers(level, act));
-            out.extend(reaching.map(|g| (&g.holder, g.expires)));
+/// A way to do something: who must hold it, and until when.
+type Way<'a> = (&'a Validator, Option<u64>);
+
+/// These ways as text with every level of every account they lead to, or nothing if no rule stands
+/// anywhere in it.
+fn written(w: &World, ways: Vec<Way>) -> String {
+    let mut todo: Vec<&Validator> = ways.iter().map(|(v, _)| *v).collect();
+    let mut ruled = false;
+    let mut reached = BTreeMap::new();
+    while let Some(v) = todo.pop() {
+        ruled = ruled || !v.rules().is_empty();
+        for (account, level) in v.accounts() {
+            if let Some(law) = w.law(&account) {
+                reached
+                    .entry((account, level))
+                    .or_insert_with(|| todo.push(law.validator(level)));
+            }
         }
-        out
     }
-    let moved = |of: &dyn Fn(&Law) -> Vec<String>| of(old) != of(next);
-    let asked = |ways: Ways| {
-        let ruled = ways.into_iter().filter(|(v, _)| !v.rules().is_empty());
-        let mut out: Vec<String> = ruled
-            .map(|(v, until)| format!("{} {until:?}", canonical(&crate::file::validator_json(v))))
-            .collect();
-        out.sort();
-        out
-    };
-    let mut acts = old.named_acts();
-    acts.extend(next.named_acts());
-    let mut seen = std::collections::BTreeSet::new();
-    acts.retain(|a| seen.insert(a.clone()));
-    let mut out: Vec<String> = acts
+    if !ruled {
+        return String::new();
+    }
+    let text = |v: &Validator| canonical(&crate::file::validator_json(v));
+    let mut ways: Vec<String> = ways
         .into_iter()
-        .filter(|act| moved(&|law| asked(ways(law, act))))
+        .map(|(v, until)| format!("{} {until:?}", text(v)))
         .collect();
-    let doors: [(&str, Door); 4] = [
+    ways.sort();
+    for (account, level) in reached.into_keys() {
+        let door = w.accounts[&account].validator(level);
+        ways.push(format!("{account:?} {} {}", level.name(), text(door)));
+    }
+    ways.join("\n")
+}
+
+/// What may be decided by other rules in `after` than in `before`: another rule, other settings, or
+/// the same one standing somewhere else, here or in an account this one leans on. For each, the
+/// account and what, in words, for a preview: no reader can say from the laws alone what this
+/// changes. It looks at how the laws are written, so it may name an act for which nothing changes; it
+/// leaves none out.
+pub fn rules_moved(before: &World, after: &World) -> Vec<(AccountId, String)> {
+    type Doors = fn(&Law) -> &Validator;
+    let doors: [(&str, Doors); 4] = [
         ("any act not listed", |law| law.validator(law.default_level)),
-        ("changing this law", |law| &law.amend),
+        ("changing its law", |law| &law.amend),
         ("cancelling a change", |law| &law.veto),
         ("recovery", |law| &law.recovery),
     ];
-    for (name, door) in doors {
-        if moved(&|law| asked(vec![(door(law), None)])) {
-            out.push(name.into());
+    let by_act = |w: &World, account: &str, act: &str| {
+        w.law(account).map_or(String::new(), |law| {
+            let level = law.level_of(act);
+            let mut ways: Vec<Way> = vec![(law.validator(level), None)];
+            if level != Level::Amend {
+                let reaching = law.grants.iter().filter(|g| g.covers(level, act));
+                ways.extend(reaching.map(|g| (&g.holder, g.expires)));
+            }
+            written(w, ways)
+        })
+    };
+    let by_door = |w: &World, account: &str, door: Doors| {
+        w.law(account)
+            .map_or(String::new(), |law| written(w, vec![(door(law), None)]))
+    };
+    let laws = || before.accounts.iter().chain(&after.accounts);
+    let acts: BTreeSet<String> = laws().flat_map(|(_, law)| law.named_acts()).collect();
+    let accounts: BTreeSet<&AccountId> = laws().map(|(id, _)| id).collect();
+    let mut out = vec![];
+    for account in accounts {
+        for act in &acts {
+            if by_act(before, account, act) != by_act(after, account, act) {
+                out.push((account.clone(), act.clone()));
+            }
+        }
+        for (what, door) in doors {
+            if by_door(before, account, door) != by_door(after, account, door) {
+                out.push((account.clone(), what.to_owned()));
+            }
         }
     }
     out

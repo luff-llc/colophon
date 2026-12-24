@@ -91,6 +91,14 @@ fn world(j: &Value) -> Result<World, FileError> {
     parse_accounts(&j["world"])
 }
 
+fn answer(a: Answer) -> &'static str {
+    match a {
+        Answer::Yes => "yes",
+        Answer::No => "no",
+        Answer::Unknown => "unknown",
+    }
+}
+
 fn world_json(w: &World) -> Value {
     Value::Object(
         w.accounts
@@ -173,7 +181,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
                 .accounts
                 .keys()
                 .map(|t| json!({"target": t, "permits": acts.iter().map(|a| says(&|ks| model::permits(&w, ks, t, a))).collect::<Vec<_>>(),
-                    "amend": says(&|ks| model::speaks(&w, ks, &w.accounts[t].amend))}))
+                    "amend": says(&|ks| w.accounts[t].can_change() && model::speaks(&w, ks, &w.accounts[t].amend))}))
                 .collect();
             Ok(json!({"rows": rows}))
         }
@@ -222,11 +230,13 @@ fn handle(text: &str) -> Result<Value, FileError> {
                 let a1 = amends(&after, &k, &new_law.amend);
                 if ![&allowed, &refused, &waits].iter().all(|c| c.is_empty()) || a0 != a1 {
                     out.push(json!({"key": k, "name": names.key(&k), "allowed": allowed, "refused": refused,
-                        "waitsOnRule": waits, "amendBefore": a0 == Answer::Yes, "amendAfter": a1 == Answer::Yes,
-                        "amendWaitsOnRule": a1 == Answer::Unknown}));
+                        "waitsOnRule": waits, "amend": if a0 == a1 { Value::Null } else { json!(answer(a1)) }}));
                 }
             }
-            let moved = before.law(&t).map(|old| rules_moved(old, &new_law)).unwrap_or_default();
+            let moved: Vec<String> = rules_moved(&before, &after)
+                .into_iter()
+                .map(|(account, what)| if account == t { what } else { format!("{what} on {}", names.account(&account)) })
+                .collect();
             let asks = before
                 .law(&t)
                 .map(|l| validator_text(&l.amend, &names))
@@ -237,6 +247,11 @@ fn handle(text: &str) -> Result<Value, FileError> {
             let w = world(&j)?;
             let t = u(&j, "target")?;
             let new_law = parse_law(&j["law"])?;
+            if w.law(&t).is_some_and(|l| !l.can_change()) {
+                return Ok(
+                    json!({"ok": false, "why": "this law has the last revision there is, so nothing changes it any more"}),
+                );
+            }
             if let Some(l) = w.law(&t).filter(|l| l.amend_delay > 0) {
                 return Ok(
                     json!({"ok": false, "why": format!("this law makes changes wait {}s: propose it, then enact it after the wait", l.amend_delay)}),

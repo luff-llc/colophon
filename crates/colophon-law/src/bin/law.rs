@@ -19,14 +19,15 @@ use std::process::ExitCode;
 
 use colophon_law::evidence::{amend_statement_law, law_digest, DOMAIN};
 use colophon_law::exact::Speakers;
-use colophon_law::file::{read_law, write_law, FileError};
+use colophon_law::file::{check_law, read_law, write_law, FileError};
 use colophon_law::model::{
     cancel, enact, permits_because, permits_statement, propose, propose_recovery, recover,
     AccountId, Because, Grant, KeyId, Law, Level, Proposal, Reason, Signed, Source, Statement, Validator,
     Warning, What, World,
 };
 use colophon_law::modules::installed::{installed, mark, with_module, without_module, Module};
-use colophon_law::rules::{ruled_speaks, rules_moved, settle, Answer, RuleUse, Says};
+use colophon_law::modules::without_holder;
+use colophon_law::rules::{ruled_speaks, rules_moved, settle, turns_on, Answer, RuleUse, Says};
 use colophon_law::show::{mermaid, rule_text, validator_text, Names};
 use colophon_law::store::{now, short, Store};
 
@@ -55,7 +56,7 @@ Use (asks the target's law, now):
 
 Amend (each is a change of TARGET's law, previewed, signed, checked under the law in force):
   law grant TARGET HOLDER ACT[,ACT] [--pass-on] [--sensitive] [--until UNIXTIME] --as WHO
-  law revoke TARGET HOLDER --as WHO          remove every grant to HOLDER
+  law revoke TARGET HOLDER --as WHO          HOLDER keeps no part in any grant
   law level TARGET ACT use|sensitive|amend --as WHO
   law adopt TARGET FILE --as WHO             adopt a drafted law file now
   law propose TARGET FILE --as WHO           for a law with a delay: start the wait
@@ -79,6 +80,7 @@ Read:
   law graph [--mermaid]                      the web of accounts
   law evidence [--verify]                    the signed log of acts
 
+A name that begins with -- goes after a lone --, at the end.
 WHO is a key, or an account (meaning every key this device made for it); comma separated.
 HOLDER is an account or a key. Names are this device's labels; ids are derived, never chosen.";
 
@@ -100,7 +102,9 @@ fn parse_args() -> Args {
     let mut flags: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
-        if SWITCHES.contains(&a.as_str()) {
+        if a == "--" {
+            pos.extend(it.by_ref());
+        } else if SWITCHES.contains(&a.as_str()) {
             flags.entry(a).or_default().push(String::new());
         } else if a.starts_with("--") {
             let v = it.next().unwrap_or_default();
@@ -212,8 +216,15 @@ fn warning_lines(s: &Store, w: &World, target: &str) -> Vec<String> {
 }
 
 /// Which code these rules now are, when their names and settings read as before.
-fn other_code(rules: Vec<RuleUse>) -> String {
-    let digests: Vec<String> = rules.iter().map(|r| short(r.digest())).collect();
+fn other_code(was: &[RuleUse], is: &[RuleUse]) -> String {
+    let digests: Vec<String> = is
+        .iter()
+        .filter(|r| was.iter().all(|o| o.digest() != r.digest()))
+        .map(|r| short(r.digest()))
+        .collect();
+    if digests.is_empty() {
+        return String::new();
+    }
     format!(", which is other code now ({})", digests.join(", "))
 }
 
@@ -234,7 +245,7 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
         if a != b {
             let (was, is) = (validator_text(a, &n), validator_text(b, &n));
             // The same words over other code: only the digest tells them apart.
-            let code = if was == is { other_code(b.rules()) } else { String::new() };
+            let code = if was == is { other_code(&a.rules(), &b.rules()) } else { String::new() };
             lines.push(format!("  {} level: {was} becomes {is}{code}", lvl.name()));
         }
     }
@@ -359,7 +370,7 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
         let (rules, before) = (g.holder.rules(), was.map(|o| o.holder.rules()).unwrap_or_default());
         let (is, was) = (named(&rules), named(&before));
         if is == was && rules != before {
-            let code = other_code(rules);
+            let code = other_code(&before, &rules);
             lines.push(format!("  grant {} is held to {}{code}", g.id, is.join(" and ")));
         } else if is != was {
             let held = |rules: &[String]| match rules {
@@ -374,9 +385,18 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             lines.push(format!("  grant {} is held to {}{before}", g.id, held(&is)));
         }
     }
-    let moved = rules_moved(&old, new_law);
+    let moved: Vec<String> = rules_moved(before, &after)
+        .into_iter()
+        .map(|(account, what)| {
+            if account == target {
+                what
+            } else {
+                format!("{what} on {}", s.account_name(&account))
+            }
+        })
+        .collect();
     if !moved.is_empty() {
-        lines.push(format!("  decided by other rules, or other settings: {}", moved.join(", ")));
+        lines.push(format!("  may be decided by other rules, or other settings: {}", moved.join(", ")));
     }
     if lines.is_empty() {
         lines.push("  nothing changes for any key".into());
@@ -397,19 +417,51 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     lines
 }
 
-/// The rules this device cannot get an answer from, as the reason it cannot tell.
-fn cannot_tell(s: &Store, says: &Says) -> FileError {
+/// The rules that would settle it and that this device cannot run, as the reason it cannot tell.
+fn cannot_tell(s: &Store, says: &Says, holds: impl Fn(&[KeyId]) -> bool) -> FileError {
+    let decide = turns_on(s.world.rules(), says, holds);
     let unknown: Vec<String> = s
         .world
         .rules()
         .iter()
-        .filter(|r| says.iter().any(|(v, a)| v == r.voice() && *a == Answer::Unknown))
+        .filter(|r| decide.iter().any(|v| v == r.voice()))
         .map(|r| rule_text(r, &N(s)))
         .collect();
     FileError(format!(
         "cannot tell: it turns on {}, which this device cannot run",
         unknown.join(" and ")
     ))
+}
+
+/// A law at the last revision takes no change from anyone.
+fn may_move(s: &Store, target: &str) -> Result<(), FileError> {
+    if law_of(s, target)?.can_change() {
+        return Ok(());
+    }
+    Err(FileError(format!(
+        "refused: {}'s law has the last revision there is, so nothing changes it any more",
+        s.account_name(target)
+    )))
+}
+
+/// May these keys go through this door, as far as the rules let this device tell? With the rules
+/// that say yes.
+fn through(
+    s: &Store,
+    target: &str,
+    act: &str,
+    at: u64,
+    keys: &[KeyId],
+    door: &Validator,
+) -> Result<(bool, Vec<KeyId>), FileError> {
+    let says = s.ask(target, act, at);
+    match ruled_speaks(&s.world, &says, keys, door) {
+        Answer::Unknown => Err(cannot_tell(s, &says, |rules| {
+            Speakers::compute(&s.world, &[keys, rules].concat())
+                .speaks(&[keys, rules].concat(), door)
+        })),
+        answer => Ok((answer == Answer::Yes, willing(&says))),
+    }
 }
 
 /// The rules that say yes, named as voices beside the keys.
@@ -473,6 +525,8 @@ fn amend_with(
     let at = now();
     let keys = s.speakers(who)?;
     let old = law_of(s, target)?;
+    check_law(&new_law)?;
+    may_move(s, target)?;
     println!("Preview of {act} on {}:", s.account_name(target));
     for l in preview(s, target, &new_law) {
         println!("{l}");
@@ -506,7 +560,7 @@ fn amend_with(
         )
     };
     if settle(s.world.rules(), &says, |rules| change(rules).is_some()) == Answer::Unknown {
-        return Err(cannot_tell(s, &says));
+        return Err(cannot_tell(s, &says, |rules| change(rules).is_some()));
     }
     match change(&willing(&says)) {
         Some(next) => {
@@ -602,7 +656,7 @@ fn show(s: &Store, id: &str) {
     }
     for g in &law.grants {
         let mut extra = vec![];
-        if g.reach == Level::Sensitive {
+        if g.reach != Level::Use {
             extra.push("sensitive acts too".to_owned());
         }
         if g.pass_on {
@@ -669,7 +723,7 @@ fn settings(
 /// What a grant gives beyond its acts, in words.
 fn powers(reach: Level, pass_on: bool) -> String {
     let mut out = vec![];
-    if reach == Level::Sensitive {
+    if reach != Level::Use {
         out.push("sensitive acts too");
     }
     if pass_on {
@@ -715,6 +769,30 @@ fn modules_of(s: &Store, target: &str, law: &Law) -> BTreeMap<String, Option<Str
         out.extend(info.modules.iter().map(|(n, d)| (n.clone(), Some(d.clone()))));
     }
     out
+}
+
+/// A module that changes nothing in the law leaves no change to wait for: only this device's note of
+/// which document it came from, or that it is gone. Whoever may change the law may do that.
+fn note_module(
+    s: &mut Store,
+    target: &str,
+    who: &str,
+    name: &str,
+    digest: Option<String>,
+) -> Result<(), FileError> {
+    let law = law_of(s, target)?;
+    let keys = s.speakers(who)?;
+    if !through(s, target, AMEND, now(), &keys, &law.amend)?.0 {
+        let asks = validator_text(&law.amend, &N(s));
+        return Err(FileError(format!("refused: that asks for {asks}")));
+    }
+    if let Some(info) = s.accounts.get_mut(target) {
+        match digest {
+            Some(digest) => info.modules.insert(name.to_owned(), digest),
+            None => info.modules.remove(name),
+        };
+    }
+    s.save()
 }
 
 fn fresh_grant_id(law: &Law) -> String {
@@ -847,7 +925,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             let because =
                 |rules: &[KeyId]| permits_because(&live, &[&keys, rules].concat(), &t, act);
             if settle(live.rules(), &says, |rules| because(rules).is_some()) == Answer::Unknown {
-                return Err(cannot_tell(&s, &says));
+                return Err(cannot_tell(&s, &says, |rules| because(rules).is_some()));
             }
             let answer = because(&willing(&says));
             let why = match &answer {
@@ -918,11 +996,16 @@ fn run(a: &Args) -> Result<(), FileError> {
         ["revoke", target, hold] => {
             let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
-            let h = holder(&s, hold)?;
-            let mut law = law_of(&s, &t)?;
-            let before = law.grants.len();
-            law.grants.retain(|g| g.holder != h);
-            if law.grants.len() == before {
+            let gone = match holder(&s, hold)? {
+                // at whatever level it was let in
+                Validator::Account(id, _) => Level::ALL.map(|l| Validator::Account(id.clone(), l)).to_vec(),
+                key => vec![key],
+            };
+            let before = law_of(&s, &t)?;
+            let law = gone
+                .iter()
+                .fold(before.clone(), |law, gone| without_holder(&law, gone).unwrap_or(law));
+            if law == before {
                 return Err(FileError(format!("{hold} holds no grant on {target}")));
             }
             amend_with(&mut s, &t, law, a.who()?, "revoke", None)?;
@@ -963,10 +1046,15 @@ fn run(a: &Args) -> Result<(), FileError> {
             let grants = module
                 .grants(&actor, &settings(a, &module)?)
                 .map_err(|e| FileError(e.0))?;
-            s.keep_module(&document)?;
             print!("{}", module_text(&module));
             let there = modules_of(&s, &t, &law).contains_key(&module.name);
             let next = with_module(&law, &module.mark(), grants).map_err(|e| FileError(e.0))?;
+            s.keep_module(&document)?;
+            if next == law && law.amend_delay > 0 {
+                note_module(&mut s, &t, a.who()?, &module.name, Some(module.digest.clone()))?;
+                println!("Installed {}. The law stays as it is.", module.name);
+                return Ok(());
+            }
             let act = if there { "upgrade" } else { "install" };
             let from = Some((module.name.as_str(), Some(module.digest.clone())));
             amend_with(&mut s, &t, next, a.who()?, act, from)?;
@@ -980,17 +1068,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             }
             let next = without_module(&law, &mark(name)).map_err(|e| FileError(e.0))?;
             if next == law && law.amend_delay > 0 {
-                let says = s.ask(&t, AMEND, now());
-                if ruled_speaks(&s.world, &says, &s.speakers(a.who()?)?, &law.amend) != Answer::Yes {
-                    let asks = validator_text(&law.amend, &N(&s));
-                    return Err(FileError(format!("refused: removing it asks for {asks}")));
-                }
-                // It has nothing in the law, so there is no change to wait for: only this
-                // device's note that it is here.
-                if let Some(info) = s.accounts.get_mut(&t) {
-                    info.modules.remove(*name);
-                }
-                s.save()?;
+                note_module(&mut s, &t, a.who()?, name, None)?;
                 println!("Removed {name}. It had no grants, so the law stays as it is.");
                 return Ok(());
             }
@@ -1046,6 +1124,8 @@ fn run(a: &Args) -> Result<(), FileError> {
                 read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
             let keys = s.speakers(a.who()?)?;
             let old = law_of(&s, &t)?;
+            check_law(&new_law)?;
+            may_move(&s, &t)?;
             for l in preview(&s, &t, &new_law) {
                 println!("{l}");
             }
@@ -1062,11 +1142,9 @@ fn run(a: &Args) -> Result<(), FileError> {
             } else {
                 (&old.amend, old.amend_delay)
             };
-            let says = s.ask(&t, if rec { RECOVER } else { AMEND }, at);
-            if ruled_speaks(&s.world, &says, &keys, door) == Answer::Unknown {
-                return Err(cannot_tell(&s, &says));
-            }
-            let voices = [keys.clone(), willing(&says)].concat();
+            let act = if rec { RECOVER } else { AMEND };
+            let (_, rules) = through(&s, &t, act, at, &keys, door)?;
+            let voices = [keys.clone(), rules].concat();
             let made = if rec {
                 propose_recovery(&s.world, at, &voices, &t, new_law)
             } else {
@@ -1141,7 +1219,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                 }
             };
             if settle(s.world.rules(), &says, |rules| take(rules).is_some()) == Answer::Unknown {
-                return Err(cannot_tell(&s, &says));
+                return Err(cannot_tell(&s, &says, |rules| take(rules).is_some()));
             }
             let done = take(&willing(&says));
             match done {
@@ -1203,17 +1281,17 @@ fn run(a: &Args) -> Result<(), FileError> {
                 what: What::Act("cancel".into()),
                 seen: s.seen(&t),
             };
-            let (sigs, _) = signed(&s, &st, &keys)?;
             let law = law_of(&s, &t)?;
+            may_move(&s, &t)?;
+            let (sigs, _) = signed(&s, &st, &keys)?;
             let at = now();
             let mut voices = keys.clone();
             let mut unsure = None;
             for (door, act) in [(&law.amend, AMEND), (&law.veto, VETO)] {
-                let says = s.ask(&t, act, at);
-                match ruled_speaks(&s.world, &says, &keys, door) {
-                    Answer::Yes => voices.extend(willing(&says)),
-                    Answer::No => {}
-                    Answer::Unknown => unsure = Some(cannot_tell(&s, &says)),
+                match through(&s, &t, act, at, &keys, door) {
+                    Ok((true, rules)) => voices.extend(rules),
+                    Ok((false, _)) => {}
+                    Err(why) => unsure = Some(why),
                 }
             }
             let done = cancel(&s.world, &voices, &t);

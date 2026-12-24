@@ -257,9 +257,10 @@ fn a_broken_rule_gets_an_answer_and_none_gets_past_a_forbid() {
         at: 1_798_099_200,
     };
     let settings = json!({ "off": false, "n": 1 });
-    let mut said = [0; 3];
+    let (mut said, mut changed) = ([0; 3], [0; 3]);
     for _ in 0..6_000 {
-        let mut source: Vec<char> = whole[below(whole.len())].chars().collect();
+        let before = whole[below(whole.len())];
+        let mut source: Vec<char> = before.chars().collect();
         for _ in 0..below(3) {
             // in the middle of something, or between its last brace and the end
             let i = if below(2) == 0 {
@@ -277,19 +278,17 @@ fn a_broken_rule_gets_an_answer_and_none_gets_past_a_forbid() {
         let source: String = source.into_iter().collect();
         let says = allows(&source, &settings, &q);
         assert_eq!(says, allows(&source, &settings, &q), "{source}");
-        assert_ne!(
-            allows(
-                &format!("forbid(principal, action, resource);{source}"),
-                &settings,
-                &q
-            ),
-            Some(true),
-            "{source}"
-        );
-        said[says.map_or(2, usize::from)] += 1;
+        // A rule stays what it is under a comment, and under a `forbid` says no and nothing else.
+        let after = |more: &str| allows(&format!("{more}{source}"), &settings, &q);
+        assert_eq!(after("// so\n"), says, "{source}");
+        let forbidden = after("forbid(principal, action, resource);");
+        assert_eq!(forbidden, says.map(|_| false), "{source}");
+        let said_what = says.map_or(2, usize::from);
+        said[said_what] += 1;
+        changed[said_what] += usize::from(source != before);
     }
     assert!(
-        said.iter().all(|n| *n > 100),
-        "no, yes, cannot tell: {said:?}"
+        said.iter().chain(&changed).all(|n| *n > 50),
+        "no, yes, cannot tell: {said:?}, and of the changed ones {changed:?}"
     );
 }
