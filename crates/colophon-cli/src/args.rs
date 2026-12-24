@@ -58,7 +58,7 @@ keeping a library (in its own --dir):
                       computer, which decides alone as this one does; with --owner another
                       person, and from then on the owners decide together; with --approver only
                       to let others in. Prints the line for `keys add`
-  cosign [<line>] [--yes] [--dry-run]
+  cosign [<line>] [--yes] [--dry-run] [--drop-late-writes]
                       where owners decide together, a change prints a line for another owner.
                       Their `cosign <line>` shows the change and prints an answer; `cosign
                       <answer>` here completes it. Alone, it lists what waits for a signature

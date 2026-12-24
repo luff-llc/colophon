@@ -267,7 +267,7 @@ fn why(case: &Value) -> Option<Value> {
 fn damaged_histories_and_the_answers_of_the_core() {
     let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let signers = Signers(everyone().into_iter().map(|k| (k.id(), k)).collect());
-    let mut dice = Dice(set("COLOPHON_FUZZ_SEED").parse::<u64>().unwrap() * 2 + 1);
+    let mut dice = Dice(set("COLOPHON_FUZZ_SEED").parse::<u64>().unwrap().wrapping_mul(2) + 1);
     let rounds: usize = set("COLOPHON_FUZZ_ROUNDS").parse().unwrap();
     let mut paths = Vec::new();
     files(&home().join("law"), &mut paths);

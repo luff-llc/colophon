@@ -744,6 +744,7 @@ fn laws(out: &mut Out) {
         json!({"grants": [g, g]}),
         json!({"grants": [with(&g, json!({"note": "more"}))]}),
         json!({"grants": [{"id": "reader", "holder": key(&b), "acts": ["read"]}]}),
+        json!({"veto": at_least(4_294_967_296, &[key(&b)])}),
     ] {
         bad.push(with(&good, change));
     }
@@ -751,6 +752,8 @@ fn laws(out: &mut Out) {
         c.refuse(c.sign(&c.change("amend", &l, sg![a], 60)), "malformed");
     }
     c.amend(&good, sg![a], 120);
+    // More than there are is nobody, and the most a count may be.
+    c.amend(&with(&good, json!({"veto": at_least(4_294_967_295, &[key(&b)])})), sg![a], 130);
     c.write(out, "law-file");
 
     let mut c = Case::new(

@@ -166,7 +166,10 @@ function readController(c, later) {
       origins?.includes(o) || (isWeb(o) && (o.slice(8) === rp || o.endsWith(`.${rp}`))))), "authorityOrigins");
   }
   need(sized(c.label, 200), "label");
-  need(rising(c.roles, ROLES.length) && c.roles.every((r) => ROLES.includes(r)), "roles");
+  need(rising(c.roles, later ? Infinity : ROLES.length), "roles");
+  const strange = c.roles.filter((r) => !ROLES.includes(r));
+  later?.push(...strange);
+  need(later || strange.length === 0, "roles");
   need(c.roles.includes("sign") ? c.roles.length === 1 && rising(c.audiences, 32) && c.audiences.every(isAudience)
     : c.audiences === undefined, "a key that signs calls, and nothing else, has audiences");
   need(c.verification === undefined || (c.verification === true && !raw), "verification");
@@ -662,8 +665,6 @@ function readMembers(s, items, admits, issued) {
     need(Array.isArray(item.shares), "shares");
     if (!admits && (reads.length > 0 || item.shares.length > 0)) throw new NotRead("records in a change of law");
     const sent = readShares(s, item.shares, id, reads, terms.unknown);
-    need(reads.every((g) => s.epochs[g.namespace].every((_, i) =>
-      sent.some((x) => x.namespace === g.namespace && x.epoch === i + 1))), "an epoch it may read and was not sent");
     // Said last: whatever else is wrong with the entry comes first.
     need(known && terms.unknown.length === 0 && Object.keys(item).length === 3, "something this version does not have", "newerFormat");
     need(!home || (reads.length === 0 && terms.services.length === 0), "a home's terms");

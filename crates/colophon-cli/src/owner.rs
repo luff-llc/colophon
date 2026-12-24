@@ -3513,8 +3513,9 @@ pub(crate) fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> Str
 /// end renews it. Reading taken away starts a new key in that part; writing taken away is closed
 /// after a final sync of this computer's device, with the edits received so far. The change is
 /// shown and asked before anything is signed, and a law with a delay holds it, with a date.
-/// `access <who> --share-again`: the library's keys once more, for a member that was given a
-/// wrong one. What it may do stays as it is, so there is nothing to agree to.
+/// `access <who> --share-again [--from <part>]`: the library's keys once more, for a member that
+/// was given a wrong one. What it may do stays as it is, so there is nothing to agree to. They go
+/// in parts, and where a day's limit stops that, the next day goes on from the part it says.
 fn share_again(env: &mut Env, wanted: Option<&str>, o: &Opts, target: &str) -> CliResult<Reply> {
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
@@ -3525,9 +3526,30 @@ fn share_again(env: &mut Env, wanted: Option<&str>, o: &Opts, target: &str) -> C
     }
     let (id, label) = (m.member.id.clone(), m.member.label.clone());
     let me = s.id().to_string();
-    for part in s.engine.account().shares_again(&id)? {
-        let action = s.engine.account().begin_share_again(&id, &part, std::slice::from_ref(&me), fresh()?)?;
-        s.act(action)?;
+    let parts = s.engine.account().shares_again(&id)?;
+    let from = match o.get("--from") {
+        None => 1,
+        Some(n) => n
+            .parse()
+            .ok()
+            .filter(|n| (1..=parts.len()).contains(n))
+            .ok_or_else(|| usage(format!("--from is a part of the {} there are", parts.len())))?,
+    };
+    for (n, part) in (1..).zip(&parts).skip(from - 1) {
+        let shared = s
+            .engine
+            .account()
+            .begin_share_again(&id, part, std::slice::from_ref(&me), fresh()?)
+            .map_err(CliError::from)
+            .and_then(|action| s.act(action));
+        if let Err(e) = shared {
+            if n > from {
+                s.sync_required(env)?;
+            }
+            return Err(e.with_detail(|d| {
+                format!("{d}. The keys go in {} parts: go on from here with --share-again --from {n}", parts.len())
+            }));
+        }
     }
     s.sync_required(env)?;
     Ok(ok(
@@ -3540,7 +3562,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     use std::collections::BTreeMap;
     let o = Opts::parse(
         rest,
-        &["--read", "--propose", "--write", "--none", "--expires", "--until"],
+        &["--read", "--propose", "--write", "--none", "--expires", "--until", "--from"],
         &["--yes", "-y", "--dry-run", "--share-again"],
     )?;
     let [target] = o.positionals.as_slice() else {
@@ -3561,6 +3583,9 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             return Err(usage("--share-again changes no access: use it alone"));
         }
         return share_again(env, wanted, &o, target);
+    }
+    if o.get("--from").is_some() {
+        return Err(usage("--from goes with --share-again"));
     }
     if unchanged {
         return Err(usage(

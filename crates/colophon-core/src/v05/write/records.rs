@@ -293,8 +293,9 @@ pub fn prepare_add_namespaces(
 }
 
 /// The member a grant or a `member.add` change of law admits, checked against the account as
-/// it stands: its request, the terms it is given, and every historical epoch of the granted
-/// namespaces sealed to its agreement key. `seed` of `None` seals nothing (a draft to sign a
+/// it stands: its request, the terms it is given, and the historical epochs of the granted
+/// namespaces sealed to its agreement key: the newest, as many as an entry holds, and the member
+/// is owed the rest. `seed` of `None` seals nothing (a draft to sign a
 /// statement over); the member is then owed those epochs.
 pub fn admitted_member(
     objects: &Objects,
@@ -328,12 +329,13 @@ pub fn admitted_member(
             "a granted namespace the account does not declare",
         )?;
     }
-    let mut wanted = BTreeSet::new();
-    for entry in parsed.records().unwrap_or_default() {
-        for e in 1..=auth.latest_epoch(&entry.namespace) {
-            wanted.insert((entry.namespace.clone(), e));
-        }
-    }
+    let wanted = newest(
+        &auth,
+        parsed.records().unwrap_or_default().iter().flat_map(|entry| {
+            (1..=auth.latest_epoch(&entry.namespace)).map(|e| (entry.namespace.clone(), e))
+        }),
+        SHARES_IN_AN_ENTRY,
+    );
     let shares = match seed {
         Some(seed) => shares_for(&auth, keys, &req.member_id(), &req.agreement, &wanted, seed)?,
         None => Vec::new(),
@@ -403,8 +405,21 @@ pub fn prepare_grant(
     )
 }
 
-/// Most epochs one entry seals to a member, so that it stays within an entry's size.
+/// Most keys one entry seals to members, so that it stays within an entry's size.
 pub(crate) const SHARES_IN_AN_ENTRY: usize = 2_000;
+
+/// The `most` epochs among `epochs` that are nearest their namespace's latest, which a member
+/// needs first. It is owed the others, and upkeep brings them.
+fn newest(
+    auth: &RecordAuthority,
+    epochs: impl IntoIterator<Item = (String, u64)>,
+    most: usize,
+) -> BTreeSet<(String, u64)> {
+    let mut epochs: Vec<_> = epochs.into_iter().collect();
+    epochs.sort_by_cached_key(|(ns, e)| auth.latest_epoch(ns) - e);
+    epochs.truncate(most);
+    epochs.into_iter().collect()
+}
 
 // Both forms of renewal share only epochs the library permits at the time of the
 // new entry. A later member.limit can narrow the original signed terms.
@@ -433,7 +448,7 @@ fn renewal_shares(
             }
         }
     }
-    let wanted = wanted.into_iter().take(most).collect();
+    let wanted = newest(auth, wanted, most);
     shares_for(auth, keys, member, &m.request.agreement, &wanted, seed)
 }
 
@@ -467,8 +482,8 @@ pub fn prepare_renew(
 }
 
 /// The shares-only `renew` (§9.4): no `expires`, so the member's expiry stays exactly as it is
-/// (none included), and `shares` seal every epoch in its `records` scope that no earlier epoch
-/// object sealed to it. The member must be current (not revoked, not expired, not provisional)
+/// (none included), and `shares` seal the epochs in its `records` scope that no earlier epoch
+/// object sealed to it: the newest, as many as an entry holds, so it is made again while any is owed. The member must be current (not revoked, not expired, not provisional)
 /// and must be owed at least one epoch; the history verifier refuses the entry otherwise.
 pub fn prepare_renew_shares(
     objects: &Objects,
@@ -525,8 +540,9 @@ pub fn prepare_share_again(
 }
 
 /// What `member.access` gives a member already in: `{"member", "shares"}` with wider `records`,
-/// a later end (`expires`), or both. With `seed`, every existing epoch of the newly readable
-/// namespaces is sealed to it, and with a later end every epoch it missed while it had ended.
+/// a later end (`expires`), or both. With `seed`, the epochs of the newly readable namespaces are
+/// sealed to it, and with a later end those it missed while it had ended: the newest, as many as
+/// an entry holds. It is owed the rest.
 /// Records the member already holds as asked are left out; nothing left is no change.
 pub fn member_access(
     objects: &Objects,
@@ -558,7 +574,7 @@ pub fn member_access(
         m.expires_ms = Some(ends);
         change["expires"] = json!(expires);
         if let Some(seed) = part()? {
-            shares = renewal_shares(&auth, member, now_ms, keys, seed, usize::MAX)?;
+            shares = renewal_shares(&auth, member, now_ms, keys, seed, SHARES_IN_AN_ENTRY)?;
         }
     }
     let mut records = records.to_vec();
@@ -573,11 +589,13 @@ pub fn member_access(
             })
             .unzip();
         records = asked;
-        let wanted = m
+        let opened = m
             .check_widen(now_ms, auth.namespaces(), &parsed)?
             .into_iter()
-            .flat_map(|ns| (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch)))
-            .collect();
+            .flat_map(|ns| (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch)));
+        // What the change opens comes before what an ended member missed.
+        let wanted = newest(&auth, opened, SHARES_IN_AN_ENTRY);
+        shares.truncate(SHARES_IN_AN_ENTRY - wanted.len());
         if let Some(seed) = part()? {
             shares.extend(shares_for(
                 &auth,

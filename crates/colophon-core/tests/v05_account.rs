@@ -6109,7 +6109,7 @@ fn a_delayed_removal_does_not_silently_drop_what_was_written_meanwhile() {
     f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
     let refused = f.account.begin_law_enact(&proposal).unwrap_err();
     assert!(
-        refused.detail().contains("wrote during the delay"),
+        refused.detail().contains("wrote since the change was made"),
         "{refused:?}"
     );
 
@@ -6461,7 +6461,7 @@ fn a_limited_approver_cannot_undo_or_block_a_waiting_recovery() {
 }
 
 #[test]
-fn writing_given_while_a_recovery_waits_does_not_block_it() {
+fn writing_given_while_a_recovery_waits_is_lost_only_on_purpose() {
     let mut f = create(&["notes"]);
     let home = appoint_home(&mut f);
     let approver = f.host.identity(54);
@@ -6517,9 +6517,78 @@ fn writing_given_while_a_recovery_waits_does_not_block_it() {
     assert!(notebooks(&f).contains("Plans"));
 
     f.account.advance(f.account.now_ms() + 30 * 24 * HOUR).unwrap();
-    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    assert!(f.account.proposal_effects(&proposal).unwrap().1);
+    assert!(f.account.begin_law_enact(&proposal).is_err());
+    let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
     run(&mut f.account, &f.host, enact);
     assert!(!notebooks(&f).contains("Plans"));
+}
+
+/// Someone who loses access writes between the moment a change is made and the moment it is done.
+#[test]
+fn a_change_notices_what_was_written_while_it_was_signed() {
+    let me = |f: &Fixture| [f.d.clone()];
+    type Make<'a> = &'a dyn Fn(&mut Fixture, &str) -> LawEvidence;
+    let end: Make = &|f, writer| f.account.begin_end_member(writer, &me(f)).unwrap();
+    let remove: Make = &|f, writer| {
+        f.account.begin_act("device.remove", &json!({"key": writer}), vec![], &me(f), None).unwrap()
+    };
+    let limit: Make = &|f, writer| {
+        let args = json!({"member": writer, "scope": {"notes": "read"}});
+        let ends = f.account.act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+        let evidence = f.account.begin_act("member.limit", &args, vec![], &me(f), None).unwrap();
+        evidence.approve_final_sync(ends.as_array().unwrap()).unwrap()
+    };
+    for make in [end, remove, limit] {
+        let (mut f, writer) = with_writer();
+        let evidence = make(&mut f, &writer);
+        let proofs = f.host.vote(&evidence);
+        member_writes(&mut f, &writer, "late", "Late one");
+        assert!(f.account.keeps_what_it_lists(&evidence).is_err());
+        assert!(f.account.begin_law(evidence.clone(), proofs.clone()).is_err());
+        // Nor when it comes in after the change is built.
+        let again = make(&mut f, &writer);
+        let votes = f.host.vote(&again);
+        let action = f.account.begin_law(again, votes).unwrap();
+        member_writes(&mut f, &writer, "later", "Later one");
+        let signed = f.host.sign(action.steps());
+        assert!(f.account.finish(action, signed).is_err());
+        assert!(notebooks(&f).contains("Late one") && notebooks(&f).contains("Later one"));
+        // On purpose it goes ahead, and nobody holds it off by writing.
+        let action = f.account.begin_law(evidence.as_made(), proofs).unwrap();
+        run(&mut f.account, &f.host, action);
+        assert!(!notebooks(&f).contains("Late one") && !notebooks(&f).contains("Later one"));
+    }
+}
+
+/// More epochs than one entry holds: the member gets the newest, and upkeep brings the others.
+#[test]
+fn a_member_let_into_a_long_history_is_sent_it_in_parts() {
+    let names: Vec<String> = (10..51).map(|n| format!("part{n}")).collect();
+    let mut f = create(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let me = [f.d.clone()];
+    while f.account.declared_namespaces()[0]["epoch"].as_u64().unwrap() < 50 {
+        let seed = f.host.fresh();
+        let next = f.account.begin_rekey(&names, &me, seed).unwrap();
+        run(&mut f.account, &f.host, next);
+    }
+    let reader = f.host.identity(31);
+    let mut terms = agent_terms("read");
+    terms["records"] = names.iter().map(|ns| json!({"namespace": ns, "access": "read"})).collect();
+    admit(&mut f, &reader, "Reader", "agent", terms.clone(), terms);
+    let owed = |f: &Fixture| f.account.owed_shares();
+    assert_eq!(owed(&f).len(), 50);
+    assert!(owed(&f).iter().all(|o| o.epoch <= 2), "the newest come first");
+    let seed = f.host.fresh();
+    let next = f.account.begin_upkeep(&me, seed).unwrap().unwrap();
+    run(&mut f.account, &f.host, next);
+    assert!(owed(&f).is_empty());
+    assert!(holds_key(&f, "part10", 1, &reader) && holds_key(&f, "part50", 50, &reader));
+
+    // Two seals of each: the vault's and the reader's.
+    let many: Vec<String> = names.iter().cycle().take(1_500).cloned().collect();
+    let parts = f.account.rekey_parts(&many);
+    assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [1_000, 500]);
 }
 
 fn leave(f: &mut Fixture, grant: &str, holder: &str) {
@@ -6800,7 +6869,7 @@ fn writing_that_comes_in_before_an_enactment_is_finished_stops_it() {
     member_writes(&mut f, &writer, "b2", "Later");
     let signatures = f.host.sign(prepared.steps());
     let refused = f.account.finish(prepared, signatures).map(drop).unwrap_err();
-    assert!(refused.detail().contains("wrote during the delay"), "{refused:?}");
+    assert!(refused.detail().contains("wrote since the change was made"), "{refused:?}");
     assert!(notebooks(&f).contains("Later"));
     run(&mut f.account, &f.host, as_signed);
     assert!(notebooks(&f).contains("Plans") && !notebooks(&f).contains("Later"));

@@ -145,13 +145,17 @@ fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
     Ok((view.value, said.join("\n")))
 }
 
-/// `cosign [<line>] [--yes] [--dry-run]`.
+/// Complete a change without what someone who loses access by it wrote after it was made.
+const LATE: &str = "--drop-late-writes";
+
+/// `cosign [<line>] [--yes] [--dry-run] [--drop-late-writes]`.
 pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let yes = rest.iter().any(|a| a == "--yes" || a == "-y");
     let dry = rest.iter().any(|a| a == "--dry-run");
+    let drop_late = rest.iter().any(|a| a == LATE);
     let lines: Vec<&String> = rest.iter().filter(|a| !a.starts_with('-')).collect();
-    if rest.iter().any(|a| a.starts_with('-') && !["--yes", "-y", "--dry-run"].contains(&a.as_str())) || (yes && dry) {
-        return Err(usage("cosign [<line>] [--yes | --dry-run]"));
+    if rest.iter().any(|a| a.starts_with('-') && !["--yes", "-y", "--dry-run", LATE].contains(&a.as_str())) || (yes && dry) {
+        return Err(usage("cosign [<line>] [--yes | --dry-run] [--drop-late-writes]"));
     }
     let (owner, _) = crate::owner::dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
@@ -180,7 +184,7 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if v["cosign"] == json!(1) {
         answer(env, &s, &v, yes, dry)
     } else if v["cosigned"] == json!(1) && !dry {
-        complete(env, &mut s, &v)
+        complete(env, &mut s, &v, drop_late)
     } else {
         Err(bad())
     }
@@ -200,6 +204,8 @@ fn answer(env: &mut Env, s: &Session, v: &Value, yes: bool, dry: bool) -> CliRes
     if !account.law_votes_suffice(evidence.change(), evidence.signers()) {
         return Err(CliError::refused("notGranted", "your signature would not complete that change"));
     }
+    // It says what the other computer held. That one looks again before it goes in.
+    let evidence = evidence.as_made();
     let (shows, text) = words(s, &evidence)?;
     let by = labels(account, &evidence.signers()[..1]).remove(0);
     // The first signature is checked before the change is shown as theirs.
@@ -225,7 +231,7 @@ fn answer(env: &mut Env, s: &Session, v: &Value, yes: bool, dry: bool) -> CliRes
 }
 
 /// The first owner's end: the kept change with both signatures goes into the library.
-fn complete(env: &mut Env, s: &mut Session, v: &Value) -> CliResult<Reply> {
+fn complete(env: &mut Env, s: &mut Session, v: &Value, drop_late: bool) -> CliResult<Reply> {
     let signer = v["signer"].as_str().unwrap_or_default().to_owned();
     let Some(row) = kept(s)?.into_iter().find(|r| r["id"] == v["id"]) else {
         return Err(usage(
@@ -244,11 +250,17 @@ fn complete(env: &mut Env, s: &mut Session, v: &Value) -> CliResult<Reply> {
         })
         .collect::<CliResult<Vec<_>>>()?;
     let account = s.engine.account();
-    let evidence = account.law_change_from(&row["change"], &signer)?.with_copies(copies);
+    let mut evidence = account.law_change_from(&row["change"], &signer)?.with_copies(copies);
+    if drop_late {
+        evidence = evidence.as_made();
+    }
     if evidence.signers().first() != Some(&me) {
         return Err(damaged());
     }
     let held = matches!(evidence.change(), LawChange::Propose(_) | LawChange::ProposeRecovery(_));
+    account.keeps_what_it_lists(&evidence).map_err(|e| {
+        CliError::from(e).with_detail(|d| format!("{d}. Or complete it as it is, without that, with {LATE}"))
+    })?;
     let mut done = Done { ends: account.law_change_ends_reading(&evidence), ..Done::default() };
     let action = account.begin_law(evidence, vec![raw(&signature(&row["signature"])?), raw(&signature(&v["statement"])?)])?;
     s.install_law(action, &[(signer.clone(), signature(&v["body"])?)], (!held).then_some(&mut done))?;

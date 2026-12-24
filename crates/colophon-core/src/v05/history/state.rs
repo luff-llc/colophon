@@ -3980,6 +3980,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 namespaces: &s.namespaces,
                 known_keys: &s.points,
                 epochs: Some(&s.epochs),
+                complete: true,
             };
             let g = Grant::parse(fields, ctx)?;
             unknown.0.extend(g.unknown.0.iter().cloned());

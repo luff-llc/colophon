@@ -369,8 +369,10 @@ pub struct GrantContext<'a> {
     /// Every signing and agreement point and key ID used by any principal in the history so
     /// far (§3.3). A grant to any of them is `malformed`.
     pub known_keys: &'a BTreeSet<Vec<u8>>,
-    /// Latest epoch per namespace, when the caller can check `shares` completeness.
+    /// Latest epoch per namespace, when the caller can check the `shares`.
     pub epochs: Option<&'a BTreeMap<String, u64>>,
+    /// Whether every epoch must be shared. If not, the member is owed the ones left out.
+    pub complete: bool,
 }
 
 /// A validated grant (§9.2).
@@ -537,7 +539,7 @@ impl Grant {
         for share in &shares {
             share.check_share(&member, &terms, ctx.epochs)?;
         }
-        if let (Some(epochs), Some(records)) = (ctx.epochs, terms.records()) {
+        if let (true, Some(epochs), Some(records)) = (ctx.complete, ctx.epochs, terms.records()) {
             for r in records {
                 let latest = epochs.get(&r.namespace).copied().unwrap_or(0);
                 for e in 1..=latest {

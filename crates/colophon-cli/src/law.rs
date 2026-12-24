@@ -173,11 +173,10 @@ impl Session {
             }
         }
         if !ends.is_empty() {
-            let rekey = self
-                .engine
-                .account()
-                .begin_rekey(&ends, signers, fresh()?)?;
-            stores.extend(self.stage_action(rekey)?);
+            for part in self.engine.account().rekey_parts(&ends) {
+                let rekey = self.engine.account().begin_rekey(&part, signers, fresh()?)?;
+                stores.extend(self.stage_action(rekey)?);
+            }
         }
         if let Some(done) = binding {
             done.rekeyed = !ends.is_empty();

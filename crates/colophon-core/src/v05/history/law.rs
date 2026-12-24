@@ -1981,7 +1981,7 @@ impl State {
         }
         for change in access.into_iter().filter(|change| !gone.contains(&change.member)) {
             // Shares may miss epochs made while the change waited, which the member is owed.
-            next.give_more(entry, change, false, None)?;
+            next.give_more(entry, change, None)?;
         }
         for proof in links {
             let link = crate::v05::member_link::MemberLink::parse(&proof)?;
@@ -2154,7 +2154,7 @@ impl State {
                 )?;
                 for change in access {
                     waiting.check_given(&change)?;
-                    next.give_more(entry, change, true, Some((signers, &statement.seen)))?;
+                    next.give_more(entry, change, Some((signers, &statement.seen)))?;
                 }
             }
             _ => return Err(malformed("only member.add and member.access admit")),
@@ -2223,12 +2223,12 @@ impl State {
     }
 
     /// More for a member already in: a later end, wider record access, or both. `admitting` is
-    /// who signs, and what they have seen, when no change of law does.
+    /// who signs, and what they have seen, when no change of law does. The member is owed
+    /// whatever epoch the shares leave out.
     fn give_more(
         &mut self,
         entry: &Entry,
         change: AccessChange,
-        complete: bool,
         admitting: Option<(&[String], &handing::Revisions)>,
     ) -> Result<()> {
         let AccessChange {
@@ -2288,26 +2288,18 @@ impl State {
             )?;
             // One given while the change waited is not a fault of the change.
             require(
-                m.sealed.insert((share.namespace.clone(), share.epoch)) || !complete,
+                m.sealed.insert((share.namespace.clone(), share.epoch)) || admitting.is_none(),
                 "a share for an epoch the member already has",
             )?;
         }
-        require(
-            !complete
-                || added.iter().all(|ns| {
-                    let last = self.epochs.get(ns).copied().unwrap_or(0);
-                    (1..=last).all(|epoch| m.sealed.contains(&(ns.clone(), epoch)))
-                }),
-            "shares miss an epoch of a newly readable namespace",
-        )?;
         self.members[index] = m;
         Ok(())
     }
 
     /// The members an entry admits (`members`): each its signed request, its terms and the
     /// epoch shares sealed to it. Every rule of an admitted member holds (§9.2). A home or an
-    /// importer comes in only by a change of law. In a change of law the shares may miss
-    /// epochs made while it waited, which the member is then owed.
+    /// importer comes in only by a change of law. The shares may miss epochs, made while a
+    /// change waited or too many for one entry, which the member is then owed.
     fn admitted_members(
         &self,
         value: Option<Value>,
@@ -2332,6 +2324,7 @@ impl State {
                 namespaces: &self.namespaces,
                 known_keys,
                 epochs: admits.then_some(&self.epochs),
+                complete: false,
             };
             let g = crate::v05::members::Grant::parse(Obj::new(item, "members[]")?, ctx)?;
             g.unknown.check()?;

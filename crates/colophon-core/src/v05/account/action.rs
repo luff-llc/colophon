@@ -159,7 +159,7 @@ struct SignStage {
     /// A seed made by the action (a rotation), held after it is accepted.
     seed: Option<VaultSeed>,
     /// The held change this enacts, as long as that loses nothing that came in since.
-    keep_all_for: Option<String>,
+    keeps: Option<Keeps>,
 }
 enum Work {
     Batch(PendingBatch, Vec<HeldRecord>),
@@ -239,6 +239,16 @@ pub struct CallTarget {
     pub home_endpoints: Vec<String>,
 }
 
+/// What a change that takes access away says is kept, asked again when it is finished: more
+/// may have come in while someone signed.
+#[derive(Clone)]
+pub(super) enum Keeps {
+    /// What the waiting change says, now put in force.
+    Proposal(String),
+    /// The rows the change itself carries.
+    Listed { removed: Vec<Value>, retained: Vec<Value> },
+}
+
 impl std::fmt::Debug for PendingAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -254,10 +264,10 @@ impl std::fmt::Debug for PendingAction {
 }
 
 impl PendingAction {
-    /// Finish this enactment of `proposal` only where it still keeps everything held here.
-    pub(super) fn keep_all_for(&mut self, proposal: &str) {
+    /// Finish only where the change still keeps everything held here.
+    pub(super) fn only_if(&mut self, keeps: Keeps) {
         if let Stage::Sign(stage) = &mut self.stage {
-            stage.keep_all_for = Some(proposal.to_owned());
+            stage.keeps = Some(keeps);
         }
     }
     /// What the action is.
@@ -372,7 +382,7 @@ impl Account {
                 steps,
                 keys: EpochKeys::new(),
                 seed: None,
-                keep_all_for: None,
+                keeps: None,
             })),
         }
     }
@@ -663,6 +673,26 @@ impl Account {
         Ok(a)
     }
 
+    /// These namespaces in parts, each few enough for one [`Account::begin_rekey`]: an entry
+    /// holds a seal for every reader of every namespace in it.
+    pub fn rekey_parts(&self, namespaces: &[String]) -> Vec<Vec<String>> {
+        let at = self.issue_ms();
+        let mut parts: Vec<Vec<String>> = Vec::new();
+        let mut room = 0;
+        for ns in namespaces {
+            let seals = self.d.auth.recipients(ns, at, None).len();
+            match parts.last_mut().filter(|_| seals <= room) {
+                Some(part) => part.push(ns.clone()),
+                None => {
+                    parts.push(vec![ns.clone()]);
+                    room = crate::v05::write::records::SHARES_IN_AN_ENTRY;
+                }
+            }
+            room = room.saturating_sub(seals);
+        }
+        parts
+    }
+
     /// The next thing a library's own key should do unasked, one action at a time until there is
     /// none: a new epoch where someone who may no longer read still holds the latest
     /// ([`Account::namespaces_to_rekey`]), then the epochs a member is owed. A host calls it
@@ -677,9 +707,10 @@ impl Account {
             return Ok(None);
         }
         let may = |act: &str| st.permits_at(signers, act, self.issue_ms());
-        let stale = self.namespaces_to_rekey();
-        if !stale.is_empty() && may("rekey") {
-            return self.begin_rekey(&stale, signers, seed).map(Some);
+        if may("rekey") {
+            if let Some(part) = self.rekey_parts(&self.namespaces_to_rekey()).first() {
+                return self.begin_rekey(part, signers, seed).map(Some);
+            }
         }
         if !may(st.renew_act(false, signers, self.issue_ms())) {
             return Ok(None);
@@ -1792,7 +1823,7 @@ impl Account {
             return Err(malformed("the PRF assertions have not been provided"));
         };
         let SignStage {
-            work, keys, seed, keep_all_for, ..
+            work, keys, seed, keeps, ..
         } = *stage;
         let mut finished = Finished {
             entries: Vec::new(),
@@ -1803,8 +1834,10 @@ impl Account {
             info,
         };
         let mut extra = Incoming::default();
-        if let Some(proposal) = &keep_all_for {
-            self.keeps_all(proposal)?;
+        match &keeps {
+            Some(Keeps::Proposal(id)) => self.keeps_all(id)?,
+            Some(Keeps::Listed { removed, retained }) => self.keeps(removed, retained).map(drop)?,
+            None => {}
         }
         match work {
             Work::Batch(batch, records) => {

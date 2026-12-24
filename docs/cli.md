@@ -205,7 +205,8 @@ colophon cosign "$answer"               # yours: completes it
 
 `colophon cosign` alone lists what still waits. Robin's first change is their own device, so it
 starts with one line for you. The change is read against each computer's own copy of the library; if
-the library changed in between, make it again.
+the library changed in between, make it again. It is refused too when someone who loses access by it
+wrote meanwhile: make it again to keep that, or add `--drop-late-writes` to complete it without.
 
 Alone, each owner still reads and writes, and ends an agent's or a device's access with `colophon revoke`. `keys request` without `--owner` adds another computer of the owner who runs
 `keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
@@ -686,6 +687,7 @@ takes no options). A key given books only gets saved items through `colophon acc
 
 A member checks each key it is given against the one the library names, and never uses another. If
 it says that a part's key is wrong, an owner runs `colophon access <who> --share-again`.
+A long history goes in parts; if a day's limit stops them, it says how to go on the next day.
 
 `colophon mcp` serves the granted namespaces' own tools, the ones `colophon tools` lists (for
 example `reading.books__books`, `reading.saved__item`, and suggestions such as

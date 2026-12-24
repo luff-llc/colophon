@@ -168,6 +168,9 @@ pub fn founding(format: &Value) -> Vec<u8> {
     let mut body = good.clone();
     body["keyring"]["controllers"][0]["key"]["note"] = json!("more");
     add("a controller's key has a field more", &body, &*A, "newerFormat");
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["roles"].as_array_mut().unwrap().push(json!("zeal"));
+    add("a controller has a role nobody knows", &body, &*A, "newerFormat");
     let body = with(&good, json!({"label": "", "note": "more"}));
     add("no label, and a field more", &body, &*A, "newerFormat");
     pretty(&json!({"rule": rule, "now": ts(now), "cases": cases}))
