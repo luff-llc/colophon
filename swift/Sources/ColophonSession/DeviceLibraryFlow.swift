@@ -3936,6 +3936,7 @@ import os
             if stuck != nil {
                 do { nothingHere = try await !LibraryRecords.inspect(app.records, now: settings.now()).hasRecords }
                 catch StorageError.downloading(let files) { throw StorageError.downloading(files) } // held by iCloud, not absent
+                catch is StorageError {} // records that can't be read are records: they are kept aside
                 catch { nothingHere = true }
             }
             let removedRevision = removed?.revision

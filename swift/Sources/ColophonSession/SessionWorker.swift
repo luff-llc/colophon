@@ -322,7 +322,8 @@ actor SessionWorker {
 
     // MARK: Storage
 
-    /// Packs settled records when the folder holds enough loose ones (`FolderMedium.pack`; cheap when it doesn't). Between
+    /// Packs settled records when the folder holds enough loose ones, and merges small packs, also those an earlier job
+    /// left (`FolderMedium.pack`; cheap when there is nothing to do). Between
     /// the worker's other steps, never inside them; a failure leaves every record where it was and is tried on the next trigger.
     static let packBatch = 1_000
     func packRecords() async {
@@ -332,20 +333,26 @@ actor SessionWorker {
         // batches held every worker step behind them (a load waited 4.9 s at 40,000). Each batch holds the folder's lock
         // briefly; a busy folder (another process writing) is tried again a few times before the job gives up.
         guard let folder = try? storage() as? FolderMedium,
-              let all = try? await Task.detached(priority: .background, operation: { try folder.packablePaths() }).value,
-              all.count >= 256 else { return }
+              let (all, merges) = try? await Task.detached(priority: .background, operation: {
+                  (try folder.packablePaths(), folder.hasPacksToMerge())
+              }).value, all.count >= 256 || merges else { return }
         // One walk for the whole job: each run walked 40,000 loose files again, most of its time.
-        var next = all.startIndex
+        var next = all.count >= 256 ? all.startIndex : all.endIndex
         var busy = 0
-        while next < all.endIndex {
+        while true {
             // A locked library packs on its next open: the job ends with the session's engine.
             guard !Task.isCancelled, engine != nil else { break }
             let batch = all[next..<min(all.endIndex, next + Self.packBatch)]
-            do { _ = try await Task.detached(priority: .background) { try folder.pack(minimumLoose: 1, candidates: batch) }.value }
+            let moved: Int
+            do { moved = try await Task.detached(priority: .background) { try folder.pack(minimumLoose: 1, candidates: batch) }.value }
             catch StorageError.busy where busy < 5 { busy += 1; await Task.yield(); continue }
             catch { break }
             busy = 0
-            next = batch.endIndex
+            // A run writes one pack: the same records again until none is left to move, and at the end only merges.
+            if moved == 0 {
+                if batch.isEmpty { break }
+                next = batch.endIndex
+            }
             await Task.yield()
         }
         await compactIfWanted()

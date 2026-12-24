@@ -2785,6 +2785,68 @@ import ColophonHosts
         await whole.session?.lock()
     }
 
+    /// A library whose records are in a pack: the launch waits for a pack iCloud holds, and one that is damaged keeps the
+    /// library from opening as if its records were gone. It opens again once the pack is whole. Leaving keeps all of it aside.
+    @Test func aLaunchNeverOpensALibraryWithoutAPackOfIt() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", folder: true)
+        var settings = LibraryFlowSettings(appName: "First", defaultHomeBase: fixture.homeBase,
+                                           defaultHomeLabel: "Home", relyingParty: "example.org")
+        settings.downloadPatience = .seconds(60)
+        let first = DeviceLibraryFlow(app: app, settings: settings)
+        await first.start()
+        let session = try #require(first.session)
+        let id = try #require(session.libraryID)
+        _ = try await session.perform(try .saveLink(url: #require(URL(string: "https://example.org")), title: "Kept"),
+                                      observed: session.observedRevision)
+        await session.lock()
+        guard case .folder(let folder) = app.records else { Issue.record("Expected a folder"); return }
+        #expect(try FolderMedium(folder: folder).pack(minimumLoose: 1) > 0)
+        let packs = folder.appendingPathComponent("packs")
+        let name = try #require(FileManager.default.contentsOfDirectory(atPath: packs.path).first)
+        let pack = packs.appendingPathComponent(name), held = packs.appendingPathComponent("." + name + ".icloud")
+        let whole = try Data(contentsOf: pack)
+        func opens(_ flow: DeviceLibraryFlow) async throws {
+            #expect(flow.state == .open(.returning))
+            let opened = try #require(flow.session)
+            #expect(opened.libraryID == id)
+            #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Kept".utf8)) != nil)
+            await opened.lock()
+        }
+
+        try FileManager.default.moveItem(at: pack, to: held)
+        let waiting = DeviceLibraryFlow(app: app, settings: settings)
+        let opening = Task { await waiting.start() }
+        for _ in 0..<200 where waiting.downloading == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(waiting.downloading == 1 && waiting.state == .starting)
+        try FileManager.default.moveItem(at: held, to: pack)
+        await opening.value
+        try await opens(waiting)
+
+        try whole.dropLast().write(to: pack)
+        let damaged = DeviceLibraryFlow(app: app, settings: settings)
+        await damaged.start()
+        #expect(damaged.state == .cannotOpen(.other) && damaged.session == nil)
+        try whole.write(to: pack)
+        await app.scheduler.setMode(.backgroundIdle)
+        await app.scheduler.setMode(.foreground)
+        for _ in 0..<200 where damaged.session == nil { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<200 where damaged.isWorking { try await Task.sleep(for: .milliseconds(20)) }
+        try await opens(damaged)
+
+        try whole.dropLast().write(to: pack)
+        let left = DeviceLibraryFlow(app: app, settings: settings)
+        await left.start()
+        #expect(left.state == .cannotOpen(.other))
+        await left.leave()
+        #expect(left.state == .open(.created))
+        #expect(left.session?.libraryID != id)
+        let aside = try FileManager.default.contentsOfDirectory(at: folder.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(" set aside ") }
+        #expect(try aside.map { try Data(contentsOf: $0.appendingPathComponent("packs/" + name)) } == [whole.dropLast()])
+        await left.session?.lock()
+    }
+
     /// iOS suspends the app when the person leaves it: that time is not iCloud's.
     @Test func timeAwayFromTheAppIsNotCountedAgainstICloud() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

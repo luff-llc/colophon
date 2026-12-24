@@ -54,6 +54,19 @@ in 0.5.x or in a host.
   - the JS session did not load a member's engine when there was nothing to unlock, so a revoked
     member reopening cold came out `failed` instead of `denied`.
 
+## Storage folder
+
+- **A library with a damaged pack does not open** (Swift `FolderMedium`, which keeps many settled records in one file under
+  `packs/`). Nobody can tell which records it held, so listing the folder throws an error that names the pack. The library
+  opens again once the pack is whole, for example from a backup. Otherwise it can be left, which keeps the folder aside,
+  and joined again from its home or another device. Nothing fetches only the missing records. The same goes for a pack
+  the app may not read; one that is still in iCloud is waited for.
+- **Only a pack's list is checked when it is read.** Damage inside a record of a pack is noticed when packs are merged
+  (such a pack is left as it is), not when the record is read.
+- **Leave the files in `packs/` alone, and write a record's file whole.** Programs that copy or move whole files, such as sync
+  and backup, are fine. One that empties a record's file and writes it again piece by piece while packing runs can lose
+  the pieces it writes after packing has taken the file away.
+
 ## Blobs
 
 - No session frees the space of unused files yet. The core can say which chunks may leave a device

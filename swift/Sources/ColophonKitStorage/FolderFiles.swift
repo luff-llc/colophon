@@ -61,20 +61,14 @@ final class DirectoryHandle: @unchecked Sendable {
         return data
     }
 
-    /// `length` bytes at `offset` of the regular file `name` (a record inside a pack); nil when the file is absent.
-    func readRange(_ name: String, offset: Int, length: Int) throws -> Data? {
+    /// `length` bytes at `offset` of the file `name` (a part of a pack), while it is still the `version` that was looked at.
+    func readRange(_ name: String, _ version: FileVersion, offset: Int, length: Int) throws -> Data {
         let fd = openat(self.fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        if fd < 0 {
-            if errno == ENOENT { return nil }
-            throw FolderFiles.failure(errno, name)
-        }
+        guard fd >= 0 else { throw FolderFiles.failure(errno, name) }
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw FolderFiles.failure(errno, name) }
-        guard (info.st_mode & S_IFMT) == S_IFREG else { throw StorageError.invalidPath(name) }
-        guard offset >= 0, length >= 0, offset + length <= Int(info.st_size) else {
-            throw StorageError.unavailable("Short pack: \(name)")
-        }
+        guard FileVersion(info) == version else { throw StorageError.unavailable("Changed while read: \(name)") }
         var data = Data(count: length)
         var done = 0
         try data.withUnsafeMutableBytes { buffer in
@@ -140,12 +134,20 @@ final class DirectoryHandle: @unchecked Sendable {
 
     /// The entries of this directory (not `.` or `..`), with `lstat` information taken relative to the handle.
     func entries() throws -> [Entry] {
+        try names().compactMap { name in
+            guard let info = try info(name) else { return nil }
+            let kind = info.st_mode & S_IFMT
+            return Entry(name: name, isDirectory: kind == S_IFDIR, isSymlink: kind == S_IFLNK, isRegular: kind == S_IFREG, info: info)
+        }
+    }
+
+    func names() throws -> [String] {
         let copy = dup(fd)
         guard copy >= 0 else { throw FolderFiles.failure(errno, "directory") }
         guard let stream = fdopendir(copy) else { close(copy); throw FolderFiles.failure(errno, "directory") }
         defer { closedir(stream) }
         rewinddir(stream)
-        var out: [Entry] = []
+        var out: [String] = []
         while true {
             errno = 0
             guard let item = readdir(stream) else {
@@ -156,11 +158,18 @@ final class DirectoryHandle: @unchecked Sendable {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
             }
             if name == "." || name == ".." { continue }
-            guard let info = try info(name) else { continue }
-            let kind = info.st_mode & S_IFMT
-            out.append(Entry(name: name, isDirectory: kind == S_IFDIR, isSymlink: kind == S_IFLNK, isRegular: kind == S_IFREG, info: info))
+            out.append(name)
         }
         return out
+    }
+}
+
+/// A file as it was at one moment: replaced, written into or given other permissions since, it is another version.
+struct FileVersion: Equatable {
+    private let numbers: [Int]
+    init(_ info: stat) {
+        numbers = [Int(info.st_dev), Int(bitPattern: UInt(info.st_ino)), Int(info.st_size), info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec,
+                   info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
     }
 }
 
