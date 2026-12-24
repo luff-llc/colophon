@@ -19,14 +19,25 @@ use std::process::ExitCode;
 
 use colophon_law::evidence::{amend_statement_law, law_digest, DOMAIN};
 use colophon_law::exact::Speakers;
-use colophon_law::file::{read_law, write_law, FileError};
+use colophon_law::file::{check_law, read_law, write_law, FileError, LARGEST};
 use colophon_law::model::{
-    cancel, enact, permits_because, permits_statement, propose, propose_recovery, recover,
-    AccountId, Because, Grant, KeyId, Law, Level, Reason, Signed, Source, Statement, Validator,
-    Warning, What, World,
+    cancel, enact, law_keys, permits_because, permits_statement, propose, propose_recovery, recover,
+    AccountId, Because, Grant, KeyId, Law, Level, Proposal, Reason, Signed, Source, Statement, Validator,
+    Warning, What, World, nameable,
 };
-use colophon_law::show::{mermaid, validator_text, Names};
+use colophon_law::modules::installed::{installed, mark, with_module, without_module, Module};
+use colophon_law::modules::without_holder;
+use colophon_law::rules::{
+    decided_anew, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
+};
+use colophon_law::show::{act_text, acts_text, edits, key_text, mermaid, rule_text, set_text, validator_text, word, Names};
 use colophon_law::store::{now, short, Store};
+
+/// What the rules of a law are asked about when the law itself is to change: one name for each
+/// door, whatever step is taken through it.
+const AMEND: &str = "law.amend";
+const RECOVER: &str = "law.recover";
+const VETO: &str = "law.veto";
 
 const HELP: &str = "law: the account constitution, one command per act
 
@@ -41,18 +52,27 @@ Acts on the world (no law needed):
   law key new ACCOUNT [--name N]             make another key on this device (in no law yet)
 
 Use (asks the target's law, now):
-  law check TARGET ACT --as WHO              would this be permitted, and why
+  law check TARGET ACT --as WHO [--at UNIXTIME]
+                                             would this be permitted, and why
   law do TARGET ACT --as WHO                 do it: sign the statement, check it, record it
 
 Amend (each is a change of TARGET's law, previewed, signed, checked under the law in force):
   law grant TARGET HOLDER ACT[,ACT] [--pass-on] [--sensitive] [--until UNIXTIME] --as WHO
-  law revoke TARGET HOLDER --as WHO          remove every grant to HOLDER
+  law revoke TARGET HOLDER --as WHO          HOLDER keeps no part in any grant
   law level TARGET ACT use|sensitive|amend --as WHO
   law adopt TARGET FILE --as WHO             adopt a drafted law file now
   law propose TARGET FILE --as WHO           for a law with a delay: start the wait
   law propose-recovery TARGET FILE --as WHO  the law's recovery replaces it, after recoveryDelay
   law enact TARGET                           put a waiting change or recovery into effect after its delay
   law cancel TARGET --as WHO                 cancel what is waiting (amend or veto may)
+
+Modules (what an app, an agent or a rule brings comes as one file):
+  law module read FILE                       what a module brings and asks for
+  law module install TARGET FILE --for HOLDER [--set RULE.FIELD=VALUE]... --as WHO
+                                             HOLDER gets what the module asks for, held to its
+                                             rules. Installing again upgrades it
+  law module list TARGET
+  law module remove TARGET NAME --as WHO     its grants go; what it recorded stays
 
 Read:
   law show [ACCOUNT]                         an account's law, in words and as its file
@@ -62,6 +82,7 @@ Read:
   law graph [--mermaid]                      the web of accounts
   law evidence [--verify]                    the signed log of acts
 
+A name that begins with -- goes after a lone --, at the end.
 WHO is a key, or an account (meaning every key this device made for it); comma separated.
 HOLDER is an account or a key. Names are this device's labels; ids are derived, never chosen.";
 
@@ -83,7 +104,9 @@ fn parse_args() -> Args {
     let mut flags: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
-        if SWITCHES.contains(&a.as_str()) {
+        if a == "--" {
+            pos.extend(it.by_ref());
+        } else if SWITCHES.contains(&a.as_str()) {
             flags.entry(a).or_default().push(String::new());
         } else if a.starts_with("--") {
             let v = it.next().unwrap_or_default();
@@ -119,6 +142,9 @@ impl Names for N<'_> {
     }
     fn key(&self, k: &str) -> String {
         self.0.key_name(k)
+    }
+    fn rule(&self, digest: &str) -> String {
+        self.0.rule_name(digest)
     }
 }
 
@@ -177,17 +203,36 @@ fn refusal_text(s: &Store, law: &Law, act: &str) -> String {
 /// The model's warnings (`Tools.lean`, `Recovery.lean`) in words. Every law is legal; these are
 /// for the author.
 fn warning_lines(s: &Store, w: &World, target: &str) -> Vec<String> {
+    // What there is to say of changing a law at its last revision is that nothing does.
+    let last = w.law(target).is_some_and(|l| !l.can_change());
+    let note = "  note: this law has the last revision there is, so nothing changes it any more";
     colophon_law::model::warnings(w, target)
         .into_iter()
+        .filter(|x| !last || matches!(x, Warning::GrantToBareKey { .. } | Warning::NamesMissingAccount(_)))
         .map(|x| match x {
             Warning::GrantToBareKey { grant, key } => format!("  note: grant {grant} is held by the bare key {}; name its account so it follows key changes", s.key_name(&key)),
-            Warning::LawFrozen => "  note: nobody can ever change this law".to_owned(),
+            Warning::LawFrozen => "  note: nobody can ever amend this law".to_owned(),
             Warning::LawOpen => "  note: anyone at all can change this law".to_owned(),
             Warning::NamesMissingAccount(a) => format!("  note: it leans on {}, which does not exist here", short(&a)),
+            Warning::ChangeWaitsOnRule => "  note: this law can be changed only when a rule says yes; if it says no, or cannot be run, nobody can change it".to_owned(),
             Warning::VetoOpen => "  note: anyone at all can cancel what is waiting (the veto is open)".to_owned(),
             Warning::LockedOut => "  note: no key named anywhere in this world can change this law, by amendment or recovery: locked out".to_owned(),
         })
+        .chain(last.then(|| note.to_owned()))
         .collect()
+}
+
+/// Which code these rules now are, when their names and settings read as before.
+fn other_code(was: &[RuleUse], is: &[RuleUse]) -> String {
+    let digests: Vec<String> = is
+        .iter()
+        .filter(|r| was.iter().all(|o| o.digest() != r.digest()))
+        .map(|r| short(r.digest()))
+        .collect();
+    if digests.is_empty() {
+        return String::new();
+    }
+    format!(", which is other code now ({})", digests.join(", "))
 }
 
 fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
@@ -197,43 +242,35 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
         .law(target)
         .cloned()
         .unwrap_or_else(|| Law::single(Validator::Nobody));
+    if !old.can_change() {
+        return warning_lines(s, before, target);
+    }
     let mut after = s.world.clone();
     after
         .accounts
         .insert(target.to_owned(), old.install(new_law));
     let mut lines = vec![];
-    for lvl in Level::ALL {
+    // The last revision there is: what it says of changing it means nothing.
+    let last = !after.accounts[target].can_change();
+    for lvl in Level::ALL.into_iter().filter(|l| !last || *l != Level::Amend) {
         let (a, b) = (old.validator(lvl), new_law.validator(lvl));
         if a != b {
-            lines.push(format!(
-                "  {} level: {} becomes {}",
-                lvl.name(),
-                validator_text(a, &n),
-                validator_text(b, &n)
-            ));
+            let (was, is) = (validator_text(a, &n), validator_text(b, &n));
+            // The same words over other code: only the digest tells them apart.
+            let code = if was == is { other_code(&a.rules(), &b.rules()) } else { String::new() };
+            lines.push(format!("  {} level: {was} becomes {is}{code}", lvl.name()));
         }
     }
-    if old.default_level != new_law.default_level {
-        lines.push(format!(
-            "  acts not listed: {} becomes {}",
-            old.default_level.name(),
-            new_law.default_level.name()
-        ));
-    }
-    if old.amend_delay != new_law.amend_delay {
-        lines.push(format!(
-            "  changes wait {}s, was {}s",
-            new_law.amend_delay, old.amend_delay
-        ));
-    }
-    if old.veto != new_law.veto {
+    if !last && old.veto != new_law.veto {
         lines.push(format!(
             "  who may cancel a waiting change: {} becomes {}",
             validator_text(&old.veto, &n),
             validator_text(&new_law.veto, &n)
         ));
     }
-    if old.recovery != new_law.recovery || old.recovery_delay != new_law.recovery_delay {
+    if !last
+        && (old.recovery != new_law.recovery || old.recovery_delay != new_law.recovery_delay)
+    {
         lines.push(format!(
             "  recovery: {} after {}s becomes {} after {}s",
             validator_text(&old.recovery, &n),
@@ -242,63 +279,185 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             new_law.recovery_delay
         ));
     }
-    // Every act any law in the world names, so effects on accounts downstream show too.
-    let mut acts: Vec<String> = vec![];
-    for l in before.accounts.values().chain(std::iter::once(new_law)) {
-        for a in l.named_acts() {
-            if !acts.contains(&a) {
-                acts.push(a);
-            }
-        }
-    }
     let t = now();
     let (bw, aw) = (before.at(t), after.at(t));
-    // Each key alone, then every key together, so a change only a quorum feels still shows.
-    let mut groups: Vec<(String, Vec<KeyId>)> = s
-        .keys
-        .keys()
-        .map(|k| (s.key_name(k), vec![k.clone()]))
-        .collect();
-    if s.keys.len() > 1 {
-        groups.push(("all keys together".into(), s.keys.keys().cloned().collect()));
+    // Every key this device knows or a law names, each alone and then together, so a change only a
+    // quorum feels still shows.
+    let mut every: Vec<KeyId> = s.keys.keys().cloned().collect();
+    for k in before.accounts.values().chain([new_law]).flat_map(law_keys) {
+        if !every.contains(&k) {
+            every.push(k);
+        }
     }
+    let mut groups: Vec<(String, Vec<KeyId>)> = every
+        .iter()
+        .map(|k| (key_text(k, &N(s)), vec![k.clone()]))
+        .collect();
+    groups.push(("all keys together".into(), every));
+    // What a rule says at one moment is no property of the law, so no rule is run: an answer that
+    // turns on one is said as such, and the rules themselves are listed below.
     for (label, ks) in &groups {
-        let mut parts = vec![];
-        for (acct, allowed, refused) in colophon_law::model::preview_all(&bw, &aw, ks, &acts) {
-            let on = if acct == target {
+        let mut parts: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
+        for (account, what, is) in turned(&bw, &aw, ks) {
+            let on = if account == target {
                 String::new()
             } else {
-                format!(" on {}", s.account_name(&acct))
+                format!(" on {}", s.account_name(&account))
             };
-            if !allowed.is_empty() {
-                parts.push(format!("newly allowed{on}: {}", allowed.join(", ")));
-            }
-            if !refused.is_empty() {
-                parts.push(format!("newly refused{on}: {}", refused.join(", ")));
-            }
+            parts.entry((on, is as usize)).or_default().push(act_text(&what));
         }
-        let a0 = Speakers::compute(&bw, ks).speaks(ks, &old.amend);
-        let a1 = Speakers::compute(&aw, ks).speaks(ks, &new_law.amend);
-        if a1 && !a0 {
-            parts.push("gains the power to change this law".into());
-        }
-        if a0 && !a1 {
-            parts.push("loses the power to change this law".into());
-        }
+        let words = [
+            "newly allowed",
+            "newly refused",
+            "from now on only if a rule says yes",
+        ];
+        let parts: Vec<String> = parts
+            .into_iter()
+            .map(|((on, is), what)| format!("{}{on}: {}", words[is], what.join(", ")))
+            .collect();
         if !parts.is_empty() {
             lines.push(format!("  {label}: {}", parts.join("; ")));
         }
     }
+    for g in &new_law.grants {
+        let was = old.grants.iter().find(|o| o.id == g.id);
+        if was.is_some_and(|o| o.holder == g.holder) {
+            continue;
+        }
+        let named = |rules: &[RuleUse]| -> Vec<String> {
+            rules.iter().map(|r| rule_text(r, &n)).collect()
+        };
+        let (rules, before) = (g.holder.rules(), was.map(|o| o.holder.rules()).unwrap_or_default());
+        let (is, was) = (named(&rules), named(&before));
+        if is == was && rules != before {
+            let code = other_code(&before, &rules);
+            lines.push(format!("  grant {} is held to {}{code}", g.id, is.join(" and ")));
+        } else if is != was {
+            let held = |rules: &[String]| match rules {
+                [] => "no rule".to_owned(),
+                rules => rules.join(" and "),
+            };
+            let before = if was.is_empty() {
+                String::new()
+            } else {
+                format!(", was {}", held(&was))
+            };
+            lines.push(format!("  grant {} is held to {}{before}", g.id, held(&is)));
+        }
+    }
+    let told = |all: Vec<(AccountId, String)>| -> String {
+        let named = all.into_iter().map(|(account, what)| {
+            let what = act_text(&what);
+            if account == target {
+                what
+            } else {
+                format!("{what} on {}", s.account_name(&account))
+            }
+        });
+        named.collect::<Vec<_>>().join(", ")
+    };
+    let moved = told(rules_moved(before, &after));
+    if !moved.is_empty() {
+        lines.push(format!("  may be decided by other rules, or other settings: {moved}"));
+    }
+    let anew = told(decided_anew(before, &after));
+    if !anew.is_empty() {
+        lines.push(format!(
+            "  decided otherwise, so amounts, links, waits and signed statements may fare differently: {anew}"
+        ));
+    }
+    lines.extend(edits(&old, new_law, &n).into_iter().map(|e| format!("  edited: {e}")));
     if lines.is_empty() {
-        lines.push("  nothing changes for any key".into());
+        lines.push("  nothing changes for any key, alone or all together".into());
+    }
+    lines.push(
+        "  a statement signed before this counts afterwards only for an act at the use level or for leaving a grant".into(),
+    );
+    for r in new_law.rules() {
+        match s.rule(r.digest()).map(|d| d.check()) {
+            Some(Ok(())) => {}
+            Some(Err(e)) => lines.push(format!("  note: {} cannot be run here: {e}", rule_text(&r, &n))),
+            None => lines.push(format!("  note: {} is not on this device, so what turns on it cannot be told here", rule_text(&r, &n))),
+        }
     }
     for id in old.restamped(new_law) {
         lines.push(format!(
-            "  grant {id} becomes a new grant: links resting on it end"
+            "  grant {} becomes a new grant: links resting on it end, and a budget begins again",
+            word(&id)
         ));
+    }
+    for g in &old.grants {
+        if new_law.grants.iter().all(|n| n.id != g.id) {
+            lines.push(format!("  grant {} goes: links resting on it end", word(&g.id)));
+        }
     }
     lines.extend(warning_lines(s, &after, target));
     lines
+}
+
+/// The rules that would settle it and that this device cannot run, as the reason it cannot tell.
+fn cannot_tell(s: &Store, says: &Says, holds: impl Fn(&[KeyId]) -> bool) -> FileError {
+    let decide = turns_on(s.world.rules(), says, holds);
+    let unknown: Vec<String> = s
+        .world
+        .rules()
+        .iter()
+        .filter(|r| decide.iter().any(|v| v == r.voice()))
+        .map(|r| rule_text(r, &N(s)))
+        .collect();
+    FileError(format!(
+        "cannot tell: it turns on {}, which this device cannot run",
+        unknown.join(" and ")
+    ))
+}
+
+/// A law at the last revision takes no change from anyone.
+fn may_move(s: &Store, target: &str) -> Result<(), FileError> {
+    if law_of(s, target)?.can_change() {
+        return Ok(());
+    }
+    Err(FileError(format!(
+        "refused: {}'s law has the last revision there is, so nothing changes it any more",
+        s.account_name(target)
+    )))
+}
+
+/// May these keys go through this door, as far as the rules let this device tell? With the rules
+/// that say yes.
+fn through(
+    s: &Store,
+    target: &str,
+    act: &str,
+    at: u64,
+    keys: &[KeyId],
+    door: &Validator,
+) -> Result<(bool, Vec<KeyId>), FileError> {
+    let says = s.ask(target, act, at);
+    match ruled_speaks(&s.world, &says, keys, door) {
+        Answer::Unknown => Err(cannot_tell(s, &says, |rules| {
+            Speakers::compute(&s.world, &[keys, rules].concat())
+                .speaks(&[keys, rules].concat(), door)
+        })),
+        answer => Ok((answer == Answer::Yes, willing(&says))),
+    }
+}
+
+/// The rules that say yes, named as voices beside the keys.
+fn willing(says: &Says) -> Vec<KeyId> {
+    says.iter()
+        .filter(|(_, a)| *a == Answer::Yes)
+        .map(|(v, _)| v.clone())
+        .collect()
+}
+
+/// The evidence for a statement with these rules speaking for it too.
+fn beside(ev: &[Signed], st: &Statement, rules: &[KeyId]) -> Vec<Signed> {
+    let mut out = ev.to_vec();
+    out.extend(rules.iter().map(|r| Signed {
+        key: r.clone(),
+        statement: st.clone(),
+    }));
+    out
 }
 
 /// Sign a statement with the acting keys and turn the signatures into model evidence.
@@ -330,15 +489,22 @@ fn open(dir: &std::path::Path, writes: bool) -> Result<Store, FileError> {
 
 /// Every change of law made at once goes through here: preview, sign a statement naming the
 /// exact new law, check it under the law in force (model `amendStatement`), record and save.
+///
+/// `module` says which document a module's grants now come from, or that it is gone. It is kept in
+/// the same step as the law.
 fn amend_with(
     s: &mut Store,
     target: &str,
     new_law: Law,
     who: &str,
     act: &str,
+    module: Option<(&str, Option<String>)>,
 ) -> Result<(), FileError> {
+    let at = now();
     let keys = s.speakers(who)?;
     let old = law_of(s, target)?;
+    check_law(&new_law)?;
+    may_move(s, target)?;
     println!("Preview of {act} on {}:", s.account_name(target));
     for l in preview(s, target, &new_law) {
         println!("{l}");
@@ -359,15 +525,37 @@ fn amend_with(
         seen: s.seen(target),
     };
     let (sigs, ev) = signed(s, &st, &keys)?;
-    match amend_statement_law(&s.world, 0, 0, DOMAIN, &ev, &st, &new_law) {
+    let says = s.ask(target, AMEND, at);
+    let change = |rules: &[KeyId]| {
+        amend_statement_law(
+            &s.world,
+            0,
+            0,
+            DOMAIN,
+            &beside(&ev, &st, rules),
+            &st,
+            &new_law,
+        )
+    };
+    if settle(s.world.rules(), &says, |rules| change(rules).is_some()) == Answer::Unknown {
+        return Err(cannot_tell(s, &says, |rules| change(rules).is_some()));
+    }
+    match change(&willing(&says)) {
         Some(next) => {
             let why = format!(
                 "speaks at the amend level ({})",
                 validator_text(&old.amend, &N(s))
             );
             s.world = next;
+            forget_changed_modules(s, target, &old);
+            if let (Some((name, digest)), Some(info)) = (module, s.accounts.get_mut(target)) {
+                match digest {
+                    Some(digest) => info.modules.insert(name.to_owned(), digest),
+                    None => info.modules.remove(name),
+                };
+            }
             let rev = s.world.law(target).map_or(0, |l| l.revision);
-            let e = s.commit(now(), st, sigs, true, why)?;
+            let e = s.commit(at, st, sigs, true, why)?;
             println!(
                 "Adopted. {} is now at revision {rev} (evidence #{}).",
                 s.account_name(target),
@@ -380,10 +568,26 @@ fn amend_with(
                 "changing this law asks for {}",
                 validator_text(&old.amend, &N(s))
             );
-            s.commit(now(), st, sigs, false, why.clone())?;
+            s.commit(at, st, sigs, false, why.clone())?;
             Err(FileError(format!("refused: {why}")))
         }
     }
+}
+
+/// Which document a module's grants came from is known only while they are what it asked for. When
+/// the law changed them any other way, by hand or after a wait, the note goes; and a module whose
+/// last grant went is out.
+fn forget_changed_modules(s: &mut Store, target: &str, old: &Law) {
+    let Some(new) = s.world.law(target).cloned() else { return };
+    let Some(info) = s.accounts.get_mut(target) else { return };
+    info.modules.retain(|name, _| {
+        let mark = mark(name);
+        let of = |law: &Law| -> Vec<Grant> {
+            let mine = law.grants.iter().filter(|g| g.id.starts_with(&mark));
+            mine.map(|g| Grant { since: 0, ..g.clone() }).collect()
+        };
+        of(old) == of(&new)
+    });
 }
 
 fn show(s: &Store, id: &str) {
@@ -397,13 +601,16 @@ fn show(s: &Store, id: &str) {
         short(id)
     );
     for l in Level::ALL {
+        if l == Level::Amend && !law.can_change() {
+            continue;
+        }
         println!("  {:<9} {}", l.name(), validator_text(law.validator(l), &n));
     }
     if !law.levels.is_empty() {
         let lv: Vec<String> = law
             .levels
             .iter()
-            .map(|(a, l)| format!("{a}={}", l.name()))
+            .map(|(a, l)| format!("{}={}", act_text(a), l.name()))
             .collect();
         println!(
             "  levels    {} (anything else: {})",
@@ -411,14 +618,14 @@ fn show(s: &Store, id: &str) {
             law.default_level.name()
         );
     }
-    if law.amend_delay > 0 || law.veto != Validator::Nobody {
+    if law.can_change() && (law.amend_delay > 0 || law.veto != Validator::Nobody) {
         println!(
             "  changes   wait {}s; may be cancelled by {}",
             law.amend_delay,
             validator_text(&law.veto, &n)
         );
     }
-    if law.recovery != Validator::Nobody {
+    if law.can_change() && law.recovery != Validator::Nobody {
         println!(
             "  recovery  {} may replace this law after {}s, unless cancelled",
             validator_text(&law.recovery, &n),
@@ -430,7 +637,7 @@ fn show(s: &Store, id: &str) {
     }
     for g in &law.grants {
         let mut extra = vec![];
-        if g.reach == Level::Sensitive {
+        if g.reach != Level::Use {
             extra.push("sensitive acts too".to_owned());
         }
         if g.pass_on {
@@ -445,20 +652,162 @@ fn show(s: &Store, id: &str) {
             format!(" ({})", extra.join(", "))
         };
         println!(
-            "  grant {}  {} may {}{extra}",
-            g.id,
+            "  grant {}  {} may {}{extra}{}",
+            word(&g.id),
             validator_text(&g.holder, &n),
-            g.acts.join(", ")
+            acts_text(&g.acts),
+            beyond(law, g)
         );
     }
     for p in s.proposals.iter().filter(|p| p.target == id) {
+        if p.revision != law.revision {
+            println!(
+                "  void      a change proposed at {} against revision {}: the law has moved since",
+                p.made_at, p.revision
+            );
+            continue;
+        }
         println!(
-            "  waiting   a change proposed at {} against revision {}, takes effect from {}",
+            "  waiting   a change proposed at {} against revision {}, takes effect {}",
             p.made_at,
             p.revision,
-            p.made_at.saturating_add(law.amend_delay)
+            from(p.made_at.saturating_add(if s.recovering.contains(id) {
+                law.recovery_delay
+            } else {
+                law.amend_delay
+            }))
         );
     }
+}
+
+fn read_module(path: &str) -> Result<(Module, serde_json::Value), FileError> {
+    let text = std::fs::read_to_string(path).map_err(|e| FileError(format!("{path}: {e}")))?;
+    let document = colophon_law::file::parse_json(&text)?;
+    Ok((Module::read(&document)?, document))
+}
+
+/// `--set RULE.FIELD=VALUE`, by rule. A value that reads as JSON is that; anything else is text.
+/// A rule's name may have dots in it, so the longest one the module brings is meant.
+fn settings(
+    a: &Args,
+    module: &Module,
+) -> Result<BTreeMap<String, serde_json::Map<String, serde_json::Value>>, FileError> {
+    let mut out: BTreeMap<String, serde_json::Map<_, _>> = BTreeMap::new();
+    for given in a.flags.get("--set").into_iter().flatten() {
+        let (name, value) = given
+            .split_once('=')
+            .ok_or_else(|| FileError(format!("--set takes RULE.FIELD=VALUE, got {given}")))?;
+        let (rule, field) = module
+            .rules
+            .keys()
+            .filter_map(|rule| Some((rule, name.strip_prefix(rule.as_str())?.strip_prefix('.')?)))
+            .max_by_key(|(rule, _)| rule.len())
+            .ok_or_else(|| {
+                FileError(format!("{} brings no rule that {name} is a setting of", module.name))
+            })?;
+        let value = colophon_law::file::parse_json(value).unwrap_or_else(|_| value.into());
+        out.entry(rule.clone())
+            .or_default()
+            .insert(field.to_owned(), value);
+    }
+    Ok(out)
+}
+
+/// What a grant gives beyond its acts, in words.
+fn powers(reach: Level, pass_on: bool) -> String {
+    let mut out = vec![];
+    if reach != Level::Use {
+        out.push("sensitive acts too");
+    }
+    if pass_on {
+        out.push("may pass it on");
+    }
+    if out.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", out.join(", "))
+    }
+}
+
+/// What a grant names and does not give, now.
+fn beyond(law: &Law, g: &Grant) -> String {
+    if !g.live(now()) {
+        return ", but it has ended".to_owned();
+    }
+    let not: Vec<String> = g.acts.iter().filter(|a| !g.reaches(law, a)).cloned().collect();
+    if not.is_empty() {
+        String::new()
+    } else {
+        format!(", but it does not reach {}", acts_text(&not))
+    }
+}
+
+/// From when something that waits can take effect.
+fn from(due: u64) -> String {
+    if due > LARGEST {
+        "never: its wait ends after the last time there is".to_owned()
+    } else {
+        format!("from {due}")
+    }
+}
+
+/// What a module brings, and what it asks for.
+fn module_text(m: &Module) -> String {
+    let mut out = format!("{} ({}): {}\n", m.name, short(&m.digest), m.about);
+    for ns in m.kinds.keys() {
+        out += &format!("  keeps records in {ns}\n");
+    }
+    for (name, rule) in &m.rules {
+        let readable = rule
+            .check()
+            .map_or_else(|e| format!(", which cannot be run here: {e}"), |()| String::new());
+        out += &format!("  brings the rule {name} ({}){readable}\n", short(rule.digest()));
+    }
+    for ask in &m.asks {
+        let held = if ask.rules.is_empty() {
+            String::new()
+        } else {
+            let rules = ask.rules.iter().map(|(name, settings)| set_text(name, settings));
+            format!(", held to {}", rules.collect::<Vec<_>>().join(" and "))
+        };
+        let more = powers(ask.reach, ask.pass_on);
+        out += &format!("  asks to do {}{more}{held}\n", acts_text(&ask.acts));
+    }
+    out
+}
+
+/// The modules this account has, with the digest of the document each came from if that is known.
+/// One that asks for nothing has no grant in the law, only its note here.
+fn modules_of(s: &Store, target: &str, law: &Law) -> BTreeMap<String, Option<String>> {
+    let mut out: BTreeMap<_, _> = installed(law).into_iter().map(|n| (n, None)).collect();
+    if let Some(info) = s.accounts.get(target) {
+        out.extend(info.modules.iter().map(|(n, d)| (n.clone(), Some(d.clone()))));
+    }
+    out
+}
+
+/// A module that changes nothing in the law leaves no change to wait for: only this device's note of
+/// which document it came from, or that it is gone. Whoever may change the law may do that.
+fn note_module(
+    s: &mut Store,
+    target: &str,
+    who: &str,
+    name: &str,
+    digest: Option<String>,
+) -> Result<(), FileError> {
+    let law = law_of(s, target)?;
+    let keys = s.speakers(who)?;
+    if !through(s, target, AMEND, now(), &keys, &law.amend)?.0 {
+        let asks = validator_text(&law.amend, &N(s));
+        return Err(FileError(format!("refused: that asks for {asks}")));
+    }
+    if let Some(info) = s.accounts.get_mut(target) {
+        match digest {
+            Some(digest) => info.modules.insert(name.to_owned(), digest),
+            None => info.modules.remove(name),
+        };
+    }
+    s.save()
 }
 
 fn fresh_grant_id(law: &Law) -> String {
@@ -485,6 +834,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             | ["resolve", ..]
             | ["check", ..]
             | ["accounts"]
+            | ["module", "read" | "list", ..]
             | ["account", "list"]
             | ["evidence"]
     );
@@ -578,9 +928,26 @@ fn run(a: &Args) -> Result<(), FileError> {
             let t = s.account(target)?;
             let keys = s.speakers(a.who()?)?;
             let law = law_of(&s, &t)?;
-            let at = now();
+            if !nameable(act) {
+                return Err(FileError(format!("no law can name the act {act:?}, so nobody may do it")));
+            }
+            let at = match a.flag("--at") {
+                Some(at) if *verb == "check" => at
+                    .parse()
+                    .ok()
+                    .filter(|at| *at <= LARGEST)
+                    .ok_or_else(|| FileError(format!("--at takes a unix time, at most {LARGEST}")))?,
+                Some(_) => return Err(FileError("an act is done now: --at is for check".into())),
+                None => now(),
+            };
             let live = s.world.at(at);
-            let answer = permits_because(&live, &keys, &t, act);
+            let says = s.ask(&t, act, at);
+            let because =
+                |rules: &[KeyId]| permits_because(&live, &[&keys, rules].concat(), &t, act);
+            if settle(live.rules(), &says, |rules| because(rules).is_some()) == Answer::Unknown {
+                return Err(cannot_tell(&s, &says, |rules| because(rules).is_some()));
+            }
+            let answer = because(&willing(&says));
             let why = match &answer {
                 Some(b) => because_text(&s, &law.at(at), b),
                 None => refusal_text(&s, &law, act),
@@ -593,6 +960,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                     seen: s.seen(&t),
                 };
                 let (sigs, ev) = signed(&s, &st, &keys)?;
+                let ev = beside(&ev, &st, &willing(&says));
                 let ok = permits_statement(&s.world, at, DOMAIN, &ev, &st);
                 debug_assert_eq!(ok, answer.is_some());
                 let e = s.commit(at, st, sigs, ok, why.clone())?;
@@ -643,19 +1011,24 @@ fn run(a: &Args) -> Result<(), FileError> {
                 cap: None,
                 budget: None,
             });
-            amend_with(&mut s, &t, law, a.who()?, "grant")?;
+            amend_with(&mut s, &t, law, a.who()?, "grant", None)?;
         }
         ["revoke", target, hold] => {
             let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
-            let h = holder(&s, hold)?;
-            let mut law = law_of(&s, &t)?;
-            let before = law.grants.len();
-            law.grants.retain(|g| g.holder != h);
-            if law.grants.len() == before {
+            let gone = match holder(&s, hold)? {
+                // at whatever level it was let in
+                Validator::Account(id, _) => Level::ALL.map(|l| Validator::Account(id.clone(), l)).to_vec(),
+                key => vec![key],
+            };
+            let before = law_of(&s, &t)?;
+            let law = gone
+                .iter()
+                .fold(before.clone(), |law, gone| without_holder(&law, gone).unwrap_or(law));
+            if law == before {
                 return Err(FileError(format!("{hold} holds no grant on {target}")));
             }
-            amend_with(&mut s, &t, law, a.who()?, "revoke")?;
+            amend_with(&mut s, &t, law, a.who()?, "revoke", None)?;
         }
         ["level", target, act, lvl] => {
             let mut s = open(&dir, writes)?;
@@ -665,7 +1038,61 @@ fn run(a: &Args) -> Result<(), FileError> {
             })?;
             let mut law = law_of(&s, &t)?;
             law.levels.insert((*act).into(), l);
-            amend_with(&mut s, &t, law, a.who()?, "level")?;
+            amend_with(&mut s, &t, law, a.who()?, "level", None)?;
+        }
+        ["module", "read", path] => print!("{}", module_text(&read_module(path)?.0)),
+        ["module", "list", target] => {
+            let s = open(&dir, writes)?;
+            let t = s.account(target)?;
+            let law = law_of(&s, &t)?;
+            for (name, digest) in modules_of(&s, &t, &law) {
+                println!("{name} ({})", digest.map_or("unknown document".into(), |d| short(&d)));
+                let mark = mark(&name);
+                for g in law.grants.iter().filter(|g| g.id.starts_with(&mark)) {
+                    let more = powers(g.reach, g.pass_on);
+                    println!("  {} may {}{more}{}", validator_text(&g.holder, &N(&s)), acts_text(&g.acts), beyond(&law, g));
+                }
+            }
+        }
+        ["module", "install", target, path] => {
+            let mut s = open(&dir, writes)?;
+            let t = s.account(target)?;
+            let law = law_of(&s, &t)?;
+            let (module, document) = read_module(path)?;
+            let actor = match a.flag("--for") {
+                Some(who) => holder(&s, who)?,
+                None => return Err(FileError("say who does what it asks for with --for".into())),
+            };
+            let grants = module
+                .grants(&actor, &settings(a, &module)?)
+                .map_err(|e| FileError(e.0))?;
+            print!("{}", module_text(&module));
+            let there = modules_of(&s, &t, &law).contains_key(&module.name);
+            let next = with_module(&law, &module.mark(), grants).map_err(|e| FileError(e.0))?;
+            s.keep_module(&document)?;
+            if law.stays(&next) {
+                note_module(&mut s, &t, a.who()?, &module.name, Some(module.digest.clone()))?;
+                println!("Installed {}. The law stays as it is.", module.name);
+                return Ok(());
+            }
+            let act = if there { "upgrade" } else { "install" };
+            let from = Some((module.name.as_str(), Some(module.digest.clone())));
+            amend_with(&mut s, &t, next, a.who()?, act, from)?;
+        }
+        ["module", "remove", target, name] => {
+            let mut s = open(&dir, writes)?;
+            let t = s.account(target)?;
+            let law = law_of(&s, &t)?;
+            if !modules_of(&s, &t, &law).contains_key(*name) {
+                return Err(FileError(format!("{target} has no module {name}")));
+            }
+            let next = without_module(&law, &mark(name)).map_err(|e| FileError(e.0))?;
+            if law.stays(&next) {
+                note_module(&mut s, &t, a.who()?, name, None)?;
+                println!("Removed {name}. It had no grants, so the law stays as it is.");
+                return Ok(());
+            }
+            amend_with(&mut s, &t, next, a.who()?, "remove", Some((name, None)))?;
         }
         ["draft", target, rest @ ..] => {
             let s = open(&dir, writes)?;
@@ -692,6 +1119,9 @@ fn run(a: &Args) -> Result<(), FileError> {
                 println!("{l}");
             }
             let old = law_of(&s, &t)?;
+            if !old.can_change() {
+                return Ok(());
+            }
             println!(
                 "Adopting it asks for {}{}.",
                 validator_text(&old.amend, &N(&s)),
@@ -707,7 +1137,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             let t = s.account(target)?;
             let new_law =
                 read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
-            amend_with(&mut s, &t, new_law, a.who()?, "adopt")?;
+            amend_with(&mut s, &t, new_law, a.who()?, "adopt", None)?;
         }
         [verb @ ("propose" | "propose-recovery"), target, path] => {
             let rec = *verb == "propose-recovery";
@@ -717,6 +1147,8 @@ fn run(a: &Args) -> Result<(), FileError> {
                 read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
             let keys = s.speakers(a.who()?)?;
             let old = law_of(&s, &t)?;
+            check_law(&new_law)?;
+            may_move(&s, &t)?;
             for l in preview(&s, &t, &new_law) {
                 println!("{l}");
             }
@@ -733,11 +1165,16 @@ fn run(a: &Args) -> Result<(), FileError> {
             } else {
                 (&old.amend, old.amend_delay)
             };
+            let act = if rec { RECOVER } else { AMEND };
+            let (_, rules) = through(&s, &t, act, at, &keys, door)?;
+            let voices = [keys.clone(), rules].concat();
             let made = if rec {
-                propose_recovery(&s.world, at, &keys, &t, new_law)
+                propose_recovery(&s.world, at, &voices, &t, new_law)
             } else {
-                propose(&s.world, at, &keys, &t, new_law)
-            };
+                propose(&s.world, at, &voices, &t, new_law)
+            }
+            // What was signed is kept. The rules are asked again when the change takes effect.
+            .map(|p| Proposal { keys, ..p });
             match made {
                 Some(p) => {
                     let when = p
@@ -758,9 +1195,9 @@ fn run(a: &Args) -> Result<(), FileError> {
                         st,
                         sigs,
                         true,
-                        format!("{what} proposed; takes effect from {when} unless cancelled"),
+                        format!("{what} proposed; takes effect {} unless cancelled", from(when)),
                     )?;
-                    println!("Proposed a {what}. It can take effect from {when} (in {delay}s). Until then {} or the veto ({}) may cancel it.", validator_text(&old.amend, &N(&s)), validator_text(&old.veto, &N(&s)));
+                    println!("Proposed a {what}. It can take effect {} (in {delay}s). Until then {} or the veto ({}) may cancel it.", from(when), validator_text(&old.amend, &N(&s)), validator_text(&old.veto, &N(&s)));
                 }
                 None => {
                     let why = format!(
@@ -792,14 +1229,27 @@ fn run(a: &Args) -> Result<(), FileError> {
             let sigs = s.sign(&st, &p.keys)?;
             let at = now();
             let rec = s.recovering.contains(&t);
-            let done = if rec {
-                recover(&s.world, at, &p)
-            } else {
-                enact(&s.world, at, &p)
+            let says = s.ask(&t, if rec { RECOVER } else { AMEND }, at);
+            let take = |rules: &[KeyId]| {
+                let p = Proposal {
+                    keys: [&p.keys, rules].concat(),
+                    ..p.clone()
+                };
+                if rec {
+                    recover(&s.world, at, &p)
+                } else {
+                    enact(&s.world, at, &p)
+                }
             };
+            if settle(s.world.rules(), &says, |rules| take(rules).is_some()) == Answer::Unknown {
+                return Err(cannot_tell(&s, &says, |rules| take(rules).is_some()));
+            }
+            let done = take(&willing(&says));
             match done {
                 Some(next) => {
+                    let old = law_of(&s, &t)?;
                     s.world = next;
+                    forget_changed_modules(&mut s, &t, &old);
                     s.proposals.retain(|q| q.target != t);
                     s.proposed_in.remove(&t);
                     s.recovering.remove(&t);
@@ -823,19 +1273,24 @@ fn run(a: &Args) -> Result<(), FileError> {
                 }
                 None => {
                     let law = law_of(&s, &t)?;
-                    let why = if law.revision != p.revision {
-                        "the law moved since it was proposed (cancelled or changed)".to_owned()
+                    let (door, delay) = if rec {
+                        (&law.recovery, law.recovery_delay)
                     } else {
+                        (&law.amend, law.amend_delay)
+                    };
+                    let due = p.made_at.saturating_add(delay);
+                    let why = if law.revision != p.revision {
+                        "refused: the law moved since it was proposed (cancelled or changed)".to_owned()
+                    } else if at < due {
+                        format!("not yet: it can take effect {}", from(due))
+                    } else {
+                        // Its wait is over, so waiting longer is no answer.
                         format!(
-                            "its delay ends at {}",
-                            p.made_at.saturating_add(if rec {
-                                law.recovery_delay
-                            } else {
-                                law.amend_delay
-                            })
+                            "refused: this change asks for {}, and that is not so now",
+                            validator_text(door, &N(&s))
                         )
                     };
-                    return Err(FileError(format!("not yet: {why}")));
+                    return Err(FileError(why));
                 }
             }
         }
@@ -849,15 +1304,31 @@ fn run(a: &Args) -> Result<(), FileError> {
                 what: What::Act("cancel".into()),
                 seen: s.seen(&t),
             };
+            let law = law_of(&s, &t)?;
+            may_move(&s, &t)?;
             let (sigs, _) = signed(&s, &st, &keys)?;
-            match cancel(&s.world, &keys, &t) {
+            let at = now();
+            let mut voices = keys.clone();
+            let mut unsure = None;
+            for (door, act) in [(&law.amend, AMEND), (&law.veto, VETO)] {
+                match through(&s, &t, act, at, &keys, door) {
+                    Ok((true, rules)) => voices.extend(rules),
+                    Ok((false, _)) => {}
+                    Err(why) => unsure = Some(why),
+                }
+            }
+            let done = cancel(&s.world, &voices, &t);
+            if let (None, Some(unsure)) = (&done, unsure) {
+                return Err(unsure);
+            }
+            match done {
                 Some(next) => {
                     s.world = next;
                     s.proposals.retain(|q| q.target != t);
                     s.proposed_in.remove(&t);
                     s.recovering.remove(&t);
                     s.commit(
-                        now(),
+                        at,
                         st,
                         sigs,
                         true,
@@ -872,7 +1343,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                         validator_text(&law.amend, &N(&s)),
                         validator_text(&law.veto, &N(&s))
                     );
-                    s.commit(now(), st, sigs, false, why.clone())?;
+                    s.commit(at, st, sigs, false, why.clone())?;
                     return Err(FileError(format!("refused: {why}")));
                 }
             }
@@ -898,7 +1369,8 @@ fn run(a: &Args) -> Result<(), FileError> {
                 let ids: Vec<AccountId> = s.world.accounts.keys().cloned().collect();
                 for e in colophon_law::model::graph(&s.world, &ids) {
                     let src = match e.source {
-                        Source::Key(k) => s.key_name(&k),
+                        Source::Key(k) => key_text(&k, &N(&s)),
+                        Source::Rule(r) => rule_text(&r, &N(&s)),
                         Source::Account(x, Level::Use) => s.account_name(&x),
                         Source::Account(x, l) => format!("{} at {}", s.account_name(&x), l.name()),
                     };
@@ -906,7 +1378,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                         Reason::Level(l) => l.name().to_owned(),
                         Reason::Grant { acts, pass_on } => format!(
                             "grant {}{}",
-                            acts.join(","),
+                            acts_text(&acts),
                             if pass_on { " (pass on)" } else { "" }
                         ),
                         Reason::Recovery => "recovery".to_owned(),

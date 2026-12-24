@@ -35,13 +35,17 @@
     },
     {
       "name": "library-law",
-      "command": "cargo test --locked -p colophon-law",
+      "command": "cargo test --locked -p colophon-law -p colophon-rules",
       "timeoutMs": 600000,
       "definedBy": [
         "checks.json",
         "crates/colophon-law/Cargo.toml",
         "crates/colophon-law/tests/",
         "crates/colophon-law/conformance/",
+        "crates/colophon-law/examples/",
+        "crates/colophon-rules/Cargo.toml",
+        "crates/colophon-rules/tests/",
+        "crates/colophon-rules/conformance/",
         "Cargo.toml",
         "Cargo.lock",
         ".cargo/"

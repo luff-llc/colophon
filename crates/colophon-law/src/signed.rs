@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 
 use crate::admission::{admitted_may, may_let_in, Admission};
 use crate::evidence::{law_digest, verify_bytes};
-use crate::file::{err, name, nat, obj, only_fields, parse_statement, statement_json, FileError};
+use crate::file::{as_is, err, name, nat, obj, only_fields, parse_statement, statement_json, FileError};
 use crate::leaving::{may_leave, permits_joint, Departure, JointStatement, LeaveStatement};
 use crate::model::{
     amend_now, amend_statement_at, enact, keys_for, permits_statement, recover, AccountId, Act,
@@ -109,7 +109,7 @@ impl Signable {
                 parts: list(m, "parts", |p| {
                     let p = obj(p, "a part")?;
                     only_fields(p, &["target", "act"], "a part")?;
-                    Ok((text(p, "target")?, text(p, "act")?))
+                    Ok((text(p, "target")?, as_is(&text(p, "act")?)?))
                 })?,
                 seen: seen(m)?,
             }));
@@ -186,7 +186,7 @@ impl Signable {
 
     /// The exact bytes a key signs.
     pub fn bytes(&self) -> Vec<u8> {
-        self.to_json().to_string().into_bytes()
+        crate::file::canonical(&self.to_json()).into_bytes()
     }
 }
 
