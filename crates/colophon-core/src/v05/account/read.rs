@@ -1423,15 +1423,14 @@ impl Account {
         )
     }
 
+    /// A part with an epoch this member was given the wrong key for is not read at all: what is
+    /// left would look whole, and leave out everything that epoch holds.
     fn notreadable(&self, namespace: &str) -> Option<Denial> {
-        if self.d.folded.contains_key(namespace) {
-            None
-        } else {
-            Some(Denial::new(
-                "notReadable",
-                self.wrong_share(namespace).unwrap_or("The namespace key has not been unlocked"),
-            ))
-        }
+        let why = self.wrong_share(namespace).or_else(|| {
+            let folded = self.d.folded.contains_key(namespace);
+            (!folded).then_some("The namespace key has not been unlocked")
+        });
+        why.map(|why| Denial::new("notReadable", why))
     }
 
     /// The folded namespace and the evidence for it: admitted operations in fold order, held

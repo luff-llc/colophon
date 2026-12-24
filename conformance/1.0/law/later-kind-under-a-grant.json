@@ -29,6 +29,10 @@
       "signature": "hsKk5TrPOr2QhINfM5josSroUUCfvjzAneRXc0Zxaem3mvJAe1W234ozkaHRg1OTbUXo4rNW5y85Ct3E1pwtVw=="
     },
     {
+      "body": "eyJieSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMToxMFoiLCJraW5kIjo3LCJsYXRlciI6dHJ1ZSwicHJldmlvdXMiOiJhZTM0YmQ0NGQ4NjJlZmU4MTE3NTBkM2Q5Njg2NjI3ODkwZDY5ZDBlMDFlMjU3ZWEwMjM2ZGQ0Y2ViYTNiOTZmIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9hdXRob3JpdHkvNiIsInNlcSI6M30=",
+      "signature": "jeqn2IDbi/ma+1ycFavhZYIqroqModJbw08GeEjWfvsxuFEqJaMKotjX3T+5PVrwkWXUyJmaL79jL325Tps3hw=="
+    },
+    {
       "body": "eyJieSI6IjdhMTRiNDNkNGU5MDEwZTc5ODdkODZlYzA1NGYwZDc5IiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMToyMFoiLCJraW5kIjoiY2F0YWxvZy5tb3ZlIiwibGF0ZXIiOnRydWUsInByZXZpb3VzIjoiYWUzNGJkNDRkODYyZWZlODExNzUwZDNkOTY4NjYyNzg5MGQ2OWQwZTAxZTI1N2VhMDIzNmRkNGNlYmEzYjk2ZiIsInByb3RvY29sIjoiY29sb3Bob24vYXV0aG9yaXR5LzYiLCJzZXEiOjN9",
       "cosignatures": [
         {
@@ -110,7 +114,8 @@
       "5e52fb41eaf8434db7cfab5424af4171514f20709141c731b6060818420725f1": "malformed",
       "98b207474a4b209db3589ef3e031e6be65544979db9d48a6062315c5f26ad0cd": "badSignature",
       "b2da2b953b6831c64d0386158aaec636dfeadf818beeda17252fb8b5d98d4dd2": "badSignature",
-      "b7cfaa581707c6da0a0c075e61fa679dc9dd8ba2509b35ba58b078bef82119fa": "malformed"
+      "b7cfaa581707c6da0a0c075e61fa679dc9dd8ba2509b35ba58b078bef82119fa": "malformed",
+      "ef8782cdaa587e88d397342dcdb0652a8eb94e65f849d4b1abce2e11de5b9c86": "malformed"
     },
     "waiting": []
   },

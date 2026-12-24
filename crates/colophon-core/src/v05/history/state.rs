@@ -984,7 +984,9 @@ impl State {
     }
     pub(super) fn primary_home(&self) -> Option<String> {
         if self.is_v1() {
-            let current = self.current_homes();
+            // As of the last entry, as every question about who is in is asked.
+            let mut current = self.current_homes();
+            current.retain(|m| m.expires_ms.is_none_or(|end| self.last_issued_ms() <= end));
             return colophon_law::modules::places::ordering(self.law_in_force())
                 .find(|id| current.iter().any(|m| m.request.member_id() == *id))
                 .map(str::to_owned);
@@ -2942,10 +2944,15 @@ pub(super) fn retired_in_v1(s: &State, e: &Entry) -> bool {
     s.is_v1() && check_kept_in_v1(s, e).is_err()
 }
 
-fn check_issued<T>(result: Step<T>, issued: i64, now_ms: i64) -> Step<T> {
-    if issued > now_ms.saturating_add(60 * SEC)
-        && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
-    {
+/// What an entry dated ahead of this clock waits for. In a 1.0 library one that would be set aside
+/// is set aside at once, whatever its date.
+fn check_issued<T>(s: &State, e: &Entry, result: Step<T>, now_ms: i64) -> Step<T> {
+    let stands = match &result {
+        Ok(_) => true,
+        Err(Outcome::Fail(Failure::NewerFormat(_))) => !s.is_v1() || permits_unknown_kind(s, e),
+        Err(_) => false,
+    };
+    if stands && e.issued > now_ms.saturating_add(60 * SEC) {
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     result
@@ -2986,7 +2993,7 @@ pub(crate) fn apply(
             Immediate::Folded(next) => *next,
         }),
     };
-    let mut n = check_issued(result, e.issued, now_ms)?;
+    let mut n = check_issued(s, e, result, now_ms)?;
     finish_entry(s, &mut n, e)?;
     Ok(n)
 }
@@ -3011,7 +3018,7 @@ pub(super) fn apply_in_place(
         return Ok(());
     }
     check_entry_header(s, e)?;
-    let plan = check_issued(prepare_immediate(s, e), e.issued, now_ms)?;
+    let plan = check_issued(s, e, prepare_immediate(s, e), now_ms)?;
     let Immediate::Update(change, rate) = plan else {
         unreachable!("linear immediate entry has a prepared update");
     };
@@ -4864,6 +4871,19 @@ fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> 
                 Some(i)
             } else if !homes.is_empty() && cy >= quorum && cx == 0 {
                 Some(j)
+            } else if s.is_v1() {
+                // Nobody signs an enactment, so none can stop the library by standing beside
+                // another entry. Against a signed one it counts only where a home covers it, and
+                // of two the earlier stands.
+                match (x.is_enactment(), y.is_enactment()) {
+                    (true, false) if cx == 0 => Some(j),
+                    (false, true) if cy == 0 => Some(i),
+                    (true, true) => {
+                        let earlier = (x.issued, &x.env.digest) < (y.issued, &y.env.digest);
+                        Some(if earlier { i } else { j })
+                    }
+                    _ => None,
+                }
             } else {
                 None
             }

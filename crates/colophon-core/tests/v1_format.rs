@@ -18,10 +18,12 @@
 mod kit;
 #[path = "v1_format/cases.rs"]
 mod cases;
+#[path = "v1_format/damage.rs"]
+mod damage;
 
 use colophon_core::imports::{read_batch, Written};
 use colophon_core::v05::encoding::{bounds, parse_date};
-use colophon_core::v05::history::law::{enact_body, VerifiedLibraries};
+use colophon_core::v05::history::law::{enact_body, VerifiedLibraries, OPERATIONS};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
 use colophon_core::v05::records::RecordAuthority;
 use colophon_core::v05::vault::EcdhOutput;
@@ -247,6 +249,19 @@ fn a_known_kind_with_a_field_nobody_has_is_set_aside() {
 }
 
 #[test]
+fn a_request_that_someone_carried_has_the_check_listed() {
+    use colophon_core::v05::pairing;
+    let listed = &format()["requestCheck"];
+    assert_eq!(listed["label"].as_str().unwrap().as_bytes(), pairing::CHECK_LABEL);
+    assert_eq!(listed["alphabet"].as_str().unwrap().as_bytes(), pairing::CHECK_ALPHABET);
+    for v in listed["values"].as_array().unwrap() {
+        let library = colophon_core::v05::ids::AccountId::parse(v["library"].as_str().unwrap()).unwrap();
+        let signing = colophon_core::v05::encoding::decode_base64(v["signing"].as_str().unwrap(), 65).unwrap();
+        assert_eq!(pairing::request_check(&library, &signing).unwrap(), v["check"], "{v}");
+    }
+}
+
+#[test]
 fn the_bounds_listed_are_the_bounds_read() {
     let b = &format()["bounds"];
     for (name, value) in [
@@ -257,10 +272,16 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("foundingNonce", colophon_core::v05::history::law::MAX_NONCE_BYTES as u64),
         ("retainedHeads", colophon_core::v05::history::law::MAX_RETAINED_HEADS as u64),
         ("largestInteger", bounds::MAX_INTEGER),
+        ("namespaces", colophon_core::v05::history::MAX_NAMESPACES as u64),
     ] {
         assert_eq!(b[name], value, "{name}");
     }
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+    let operations: serde_json::Map<String, Value> = OPERATIONS
+        .iter()
+        .map(|(name, required, optional)| ((*name).into(), json!({"required": required, "optional": optional})))
+        .collect();
+    assert_eq!(format()["lawEntry"]["operations"], Value::Object(operations));
 }
 
 #[test]

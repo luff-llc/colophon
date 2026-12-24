@@ -824,6 +824,15 @@ impl Session {
         Ok(true)
     }
 
+    /// The first current home that this exchange has not visited.
+    fn next_home(&self, visited: &[String]) -> Option<String> {
+        self.engine
+            .exchange_homes()
+            .into_iter()
+            .find(|h| !h.endpoints.is_empty() && !visited.contains(&h.id))
+            .map(|h| h.id)
+    }
+
     fn exchange(&mut self, env: &mut Env) -> CliResult<Synced> {
         let now = env.now();
         self.engine.advance(now)?;
@@ -841,14 +850,8 @@ impl Session {
                 ((until - now) as u64).div_ceil(1000),
             ));
         }
-        let homes: Vec<String> = self
-            .engine
-            .exchange_homes()
-            .into_iter()
-            .filter(|h| !h.endpoints.is_empty())
-            .map(|h| h.id)
-            .collect();
-        if homes.is_empty() {
+        let mut visited: Vec<String> = Vec::new();
+        if self.next_home(&visited).is_none() {
             return Err(CliError::refused(
                 "unavailable",
                 "This library has no home yet, so there is nothing to sync with. Add one with \
@@ -856,10 +859,12 @@ impl Session {
             ));
         }
         let mut outcome = Ok(());
-        'homes: for home in &homes {
+        // A home learned from another one is visited in the same exchange: until then this
+        // member hasn't read everything the library has.
+        'homes: while let Some(home) = self.next_home(&visited) {
             let (mut n, mut long) = (0, 0);
             loop {
-                let pass = self.pass(env, home, &mut out);
+                let pass = self.pass(env, &home, &mut out);
                 if self.engine.stopped().is_some() {
                     break 'homes;
                 }
@@ -882,6 +887,7 @@ impl Session {
                     }
                 }
             }
+            visited.push(home);
         }
         if self.engine.stopped().is_some() {
             out.stopped = self.engine.status().detail;

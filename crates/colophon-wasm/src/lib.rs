@@ -3,6 +3,8 @@
 #![deny(unsafe_code)]
 mod server_calls;
 pub use server_calls::*;
+mod tiers;
+pub use tiers::*;
 /// The 0.5 exports, sharing their sources with the native crate.
 pub mod v05;
 

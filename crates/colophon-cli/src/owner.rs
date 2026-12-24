@@ -56,6 +56,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         "approve" | "revoke" | "access" | "keys" | "kinds" | "accept" | "decline" | "namespace"
         | "write" | "fill" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
         "members" => first == Some("link"),
+        "tier" => rest.iter().filter(|a| !a.starts_with('-')).count() > 1,
         "changes" => first == Some("refuse"),
         "cosign" => !rest.is_empty() && !rest.iter().any(|a| a == "--dry-run"),
         "home" => first != Some("list"),
@@ -204,6 +205,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             let mut s = requests_session(env, wanted)?;
             crate::requests::run(env, &mut s, rest)
         }
+        "tier" => {
+            let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
+            crate::tiers::cli(env, wanted, &o.positionals, o.yes())
+        }
         "read" => read_namespace(env, wanted, rest),
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
@@ -321,14 +326,18 @@ fn namespaces(v: &str) -> CliResult<Vec<String>> {
 }
 
 /// The library key's and the device's directories, for the one library this directory owns
-/// (or the one `--as <account>/…` names).
+/// (or the one the key `--as` names is in).
 pub(crate) fn dirs(env: &Env, wanted: Option<&str>) -> CliResult<(MemberDir, MemberDir)> {
-    let account = wanted.and_then(|w| w.split_once('/')).map(|(a, _)| a);
     let all = list_members(&env.root)?;
-    let owners: Vec<&MemberDir> = all
-        .iter()
-        .filter(|m| m.name == OWNER && account.is_none_or(|a| m.account.starts_with(a)))
-        .collect();
+    let named = |m: &MemberDir| match wanted.map(|w| w.split_once('/').ok_or(w)) {
+        None => true,
+        Some(Ok((account, _))) => m.account.starts_with(account),
+        Some(Err(name)) => {
+            !all.iter().any(|k| k.name == name)
+                || all.iter().any(|k| k.name == name && k.account == m.account)
+        }
+    };
+    let owners: Vec<&MemberDir> = all.iter().filter(|m| m.name == OWNER && named(m)).collect();
     let owner = match owners.as_slice() {
         [one] => (*one).clone(),
         [] => {
@@ -791,7 +800,8 @@ fn create(
         if !homeless {
             appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
         }
-        if spaces.iter().any(|ns| ns == names::NAMESPACE) {
+        // Both hold records only an owner's member may write.
+        if spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(&mut owner, member)?;
         }
@@ -1207,16 +1217,16 @@ pub(crate) fn prepare_device(
     .store(dir)
 }
 
-/// Endorse this importer's display-name writes under the library's ordinary control rule.
-pub(crate) fn link_importer(owner: &mut Session, member: &str) -> CliResult<()> {
+/// Endorse this member's writes to controller-only records (display names, tiers) under the
+/// library's ordinary control rule. The waiting change's ID when the law holds it.
+pub(crate) fn link_importer(owner: &mut Session, member: &str) -> CliResult<Option<String>> {
     let account = owner.engine.account();
     let proof = account.begin_member_link_proof(
         account.id().as_str(), member, owner.member.home.trim_end_matches('/'),
     )?;
     let bytes = owner.sign_artifact(proof)?;
     let proof = strict_parse(&bytes)?;
-    owner.act_by_law("member.link", &json!({"proof": proof}))?;
-    Ok(())
+    owner.act_by_law("member.link", &json!({"proof": proof}))
 }
 
 /// Give an admitted importer the epoch shares its grant did not carry.
@@ -2365,7 +2375,7 @@ fn namespaces_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
 /// `namespace add <name> --kinds <file>`: declare a namespace with its kind documents, then
 /// give this machine's device write on it in place (a widen): the same device and key.
 /// Every step looks at what the library already holds, so the command can be run again.
-fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+pub(crate) fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--kinds"], &[])?;
     let [verb, name] = o.positionals.as_slice() else {
         return Err(usage("namespace add <name> [--kinds <file>]"));
@@ -2412,6 +2422,7 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
         .flatten()
         .find(|d| d["namespace"] == name.as_str())
         .cloned();
+    let catalog = colophon_core::catalog::namespace(name);
     let kinds = match (found, kinds) {
         (Some(d), Some(k)) if d["kinds"] != Value::Array(k.clone()) => {
             return Err(CliError::refused(
@@ -2420,15 +2431,16 @@ fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRes
             ))
         }
         (Some(d), _) => d["kinds"].as_array().cloned().unwrap_or_default(),
-        (None, None) if crate::modules().module(name).is_none() => {
+        (None, None) if crate::modules().module(name).is_none() && catalog.is_none() => {
             return Err(usage(format!(
                 "this library doesn't keep {} yet, and this program has no built-in kinds for it: pass --kinds <file> with its kind documents",
                 crate::words::part(name)
             )))
         }
-        // A built-in namespace is declared with no kind documents: its module is the kinds.
+        // A built-in namespace is declared with no kind documents: its module is the kinds. A
+        // catalog namespace brings its own.
         (None, kinds) => {
-            let kinds = kinds.unwrap_or_default();
+            let kinds = kinds.or_else(|| catalog.map(|n| n.kinds())).unwrap_or_default();
             let me = owner.id().to_string();
             let decl = colophon_core::v05::write::records::NamespaceDeclaration {
                 namespace: name.clone(),
@@ -3359,6 +3371,11 @@ fn linked_person(env: &mut Env, s: &Session, member: &str) -> CliResult<Option<V
     let Some(proof) = s.engine.account().member_link_proof(member).cloned() else {
         return Ok(None);
     };
+    // A proof under this library's own key marks a device of its owner (it may write what only
+    // controllers write), not another person's: the history already here admitted it.
+    if MemberLink::parse(&proof).is_ok_and(|l| l.person.as_str() == s.member.account) {
+        return Ok(None);
+    }
     let link = verify_link_at_home(env, &proof)?;
     if link.project.as_str() != s.member.account || link.member != member {
         return Err(CliError::refused(

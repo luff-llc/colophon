@@ -163,6 +163,7 @@ pub fn cases(out: &mut Out) {
 
     one_after_the_other(out);
     with_who_the_change_ends(out);
+    a_watcher_keeps_its_grants(out);
 }
 
 /// Members `first` and `second` hold the grant "hands" together: either alone may use it.
@@ -207,6 +208,41 @@ impl Two {
         c.members.extend([self.first.id.clone(), self.second.id.clone()]);
         (c, home)
     }
+}
+
+/// An owner's or watcher's other grants, once it is no member and a change that waited is in force.
+fn a_watcher_keeps_its_grants(out: &mut Out) {
+    let who = two();
+    let rules = json!({"recovery": key(&*B), "recoveryDelay": 100, "veto": key(&who.first)});
+    let title = "A change that waited takes nothing from a watcher that is no longer a member";
+    let (mut c, home) = who.library(title, rules, vec![descriptor(&*B, "Recovery")]);
+    let wanted = c.next(json!({"recoveryDelay": 200}));
+    let p = c.sign(&c.change("proposeRecovery", &wanted, sg![B], 80));
+    c.accept(p.clone());
+    c.receipts.push(c.receipt(&home, &p, 90));
+    goes(&mut c, &who.first, 120);
+    let env = c.enact(&p, 210);
+    c.installed(env, &wanted);
+    c.answer(sg![who.first], "publish", 220, true);
+    c.answer(sg![who.first], "member", 220, false);
+    c.write(out, "end-a-watcher-then-change");
+
+    // The change itself takes the key out of the law's rules, so it is out like anyone.
+    let title = "A change that waited ends the grants of a watcher that it makes one no longer";
+    let rules = json!({"recovery": key(&*B), "recoveryDelay": 100, "veto": key(&who.first)});
+    let (mut c, home) = who.library(title, rules, vec![descriptor(&*B, "Recovery")]);
+    let mut wanted = c.next(json!({"veto": "nobody"}));
+    wanted["grants"].as_array_mut().unwrap().iter_mut().filter(|g| g["id"] == "hands")
+        .for_each(|g| g["holder"] = key(&who.first));
+    let p = c.sign(&c.change("proposeRecovery", &wanted, sg![B], 80));
+    c.accept(p.clone());
+    c.receipts.push(c.receipt(&home, &p, 90));
+    goes(&mut c, &who.first, 120);
+    let env = c.enact(&p, 210);
+    c.installed(env, &wanted);
+    c.ended.push((c.id(), "hands".into(), 3));
+    c.answer(sg![who.first], "publish", 220, false);
+    c.write(out, "end-then-change-ends-a-watcher");
 }
 
 fn for_a_day() -> Value {

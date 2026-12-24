@@ -15,7 +15,7 @@ mod support;
 use colophon_core::v05::account::{AccessRequest, Change};
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::pairing::{
-    scanned_request, ConfirmedPairing, ExistingWaiting, FailureLimiter, Joiner, PairingAbort,
+    check_of_request, relayed_request, request_check, scanned_request, ConfirmedPairing, ExistingWaiting, FailureLimiter, Joiner, PairingAbort,
     PermitRefused, QrJoiner, QrPayload, ScannedQr, CONFIRMED_PAIRING_LIFETIME_MS,
 };
 use colophon_core::v05::write::authority::TransitionRule;
@@ -357,6 +357,27 @@ fn a_scanned_request_must_verify_and_name_the_account() {
         .unwrap_err(),
         PairingAbort::InvalidRequest
     );
+}
+
+#[test]
+fn a_relayed_request_approves_only_once_its_check_is_confirmed() {
+    let (f, _m, req) = with_request();
+    let now = f.account.now_ms();
+    let permit = || FailureLimiter::new().permit(now).unwrap();
+    let code = relayed_request(f.account.id(), &req.raw, permit()).unwrap();
+    // The joining device makes the same of its own key and the library it was told.
+    assert_eq!(code.digits(), check_of_request(&req.raw).unwrap());
+    // A home that swaps in its own request, or answers for another library, shows another check.
+    let other = create_v(&["notes"], 4);
+    let signing = colophon_core::v05::members::Request::parse(&req.raw, true).unwrap().signing;
+    assert_eq!(code.digits(), request_check(f.account.id(), &signing).unwrap());
+    assert_ne!(code.digits(), request_check(other.account.id(), &signing).unwrap());
+    assert_eq!(
+        relayed_request(other.account.id(), &req.raw, permit()).unwrap_err(),
+        PairingAbort::WrongAccount
+    );
+    let scanned = scanned_request(f.account.id(), &req.raw, permit()).unwrap();
+    assert_eq!(code.confirm(), scanned);
 }
 
 #[test]

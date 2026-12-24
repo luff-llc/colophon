@@ -491,11 +491,50 @@ pub(super) struct Constitution {
     put_out: BTreeMap<String, u64>,
 }
 
+const VOTE: &[&str] = &["keys", "evidence", "statement"];
+const CHANGE: &[&str] = &["law", "keys", "evidence", "statement"];
+const CARRIED: &[&str] =
+    &["accounts", "founded", "members", "access", "links", "removed", "retained", "proofs"];
+/// The operations of a law entry: the fields each has beside the header, and those it may have.
+pub const OPERATIONS: &[(&str, &[&str], &[&str])] = &[
+    ("amend", CHANGE, CARRIED),
+    ("propose", CHANGE, CARRIED),
+    ("proposeRecovery", CHANGE, CARRIED),
+    ("admit", VOTE, &["members", "access"]),
+    ("end", &["keys", "evidence", "statement", "removed"], &[]),
+    ("cancel", VOTE, &["proofs"]),
+    ("act", VOTE, &[]),
+    ("leave", VOTE, &["removed", "retained"]),
+    ("enact", &["proposal"], &[]),
+];
+
+/// Whether a law entry has the fields of its operation, before anything in them is read.
+fn check_operation(body: &Value) -> Result<()> {
+    const HEADER: &[&str] = &["protocol", "seq", "previous", "issued", "by", "kind", "revision", "operation"];
+    let (_, required, optional) = OPERATIONS
+        .iter()
+        .find(|(name, ..)| body["operation"] == *name)
+        .ok_or_else(|| malformed("unreadable law operation"))?;
+    for field in *required {
+        require(body.get(field).is_some(), &format!("missing field: {field}"))?;
+    }
+    let has = |field: &str| HEADER.iter().chain(*required).chain(*optional).any(|known| *known == field);
+    let other = body.as_object().into_iter().flatten().find(|(field, _)| !has(field));
+    require(other.is_none(), &format!("unexpected field in a law entry: {other:?}"))
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct RecordingHome {
     pub(super) id: String,
     signing: Vec<u8>,
     expires_ms: Option<i64>,
+}
+
+impl RecordingHome {
+    /// Whether it records still at this time.
+    pub(super) fn records_at(&self, ms: i64) -> bool {
+        self.expires_ms.is_none_or(|end| ms <= end)
+    }
 }
 
 impl Constitution {
@@ -1347,10 +1386,7 @@ impl State {
                 require(by == home.id, "receipt not from the ordering home")?;
                 Ok(home.signing.clone())
             })?;
-        require(
-            home.expires_ms.is_none_or(|end| at <= end),
-            "recording home expired",
-        )?;
+        require(home.records_at(at), "recording home expired")?;
         Ok(at)
     }
 
@@ -1387,7 +1423,7 @@ impl State {
                     && h.seq >= entry.seq
                     && h.issued >= entry.issued
                     && h.issued <= entry.issued.saturating_add(RECEIPT_WINDOW)
-                    && home.expires_ms.is_none_or(|end| h.issued <= end)
+                    && home.records_at(h.issued)
                     && !self.members.iter().any(|m| {
                         m.request.member_id() == home.id
                             && m.revoked_seq.is_some_and(|seq| seq <= h.seq)
@@ -1431,6 +1467,9 @@ impl State {
 
     fn law_fields(&self, entry: &Entry) -> Result<(String, Obj)> {
         let (_, mut fields) = AuthorityHeader::split(entry.env.value.clone())?;
+        if entry.is_v1() {
+            check_operation(&entry.env.value)?;
+        }
         let revision = fields.uint("revision")?;
         require(
             entry.is_law_act() || revision == self.law_revision(),
@@ -1508,6 +1547,10 @@ impl State {
             carried_keys.push(value.clone());
             let c = Controller::parse(value, "keys[]")?;
             require(c.unknown().is_empty(), "unreadable law key descriptor")?;
+            require(
+                !self.is_v1() || !c.has(&Role::Sign),
+                "a key that signs calls alone is no part of a law",
+            )?;
             let next = next.get_or_insert_with(|| self.clone());
             for point in std::iter::once(c.key().signing()).chain(c.key().agreement()) {
                 require(
@@ -1703,6 +1746,9 @@ impl State {
                             require(&link.project == self.account(), "member.link: proof names another project")?;
                         }
                     }
+                    if self.is_v1() {
+                        preview.check_brought(&admitted, proposal.issued)?;
+                    }
                     preview.check_wait_has_home(&admitted)?;
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut next = self.clone();
@@ -1882,20 +1928,8 @@ impl State {
         // A key the change admits is a member from here on: the law's grant says it belongs,
         // its request and terms say who it is and what it may read and write. A home also
         // needs its place in the law.
-        let places = colophon_law::modules::places::homes(next.law_in_force());
+        next.check_brought(&admitted, entry.issued)?;
         for member in admitted {
-            let id = member.request.member_id();
-            require(
-                next.law_in_force()
-                    .grants
-                    .iter()
-                    .any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER)),
-                "an admitted member needs its grant in the same law",
-            )?;
-            require(
-                !member.terms.serves_home() || places.contains(&id),
-                "an admitted home needs its place in the same law",
-            )?;
             next.let_in(member)?;
         }
         for change in access.into_iter().filter(|change| !gone.contains(&change.member)) {
@@ -2104,6 +2138,28 @@ impl State {
         Ok(WaitingMembers { points, given })
     }
 
+    /// Each member a change lets in is one by its grant in the same law, and a home has its place.
+    fn check_brought(&self, brought: &[MemberRecord], at_ms: i64) -> Result<()> {
+        if brought.is_empty() {
+            return Ok(());
+        }
+        let places = colophon_law::modules::places::homes(self.law_in_force());
+        let mut then = self.clone();
+        then.members.extend(brought.iter().cloned());
+        for member in brought {
+            let id = member.request.member_id();
+            require(
+                then.member_has_law_grant_at(&id, false, at_ms),
+                "an admitted member needs its grant in the same law",
+            )?;
+            require(
+                !member.terms.serves_home() || places.contains(&id),
+                "an admitted home needs its place in the same law",
+            )?;
+        }
+        Ok(())
+    }
+
     /// A new member, whose keys nobody in the library's history has used.
     fn let_in(&mut self, member: MemberRecord) -> Result<()> {
         for point in [&member.request.signing, &member.request.agreement] {
@@ -2255,6 +2311,17 @@ impl State {
             }
             out.push(member);
         }
+        // A change may wait, and would never come into force with the same key brought in twice.
+        // Whether an `admit` may let each of them in is asked first.
+        let mut brought = BTreeSet::new();
+        require(
+            admits
+                || out
+                    .iter()
+                    .flat_map(|m| [&m.request.signing, &m.request.agreement])
+                    .all(|point| brought.insert(point)),
+            "a key is used twice",
+        )?;
         Ok(out)
     }
 
