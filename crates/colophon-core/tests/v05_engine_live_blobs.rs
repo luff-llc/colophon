@@ -1277,34 +1277,35 @@ fn mark_test_copy(copy: &mut Fixture) {
 
 /// A key that reads notes and not the notebooks they are in: a copy through it would hold none of
 /// them, so it leaves them out and counts them.
+/// A key that reads some kinds only would show an archived notebook as open.
 #[test]
-fn a_copy_counts_what_needs_a_record_its_key_cannot_read() {
-    // A note without its notebook has no effect; one without its book is a conflict.
-    for (space, parent, note) in [
-        (NOTES, ("createNotebook", json!({"id": "n", "title": "N"})), json!({"id": "m", "notebook": "n", "text": "M"})),
-        ("reading.books", ("addBook", json!({"id": "b", "title": "B", "creator": "C"})), json!({"id": "m", "book": "b", "text": "M"})),
+fn a_key_that_cannot_read_every_change_makes_no_copy() {
+    let mut source = create_v(&[NOTES], 1);
+    let writer = source.host.identity(40);
+    let reader = source.host.identity(41);
+    let terms = terms_for(&[(NOTES, "write")]);
+    admit(&mut source, &writer, "Writer", "device", terms.clone(), terms);
+    let terms = json!({"records": [{"namespace": NOTES, "access": "read", "kinds": ["createNotebook"]}]});
+    admit(&mut source, &reader, "Reader", "device", terms.clone(), terms);
+    let mut session = member_session(&source, &writer);
+    let blockers = |source: &Fixture, member: &str| {
+        json!(member_session(source, member).copy_plan().unwrap())["operationBlockers"].clone()
+    };
+    for (kind, payload) in [
+        ("createNotebook", json!({"id": "n", "title": "N"})),
+        ("archiveNotebook", json!({"id": "n", "archived": true})),
     ] {
-        let mut source = create_v(&[space], 1);
-        let writer = source.host.identity(40);
-        let reader = source.host.identity(41);
-        let terms = terms_for(&[(space, "write")]);
-        admit(&mut source, &writer, "Writer", "device", terms.clone(), terms);
-        let terms = json!({"records": [{"namespace": space, "access": "read", "kinds": ["addNote"]}]});
-        admit(&mut source, &reader, "Reader", "device", terms.clone(), terms);
-        let mut session = member_session(&source, &writer);
-        for (kind, payload) in [parent, ("addNote", note)] {
-            let write = session
-                .begin_write(space, kind, payload, colophon_core::v05::records::Level::Write, source.host.fresh())
-                .unwrap()
-                .unwrap();
-            let written = run(&mut session, &source.host, write);
-            merge_done(&mut source.account, &written, T0);
-        }
-        let notices = |member: &str| json!(member_session(&source, member).copy_plan().unwrap())["notices"].clone();
-        assert_eq!(notices(&writer), json!([]));
-        let left_out = notices(&reader);
-        assert_eq!((&left_out[0]["kind"], &left_out[0]["count"]), (&json!("addNote"), &json!(1)), "{left_out:#}");
+        assert_eq!(blockers(&source, &reader), json!([]), "it reads all there is");
+        let write = session
+            .begin_write(NOTES, kind, payload, colophon_core::v05::records::Level::Write, source.host.fresh())
+            .unwrap()
+            .unwrap();
+        let written = run(&mut session, &source.host, write);
+        merge_done(&mut source.account, &written, T0);
     }
+    assert_eq!(blockers(&source, &writer), json!([]));
+    let stopped = blockers(&source, &reader);
+    assert_eq!((&stopped[0]["kind"], &stopped[0]["count"]), (&json!("archiveNotebook"), &json!(1)), "{stopped:#}");
 }
 
 #[test]
@@ -1344,6 +1345,7 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         .unwrap();
     let written = run(&mut session, &source.host, write);
     merge_done(&mut source.account, &written, T0);
+    let less = member_session(&source, &reader).copy_plan().unwrap();
     let agent = source.host.identity(43);
     let terms = terms_for(&[(NOTES, "propose")]);
     admit(
@@ -1522,10 +1524,6 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         (from.head(), from.records().len(), from.law_revision())
     );
     // A copy can't go on once the source has less than when it was begun.
-    let fewer = source.host.identity(44);
-    let terms = json!({"records": [{"namespace": NOTES, "access": "read", "kinds": ["createNotebook"]}]});
-    admit(&mut source, &fewer, "Fewer", "device", terms.clone(), terms);
-    let less = member_session(&source, &fewer).copy_plan().unwrap();
     let error = destination.account().copy_run(&less).unwrap_err();
     assert!(error.detail().contains("no longer holds"), "{}", error.detail());
     let mut writer_session = member_session(&source, &writer);

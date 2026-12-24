@@ -346,7 +346,7 @@ pub(crate) fn merge_text(v: &Value) -> String {
 }
 
 /// The file an import's child publishes or refers to.
-fn file_digest(child: &ImportChild) -> Option<&str> {
+pub(crate) fn file_digest(child: &ImportChild) -> Option<&str> {
     match child.kind.as_str() {
         "colophon.blobPublish" => child.payload["manifest"]["descriptor"]["digest"].as_str(),
         "colophon.blobReference" => child.payload["digest"].as_str(),

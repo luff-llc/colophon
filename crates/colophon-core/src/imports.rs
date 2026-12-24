@@ -1839,10 +1839,16 @@ impl Account {
             }
         }
         let (mut imports, mut operations) = self.scoped_import_operations()?;
-        let whole = self.scan_import(self.read_import_operations(true, None)?, |op| {
+        // Without the kinds this key can't read, a copy could show what was changed or deleted since.
+        let copied: BTreeSet<_> = operations.iter().map(|op| &op.operation_id).collect();
+        for op in self.scan_import(self.read_import_operations(true, None)?, |op| {
             op.namespace != crate::catalog::DEVICE_DECISIONS.namespace
-        }).1;
-        let conflicts = self.applied(whole.iter(), false).1;
+        }).1 {
+            if op.omission.is_none() && !copied.contains(&op.operation_id) {
+                ImportReport::issue(&mut imports.operation_blockers, &op, "this key can't read changes of this kind");
+            }
+        }
+        let conflicts = self.applied(operations.iter(), false).1;
         // What needs something that is not copied, and then what needs that.
         loop {
             let mut more = self.leave_out_writer_only(&conflicts, &mut imports, &mut operations);
@@ -1905,22 +1911,29 @@ impl Account {
                     .is_none_or(|kinds| kinds.contains(&op.kind))
         };
         let mut scanned = self.scan_import(self.read_import_operations(true, None)?, allowed);
-        for record in &self.d.judgement.records {
-            let Some(ns) = record.namespace.as_ref().filter(|_| self.refuses_import(record)) else { continue };
+        for ns in self.d.auth.namespaces() {
             if self.scope.as_ref().is_none_or(|scope| scope.contains(ns))
                 && self.authorize(ns, crate::v05::terms::Access::Read).is_none()
             {
-                scanned.0.operation_blockers.push(ImportIssue {
-                    namespace: ns.clone(),
-                    kind: BATCH_KIND.into(),
-                    level: Level::Write,
-                    version: 1,
-                    count: 1,
-                    reasons: BTreeSet::from(["an import in a form this version does not take".into()]),
-                });
+                scanned.0.operation_blockers.extend(self.refused_imports(ns));
             }
         }
         Ok(scanned)
+    }
+
+    /// The imports of a namespace in a form this version does not take, as what stops a move.
+    fn refused_imports(&self, ns: &str) -> Option<ImportIssue> {
+        let count = self.d.judgement.records.iter()
+            .filter(|record| record.namespace.as_deref() == Some(ns) && self.refuses_import(record))
+            .count();
+        (count != 0).then(|| ImportIssue {
+            namespace: ns.into(),
+            kind: BATCH_KIND.into(),
+            level: Level::Write,
+            version: 1,
+            count,
+            reasons: BTreeSet::from(["an import in a form this version does not take".into()]),
+        })
     }
 
     /// Whether `record` is an import in a form this version does not take: its records would be
@@ -2262,8 +2275,11 @@ impl Account {
             }
             let rows = readers.iter().copied()
                 .filter(|reader| self.reads_all(reader, namespace))
-                .find_map(|reader| reader.read_import_operations(false, Some(namespace)).ok()
-                    .map(|rows| reader.scan_import(rows, |_| true)))
+                .find_map(|reader| reader.read_import_operations(false, Some(namespace)).ok().map(|rows| {
+                    let mut scanned = reader.scan_import(rows, |_| true);
+                    scanned.0.operation_blockers.extend(reader.refused_imports(namespace));
+                    scanned
+                }))
                 .ok_or_else(|| Failure::Unavailable(format!(
                     "No source member can read {namespace} at the signing replica's verified head. Sync a member with read access."
                 )))?;

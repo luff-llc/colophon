@@ -3,7 +3,7 @@ use crate::commands::Reply;
 use crate::dir::{list_members, select_member, unusable_members, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
-use crate::upgrade::{merge_text, note_merge, try_merge};
+use crate::upgrade::{file_digest, merge_text, note_merge, try_merge};
 use crate::owner::{
     create_import_destination, library_expiry, split_home, COMBINE_IMPORTER, DEVICE,
 };
@@ -394,12 +394,28 @@ fn bring_in(
     } else {
         Session::open_snapshot(env, dir)?
     };
+    // The trial leaves out files whose bytes are not here, so they are all here before the real step.
+    let mut fetched = 0;
+    if review.is_some() {
+        let spaces = into.member.namespaces.clone();
+        for (ns, batch) in Account::bring_in_batches(source.engine.account(), into.engine.account(), &spaces)? {
+            let published = batch.children.iter().filter(|child| child.kind == "colophon.blobPublish");
+            let Some(digest) = published.filter_map(file_digest).next() else { continue };
+            if !matches!(source.engine.read_blob(&ns, digest)?, colophon_core::blobs::BlobRead::Available(_)) {
+                source.import_blob(env, &ns, digest)?;
+                fetched += 1;
+            }
+        }
+    }
     // Tried first, in memory: what it would do to the records of both is in the review.
     let (mut result, tried) = try_merge(&source, &mut into.trial(env)?)?;
     result["from"] = json!(source.dir.account);
     result["into"] = json!(into.dir.account);
     let subject = json!([snapshot(&source), snapshot(into)]);
-    if !reviewed("bring-in", subject, &mut result, review)? {
+    let approved = reviewed("bring-in", subject, &mut result, review).map_err(|error| if fetched == 0 { error } else {
+        CliError::refused("conflict", &format!("{fetched} files the preview could not read are on this computer now. Preview this step again"))
+    })?;
+    if !approved {
         let text = tried.is_some().then(|| merge_text(&result)).filter(|text| !text.is_empty())
             .map(|text| format!("Bringing this in would change more than it adds.{text}\nTo go on: --yes --review {}",
                 result["review"].as_str().unwrap_or_default()));
