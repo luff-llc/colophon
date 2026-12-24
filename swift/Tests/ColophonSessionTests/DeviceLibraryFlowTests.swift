@@ -100,7 +100,8 @@ import ColophonHosts
     }
 
     /// An app whose entry was written before its key was given more (a section added and granted later) is kept in step
-    /// at the next open through `app.access`: a second `app.add` would be refused. The entry only grows.
+    /// at the next open through `app.access`: a second `app.add` would be refused. The entry only grows, and the key
+    /// then writes the new section as everyday use.
     @Test func anExistingEntryFollowsTheKeysWiderAccess() async throws {
         let fixture = try Fixture()
         let flow = fixture.flow(fixture.app("Maker"), named: "Reader")
@@ -108,18 +109,21 @@ import ColophonHosts
         let session = try #require(flow.session)
         defer { session.stopSync() }
         let member = try #require(session.memberID)
-        let grant = try #require(session.members.first { $0.id == member }?.grant)
-        let whole = DeviceLibraryFlow.everydayScope(grant)
-        let own = try #require(flow.app.namespaces.filter { $0 != ColophonSession.deviceNamespace }.sorted().first)
-        // The open writes the entry with the key's whole access.
+        let nonce = flow.settings.appName.lowercased()
         await flow.keepEverydayUse(session)
-        let written = try #require(try await session.worker.lawApp(nonce: flow.settings.appName.lowercased()))
-        #expect(written.scope == whole)
-        // The entry as it stands when the key is given more after it was written: narrower than the key.
-        let narrow = try DeviceLibraryFlow.everydayAccessArguments(account: written.account, scope: [own: "write"])
-        try await session.performAct("app.access", arguments: narrow, confirmFinalSync: { _ in true })
-        let before = try #require(try await session.worker.lawApp(nonce: flow.settings.appName.lowercased()))
-        #expect(before.scope == [own: "write"])
+        let before = try #require(try await session.worker.lawApp(nonce: nonce))
+        #expect(before.scope["kitchen"] == nil)
+        #expect(!session.everydayNamespaces.contains("kitchen"))
+
+        // A section added later and granted to this key (what `namespace add` and `access --write` do for a member).
+        let kitchen = CatalogNamespace(namespace: "kitchen", kindsJSON: #"[{"fields":{"name":{"max":200,"type":"string"}},"maxBytes":2048,"merge":"fields","name":"item","required":["name"],"version":1}]"#)
+        try await session.ensureCatalog([kitchen])
+        _ = await session.syncNow()
+        let grant = try #require(session.members.first { $0.id == member }?.grant)
+        #expect(grant.writable.contains("kitchen"))
+        let whole = DeviceLibraryFlow.everydayScope(grant)
+        // The key runs the app, so it acts as the app's entry: not yet in kitchen.
+        #expect(try await session.worker.lawApp(nonce: nonce)?.scope["kitchen"] == nil)
 
         // The next open of the app (a new process: nothing remembered).
         flow.everydayUseTried = [:]
@@ -130,6 +134,7 @@ import ColophonHosts
         #expect(after.scope == whole)
         let everyday = Set(session.everydayNamespaces)
         #expect(Set(flow.app.namespaces.filter { $0 != ColophonSession.deviceNamespace }).isSubset(of: everyday))
+        #expect(everyday.contains("kitchen"))
         #expect(session.staysOpen)
 
         // In step already: the next open writes nothing.
