@@ -92,6 +92,13 @@ CASES = {
                                               for n in range(2, 130)], run("completed", GOOD))], True),
     "runs unreadable once": ([world(down="runs"), world(run("in_progress", GOOD))], True),
     "jobs unreadable once": ([world(run("in_progress", GOOD), down="jobs"), world(run("in_progress", GOOD))], True),
+    "a run is over before its last job says so": (
+        [world(run("completed", jobs(home_and_relay=None))), world(run("completed", GOOD))], True),
+    "another job's name starts the same, and failed": (
+        [world(run("completed", GOOD + [dict(name="rust-core extra", status="completed", conclusion="failure")]))], True),
+    "only a job whose name starts the same passed": (
+        [world(run("completed", BAD_RUST + [dict(name="rust-core extra", status="completed", conclusion="success")]))],
+        False),
     "the API stays down": ([world(down="all")], False),
 }
 
@@ -103,25 +110,9 @@ ASK = """
 WAIT = "      - name: Wait for the Colophon CI jobs that cover the image" + ASK
 AGAIN = "      - name: Ask again, since CI may have been re-run after the gate" + ASK
 
-# Building and pushing take the same inputs, so the push finds every layer in the builder. It reads no remote cache.
-ACTION = "        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6\n"
-INPUTS = """        with:
-          context: .
-          file: relay/Dockerfile
-          platforms: linux/${{ matrix.arch }}
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.licenses=Apache-2.0
-"""
-BUILD = "      - name: Build, and push nothing yet\n" + ACTION + INPUTS + """\
-          cache-from: type=gha,scope=home-${{ matrix.arch }}
-          cache-to: type=gha,scope=home-${{ matrix.arch }},mode=max
-          outputs: type=cacheonly
-"""
-PUSH = "      - name: Push what was built\n        id: push\n" + ACTION + INPUTS + """\
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-"""
+# The build job pushes each architecture by digest, with no tag. Only the manifest job sets tags.
+PUSH = "          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true\n"
+OTHER_WRITES = r"tags:|--tag|\s-t\s|imagetools|docker push|buildx build|docker build |push: "
 
 
 def gate_cases():
@@ -147,7 +138,7 @@ def gate_cases():
             said, _ = process.communicate()
             right = process.returncode == 0 if publishes else process.returncode != 0 and "::error::" in said
             if name == "a job missing from a finished run":
-                right = right and "is missing" in said  # refused at once, not after 90 minutes
+                right = right and "is missing" in said  # refused by the second look, not after 90 minutes
             print("ok " if right else "BAD", name)
             if not right:
                 wrong.append(name)
@@ -156,19 +147,22 @@ def gate_cases():
 
 
 def workflow_obeys():
-    """The gate's steps are written exactly as above (no `if`, no `|| true`), each right before the write it guards."""
+    """The gate's steps are written exactly as above (no `if`, no `|| true`), and no tag is set before the second."""
     wrong = []
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
-    wrong += [f"ci.yml has no job {job}" for job in NEEDED if not re.search(rf"^  {job}:$", ci, re.M)]
+    for job in NEEDED:
+        found = re.search(rf"^  {job}:\n((?:    .*\n|\n)*)", ci, re.M)
+        if not found or re.search(r"^    (name|strategy|uses):", found[1], re.M):
+            wrong.append(f"ci.yml has no job that GitHub lists as {job}")
     image = (ROOT / ".github/workflows/home-image.yml").read_text()
-    parts = re.split(r"^  ([a-z]+):$", image.split("\njobs:\n")[1], flags=re.M)[1:]
+    parts = re.split(r"^  ([a-z-]+):$", image.split("\njobs:\n")[1], flags=re.M)[1:]
     part = dict(zip(parts[::2], parts[1::2]))
     gate = "".join(line for line in part["gate"].splitlines(True) if line.strip() and not line.startswith("  #"))
     if not gate.endswith(WAIT):
         wrong.append("the gate job does not end by running the gate")
-    build = "".join(line for line in part["build"].splitlines(True) if not line.startswith("          #"))
-    if BUILD + AGAIN + PUSH + "      - name: Keep the digest\n" not in build or build.count("uses: docker/build-push") != 2:
-        wrong.append("the build job does not build, ask the gate and then push, exactly as this test has it")
+    build = "".join(line for line in part["build"].splitlines(True) if not line.lstrip().startswith("#"))
+    if build.count(PUSH) != 1 or re.search(OTHER_WRITES, build):
+        wrong.append("the build job does not push by digest only, with no tag")
     if part["manifest"].count(AGAIN + "      - name: Publish the multi-architecture image\n") != 1 or \
             "imagetools create" in part["manifest"].split(AGAIN)[0]:
         wrong.append("the manifest job does not ask the gate right before it tags")
