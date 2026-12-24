@@ -8,7 +8,7 @@
 use crate::commands::{ok, Reply};
 use crate::dir::{list_members, MemberDir, Replica};
 use crate::error::{usage, CliError, CliResult};
-use crate::host::{identity_of, Env, Session};
+use crate::host::{identity_of, Env, Preview, Reading, Session};
 use crate::join::{fetch_head, parse_invite, read_history};
 use crate::owner::{make_device, DEVICE, OWNER};
 use colophon_core::v05::account::new_key_statement;
@@ -22,6 +22,9 @@ use colophon_core::v05::join::{verify_with_key, AtHead};
 use colophon_core::v05::Failure;
 use colophon_law::Grant;
 use serde_json::{json, Value};
+
+/// The state of a key the library let in that nothing here took up yet.
+pub(crate) const LET_IN: &str = "letIn";
 
 /// The grant that limits what `key` may hand out, when it is a limited approver.
 pub fn approver_grant(account: &Account, key: &str) -> Option<Grant> {
@@ -167,8 +170,8 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
     };
     let line = encode_base64url(&file.request_bytes()?);
     env.say(&format!(
-        "Give the line below to the person who keeps the library. {}\nThen run any command here; it \
-         picks up the answer itself.",
+        "Give the line below to the person who keeps the library. {}\nThen run `colophon sync` \
+         here: it takes the key up.",
         where_to_add(approver, "<line>")
     ));
     Ok(ok(
@@ -189,7 +192,7 @@ pub fn awaiting_text(m: &MemberFile) -> String {
     let approver = !m.terms["roles"].as_array().is_some_and(|r| r.iter().any(|x| x == "control"));
     format!(
         "Waiting since {} for \"{}\" to become a key of the library.\n{}\n\nOnce it is added, run \
-         this again. To stop asking: `colophon --as owner leave`.",
+         `colophon sync` here. To stop asking: `colophon --as owner leave`.",
         crate::words::when(m.created_ms),
         m.label,
         where_to_add(approver, &line)
@@ -233,6 +236,18 @@ pub fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
             Err(e) => return Err(e.into()),
         }
     };
+    // Taking the key up makes this computer a device of the library, which a command that only
+    // reads never does.
+    if Reading::active() || Preview::active() {
+        return Err(CliError::standing(
+            LET_IN,
+            &format!(
+                "\"{}\" is a key of the library now. Run `colophon sync` here to start using it: that opens \
+                 the library on this computer and gives this computer a device of its own.",
+                file.label
+            ),
+        ));
+    }
     Replica::open(dir)?.store(&files)?;
     file.joined = true;
     file.store(dir)?;
@@ -275,6 +290,8 @@ pub fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
         );
     } else if !device.exists() {
         let now = env.now();
+        // Nobody asked for this device just now: it is left out rather than leave someone behind.
+        let _unasked = crate::behind::Consent::never();
         let made = make_device(
             &env.root, &mut owner, &file.account, &file.home,
             &format!("{}'s device", file.label), &spaces, DEVICE, None, now,
@@ -282,6 +299,11 @@ pub fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
         match made {
             // This computer's device comes in as anyone does where owners decide together.
             Err(CliError::NeedsOwner { detail, .. }) => env.say(&detail),
+            Err(CliError::LeavesBehind { left, .. }) => env.say(&format!(
+                "This computer has its key but no device of its own yet. {}\nTo have one anyway: `colophon request \
+                 --role device`, then `colophon approve` with --leave-behind.",
+                crate::behind::text(&left)
+            )),
             made => {
                 made?;
                 owner.sync(env)?;

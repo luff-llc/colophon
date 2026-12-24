@@ -25,7 +25,7 @@
 use crate::commands::{ok, Reply};
 use crate::dir::{hex, select_member};
 use crate::error::{usage, CliError, CliResult};
-use crate::host::{fresh, Env, Session};
+use crate::host::{fresh, Env, Reading, Session, MCP_APP};
 use crate::mcp::{Called, MemberTools, Server, Surface};
 use colophon_core::domain::Spec;
 use colophon_core::gateway::mcp::pairing_tools;
@@ -505,6 +505,14 @@ fn read_token(path: &str) -> CliResult<String> {
     Ok(t)
 }
 
+/// The served key's session: a server doesn't take up a key that was just let in.
+fn open_reading(env: &mut Env, dir: crate::dir::MemberDir) -> CliResult<Session> {
+    let _reading = Reading::begin(true);
+    let mut session = crate::join::open(env, dir)?;
+    session.name_app(MCP_APP);
+    Ok(session)
+}
+
 /// `mcp --http <port>`: the member's tools over MCP's HTTP transport on this machine
 /// (127.0.0.1 only), for clients holding the bearer token.
 fn serve_http(
@@ -517,7 +525,7 @@ fn serve_http(
 ) -> CliResult<Reply> {
     use std::io::{BufRead, BufReader, Read};
     let dir = select_member(&env.root, wanted)?;
-    let session: Session = crate::join::open(env, dir)?;
+    let session = open_reading(env, dir)?;
     let mut env2 = Env::process(env.root.clone(), false);
     let tools = HttpTools {
         inner: MemberTools {
@@ -719,7 +727,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
     let dir = select_member(&env.root, wanted)?;
     let pairings = Pairings::open(&dir.path)?;
     let identity = Identity::load_or_create(&pairings, &origin, &mut rng()?).map_err(cli)?;
-    let session: Session = crate::join::open(env, dir)?;
+    let session = open_reading(env, dir)?;
     let mut env2 = Env::process(env.root.clone(), false);
     let mut member = MemberTools {
         env: &mut env2,
@@ -937,9 +945,11 @@ fn tunnel_loop(
         }
         if now - server.synced >= STANDING_MS {
             server.synced = now;
+            let _reading = Reading::begin(true);
             if let Err(e) = member.session.sync(member.env) {
                 eprintln!("colophon mcp: couldn't catch up with the home: {}", e.detail());
             }
+            member.session.note_not_following(member.env);
             server.follow_standing(&member.session, pairings, now);
         }
         let msg = match socket.read() {

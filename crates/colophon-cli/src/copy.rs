@@ -253,6 +253,8 @@ fn with_resume_hint(
 }
 
 fn synced_plan(env: &mut Env, source: &mut Session) -> CliResult<CopyPlan> {
+    // A copy only reads its source.
+    let _reading = crate::host::Reading::begin(true);
     source.sync_import(env).map_err(source_error)?;
     source
         .engine

@@ -163,8 +163,8 @@ keeping a library (in its own --dir):
                       title, author and ISBN are sent; needs no library
   lookup covers [--dry-run] [--check] [--limit N]
                       fill blank covers (and blank ISBN, year, pages) from sure or likely
-                      matches, never replacing a value; --check lists filled covers that look
-                      wrong; the report lists every write
+                      matches, never replacing a value; --check only lists filled covers that
+                      look wrong and writes nothing; the report lists every write
 
 asking to be let in (an app, agent, device or server):
   request --account <library id> --home <url> --label <label> [--role agent|device|server]
@@ -189,7 +189,8 @@ commands:
   call <tool> [--input <json> | --input - | --input @<file>] [--request-id <id>] [--no-sync]
   query <tool> [--input ...] [--no-sync]
                       call a read tool
-  sync                catch up with the library's home once
+  sync                catch up with the library's home once, take up a key that was let in, and
+                      do what is due (renew a key a removed member still had). It says what it did
   log [--mine] [--namespace <part>] [--limit <n>]
                       what this key wrote
   leave [--yes]       delete this computer's key and copy of the library (the library's
@@ -238,6 +239,8 @@ options:
   --json              JSON on stdout (the default when stdout is not a terminal)
   --dir <directory>   keep keys there instead of COLOPHON_HOME
   --as <key>          the key to act as (or COLOPHON_MEMBER); <library id>/<key> when ambiguous
+  --leave-behind      go ahead with a change that some members' versions can't read; without it
+                      the change is refused with a list of who they are (asked on a terminal)
 
 exit codes:
   0  success
@@ -443,6 +446,8 @@ pub struct Args {
     pub member: Option<String>,
     /// `--dir`: the directory members are kept in, instead of `COLOPHON_HOME`.
     pub dir: Option<String>,
+    /// `--leave-behind`: go ahead with a change that leaves someone behind.
+    pub leave_behind: bool,
     /// The command.
     pub command: Command,
 }
@@ -478,6 +483,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
     let mut json = false;
     let mut member = None;
     let mut dir = None;
+    let mut leave_behind = false;
     let mut rest = Vec::new();
     // Global options may come anywhere; `--` ends option parsing for them too.
     let mut i = 0;
@@ -485,6 +491,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         let a = &argv[i];
         match a.as_str() {
             "--json" => json = true,
+            "--leave-behind" => leave_behind = true,
             "--as" => {
                 i += 1;
                 member = Some(
@@ -513,6 +520,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
             json,
             member,
             dir,
+            leave_behind: false,
             command: Command::Help,
         });
     };
@@ -599,10 +607,14 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         }
         other => return Err(usage(format!("unknown command `{other}`"))),
     };
+    if leave_behind && !crate::commands::a_person_changes(&command) {
+        return Err(usage("--leave-behind goes with a command that changes the library"));
+    }
     Ok(Args {
         json,
         member,
         dir,
+        leave_behind,
         command,
     })
 }
