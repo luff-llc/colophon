@@ -7,7 +7,10 @@ use crate::commands::{ok, Reply};
 use crate::dir::MemberDir;
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
-use colophon_core::v05::account::{LawChange, LawEvidence, LawView, PendingAction};
+use colophon_core::v05::account::{
+    admitted_request, Admission, HomeRequestFetched, LawChange, LawEvidence, LawView, PendingAction,
+};
+use colophon_core::v05::encoding::encode_base64;
 use colophon_core::v05::write::SignatureResult;
 use colophon_law::file::{parse_json, parse_law};
 use colophon_law::Law;
@@ -93,23 +96,43 @@ impl Session {
         self.install_law(action, &[], binding)
     }
 
-    /// Sign and save one named act, before or without a sync: a member, a home or a link that
-    /// ends nobody's access. The waiting change's ID when the law holds it.
+    /// Sign and save one named act, before or without a sync: a link, or another that lets nobody
+    /// in and ends nobody's access. The waiting change's ID when the law holds it.
     pub(crate) fn act_by_law(&mut self, act: &str, args: &Value) -> CliResult<Option<String>> {
         let evidence = self.act_evidence(act, args)?;
+        self.adopt_or_wait(evidence)
+    }
+
+    /// [`Self::adopt`], with the waiting change's ID when the law holds it.
+    pub(crate) fn adopt_or_wait(&mut self, evidence: LawEvidence) -> CliResult<Option<String>> {
         let waits = matches!(evidence.change(), LawChange::Propose(_));
         self.adopt(evidence)?;
         Ok(waits.then(|| self.engine.account().head().1))
     }
 
-    /// Letting someone in, or giving them more, is also open to a key that may do only that.
+    /// A named act that lets nobody in. Giving a member more is also open to a key that may do
+    /// only that.
     pub(crate) fn act_evidence(&self, act: &str, args: &Value) -> CliResult<LawEvidence> {
         let account = self.engine.account();
         let me = [self.id().to_owned()];
         Ok(match act {
-            "member.add" | "member.access" => account.begin_admit(act, args, &me, Some(fresh()?))?,
+            "member.access" => account.begin_admit(act, args, &me, Some(fresh()?))?,
             _ => account.begin_act(act, args, vec![], &me, Some(fresh()?))?,
         })
+    }
+
+    /// Let in the home at `address`, by the `request` it answered with there.
+    pub(crate) fn home_evidence(&self, address: &str, request: &[u8]) -> CliResult<LawEvidence> {
+        let account = self.engine.account();
+        let home = HomeRequestFetched::from_home(account.id(), address, request)?;
+        let args = json!({"request": encode_base64(request), "terms": {"serves": ["home"]}});
+        Ok(account.begin_acts_admitting(
+            &[("home.add".to_owned(), args)],
+            vec![Admission::Home(home)],
+            vec![],
+            &[self.id().to_owned()],
+            Some(fresh()?),
+        )?)
     }
 
     /// Put a held change in force: the law's delay is over.
@@ -228,6 +251,12 @@ impl Session {
 pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliResult<Done> {
     let seen = s.engine.account().head();
     do_act_seen(env, s, act, args, &seen)
+}
+
+/// [`do_act`] for letting in the home at `address`, by the `request` it answered with there.
+pub(crate) fn add_home(env: &mut Env, s: &mut Session, address: &str, request: &[u8]) -> CliResult<Done> {
+    let evidence = s.home_evidence(address, request)?;
+    signed(env, s, evidence, Vec::new(), None)
 }
 
 /// [`do_act`] for a decision made at the head `seen`, with a sync since.
@@ -411,6 +440,12 @@ pub fn write(
     if let [cmd, act, args] = rest {
         if cmd == "do" {
             let args = read_args(args)?;
+            if admitted_request(act, &args)?.is_some() {
+                return Err(usage(
+                    "letting someone in starts from their own request: `colophon approve <the line it shows>` \
+                     for a device or an agent, `colophon home add <https://host>` for a home",
+                ));
+            }
             let seen = s.engine.account().head();
             let plan = s.engine.account().act_preview(act, &args)?;
             let sync = sync_before_change(env, &mut s, device, yes, plan)?;

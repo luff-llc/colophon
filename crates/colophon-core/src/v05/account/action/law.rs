@@ -20,7 +20,10 @@ use colophon_law::{model, Law};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod admission;
 mod cosign;
+pub(super) use admission::Admitted;
+pub use admission::{admitted_request, Admission, LawStatement};
 
 /// What a law entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -551,9 +554,9 @@ impl Account {
     /// installed at once, or held for the law's delay when the law has one. `keys` are
     /// descriptors for keys the act brings in.
     ///
-    /// `member.add` admits a key: its arguments are the key's signed `request` (base64) and
-    /// the `terms` it is given. The entry carries both, with every existing epoch of the
-    /// granted namespaces sealed to the key when `seed` is given.
+    /// It lets nobody in: an act with a `request` (`member.add`, a new home's `home.add`) is
+    /// `refused:outOfScope`. [`Self::begin_approve`] and [`Self::begin_acts_admitting`] take
+    /// what was checked of it.
     pub fn begin_act(
         &self,
         act: &str,
@@ -574,7 +577,7 @@ impl Account {
         signers: &[String],
         seed: Option<[u8; 32]>,
     ) -> Result<LawEvidence> {
-        self.acts_evidence(acts, keys, signers, seed, true)
+        self.acts_evidence(acts, keys, signers, seed, true, Admitted::nobody())
     }
 
     /// Several named acts as one change of law, in order: each is built against the law the
@@ -586,7 +589,7 @@ impl Account {
         signers: &[String],
         seed: Option<[u8; 32]>,
     ) -> Result<LawEvidence> {
-        self.acts_evidence(acts, keys, signers, seed, false)
+        self.acts_evidence(acts, keys, signers, seed, false, Admitted::nobody())
     }
 
     fn acts_evidence(
@@ -596,9 +599,15 @@ impl Account {
         signers: &[String],
         seed: Option<[u8; 32]>,
         recovery: bool,
+        admitted: Admitted,
     ) -> Result<LawEvidence> {
         let st = self.d.auth.state();
+        let let_in = self.spend_admissions(acts, admitted)?;
         let mut built = self.build_acts(acts, seed)?;
+        require(
+            let_in.is_none_or(|count| count == built.carried.members.len()),
+            "a change lets in only whom was checked",
+        )?;
         if acts.iter().any(|(act, _)| {
             matches!(act.as_str(), "device.remove" | "key.remove" | "owner.remove")
         }) {
@@ -615,15 +624,27 @@ impl Account {
         self.law_evidence(change, built.keys, signers, built.carried)
     }
 
-    /// Let a member in (`member.add`) or give one more (`member.access`), whichever way the
-    /// signers may: keys that may change the law do it as a change of law, and others that the
-    /// law lets do this one act record it without one.
+    /// Give a member more (`member.access`), whichever way the signers may: keys that may change
+    /// the law do it as a change of law, and others that the law lets do this one act record it
+    /// without one. [`Self::begin_approve`] lets a member in the same way, by a confirmed pairing;
+    /// `member.add` here is `refused:outOfScope`.
     pub fn begin_admit(
         &self,
         act: &str,
         args: &Value,
         signers: &[String],
         seed: Option<[u8; 32]>,
+    ) -> Result<LawEvidence> {
+        self.admit_evidence(act, args, signers, seed, Admitted::nobody())
+    }
+
+    pub(super) fn admit_evidence(
+        &self,
+        act: &str,
+        args: &Value,
+        signers: &[String],
+        seed: Option<[u8; 32]>,
+        admitted: Admitted,
     ) -> Result<LawEvidence> {
         require(
             matches!(act, "member.add" | "member.access"),
@@ -635,8 +656,10 @@ impl Account {
         let shares = !st.permits_at(signers, act, self.now_ms)
             && amend.keys().iter().any(|key| signers.contains(key));
         if shares || model::speaks(&st.world(), signers, amend) {
-            return self.begin_act(act, args, Vec::new(), signers, seed);
+            let acts = [(act.to_owned(), args.clone())];
+            return self.acts_evidence(&acts, Vec::new(), signers, seed, false, admitted);
         }
+        self.spend_admissions(&[(act.to_owned(), args.clone())], admitted)?;
         let (_, carried) = self.act_members(act, args, seed, &mut self.unchanged())?;
         require(
             !carried.members.is_empty() || !carried.access.is_empty(),
@@ -881,10 +904,8 @@ impl Account {
             args.as_object().is_some_and(|o| o.len() == 2) && args.get("terms").is_some(),
             &format!("{act} takes \"request\" and \"terms\""),
         )?;
-        let request = args["request"]
-            .as_str()
-            .and_then(|text| crate::v05::encoding::decode_base64(text, 1 << 20).ok())
-            .ok_or_else(|| malformed(format!("{act}: \"request\" is the key's signed request")))?;
+        let request = admitted_request(act, args)?
+            .ok_or_else(|| malformed(format!("{act} lets nobody in")))?;
         crate::v05::names::check_label(&crate::v05::members::Request::parse(&request, true)?.label)?;
         let (id, parsed, member) = crate::v05::write::records::admitted_member(
             &self.writable_objects(),

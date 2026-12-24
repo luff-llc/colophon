@@ -820,11 +820,16 @@ export class SessionWorker {
   private formOf(owner: ColophonEngine, id: string): glue.SignForm {
     return plain<Controller[]>(owner.run(e => e.controllers())).find(c => c.id === id)?.form ?? glue.SignForm.Raw;
   }
-  /** One change of law (`law_statement`'s JSON) by the owner key: it signs the statement, then the entry. What the change leaves owed is stored with it. */
-  private async byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: string, change: string, waiting: AbortSignal, check: () => void = () => {}): Promise<void> {
+  /**
+   * One change of law (`law_statement`'s JSON) by the owner key: it signs the statement, then the entry. What the change leaves owed is stored with it.
+   * `homes`: the address each home it lets in was asked at, in the order of its acts.
+   */
+  private async byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: string, change: string, waiting: AbortSignal, check: () => void = () => {}, homes: string[] = []): Promise<void> {
     const vote = await this.vote(custody, ownerId, this.formOf(owner, ownerId), owner.run(e => e.law_statement(change, [], [ownerId])), waiting);
     check();
-    await this.settled(owner, custody, ownerId, waiting, e => withEntropy(32, entropy => e.begin_law(change, [], [ownerId], [vote], entropy)), check);
+    await this.settled(owner, custody, ownerId, waiting, e => withEntropy(32, entropy => homes.length === 0
+      ? e.begin_law(change, [], [ownerId], [vote], entropy)
+      : e.begin_law_with_homes(change, homes, [], [ownerId], [vote], entropy)), check);
   }
   /**
    * Makes one change on the unlocked owner engine and stores it in one write with what it leaves owed: a new vault for
@@ -874,8 +879,8 @@ export class SessionWorker {
   private vaultRetiring(engine: ColophonEngine): boolean {
     return plain<Notices>(engine.run(e => e.notices(0n, [], []))).vaultRetiring;
   }
-  private act(owner: ColophonEngine, custody: KeyCustody, ownerId: string, acts: { act: string; args: unknown }[], waiting: AbortSignal): Promise<void> {
-    return this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'do', acts }), waiting);
+  private act(owner: ColophonEngine, custody: KeyCustody, ownerId: string, acts: { act: string; args: unknown }[], waiting: AbortSignal, homes: string[] = []): Promise<void> {
+    return this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'do', acts }), waiting, undefined, homes);
   }
   /** Lets in the key that signed the request `raw`, spending `pairing`. */
   private async approveByLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: string, raw: Uint8Array, terms: string, pairing: glue.AccountPairing, waiting: AbortSignal): Promise<void> {
@@ -1203,6 +1208,7 @@ export class SessionWorker {
     if (plain<Home[]>(owner.run(e => e.homes())).length === 0) {
       if (waitingChanges(owner).length === 0) {
         const appoint: { act: string; args: unknown }[] = [];
+        const asked: string[] = [];
         for (const home of this.homes) {
           const makeRequest = home.configuration.request;
           if (!makeRequest) continue;
@@ -1213,8 +1219,9 @@ export class SessionWorker {
             throw new SessionError('invalidCommand', { message: 'A home appointment may grant only home service.' });
           }
           appoint.push({ act: 'home.add', args: { request: base64(raw), terms } });
+          asked.push(home.endpoint);
         }
-        if (appoint.length > 0) await this.act(owner, custody, ownerId, appoint, waiting);
+        if (appoint.length > 0) await this.act(owner, custody, ownerId, appoint, waiting, asked);
       }
     }
     await this.approveOwnMember(owner, account, ownerId, custody, waiting);

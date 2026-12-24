@@ -35,6 +35,7 @@ AccountEngine.begin_import
 AccountEngine.begin_law
 AccountEngine.begin_law_enact
 AccountEngine.begin_law_enact_as_signed
+AccountEngine.begin_law_with_homes
 AccountEngine.begin_link
 AccountEngine.begin_live_write
 AccountEngine.begin_member_link_proof

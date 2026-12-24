@@ -59,6 +59,8 @@ nothing and consumes the action; prepare again with fresh entropy. An action fin
 | `begin_*` | Arguments (besides `entropy`) | Entropy |
 | --- | --- | --- |
 | `begin_approve` | `request: bytes`, `terms_json`, `signers`, `pairing: AccountPairing` (confirmed; spent) | 32 |
+| `begin_law` | `change_json`, `keys_json`, `signers`, `evidence` (an act that lets someone in is `refused:outOfScope`) | 0, or 32 for `member.access` |
+| `begin_law_with_homes` | `change_json` with a `home.add` for each home, `home_addresses` (where each one's request was fetched, in order), `keys_json`, `signers`, `evidence` | 32 |
 | `begin_renew` / `begin_renew_shares` | `member`, `expires_ms` (renew only), `signers` | 32 |
 | `begin_revoke` | `member`, `keep: RevokeKeep`, `signers` | 32 |
 | `begin_end_sessions` / `begin_end_my_sessions` | `member`, `signers` / none | 0 |
@@ -102,8 +104,14 @@ signers, rule, pairing, entropy)` then spend it. A pairing that is not `Confirme
 another key, confirmed on the joining device, or confirmed by the pairing QR (`existing_scan_qr`,
 which moves the seed only), `refused:outOfScope`; more than ten minutes after the
 approving device's session began, or before it (a clock moved back), `refused:expired`. The joining device's
-own confirmed pairing never approves. Appointing a home (`homes.appoint`) is outside this rule: its request
-comes from the home's own base (a stated limit of §9.1).
+own confirmed pairing never approves.
+
+`begin_law` lets nobody in: an act with a `request` (`member.add`, a new home's `home.add`), alone, beside
+others or for the recovery keys, is `refused:outOfScope`. `law_statement` and the previews still take one,
+because nothing can be written from them. A home shows no code to compare: its request comes from the home's own
+base (a stated limit of §9.1). `begin_law_with_homes` is the one call that lets one in. The host names the
+address it fetched each request from, which must be one the owner gave, over TLS; the core requires that the
+request is a `server`'s, asks for `{"serves":["home"]}` and no more, and names that address or a place under it.
 
 **The approving device's ledger: one ceremony at a time, every start counted.** Every session the existing
 device starts (`existing_receive_commitment`, `existing_scan_qr`, `scan_request`) comes from its

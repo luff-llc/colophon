@@ -870,10 +870,8 @@ fn appoint_first_home(
     home: &str,
     expiring: bool,
 ) -> CliResult<()> {
-    owner.act_by_law(
-        "home.add",
-        &json!({"request": STANDARD.encode(home_request), "terms": {"serves": ["home"]}}),
-    )?;
+    let evidence = owner.home_evidence(home, home_request)?;
+    owner.adopt(evidence)?;
     if expiring
         && !matches!(owner.engine.account().homes().as_slice(),
             [only] if matches!(only.endpoints.as_slice(), [e] if e.trim_end_matches('/') == home.trim_end_matches('/')))
@@ -1110,8 +1108,7 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         return Err(homes_already_waiting(&w));
     }
     let (request, _) = provision(env, &origin, &slot, &home, &account)?;
-    let args = json!({"request": STANDARD.encode(&request), "terms": {"serves": ["home"]}});
-    let done = crate::law::do_act(env, &mut s, "home.add", &args)?;
+    let done = crate::law::add_home(env, &mut s, &home, &request)?;
     if let Some(proposal) = done.proposal {
         let what = format!("{home} becomes a home of library {account}");
         return Ok(held(&s, json!({"ok": true, "home": home}), &what, &proposal));
@@ -1275,10 +1272,10 @@ pub(crate) fn approve_request(
     let pairing = scanned_request(account.id(), request, permit)
         .map_err(|e| CliError::refused("outOfScope", &format!("the request: {e:?}")))?;
     // A member comes in by a change of law: one entry carries the grant that says the key
-    // belongs, its request, its terms and the epochs sealed to it. The scan above checked the
-    // request is for this library.
-    drop(pairing);
-    owner.act_by_law("member.add", &json!({"request": STANDARD.encode(request), "terms": terms}))
+    // belongs, its request, its terms and the epochs sealed to it. It spends the pairing.
+    let me = [owner.id().to_owned()];
+    let evidence = account.begin_approve(request, terms, &me, fresh()?, pairing)?;
+    owner.adopt_or_wait(evidence)
 }
 
 /// A change the library's law holds for its delay, for a person and a script: when it can take

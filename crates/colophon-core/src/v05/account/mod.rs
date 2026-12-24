@@ -157,8 +157,9 @@ pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
 pub use action::{
-    new_key_statement, proven_key, read_offered_key, ActionInfo, CallTarget, Finished, HomeCall,
-    LawChange, LawEvidence, PendingAction, SignerChoice, UnprovenKey,
+    admitted_request, new_key_statement, proven_key, read_offered_key, ActionInfo, Admission,
+    CallTarget, Finished, HomeCall, HomeRequestFetched, LawChange, LawEvidence, LawStatement,
+    PendingAction, SignerChoice, UnprovenKey,
 };
 #[cfg(feature = "v5-writers")]
 pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};

@@ -914,11 +914,7 @@ fn appoint_home(f: &mut Fixture) -> String {
         assert_eq!(f.account.record_due().unwrap().len(), 1);
         return h;
     }
-    act(
-        f,
-        "home.add",
-        json!({"request": b64(&req.raw), "terms": {"serves": ["home"]}}),
-    );
+    let_homes_in(f, &[("https://home.example/", &req.raw)]);
     assert_eq!(f.account.homes().len(), 1);
     h
 }
@@ -6336,19 +6332,19 @@ fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
         terms.clone(),
         f.account.now_ms(),
     );
-    let args = json!({"request": b64(&request.raw), "terms": terms});
     let seed = f.host.fresh();
-    let admit = |f: &Fixture, act: &str, args: &Value| {
-        f.account
-            .begin_admit(act, args, std::slice::from_ref(&approver), Some(seed))
-    };
-    let evidence = admit(&f, "member.add", &args).unwrap();
+    let paired = scanned(&f, &request.raw);
+    let evidence = f
+        .account
+        .begin_approve(&request.raw, terms, std::slice::from_ref(&approver), seed, paired)
+        .unwrap();
     assert!(matches!(evidence.change(), LawChange::Admit(_)));
     sign_law(&mut f, evidence);
     assert!(f.account.members().iter().any(|m| m.member.id == agent));
     // It hands out no records, only the calls its own grant lists.
     let more = json!({"member": agent, "records": [{"namespace": "notes", "access": "read"}]});
-    assert!(admit(&f, "member.access", &more).is_err());
+    let more = f.account.begin_admit("member.access", &more, std::slice::from_ref(&approver), Some(seed));
+    assert!(more.is_err());
 }
 
 /// The member keeps reading and may no longer write; the row the entry keeps its writing by.
@@ -6434,15 +6430,16 @@ fn a_limited_approver_cannot_undo_or_block_a_waiting_recovery() {
             "expires": date(f.account.now_ms() + HOUR / 2)});
         let request =
             request_for(f, &f.host, agent, "Deploy", "agent", terms.clone(), f.account.now_ms());
-        json!({"request": b64(&request.raw), "terms": terms})
+        (request.raw, terms)
     };
-    let admit = |f: &mut Fixture, act: &str, args: &Value| {
+    let admit = |f: &mut Fixture, (raw, terms): (Vec<u8>, Value)| {
         let seed = f.host.fresh();
-        f.account.begin_admit(act, args, std::slice::from_ref(&approver), Some(seed))
+        let paired = scanned(f, &raw);
+        f.account.begin_approve(&raw, terms, std::slice::from_ref(&approver), seed, paired)
     };
     let first = f.host.identity(55);
-    let args = ask(&f, &first);
-    let evidence = admit(&mut f, "member.add", &args).unwrap();
+    let asked = ask(&f, &first);
+    let evidence = admit(&mut f, asked).unwrap();
     sign_law(&mut f, evidence);
 
     // The recovery gives that member more time.
@@ -6464,11 +6461,15 @@ fn a_limited_approver_cannot_undo_or_block_a_waiting_recovery() {
     let proposal = record_head(&mut f, &home);
 
     let args = longer(&f, HOUR);
-    let refused = admit(&mut f, "member.access", &args).unwrap_err();
+    let seed = f.host.fresh();
+    let refused = f
+        .account
+        .begin_admit("member.access", &args, std::slice::from_ref(&approver), Some(seed))
+        .unwrap_err();
     assert_eq!(refused.detail(), "a change that waits gives this member access");
     let second = f.host.identity(56);
-    let args = ask(&f, &second);
-    let evidence = admit(&mut f, "member.add", &args).unwrap();
+    let asked = ask(&f, &second);
+    let evidence = admit(&mut f, asked).unwrap();
     sign_law(&mut f, evidence);
     let has = |f: &Fixture, id: &str| f.account.members().iter().any(|m| m.member.id == id);
     assert!(has(&f, &second));
@@ -6505,11 +6506,11 @@ fn writing_given_while_a_recovery_waits_does_not_block_it() {
     };
     let (asked, given) = (until(&f, agent_terms("write")), until(&f, agent_terms("read")));
     let request = request_for(&f, &f.host, &agent, "Agent", "agent", asked, f.account.now_ms());
-    let args = json!({"request": b64(&request.raw), "terms": given});
     let seed = f.host.fresh();
+    let paired = scanned(&f, &request.raw);
     let evidence = f
         .account
-        .begin_admit("member.add", &args, std::slice::from_ref(&approver), Some(seed))
+        .begin_approve(&request.raw, given, std::slice::from_ref(&approver), seed, paired)
         .unwrap();
     sign_law(&mut f, evidence);
 
@@ -6575,9 +6576,10 @@ fn a_held_change_does_not_put_out_someone_let_in_since_unsaid() {
     let mut terms = agent_terms("read");
     terms["expires"] = json!(colophon_core::v05::write::format_date(f.account.now_ms() + 60 * 24 * HOUR));
     let request = request_for(&f, &f.host, &reader, "Reader", "agent", terms.clone(), f.account.now_ms());
-    let args = json!({"request": b64(&request.raw), "terms": terms});
     let seed = f.host.fresh();
-    let evidence = f.account.begin_admit("member.add", &args, std::slice::from_ref(&approver), Some(seed)).unwrap();
+    let paired = scanned(&f, &request.raw);
+    let evidence =
+        f.account.begin_approve(&request.raw, terms, std::slice::from_ref(&approver), seed, paired).unwrap();
     sign_law(&mut f, evidence);
 
     assert!(f.account.law_waiting()[0].ends_writing);
@@ -7086,8 +7088,9 @@ fn a_change_is_only_made_to_wait_if_it_can_take_effect() {
         let terms = json!({"records": [{"namespace": "notes", "access": "read"}], "expires": end});
         let request =
             request_for(&f, &f.host, &id, "Guest", "agent", terms.clone(), f.account.now_ms());
-        let args = json!({"request": b64(&request.raw), "terms": terms});
-        f.account.begin_act("member.add", &args, vec![], std::slice::from_ref(&f.d), Some([7; 32]))
+        f.account.begin_approve(
+            &request.raw, terms, std::slice::from_ref(&f.d), [7; 32], scanned(&f, &request.raw),
+        )
     };
     assert!(admit(10).unwrap_err().detail().contains("choose a later end"));
     assert!(admit(20).is_ok());
@@ -7113,4 +7116,133 @@ fn a_waiting_change_is_due_a_wait_after_its_home_recorded_it() {
         assert!(waiting.recorded);
         assert_eq!(waiting.due_ms, recorded + HOUR);
     }
+}
+
+/// Every call that signs a change refuses an act with a request nobody checked, spends what was
+/// checked on that request alone, and lets nothing but a home in by the way that asks for no code.
+#[test]
+fn letting_anyone_in_spends_what_was_checked_of_their_request() {
+    let mut f = create(&["notes"]);
+    appoint_home(&mut f);
+    let me = [f.d.clone()];
+    let kit = [f.k.clone()];
+    let seed = Some([7; 32]);
+    let terms = json!({"records": [{"namespace": "notes", "access": "read"}]});
+    let ask = |f: &mut Fixture, n: u8| {
+        let id = f.host.identity(n);
+        let now = f.account.now_ms();
+        let raw = request_for(f, &f.host, &id, "Phone", "device", terms.clone(), now).raw;
+        let act = ("member.add".to_owned(), json!({"request": b64(&raw), "terms": terms}));
+        (id, raw, act)
+    };
+    let ((one, first, add_one), (_, second, add_two)) = (ask(&mut f, 81), ask(&mut f, 82));
+    let outside = |r: colophon_core::v05::Result<LawEvidence>| {
+        assert_eq!(r.unwrap_err().code(), "refused:outOfScope");
+    };
+    let a = &f.account;
+    let acts = |list: &[&(String, Value)]| list.iter().map(|act| (*act).clone()).collect::<Vec<_>>();
+    let paired = |raw: &[u8]| Admission::Paired(scanned(&f, raw));
+
+    // None: refused by each call, alone or beside another act, and by the recovery keys.
+    outside(a.begin_act(&add_one.0, &add_one.1, vec![], &me, seed));
+    outside(a.begin_admit(&add_one.0, &add_one.1, &me, seed));
+    let delay = ("delay.set".to_owned(), json!({"seconds": 0, "veto": {"key": me[0]}}));
+    outside(a.begin_acts(&acts(&[&delay, &add_one]), vec![], &me, seed));
+    outside(a.begin_recovery_acts(&acts(&[&add_one]), vec![], &kit, seed));
+    outside(a.begin_acts_admitting(&acts(&[&add_one]), vec![], vec![], &me, seed));
+
+    // Another request's, one for two requests, the wrong order and one too many.
+    let admit = |list: &[&(String, Value)], by: Vec<Admission>| {
+        a.begin_acts_admitting(&acts(list), by, vec![], &me, seed)
+    };
+    outside(admit(&[&add_one], vec![paired(&second)]));
+    outside(a.begin_recovery_acts_admitting(&acts(&[&add_one]), vec![paired(&second)], vec![], &kit, seed));
+    outside(a.begin_approve(&first, terms.clone(), &me, [7; 32], scanned(&f, &second)));
+    outside(admit(&[&add_one, &add_two], vec![paired(&first)]));
+    outside(admit(&[&add_one, &add_two], vec![paired(&second), paired(&first)]));
+    outside(admit(&[&add_one], vec![paired(&first), paired(&first)]));
+    assert!(admit(&[&add_one, &add_two], vec![paired(&first), paired(&second)]).is_ok());
+    assert!(a
+        .begin_recovery_acts_admitting(&acts(&[&add_one]), vec![paired(&first)], vec![], &kit, seed)
+        .is_ok());
+
+    // The statement can be made first, and is what the change's signers sign.
+    let statement = a.acts_statement(&acts(&[&add_one]), vec![], &me).unwrap();
+    let evidence = admit(&[&add_one], vec![paired(&first)]).unwrap();
+    assert_eq!(statement.statement_bytes(), evidence.statement_bytes());
+    assert_eq!(
+        a.approve_statement(&first, terms.clone(), &me).unwrap().statement_bytes(),
+        evidence.statement_bytes()
+    );
+    sign_law(&mut f, evidence);
+    assert!(f.account.members().iter().any(|m| m.member.id == one));
+}
+
+#[test]
+fn a_request_fetched_from_a_home_lets_in_that_home_only() {
+    let mut f = create(&["notes"]);
+    let me = [f.d.clone()];
+    let seed = Some([7; 32]);
+    let serves = json!({"serves": ["home"]});
+    let ask = |f: &mut Fixture, n: u8, kind: &str, terms: &Value| {
+        let id = f.host.identity(n);
+        let p = f.host.ids[&id].public();
+        let created = colophon_core::v05::write::format_date(f.account.now_ms());
+        let prepared = prepare_request(&RequestSpec {
+            account: f.account.id(),
+            signing: &p.signing,
+            agreement: &p.agreement,
+            label: "Home",
+            kind,
+            terms: terms.clone(),
+            created: &created,
+            custody: None,
+            operator: None,
+            endpoints: terms.get("serves").map(|_| vec!["https://home.example/v1/libraries/a".into()]),
+        })
+        .unwrap();
+        let signature = f.host.ids[&id].sign(prepared.step().body()).to_vec();
+        finish_request(&prepared, &SignatureResult { signature, assertion: None }).unwrap().raw
+    };
+    let home = ask(&mut f, 70, "server", &serves);
+    let other = ask(&mut f, 71, "server", &serves);
+    let records = json!([{"namespace": "notes", "access": "read"}]);
+    let wide = ask(&mut f, 72, "server", &json!({"serves": ["home"], "records": records}));
+    let device = ask(&mut f, 73, "device", &json!({"records": records}));
+    let posing = ask(&mut f, 74, "device", &serves);
+    let a = &f.account;
+    let at = |address: &str, raw: &[u8]| HomeRequestFetched::from_home(a.id(), address, raw);
+
+    // Only a home's own request, naming the address that was asked or a place under it.
+    let asked = "https://home.example/v1/libraries";
+    for address in ["https://home.example/v1/libraries/a/", asked, "https://home.example"] {
+        assert!(at(address, &home).is_ok(), "{address}");
+    }
+    for address in ["https://home.exam", "https://other.example", "https://", "https:", "", "http://home.example"] {
+        assert!(at(address, &home).is_err(), "{address}");
+    }
+    for raw in [&wide, &device, &posing] {
+        assert!(at("https://home.example", raw).is_err());
+    }
+    let elsewhere = create(&["notes", "reading.books"]);
+    assert_ne!(elsewhere.account.id(), a.id());
+    assert!(HomeRequestFetched::from_home(elsewhere.account.id(), asked, &home).is_err());
+
+    let add = |act: &str, raw: &[u8], terms: &Value| {
+        [(act.to_owned(), json!({"request": b64(raw), "terms": terms}))]
+    };
+    let by = |raw: &[u8]| vec![Admission::Home(at(asked, raw).unwrap())];
+    let outside = |r: colophon_core::v05::Result<LawEvidence>| {
+        assert_eq!(r.unwrap_err().code(), "refused:outOfScope");
+    };
+    let appoint = add("home.add", &home, &serves);
+    outside(a.begin_acts(&appoint, vec![], &me, seed));
+    outside(a.begin_recovery_acts(&appoint, vec![], &[f.k.clone()], seed));
+    outside(a.begin_acts_admitting(&appoint, by(&other), vec![], &me, seed));
+    outside(a.begin_acts_admitting(&add("member.add", &home, &serves), by(&home), vec![], &me, seed));
+    let more = json!({"serves": ["home"], "records": records});
+    outside(a.begin_acts_admitting(&add("home.add", &home, &more), by(&home), vec![], &me, seed));
+    let evidence = a.begin_acts_admitting(&appoint, by(&home), vec![], &me, seed).unwrap();
+    sign_law(&mut f, evidence);
+    assert_eq!(f.account.homes().len(), 1);
 }
