@@ -117,7 +117,7 @@ impl State {
     pub(crate) fn answer_in(&self, account: &str, keys: &[String], act: &str, at_ms: i64) -> Answer {
         let world = self.world();
         let says = self.says_in(&world, account, act, at_ms);
-        settle(&says, |rules| {
+        settle(world.rules(), &says, |rules| {
             model::permits_at(&world, model_time(at_ms), &[keys, rules].concat(), account, act)
         })
     }
@@ -152,7 +152,7 @@ impl State {
             _ => &law.amend,
         };
         let says = self.says_in(world, self.account().as_str(), act, at_ms);
-        settle(&says, |rules| model::speaks(world, &[keys, rules].concat(), door))
+        settle(world.rules(), &says, |rules| model::speaks(world, &[keys, rules].concat(), door))
     }
 
     /// Whether the keys may take a waiting change back.
@@ -184,7 +184,7 @@ impl State {
         };
         let world = self.world();
         let says = self.says_in(&world, &s.target, act, at_ms);
-        settle(&says, |rules| {
+        settle(world.rules(), &says, |rules| {
             let voices = rules.iter().map(|rule| Signed { key: rule.clone(), statement: s.clone() });
             let all: Vec<Signed> = signed.iter().cloned().chain(voices).collect();
             model::permits_statement(&world, model_time(at_ms), evidence::DOMAIN, &all, s)
@@ -201,7 +201,7 @@ impl State {
         for (account, act) in &s.parts {
             let part = JointStatement { parts: vec![(account.clone(), act.clone())], ..s.clone() };
             let says = self.says_in(&world, account, act, at_ms);
-            let answer = settle(&says, |rules| {
+            let answer = settle(world.rules(), &says, |rules| {
                 let keys = [keys, rules].concat();
                 permits_joint(&world, model_time(at_ms), evidence::DOMAIN, &keys, &part)
             });

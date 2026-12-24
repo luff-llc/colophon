@@ -93,3 +93,95 @@ fn a_size_past_its_limit_is_a_no() {
     assert_eq!(says(&yes, &sized(MAX_SETTINGS)), Some(true));
     assert_eq!(says(&yes, &sized(MAX_SETTINGS + 1)), Some(false));
 }
+
+/// What someone might install to stall a reader or bring it down. Each is within the limits.
+#[test]
+fn a_hostile_rule_costs_little_and_breaks_nothing() {
+    let any = |condition: &str, times: usize, by: &str| when(&vec![condition; times].join(by));
+    let mut pairs = json!(1);
+    while pairs.to_string().len() < 1500 {
+        pairs = json!([pairs, [pairs]]);
+    }
+    let numbers: Vec<u32> = (0..900).collect();
+    let cases = [
+        (
+            when(&format!(r#"context.act like "{}b""#, "*a".repeat(1900))),
+            json!({}),
+            Some(false),
+        ),
+        (
+            any(r#"context.act like "*a*a*a*a*a*a*b""#, 60, " || "),
+            json!({}),
+            Some(false),
+        ),
+        (
+            any(
+                "context.settings.s.containsAll(context.settings.s)",
+                28,
+                " && ",
+            ),
+            json!({ "s": numbers }),
+            Some(true),
+        ),
+        (
+            any(
+                "context.settings.s.contains(context.settings.s)",
+                28,
+                " || ",
+            ),
+            json!({ "s": pairs }),
+            Some(false),
+        ),
+        (
+            any(r#"ip("1.1.1.1/8").isInRange(ip("1.0.0.0/8"))"#, 25, " && "),
+            json!({}),
+            Some(true),
+        ),
+        (
+            "permit(principal, action, resource) when { 1 };".repeat(35),
+            json!({}),
+            Some(false),
+        ),
+        (
+            when(&format!("context{} == 1", ".a".repeat(200))),
+            json!({}),
+            Some(false),
+        ),
+        (when(&format!("{}true", "!".repeat(400))), json!({}), None),
+        ("@".repeat(500), json!({}), None),
+        ("permit(".repeat(16), json!({}), None),
+        ("\u{e9}".repeat(500), json!({}), None),
+        (
+            format!(
+                "permit(principal, action, resource) when {{ \"{}",
+                "\\".repeat(3000)
+            ),
+            json!({}),
+            None,
+        ),
+        // names that Cedar's own JSON gives a meaning are only names here
+        (
+            when("context.settings has __entity"),
+            json!({ "__entity": { "type": "Account", "id": "a1" } }),
+            Some(true),
+        ),
+    ];
+    let act = "a".repeat(colophon_rules::MAX_NAME);
+    let start = std::time::Instant::now();
+    for (source, settings, expected) in &cases {
+        let question = Question {
+            act: &act,
+            account: "a1",
+            at: u64::MAX / 2,
+        };
+        assert_eq!(
+            allows(source, settings, &Question { at: 0, ..question }),
+            *expected,
+            "{}",
+            source.chars().take(120).collect::<String>()
+        );
+        // a time Cedar cannot write is a no, never a crash
+        assert_ne!(allows(source, settings, &question), Some(true));
+    }
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}

@@ -150,15 +150,17 @@ function chips(){
 function ask(){
   const r = call({op:"permit", now:Math.floor(Date.now()/1000), world, keys:[...selected], target:$("target").value, act:$("act").value});
   if (r.error){ $("verdict").textContent = "…"; $("why").textContent = r.error; return; }
-  $("verdict").textContent = r.permit ? "Permitted" : "Refused";
+  $("verdict").textContent = r.permit ? "Permitted" : r.unknown ? "Cannot tell" : "Refused";
   $("verdict").className = "verdict " + (r.permit ? "yes" : "no");
   $("why").textContent = (selected.size ? "" : "No key is acting. ") + r.why.charAt(0).toUpperCase() + r.why.slice(1) + ".";
 }
+// null: it turns on a rule, and this page runs none
+const cell = p => `<td class="${p?"y":"n"}">${p?"yes":p===null?"a rule says":"·"}</td>`;
 function matrix(){
   const r = call({op:"matrix", now:Math.floor(Date.now()/1000), world, keys:[...selected], acts:ACTS});
   const head = `<thead><tr><th>Account</th>${ACTS.map(a => `<th>${esc(a)}</th>`).join("")}<th>change its law</th></tr></thead>`;
   const rows = r.rows.sort((a,b) => nameA(a.target).localeCompare(nameA(b.target))).map(row =>
-    `<tr><td>${esc(nameA(row.target))}</td>${row.permits.map(p => `<td class="${p?"y":"n"}">${p?"yes":"·"}</td>`).join("")}<td class="${row.amend?"y":"n"}">${row.amend?"yes":"·"}</td></tr>`).join("");
+    `<tr><td>${esc(nameA(row.target))}</td>${row.permits.map(p => cell(p)).join("")}${cell(row.amend)}</tr>`).join("");
   $("matrix").innerHTML = head + "<tbody>" + rows + "</tbody>";
 }
 function loadDraft(){ $("draft").value = JSON.stringify(world[$("dtarget").value], null, 2); }
@@ -175,11 +177,14 @@ function preview(){
     const bits = [];
     if (c.allowed.length) bits.push(`newly allowed: <b>${c.allowed.map(esc).join(", ")}</b>`);
     if (c.refused.length) bits.push(`newly refused: <b>${c.refused.map(esc).join(", ")}</b>`);
+    if (c.waitsOnRule.length) bits.push(`from now on only if a rule says yes: <b>${c.waitsOnRule.map(esc).join(", ")}</b>`);
+    if (c.amendWaitsOnRule) bits.push("may change this law only if a rule says yes");
     if (c.amendAfter && !c.amendBefore) bits.push("gains the power to change this law");
-    if (c.amendBefore && !c.amendAfter) bits.push("loses the power to change this law");
+    if (c.amendBefore && !c.amendAfter && !c.amendWaitsOnRule) bits.push("loses the power to change this law");
     return `<li><b>${esc(c.name)}</b>: ${bits.join("; ")}</li>`;
   });
-  $("pv").innerHTML = (items.length ? `<ul class="changes">${items.join("")}</ul>` : "<p>No key gains or loses anything.</p>") +
+  $("pv").innerHTML = (items.length ? `<ul class="changes">${items.join("")}</ul>` : r.otherRules ? "" : "<p>No key gains or loses anything.</p>") +
+    (r.otherRules ? "<p>The draft uses other rules, or other settings for one. When an act that waits on a rule is allowed may differ.</p>" : "") +
     `<p class="small">Adopting it asks for ${esc(r.adoptionAsks)}.</p>`;
 }
 function log(t){ const li = document.createElement("li"); li.textContent = t; $("log").appendChild(li); }

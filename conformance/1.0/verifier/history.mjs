@@ -8,7 +8,7 @@
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
   LEVELS, Refused, accountsOf, byCodePoint, canonical, closed, install, keysOf, levelOf, need, own, permits, readLaw,
-  rulesIn, rulesOf, settle, voiceOf,
+  rulesIn, rulesOf, settle, voiceOf, isPlain,
   readStatement, same, seenHolds, speaks, spokenFor, visible, RULES,
 } from "./law.mjs";
 import { isNamespace, readEpoch } from "./epochs.mjs";
@@ -682,9 +682,7 @@ export const RULE = {
 function readRule(document, digest) {
   need(document !== null && typeof document === "object" && !Array.isArray(document), "a rule's document");
   need(typeof document.format === "string" && typeof document.engine === "string", "its format and engine");
-  const whole = (v) => (typeof v === "number" ? Number.isSafeInteger(v) && v >= 0
-    : v === null || typeof v !== "object" || Object.values(v).every(whole));
-  need(whole(document), "whole numbers");
+  need(isPlain(document), "plain JSON, its numbers whole, and not nested too deep");
   need(Buffer.byteLength(canonical(document)) <= RULE.documentBytes, "too long");
   need(sha(canonical(document)) === digest, "a rule under another digest");
   return document;

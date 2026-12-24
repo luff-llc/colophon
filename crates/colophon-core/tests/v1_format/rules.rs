@@ -57,6 +57,10 @@ fn plain_library(title: &'static str, rule: &'static str) -> Case {
     c.members.push(AGENT_K.id.clone());
     c
 }
+/// This many lists, one inside another.
+fn nested(lists: usize) -> Value {
+    (0..lists).fold(json!(0), |inner, _| json!([inner]))
+}
 fn granting(c: &Case, more: impl IntoIterator<Item = Value>) -> Value {
     let mut l = c.law.clone();
     l["grants"].as_array_mut().unwrap().extend(more);
@@ -119,6 +123,7 @@ fn carried(out: &mut Out) {
         json!({"format": 1, "engine": "cedar/4", "source": HOURS}),
         with(&hours(), json!({"note": -1})),
         padded(room + 1),
+        with(&hours(), json!({"note": nested(16)})),
     ] {
         let rule = json!({"rule": digest(&document), "with": {}});
         let l = granting(&c, [grant("desk", both(key(&*K1), rule), &["notes.write"])]);
@@ -142,6 +147,16 @@ fn carried(out: &mut Out) {
     let large = padded(room);
     let l = granting(&c, [grant("large", both(key(&*K1), json!({"rule": digest(&large), "with": {}})), &["notes.write"])]);
     let env = bring(&c, "amend", &l, documents(&[hours(), large]), 160);
+    c.installed(env, &l);
+    // Settings and documents nest sixteen deep and no deeper, the outermost counted.
+    let deep = |settings: usize| {
+        let document = with(&hours(), json!({"note": nested(15)}));
+        let rule = json!({"rule": digest(&document), "with": {"note": nested(settings)}});
+        let l = granting(&c, [grant("deep", both(key(&*K1), rule), &["notes.write"])]);
+        (bring(&c, "amend", &l, documents(&[document]), 170), l)
+    };
+    let (too_deep, (env, l)) = (deep(16).0, deep(15));
+    c.refuse(too_deep, "malformed");
     c.installed(env, &l);
     c.write(out, "rule-carried");
 

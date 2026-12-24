@@ -25,7 +25,7 @@ use colophon_law::model::{
     AccountId, Because, Grant, KeyId, Law, Level, Proposal, Reason, Signed, Source, Statement, Validator,
     Warning, What, World,
 };
-use colophon_law::modules::installed::{with_module, without_module, Module};
+use colophon_law::modules::installed::{installed, mark, with_module, without_module, Module};
 use colophon_law::rules::{ruled_speaks, settle, Answer, Says};
 use colophon_law::show::{mermaid, rule_text, validator_text, Names};
 use colophon_law::store::{now, short, Store};
@@ -283,51 +283,91 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     if s.keys.len() > 1 {
         groups.push(("all keys together".into(), s.keys.keys().cloned().collect()));
     }
-    // What a key may do when its rules allow it. The rules themselves are listed with the grants.
+    // Each key is asked for twice: with every rule saying no, and with every rule saying yes. What
+    // a rule says at one moment is no property of the law, so the rules themselves are listed below.
     let willing: Vec<KeyId> = after
         .rules()
         .iter()
         .chain(&before.rules())
         .map(|r| r.voice().to_owned())
         .collect();
-    for (_, ks) in &mut groups {
-        ks.extend(willing.iter().cloned());
-    }
+    let can = |w: &World, ks: &[KeyId], yes: &dyn Fn(&World, &[KeyId]) -> bool| {
+        if yes(w, ks) {
+            Answer::Yes
+        } else if yes(w, &[ks, &willing].concat()) {
+            Answer::Unknown
+        } else {
+            Answer::No
+        }
+    };
     for (label, ks) in &groups {
         let mut parts = vec![];
-        for (acct, allowed, refused) in colophon_law::model::preview_all(&bw, &aw, ks, &acts) {
+        for acct in aw.accounts.keys() {
             let on = if acct == target {
                 String::new()
             } else {
-                format!(" on {}", s.account_name(&acct))
+                format!(" on {}", s.account_name(acct))
             };
-            if !allowed.is_empty() {
-                parts.push(format!("newly allowed{on}: {}", allowed.join(", ")));
+            let mut changed: [Vec<&str>; 3] = Default::default();
+            for act in &acts {
+                let may = |w: &World, ks: &[KeyId]| colophon_law::model::permits(w, ks, acct, act);
+                let is = can(&aw, ks, &may);
+                if is != can(&bw, ks, &may) {
+                    changed[is as usize].push(act);
+                }
             }
-            if !refused.is_empty() {
-                parts.push(format!("newly refused{on}: {}", refused.join(", ")));
+            for (acts, what) in changed.iter().zip([
+                "newly allowed",
+                "newly refused",
+                "from now on only if a rule says yes",
+            ]) {
+                if !acts.is_empty() {
+                    parts.push(format!("{what}{on}: {}", acts.join(", ")));
+                }
             }
         }
-        let a0 = Speakers::compute(&bw, ks).speaks(ks, &old.amend);
-        let a1 = Speakers::compute(&aw, ks).speaks(ks, &new_law.amend);
-        if a1 && !a0 {
-            parts.push("gains the power to change this law".into());
-        }
-        if a0 && !a1 {
-            parts.push("loses the power to change this law".into());
+        let amends = |law: &Law, w: &World| {
+            can(w, ks, &|w, ks| Speakers::compute(w, ks).speaks(ks, &law.amend))
+        };
+        let is = amends(new_law, &aw);
+        if is != amends(&old, &bw) {
+            parts.push(
+                match is {
+                    Answer::Yes => "gains the power to change this law",
+                    Answer::No => "loses the power to change this law",
+                    Answer::Unknown => "may change this law only if a rule says yes",
+                }
+                .into(),
+            );
         }
         if !parts.is_empty() {
             lines.push(format!("  {label}: {}", parts.join("; ")));
         }
     }
+    for g in &new_law.grants {
+        let was = old.grants.iter().find(|o| o.id == g.id);
+        if was.is_some_and(|o| o.holder == g.holder) {
+            continue;
+        }
+        let named = |g: &Grant| -> Vec<String> {
+            g.holder.rules().iter().map(|r| rule_text(r, &n)).collect()
+        };
+        let (is, was) = (named(g), was.map(named).unwrap_or_default());
+        if is != was {
+            let held = |rules: &[String]| match rules {
+                [] => "no rule".to_owned(),
+                rules => rules.join(" and "),
+            };
+            let before = if was.is_empty() {
+                String::new()
+            } else {
+                format!(", was {}", held(&was))
+            };
+            lines.push(format!("  grant {} is held to {}{before}", g.id, held(&is)));
+        }
+    }
     if lines.is_empty() {
         lines.push("  nothing changes for any key".into());
-    }
-    for g in &new_law.grants {
-        let changed = !old.grants.iter().any(|o| o.holder == g.holder);
-        for r in g.holder.rules().iter().filter(|_| changed) {
-            lines.push(format!("  grant {} is held to {}", g.id, rule_text(r, &n)));
-        }
     }
     for r in new_law.rules() {
         match s.rule(r.digest()).map(|d| d.check()) {
@@ -407,13 +447,18 @@ fn open(dir: &std::path::Path, writes: bool) -> Result<Store, FileError> {
 
 /// Every change of law made at once goes through here: preview, sign a statement naming the
 /// exact new law, check it under the law in force (model `amendStatement`), record and save.
+///
+/// `module` says which document a module's grants now come from, or that it is gone. It is kept in
+/// the same step as the law.
 fn amend_with(
     s: &mut Store,
     target: &str,
     new_law: Law,
     who: &str,
     act: &str,
+    module: Option<(&str, Option<String>)>,
 ) -> Result<(), FileError> {
+    let at = now();
     let keys = s.speakers(who)?;
     let old = law_of(s, target)?;
     println!("Preview of {act} on {}:", s.account_name(target));
@@ -436,7 +481,7 @@ fn amend_with(
         seen: s.seen(target),
     };
     let (sigs, ev) = signed(s, &st, &keys)?;
-    let says = s.ask(target, AMEND, now());
+    let says = s.ask(target, AMEND, at);
     let change = |rules: &[KeyId]| {
         amend_statement_law(
             &s.world,
@@ -448,7 +493,7 @@ fn amend_with(
             &new_law,
         )
     };
-    if settle(&says, |rules| change(rules).is_some()) == Answer::Unknown {
+    if settle(s.world.rules(), &says, |rules| change(rules).is_some()) == Answer::Unknown {
         return Err(cannot_tell(s, &says));
     }
     match change(&willing(&says)) {
@@ -458,8 +503,14 @@ fn amend_with(
                 validator_text(&old.amend, &N(s))
             );
             s.world = next;
+            if let (Some((name, digest)), Some(info)) = (module, s.accounts.get_mut(target)) {
+                match digest {
+                    Some(digest) => info.modules.insert(name.to_owned(), digest),
+                    None => info.modules.remove(name),
+                };
+            }
             let rev = s.world.law(target).map_or(0, |l| l.revision);
-            let e = s.commit(now(), st, sigs, true, why)?;
+            let e = s.commit(at, st, sigs, true, why)?;
             println!(
                 "Adopted. {} is now at revision {rev} (evidence #{}).",
                 s.account_name(target),
@@ -472,7 +523,7 @@ fn amend_with(
                 "changing this law asks for {}",
                 validator_text(&old.amend, &N(s))
             );
-            s.commit(now(), st, sigs, false, why.clone())?;
+            s.commit(at, st, sigs, false, why.clone())?;
             Err(FileError(format!("refused: {why}")))
         }
     }
@@ -560,20 +611,26 @@ fn read_module(path: &str) -> Result<(Module, serde_json::Value), FileError> {
 }
 
 /// `--set RULE.FIELD=VALUE`, by rule. A value that reads as JSON is that; anything else is text.
+/// A rule's name may have dots in it, so the longest one the module brings is meant.
 fn settings(
     a: &Args,
+    module: &Module,
 ) -> Result<BTreeMap<String, serde_json::Map<String, serde_json::Value>>, FileError> {
     let mut out: BTreeMap<String, serde_json::Map<_, _>> = BTreeMap::new();
     for given in a.flags.get("--set").into_iter().flatten() {
-        let (rule, field, value) = given
+        let (name, value) = given
             .split_once('=')
-            .and_then(|(name, value)| {
-                let (rule, field) = name.split_once('.')?;
-                Some((rule, field, value))
-            })
             .ok_or_else(|| FileError(format!("--set takes RULE.FIELD=VALUE, got {given}")))?;
+        let (rule, field) = module
+            .rules
+            .keys()
+            .filter_map(|rule| Some((rule, name.strip_prefix(rule.as_str())?.strip_prefix('.')?)))
+            .max_by_key(|(rule, _)| rule.len())
+            .ok_or_else(|| {
+                FileError(format!("{} brings no rule that {name} is a setting of", module.name))
+            })?;
         let value = colophon_law::file::parse_json(value).unwrap_or_else(|_| value.into());
-        out.entry(rule.to_owned())
+        out.entry(rule.clone())
             .or_default()
             .insert(field.to_owned(), value);
     }
@@ -600,6 +657,16 @@ fn module_text(m: &Module) -> String {
             format!(", held to {}", names.join(" and "))
         };
         out += &format!("  asks to do {}{held}\n", ask.acts.join(", "));
+    }
+    out
+}
+
+/// The modules this account has, with the digest of the document each came from if that is known.
+/// One that asks for nothing has no grant in the law, only its note here.
+fn modules_of(s: &Store, target: &str, law: &Law) -> BTreeMap<String, Option<String>> {
+    let mut out: BTreeMap<_, _> = installed(law).into_iter().map(|n| (n, None)).collect();
+    if let Some(info) = s.accounts.get(target) {
+        out.extend(info.modules.iter().map(|(n, d)| (n.clone(), Some(d.clone()))));
     }
     out
 }
@@ -733,7 +800,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             let says = s.ask(&t, act, at);
             let because =
                 |rules: &[KeyId]| permits_because(&live, &[&keys, rules].concat(), &t, act);
-            if settle(&says, |rules| because(rules).is_some()) == Answer::Unknown {
+            if settle(live.rules(), &says, |rules| because(rules).is_some()) == Answer::Unknown {
                 return Err(cannot_tell(&s, &says));
             }
             let answer = because(&willing(&says));
@@ -800,7 +867,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                 cap: None,
                 budget: None,
             });
-            amend_with(&mut s, &t, law, a.who()?, "grant")?;
+            amend_with(&mut s, &t, law, a.who()?, "grant", None)?;
         }
         ["revoke", target, hold] => {
             let mut s = open(&dir, writes)?;
@@ -812,7 +879,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             if law.grants.len() == before {
                 return Err(FileError(format!("{hold} holds no grant on {target}")));
             }
-            amend_with(&mut s, &t, law, a.who()?, "revoke")?;
+            amend_with(&mut s, &t, law, a.who()?, "revoke", None)?;
         }
         ["level", target, act, lvl] => {
             let mut s = open(&dir, writes)?;
@@ -822,17 +889,16 @@ fn run(a: &Args) -> Result<(), FileError> {
             })?;
             let mut law = law_of(&s, &t)?;
             law.levels.insert((*act).into(), l);
-            amend_with(&mut s, &t, law, a.who()?, "level")?;
+            amend_with(&mut s, &t, law, a.who()?, "level", None)?;
         }
         ["module", "read", path] => print!("{}", module_text(&read_module(path)?.0)),
         ["module", "list", target] => {
             let s = open(&dir, writes)?;
             let t = s.account(target)?;
             let law = law_of(&s, &t)?;
-            for name in colophon_law::modules::installed::installed(&law) {
-                let digest = s.accounts.get(&t).and_then(|a| a.modules.get(&name));
-                println!("{name} ({})", digest.map_or("unknown document".into(), |d| short(d)));
-                let mark = colophon_law::modules::installed::mark(&name);
+            for (name, digest) in modules_of(&s, &t, &law) {
+                println!("{name} ({})", digest.map_or("unknown document".into(), |d| short(&d)));
+                let mark = mark(&name);
                 for g in law.grants.iter().filter(|g| g.id.starts_with(&mark)) {
                     println!("  {} may {}", validator_text(&g.holder, &N(&s)), g.acts.join(", "));
                 }
@@ -848,32 +914,25 @@ fn run(a: &Args) -> Result<(), FileError> {
                 None => return Err(FileError("say who does what it asks for with --for".into())),
             };
             let grants = module
-                .grants(&actor, &settings(a)?)
+                .grants(&actor, &settings(a, &module)?)
                 .map_err(|e| FileError(e.0))?;
             s.keep_module(&document)?;
             print!("{}", module_text(&module));
-            let there = colophon_law::modules::installed::installed(&law).contains(&module.name);
+            let there = modules_of(&s, &t, &law).contains_key(&module.name);
             let next = with_module(&law, &module.mark(), grants).map_err(|e| FileError(e.0))?;
             let act = if there { "upgrade" } else { "install" };
-            amend_with(&mut s, &t, next, a.who()?, act)?;
-            if let Some(info) = s.accounts.get_mut(&t) {
-                info.modules.insert(module.name, module.digest);
-            }
-            s.save()?;
+            let from = Some((module.name.as_str(), Some(module.digest.clone())));
+            amend_with(&mut s, &t, next, a.who()?, act, from)?;
         }
         ["module", "remove", target, name] => {
             let mut s = open(&dir, writes)?;
             let t = s.account(target)?;
             let law = law_of(&s, &t)?;
-            let next = without_module(&law, &colophon_law::modules::installed::mark(name));
-            if next == law {
+            if !modules_of(&s, &t, &law).contains_key(*name) {
                 return Err(FileError(format!("{target} has no module {name}")));
             }
-            amend_with(&mut s, &t, next, a.who()?, "remove")?;
-            if let Some(info) = s.accounts.get_mut(&t) {
-                info.modules.remove(*name);
-            }
-            s.save()?;
+            let next = without_module(&law, &mark(name)).map_err(|e| FileError(e.0))?;
+            amend_with(&mut s, &t, next, a.who()?, "remove", Some((name, None)))?;
         }
         ["draft", target, rest @ ..] => {
             let s = open(&dir, writes)?;
@@ -915,7 +974,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             let t = s.account(target)?;
             let new_law =
                 read_law(&std::fs::read_to_string(path).map_err(|e| FileError(e.to_string()))?)?;
-            amend_with(&mut s, &t, new_law, a.who()?, "adopt")?;
+            amend_with(&mut s, &t, new_law, a.who()?, "adopt", None)?;
         }
         [verb @ ("propose" | "propose-recovery"), target, path] => {
             let rec = *verb == "propose-recovery";
@@ -1019,7 +1078,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                     enact(&s.world, at, &p)
                 }
             };
-            if settle(&says, |rules| take(rules).is_some()) == Answer::Unknown {
+            if settle(s.world.rules(), &says, |rules| take(rules).is_some()) == Answer::Unknown {
                 return Err(cannot_tell(&s, &says));
             }
             let done = take(&willing(&says));
@@ -1077,10 +1136,11 @@ fn run(a: &Args) -> Result<(), FileError> {
             };
             let (sigs, _) = signed(&s, &st, &keys)?;
             let law = law_of(&s, &t)?;
+            let at = now();
             let mut voices = keys.clone();
             let mut unsure = None;
             for (door, act) in [(&law.amend, AMEND), (&law.veto, VETO)] {
-                let says = s.ask(&t, act, now());
+                let says = s.ask(&t, act, at);
                 match ruled_speaks(&s.world, &says, &keys, door) {
                     Answer::Yes => voices.extend(willing(&says)),
                     Answer::No => {}
@@ -1098,7 +1158,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                     s.proposed_in.remove(&t);
                     s.recovering.remove(&t);
                     s.commit(
-                        now(),
+                        at,
                         st,
                         sigs,
                         true,
@@ -1113,7 +1173,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                         validator_text(&law.amend, &N(&s)),
                         validator_text(&law.veto, &N(&s))
                     );
-                    s.commit(now(), st, sigs, false, why.clone())?;
+                    s.commit(at, st, sigs, false, why.clone())?;
                     return Err(FileError(format!("refused: {why}")));
                 }
             }

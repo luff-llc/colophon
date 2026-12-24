@@ -208,14 +208,19 @@ pub fn mark(name: &str) -> String {
     format!("module:{name}/")
 }
 
+/// The name in `module:NAME/`. No mark is the beginning of another and none is empty, so taking one
+/// module out never takes a grant of another with it. Lean: `isMark`.
+fn marked(mark: &str) -> Option<&str> {
+    let name = mark.strip_prefix("module:")?.strip_suffix('/')?;
+    (!name.is_empty() && !name.contains('/')).then_some(name)
+}
+
 /// Which modules have grants in this law, by name.
 pub fn installed(law: &Law) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for g in &law.grants {
-        let name =
-            g.id.strip_prefix("module:")
-                .and_then(|rest| rest.split_once('/'));
-        if let Some((name, _)) = name {
+        let name = g.id.find('/').and_then(|end| marked(&g.id[..=end]));
+        if let Some(name) = name {
             if !out.iter().any(|n| n == name) {
                 out.push(name.to_owned());
             }
@@ -225,20 +230,23 @@ pub fn installed(law: &Law) -> Vec<String> {
 }
 
 /// The law with these grants in place of whatever carried this mark: putting a module in, or
-/// upgrading it. Lean: `Law.withModule`. Every grant must carry the mark (`Install.marked`).
+/// upgrading it. Refused if the mark is not one or a grant does not carry it. Lean: `Law.putIn`.
 pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Refused> {
+    let mut next = without_module(law, mark)?;
     if let Some(g) = grants.iter().find(|g| !g.id.starts_with(mark)) {
         return refuse(format!("grant {} does not carry the mark {mark}", g.id));
     }
-    let mut next = without_module(law, mark);
     next.grants.extend(grants);
     Ok(next)
 }
 
-/// The law with the module taken out. It needs only the mark, not the module.
-/// Lean: `Law.withoutModule`.
-pub fn without_module(law: &Law, mark: &str) -> Law {
+/// The law with the module taken out. It needs only the mark, not the module. Refused if the mark
+/// is not one. Lean: `Law.takeOut`.
+pub fn without_module(law: &Law, mark: &str) -> Result<Law, Refused> {
+    if marked(mark).is_none() {
+        return refuse(format!("{mark} is not a module's mark: module:NAME/"));
+    }
     let mut next = law.clone();
     next.grants.retain(|g| !g.id.starts_with(mark));
-    next
+    Ok(next)
 }

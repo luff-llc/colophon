@@ -34,8 +34,11 @@ export function canonical(v) {
 }
 export const same = (a, b) => canonical(a) === canonical(b);
 
-/** Plain JSON whose numbers are whole and not negative, so that every reader reads them alike. */
-const isPlain = (v) => (typeof v === "number" ? isNat(v) : v === null || typeof v !== "object" || Object.values(v).every(isPlain));
+/** Objects and lists inside one another, the outermost counted. */
+const NESTING = 16;
+/** Plain JSON that every reader reads alike: whole numbers, none negative, and not nested too deep. */
+export const isPlain = (v, left = NESTING) => (typeof v === "number" ? isNat(v)
+  : v === null || typeof v !== "object" || (left > 0 && Object.values(v).every((x) => isPlain(x, left - 1))));
 /** A rule speaks beside the keys, under a name made of its digest and its settings. */
 const VOICE = "rule:";
 export const voiceOf = ({ rule, with: settings }) => VOICE + canonical({ rule, with: settings });

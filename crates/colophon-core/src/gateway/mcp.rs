@@ -445,8 +445,8 @@ mod tests {
         assert_eq!(result["isError"], false);
         let text = result["content"][0]["text"].as_str().unwrap();
         assert_eq!(
-            text,
-            r#"{"ok":true,"result":{"effect":"written"},"tool":"notes__addNote"}"#
+            serde_json::from_str::<Value>(text).unwrap(),
+            json!({"ok": true, "result": {"effect": "written"}, "tool": "notes__addNote"})
         );
         assert_eq!(
             serde_json::from_str::<Value>(text).unwrap(),

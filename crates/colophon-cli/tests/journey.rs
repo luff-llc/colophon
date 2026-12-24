@@ -1402,8 +1402,8 @@ fn an_agent_uses_its_tools_over_mcp() {
     assert_eq!(first["structuredContent"]["result"]["effect"], "written");
     assert_eq!(first["structuredContent"]["published"], true);
     assert_eq!(
-        first["content"][0]["text"].as_str().unwrap(),
-        first["structuredContent"].to_string()
+        serde_json::from_str::<Value>(first["content"][0]["text"].as_str().unwrap()).unwrap(),
+        first["structuredContent"]
     );
     let ops = rig.home_ops();
     assert_eq!(ops.len(), 1, "{ops:?}");

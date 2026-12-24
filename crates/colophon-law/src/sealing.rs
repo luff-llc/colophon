@@ -10,9 +10,11 @@ use std::collections::BTreeSet;
 use crate::leaving::Departure;
 use crate::model::{law_keys, permits_at, KeyId, World};
 
-/// Lean: `canRead`.
+/// Is this key, alone, allowed the reading act now? The name of a rule is no key: nothing can be
+/// sealed to it. Lean: `canRead`.
 pub fn can_read(w: &World, now: u64, target: &str, read: &str, key: &KeyId) -> bool {
-    permits_at(w, now, std::slice::from_ref(key), target, read)
+    !key.starts_with(crate::rules::RULE_PREFIX)
+        && permits_at(w, now, std::slice::from_ref(key), target, read)
 }
 
 /// Every key named in the world, even in a grant its holder has left, that alone may read. A key

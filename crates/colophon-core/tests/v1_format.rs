@@ -257,9 +257,12 @@ fn the_law_cases_are_the_ones_the_generator_builds() {
         .collect();
     let names = |m: &BTreeMap<String, Vec<u8>>| m.keys().cloned().collect::<Vec<_>>();
     assert_eq!(names(&on_disk), names(&built));
+    // As values: the order of fields in the text depends on what else is in the build. What is
+    // signed or digested is text inside them, and that is compared as it is.
+    let read = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
     for (name, bytes) in &built {
         assert!(
-            on_disk[name] == *bytes,
+            read(&on_disk[name]) == read(bytes),
             "{name} differs from what the generator builds"
         );
     }

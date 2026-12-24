@@ -22,7 +22,8 @@ A rule's document, which a law names by the SHA-256 of its canonical text:
 It is never told who asks: the law around the rule says that.
 
 The answer is **no** if no policy allows it, if a policy fails while it runs, or past a limit: 4,096
-bytes of source, 512 words and signs, brackets 16 deep, 4,096 bytes of settings. The answer is
+bytes of source, 512 words and signs, brackets 16 deep, 4,096 bytes of settings, 1,024 bytes of an
+act's or an account's name. A policy with a slot (`?principal`) is a no too. The answer is
 **cannot tell** if the source does not read, because a later Cedar 4 may read it. Cedar is pinned to
 one release. `conformance/cedar-4.json` holds the answers that must not change when that moves; it is
 data any other engine can be tested on.
