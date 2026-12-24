@@ -73,7 +73,8 @@ class LibraryFlowWords(
         else Screen("Let $thisDevice in", listOf(
             "On a device that has your library, open a LUFF app, choose Let a Device In in Library, and scan this code.",
             "On a computer that has your library’s key, run colophon approve with the request.",
-            "Asked on ${moment(state.askedAtMs)}. The request can be allowed until ${moment(state.endsMs)}."))
+            "Asked on ${moment(state.askedAtMs)}. The request can be allowed until ${moment(state.endsMs)}.") +
+            listOfNotNull(state.check?.let { "$capitalThisDevice is $it. If your other device shows anything else, don’t allow it there." }))
         is LibraryFlowState.ChooseLibrary -> Screen("Choose your library", listOf(
             "The LUFF apps on $thisDevice use different libraries. Choose the one $appName opens.") +
             state.choices.map { choice(it) })
@@ -134,6 +135,9 @@ class LibraryFlowWords(
         is LibraryFlowNotice.AccessWaiting -> "The new access for ${kind.name} takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.LetInNotSent -> "${kind.name} was let in, but the change hasn’t reached your library’s home yet. It gets in once $thisDevice syncs."
         LibraryFlowNotice.CannotLetIn -> "Only a device that can change your library’s keys lets another device in. Use the device where you made your library, or its passkey."
+        is LibraryFlowNotice.CompareCheckFirst -> "Not let in yet. First check that “${kind.name}” shows the same as $thisDevice."
+        is LibraryFlowNotice.ChecksDiffered -> "“${kind.name}” wasn’t let in: the two devices didn’t show the same. Don’t let it in if it asks again this way. Scan the code on the other device with this camera instead. If it showed nothing to compare, " +
+            (if (kind.kind == DeviceAsking.Kind.AGENT) "update the colophon command there" else "update it") + " and ask again."
         LibraryFlowNotice.NeedsHomeFirst -> "Add a passkey first: it gives your library a home, which a security key needs."
         LibraryFlowNotice.NotAvailableYet -> "Security keys can’t be added on $thisDevice yet. Add one from an iPhone or Mac that has your library."
         LibraryFlowNotice.HomeNeedsSecondKey -> "Add a second key first, such as a passkey. With one key, a home that went away could never be removed."
@@ -170,6 +174,8 @@ class LibraryFlowWords(
         const val copyAddress = "Copy Address"
         const val allow = "Let In"
         const val refuse = "Don’t Let In"
+        const val checksMatch = "They Match"                   // confirmCheck(asking)
+        const val checksDiffer = "They Don’t Match"            // checksDiffer(asking)
         const val scan = "Scan Code"
         const val pasteCode = "Paste Code"
         const val checkCode = "Check Code"
@@ -245,7 +251,16 @@ class LibraryFlowWords(
             a.suggests.takeIf { it.isNotEmpty() }?.let { "It could suggest changes to ${it.joinToString(", ")}; you approve them." },
             readOnly(a.reads, a.changes, a.suggests).takeIf { it.isNotEmpty() }?.let { "It could read ${it.joinToString(", ")}." },
             a.endsMs?.let { "Its access ends ${onDay(it, nowMs)}." } ?: "Its access has no end until you remove it.",
-            "Only let it in if you just asked for this on your own device."))
+            "Only let it in if you just asked for this on your own device.",
+            a.check?.let {
+                if (a.comparesCheck) "“${a.name}” must show $it. Look at it there, and let it in only if it shows the same."
+                else "If “${a.name}” asks, both devices show $it."
+            },
+            if (!a.comparesCheck) null else when (a.kind) {
+                DeviceAsking.Kind.DEVICE -> null
+                DeviceAsking.Kind.APP -> "If it shows nothing to compare, update it, then ask again."
+                DeviceAsking.Kind.AGENT -> "If it shows nothing to compare, update the colophon command where it runs, then ask again."
+            }))
     }
 
     fun letInIntro(): List<String> = listOf(
@@ -269,6 +284,9 @@ class LibraryFlowWords(
         LetInProblem.NotARequest -> "That code isn’t a request to use a library. On the other device, show the code again and scan it."
         LetInProblem.OtherLibrary -> "That request is for a different library, so it can’t be let in here."
         LetInProblem.ThisDevice -> "That is $thisDevice’s own request. Scan the code on the device that is asking."
+        LetInProblem.AnotherBeingChecked -> "Another request is being checked on this device. Finish that one first, or try again in 10 minutes."
+        LetInProblem.TooManyRequests -> "Too many requests were read on this device without being let in. Try again in an hour."
+        LetInProblem.OnlyServices -> "That request asks only to use other services with your library, which can’t be allowed here. The computer that has your library’s key takes it with colophon."
         LetInProblem.KeyRequest -> "That code asks to become a key of your library. The computer that has your library’s key takes it with colophon."
         is LetInProblem.Ended -> "That request ended ${onDay(p.atMs, nowMs)}. On the other device, ask again for a new code."
     }

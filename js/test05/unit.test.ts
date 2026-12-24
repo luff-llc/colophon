@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   attachPageLifecycle, FetchHomeTransport, gateContent, glue, HomeLimits, HomeTransportError, init, KeyCustody, KeyCustodyError, MemoryDeviceSecrets, MemoryMedium,
-  MemoryPrivateStore, PasskeyProvider, plain, putBlob, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
+  MemoryPrivateStore, PasskeyProvider, plain, putBlob, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider, ColophonSession, requestCheck,
   type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RecordMedium, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
@@ -1039,6 +1039,30 @@ describe('approval and pairing', () => {
     first.close(); second.close(); attacker.close();
   });
 
+  // One put in its place shows another check, whatever name it gives itself, and turning it down approves nothing.
+  test("a request someone else carried needs its check compared with the joining device's own", async () => {
+    const [first, second] = await world();
+    const other = await Device.make({ medium: first.medium });
+    await other.session.restore();
+    const shown = requestCheck(await second.session.exportRequest());
+    expect(/^[2-9A-HJ-NP-Z]{4}( [2-9A-HJ-NP-Z]{4}){2}$/.test(shown)).toBe(true);
+    const swapped = await first.session.relayedRequest(await other.session.exportRequest());
+    expect(swapped.check).not.toBe(shown);
+    await expect(first.session.approve(swapped.request, swapped.pairing)).rejects.toThrow();
+    await first.session.rejectPairing(swapped.pairing);
+    await expect(first.session.approve(swapped.request, swapped.pairing)).rejects.toThrow();
+    expect(await isMember(other, first)).toBe(false);
+
+    const carried = await first.session.relayedRequest(await second.session.exportRequest());
+    expect(carried.check).toBe(shown);
+    await expect(first.session.approve(carried.request, carried.pairing)).rejects.toThrow();
+    expect(await isMember(second, first)).toBe(false);
+    await first.session.confirmPairing(carried.pairing);
+    await first.session.approve(carried.request, carried.pairing);
+    expect(await isMember(second, first)).toBe(true);
+    first.close(); second.close(); other.close();
+  });
+
   test('one pairing approves once', async () => {
     const [first, second] = await world();
     const scanned = await first.session.scanRequest(await second.session.exportRequest());
@@ -1059,6 +1083,20 @@ describe('approval and pairing', () => {
     await expect(first.session.approve(request, j)).rejects.toThrow();
     expect(await isMember(second, first)).toBe(false);
     first.close(); second.close();
+  });
+
+  test('a joining app that holds no owner key confirms its own side', async () => {
+    const [first, second] = await world();
+    const member = new ColophonSession({
+      memberLabel: 'Member only', namespaces: ['notes'], medium: first.medium, privateStore: new MemoryPrivateStore(),
+      keys: await WebCryptoKeyProvider.generate(), deviceSecrets: new MemoryDeviceSecrets(),
+    });
+    await member.restore();
+    const j = await member.beginJoinPairing();
+    j.receive_nonce((await first.session.beginApproval(j.commitment())).nonce);
+    await member.confirmPairing(j);
+    expect(j.stage()).toBe(glue.PairingStage.Confirmed);
+    member.shutdown(); first.close(); second.close();
   });
 
   test('scanning a request stores nothing', async () => {
@@ -1131,6 +1169,18 @@ describe('approval and pairing', () => {
     await first.session.abandonApproval(live.pairing);
     await first.session.beginApproval(await commitment(second));
     first.close(); second.close();
+  });
+
+  test('a confirmed pairing frees the next, also after the page closes', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    const raw = await second.session.exportRequest();
+    const left = await first.session.relayedRequest(raw);
+    const again = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
+    await again.session.restore();
+    await expect(again.session.relayedRequest(raw)).rejects.toMatchObject({ code: 'pairing:busy' });
+    await first.session.confirmPairing(left.pairing);
+    await again.session.rejectPairing((await again.session.relayedRequest(raw)).pairing);
+    first.close(); second.close(); again.close();
   });
 
   test('many starts through one session yield one nonce (its worker serializes them; the core lets one live)', async () => {

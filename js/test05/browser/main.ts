@@ -2,8 +2,8 @@
 // handles kept across a reload, a real WebAuthn ceremony with the PRF extension). The relays are started by the test
 // server on request and reached through its same-origin proxy (the relay sends no CORS headers).
 import {
-  ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, MemoryMedium, PasskeyProvider,
-  WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor,
+  ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, MemoryMedium, mountWebLibrary, PasskeyProvider, requestCheck,
+  WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor, type WebLibraryScreen,
 } from '../../src/session/index.js';
 import { privateClaimStore } from '../../src/hosts/index.js';
 import { journey, journeys } from '../journey.ts';
@@ -205,6 +205,29 @@ async function main(): Promise<void> {
     asking.close();
     await again.close();
     for (const name of Object.values(names)) await new Promise<void>(resolve => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
+  });
+
+  await run('the web join screen shows the check of the request it shows', async () => {
+    const prefix = `check-${crypto.randomUUID().slice(0, 8)}`;
+    const main = document.createElement('main');
+    const views: WebLibraryScreen[] = [];
+    await mountWebLibrary(main, {
+      appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes',
+      wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+      renderer: {
+        screen: view => { views.push(view); return document.createElement('div'); },
+        status: () => document.createElement('div'), page: () => document.createElement('div'),
+      },
+      content: () => { throw new Error('nothing was let in'); },
+    });
+    views.at(-1)!.address!.onSubmit(`${'a'.repeat(64)} https://home.example`);
+    for (let n = 0; n < 200 && views.at(-1)!.id !== 'join.waiting'; n++) await sleep(25);
+    const waiting = views.at(-1)!;
+    equal(waiting.id, 'join.waiting', 'the request is made');
+    const signed = Uint8Array.from(atob(waiting.request!.text.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
+    const check = requestCheck(signed);
+    assert(waiting.lines.some(line => line.includes(check)), () => `no line shows ${check}: ${waiting.lines.join(' | ')}`);
+    localStorage.removeItem(`${prefix}.library`);
   });
 
   await run('a passkey without PRF is refused: there is no fallback secret', async () => {

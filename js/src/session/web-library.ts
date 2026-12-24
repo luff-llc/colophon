@@ -116,6 +116,7 @@ export function webLibraryWords(appName: string, items: string) {
       'On a computer that has your library’s key, run colophon approve with the request.',
     ],
     asked: (ms: number) => `Asked on ${momentWords(ms)}. The request stays open until it is approved or you start over.`,
+    checkIs: (check: string) => `This browser is ${check}. If your other device shows anything else, don’t allow it there.`,
     requestLabel: 'This browser’s request',
     codeLabel: 'This browser’s request, for a device that has your library to scan',
     copy: 'Copy Request',
@@ -161,6 +162,12 @@ export function webLibraryWords(appName: string, items: string) {
  *  Device In read. */
 export function requestText(bytes: Uint8Array): string {
   return base64url(bytes);
+}
+
+/** The request's check, which the approving device shows too when the request didn't come from its camera: twelve
+ *  characters in three groups. The person compares the two there before letting this browser in. */
+export function requestCheck(bytes: Uint8Array): string {
+  return glue.account_request_check(bytes);
 }
 
 /** The words for a failed check or open, chosen by kind; the error's own text is never shown. */
@@ -252,7 +259,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       await session.restore();
       if (session.libraryId === locator.account) return show(session, locator);
       if (session.libraryId) { session.shutdown(); return failed(locator, 'otherLibrary'); }
-      const request = requestText(await session.requestJoin(locator.account, options.records));
+      const request = await session.requestJoin(locator.account, options.records);
       if (locator.asked === undefined) { locator = { ...locator, asked: Date.now() }; save(locator); }
       waiting(session, locator, request);
     } catch (error) {
@@ -261,7 +268,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     }
   }
 
-  function waiting(session: ColophonSession, locator: Locator, request: string) {
+  function waiting(session: ColophonSession, locator: Locator, signed: Uint8Array) {
+    const request = requestText(signed);
     let checking = false;
     let discarded = false;
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -293,7 +301,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     }
     screen({
       id: 'join.waiting', tone: 'waiting', title: words.waitingTitle, busy: true,
-      lines: [...words.waitingSteps, locator.asked === undefined ? '' : words.asked(locator.asked)],
+      lines: [...words.waitingSteps, locator.asked === undefined ? '' : words.asked(locator.asked), words.checkIs(requestCheck(signed))],
       request: { text: request, label: words.requestLabel, testId: 'join.request', ...(code ? { code } : {}) },
       actions: [
         action(words.copy, () => {

@@ -12,7 +12,7 @@ import { FetchHomeTransport, homeRefusal, HomeLimits, type HomeAnswer, type Home
 import {
   ConfiguredHome, emptyNotices, noDuties, noticesFrom, phaseUsable, samePhase, SessionRefusal,
   type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type RemovalCard, type RouteState,
-  type LinkedPerson, type SessionConfiguration, type SessionNotices, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
+  type LinkedPerson, type SessionConfiguration, type SessionNotices, type RelayedRequest, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
   type ServiceGrant, type ServiceTerms, waitingChange, type WaitingChange, type WaitingRow,
 } from './types.js';
 import { glue, isAccountFault, makeFault, plain } from './wasm.js';
@@ -721,6 +721,17 @@ export class SessionWorker {
       });
     });
   }
+  /**
+   * The person says both screens show the same: `approve` takes `pairing` now, and the ledger is kept at once, so an
+   * approval that fails or never comes doesn't hold up the next request, also after the page closes.
+   */
+  confirmPairing(pairing: glue.AccountPairing): Promise<void> {
+    return this.gated(async () => {
+      const account = this.accountId;
+      if (account === undefined) throw new SessionError('notReady');
+      await this.withLedger(account, () => pairing.confirm());
+    });
+  }
   /** Ends a ceremony this device started, in any stage before it is confirmed. It stays counted. */
   abandonApproval(pairing: glue.AccountPairing): Promise<void> {
     return this.gated(async () => {
@@ -739,6 +750,17 @@ export class SessionWorker {
       const at = BigInt(this.nowMs);
       const pairing = await this.withLedger(account, limiter => glue.AccountPairing.scan_request(account, data, limiter, at));
       return { request: accessRequest(plain<RequestInfo>(glue.account_request_info(data))), pairing };
+    });
+  }
+  /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
+  relayedRequest(data: Uint8Array): Promise<RelayedRequest> {
+    return this.gated(async () => {
+      if (!this.engine) await this.reconcile();
+      const account = this.accountId;
+      if (account === undefined) throw new SessionError('notReady');
+      const at = BigInt(this.nowMs);
+      const pairing = await this.withLedger(account, limiter => glue.AccountPairing.relayed_request(account, data, limiter, at));
+      return { request: accessRequest(plain<RequestInfo>(glue.account_request_info(data))), pairing, check: pairing.digits() };
     });
   }
 
@@ -803,13 +825,14 @@ export class SessionWorker {
     });
   }
 
-  /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused; it is spent whatever the answer. */
+  /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused. Signing the approval spends it. */
   approve(request: AccessRequest, pairing: glue.AccountPairing, termsJson?: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      // The confirmed pairing gave its reservation back; keep the ledger whatever comes of the approval (a lost write only
+      // leaves it counted).
+      if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
       const granted = termsJson ?? narrowedTerms(request.termsJson);
       await this.approveByLaw(owner, custody, ownerId, request.record, granted, pairing, waiting);
-      // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
-      if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
     });
   }
   /** What a key gives a change it agrees to, or proves it is held with: its signature over `statement`, a passkey's as an assertion. */
@@ -1879,7 +1902,8 @@ export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { 
       const a = asked.find(x => x.audience === g.audience);
       if (!a || !purposesCover(a.purposes, g.purposes)) throw new SessionError('invalidCommand');
     }
-    if (grant.services.length > 0) terms.services = sortedServices(grant.services); else delete terms.services;
+    if (grant.services.length > 0) terms.services = sortedServices(grant.services);
+    else { delete terms.services; delete terms.depth; } // without services it may not start sessions either
   }
   if (grant.expires !== undefined) {
     if (typeof terms.expires === 'string' && grant.expires > terms.expires) throw new SessionError('invalidCommand');
