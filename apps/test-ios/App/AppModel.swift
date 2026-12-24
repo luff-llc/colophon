@@ -277,7 +277,7 @@ struct SyncOutcome: Sendable {
                 throw Provisioner.Failure(text: "the invite's history does not verify as account \(pending.accountShort); nothing was stored")
             }
             var next = settings
-            next.homePrefix = invite.homePrefix; next.slot = invite.slot; next.owner = OwnerChoice.none
+            next.join(homePrefix: invite.homePrefix, slot: invite.slot)
             guard let base = next.homeBase, let home = URL(string: base + "/") else { throw SessionError.invalidCommand }
             let app = try deviceApp(next)
             do {

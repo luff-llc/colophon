@@ -38,6 +38,10 @@ import XCTest
     private func tapTab(_ name: String) { app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch.tap() }
 
     private func createWithSoftwareOwner() {
+        if env("COLOPHON_USE_STAGING") != nil {
+            wait(app.buttons["useStaging"], 20)
+            app.buttons["useStaging"].tap()
+        }
         let create = app.buttons["createSoftware"]
         // The setup form is longer than the screen: scroll until the button is there.
         for _ in 0..<8 where !create.exists { app.swipeUp() }
