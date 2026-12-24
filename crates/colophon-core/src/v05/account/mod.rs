@@ -166,7 +166,7 @@ pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 pub use create::{
     check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry,
 };
-pub use read::Standing;
+pub use read::{Standing, UPKEEP_TURN_MS};
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
     ProposalInfo, RemovalFollowUp, SeenActivation, WaitingLaw,

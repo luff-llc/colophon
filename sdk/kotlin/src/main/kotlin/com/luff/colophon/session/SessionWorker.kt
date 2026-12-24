@@ -812,7 +812,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
     /**
      * After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody and
-     * made the library's latest change. One device does it, so two never race to record the same thing. Whether anything
+     * it is its turn (`upkeepFallsTo`), so two rarely race to record the same thing. Whether anything
      * was made, which the next exchange publishes.
      */
     suspend fun keepUp(): Boolean = gated {
@@ -822,7 +822,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         // The device's own engine says whether anything is due, so the owner's is opened only then.
         val due = try { engine.run { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) }?.use { true } ?: false } }
         catch (_: AccountException.Refused) { false } catch (_: AccountException.Malformed) { false }
-        if (!due || engine.run { it.upkeepFallsTo() } != ownerId) return@gated false
+        if (!due || !engine.run { it.upkeepFallsTo(ownerId) }) return@gated false
         var made = false
         withOwner { owner, custody, id -> upkeep(owner, custody, id) { persist(it, owner); made = true } }
         made

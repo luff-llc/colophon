@@ -6169,7 +6169,7 @@ fn a_change_that_waits_hands_over_no_key_until_it_is_in_force() {
     let enact = f.account.begin_law_enact(&proposal).unwrap();
     run(&mut f.account, &f.host, enact);
     assert!(!holds_key(&f, "board", 1, &member));
-    assert_eq!(f.account.upkeep_falls_to().as_ref(), Some(&f.d), "to who signed what now took effect");
+    assert_eq!(turn(&f, &f.d), 0, "of who signed what now took effect");
     let owed = f.account.owed_shares();
     assert!(owed
         .iter()
@@ -6413,6 +6413,8 @@ fn several_acts_are_one_change_and_the_kit_can_make_them_after_the_recovery_dela
     let enact = f.account.begin_law_enact(&proposal).unwrap();
     run(&mut f.account, &f.host, enact);
     assert!(!has(&f, &first) && has(&f, &third));
+    // The kit made the latest change, and is no device that could do what it leaves owed.
+    assert_eq!([&f.d, &f.k].map(|key| turn(&f, key)), [0, 1]);
 }
 
 #[test]
@@ -6901,10 +6903,37 @@ fn new_epochs_leave_a_quarter_of_the_day_for_ending_a_member() {
     sign_law(&mut f, end);
     assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);
     assert!(!upkeep(&mut f), "the day has room, but not for upkeep");
-    assert_eq!(f.account.upkeep_falls_to().as_ref(), me.first(), "to who made the latest change");
+    assert_eq!(turn(&f, &f.d), 0, "of who made the latest change");
     f.account.advance(f.account.now_ms() + 25 * HOUR).unwrap();
     assert!(upkeep(&mut f));
     assert!(f.account.namespaces_to_rekey().is_empty());
+}
+
+/// How many devices do before that of `key` what the library owes.
+fn turn(f: &Fixture, key: &str) -> i64 {
+    let latest = f.account.issue_ms().min(f.account.now_ms());
+    let ends = f.account.members().into_iter().filter_map(|m| m.expires_ms);
+    let entries = RecordAuthority::from_objects(f.account.objects(), latest).unwrap();
+    let since = ends.filter(|end| *end <= latest).max().unwrap_or(0).max(entries.state().last_issued_ms());
+    let wait = f.account.upkeep_from_ms(key) - since;
+    assert_eq!(wait % UPKEEP_TURN_MS, 0);
+    wait / UPKEEP_TURN_MS
+}
+
+/// The kit and the passkey are no device that could do it by itself, whoever changed the library.
+#[test]
+fn the_owners_devices_take_turns_at_upkeep() {
+    let mut f = create(&["notes"]);
+    assert_eq!([&f.d, &f.k, &f.p].map(|key| turn(&f, key)), [0, 1, 1], "nobody changed anything yet");
+    let second = f.host.identity(31);
+    let key = f.host.raw_controller(&second, "Phone", &["approve", "control"]);
+    do_act(&mut f, "device.add", json!({"key": key, "standing": "owner"}));
+    assert_eq!([&f.d, &second].map(|key| turn(&f, key)), [0, 1], "the second has no lock of its own");
+    let slot = SlotPlan { controllers: vec![second.clone()], label: "Phone".into() };
+    let seed = f.host.fresh();
+    let add = f.account.begin_add_slot(&f.d, slot, seed).unwrap();
+    run(&mut f.account, &f.host, add);
+    assert_eq!([&f.d, &second, &f.k].map(|key| turn(&f, key)), [0, 1, 2]);
 }
 
 /// A passkey asks its person, so what its change leaves owed falls to a key that asks nobody.
@@ -6915,7 +6944,7 @@ fn upkeep_falls_to_a_key_that_asks_nobody() {
     let end = f.account.begin_end_member(&writer, &passkey).unwrap();
     sign_law(&mut f, end);
     assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);
-    assert_eq!(f.account.upkeep_falls_to().as_ref(), Some(&f.d));
+    assert_eq!([&f.d, &f.p, &f.k].map(|key| turn(&f, key)), [0, 1, 1]);
     assert!(upkeep(&mut f));
     assert!(f.account.namespaces_to_rekey().is_empty());
 }
@@ -7133,7 +7162,7 @@ fn a_member_that_leaves_stops_reading_and_keeps_what_it_wrote() {
     let mut late = member_session(&f, &writer);
     let late = write_note(&mut late, &mut f.host, "late", "Too late");
     leave(&mut f, &writer, &writer);
-    assert_eq!(f.account.upkeep_falls_to().as_ref(), Some(&f.d), "to an owner, not to who left");
+    assert_eq!(turn(&f, &f.d), 0, "of an owner, not of who left");
     assert_eq!(f.account.law_revision(), revision);
     assert!(f.account.members().iter().all(|m| m.member.id != writer || m.readable.is_empty()));
     assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);

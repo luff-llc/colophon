@@ -925,7 +925,7 @@ export class SessionWorker {
   }
   /**
    * After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody and
-   * made the library's latest change. One device does it, so two never race to record the same thing. Whether anything was
+   * it is its turn (`upkeep_falls_to`), so two rarely race to record the same thing. Whether anything was
    * made, which the next exchange publishes.
    */
   keepUp(signal?: AbortSignal): Promise<boolean> {
@@ -939,7 +939,7 @@ export class SessionWorker {
         if (!due) return false;
         due.free();
       } catch (error) { if (refusedForNow(error)) return false; throw error; }
-      if (engine.run(e => e.upkeep_falls_to()) !== ownerId) return false;
+      if (!engine.run(e => e.upkeep_falls_to(ownerId))) return false;
       let made = false;
       await this.withOwner(signal, (owner, custody, id, waiting) => this.upkeep(owner, custody, id, waiting, async written => {
         await this.persistOn(owner)(written);
