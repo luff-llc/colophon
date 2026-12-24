@@ -425,12 +425,14 @@ pub fn request(
     let m = MemberFile::load(&dir)?;
     let raw = m.request_bytes()?;
     let line = encode_base64url(&raw);
+    let check = colophon_core::v05::pairing::check_of_request(&raw)
+        .map_err(|e| CliError::local(format!("this request has no check: {e:?}")))?;
     // A device's request also waits at the library's home, where the library's devices see it.
     let posted = kind == "device" && !m.joined && post_request(env, &m.home, &raw);
     let value = json!({
         "ok": true, "request": line, "member": m.name, "memberId": m.member,
         "account": m.account, "home": m.home, "label": m.label, "terms": m.terms,
-        "joined": m.joined, "atHome": posted,
+        "joined": m.joined, "atHome": posted, "check": check,
     });
     Ok((value, line))
 }

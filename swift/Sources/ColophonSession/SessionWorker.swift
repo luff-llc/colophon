@@ -1917,9 +1917,12 @@ actor SessionWorker {
         try await gated {
             guard let engine, !locked, !combining, let ownerID = try await silentOwner(engine) else { return false }
             // The device's own engine says whether anything is due, so the owner's is opened only then.
-            let due = try await engine.run { account in
-                try withEntropy(32) { try account.beginUpkeep(signers: [ownerID], entropy: $0) } != nil
-            }
+            let due: Bool
+            do {
+                due = try await engine.run { account in
+                    try withEntropy(32) { try account.beginUpkeep(signers: [ownerID], entropy: $0) } != nil
+                }
+            } catch ColophonError.malformed, ColophonError.refused { return false }
             guard due, try await engine.run({ try $0.upkeepFallsTo() }) == ownerID else { return false }
             var made = false
             try await withOwner { owner, custody, id in

@@ -570,10 +570,13 @@ impl Account {
     }
 
     /// The key whose device does in the background what the library owes ([`Account::begin_upkeep`]):
-    /// the first signer of its latest change of law. Devices that hold the same entries name the
-    /// same one, so two never race to record it. Whoever changes the library next takes it over.
+    /// of those that may do it now, the one that signed the latest change of law. Devices that hold
+    /// the same entries name the same one, so two never race to record it. Whoever changes the
+    /// library next takes it over; a member that leaves does not.
     pub fn upkeep_falls_to(&self) -> Option<String> {
-        self.law_steps().pop()?.signers.into_iter().next()
+        let (st, at) = (self.d.auth.state(), self.issue_ms());
+        let may = |key: &String| st.permits_at(std::slice::from_ref(key), "rekey", at);
+        self.law_steps().into_iter().rev().find_map(|step| step.signers.into_iter().find(may))
     }
 
     /// The changes of law on the verified branch, in order.

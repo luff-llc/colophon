@@ -6169,6 +6169,7 @@ fn a_change_that_waits_hands_over_no_key_until_it_is_in_force() {
     let enact = f.account.begin_law_enact(&proposal).unwrap();
     run(&mut f.account, &f.host, enact);
     assert!(!holds_key(&f, "board", 1, &member));
+    assert_eq!(f.account.upkeep_falls_to().as_ref(), Some(&f.d), "to who signed what now took effect");
     let owed = f.account.owed_shares();
     assert!(owed
         .iter()
@@ -7119,6 +7120,7 @@ fn a_member_that_leaves_stops_reading_and_keeps_what_it_wrote() {
     let mut late = member_session(&f, &writer);
     let late = write_note(&mut late, &mut f.host, "late", "Too late");
     leave(&mut f, &writer, &writer);
+    assert_eq!(f.account.upkeep_falls_to().as_ref(), Some(&f.d), "to an owner, not to who left");
     assert_eq!(f.account.law_revision(), revision);
     assert!(f.account.members().iter().all(|m| m.member.id != writer || m.readable.is_empty()));
     assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);

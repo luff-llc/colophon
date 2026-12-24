@@ -895,7 +895,7 @@ export class SessionWorker {
    */
   private async upkeep(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal, then: (written: Written) => Promise<void>): Promise<void> {
     try { while (await owner.execute(custody, e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)), then, waiting)); } catch (error) {
-      if (!isAccountFault(error) || (error.kind !== 'Malformed' && error.kind !== 'Refused')) throw error;
+      if (!refusedForNow(error)) throw error;
     }
   }
   /**
@@ -909,9 +909,11 @@ export class SessionWorker {
       const ownerId = engine && await this.silentOwner(engine);
       if (!engine || ownerId === undefined) return false;
       // The device's own engine says whether anything is due, so the owner's is opened only then.
-      const due = engine.run(e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)));
-      if (!due) return false;
-      due.free();
+      try {
+        const due = engine.run(e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)));
+        if (!due) return false;
+        due.free();
+      } catch (error) { if (refusedForNow(error)) return false; throw error; }
       if (engine.run(e => e.upkeep_falls_to()) !== ownerId) return false;
       let made = false;
       await this.withOwner(signal, (owner, custody, id, waiting) => this.upkeep(owner, custody, id, waiting, async written => {
@@ -1829,6 +1831,11 @@ export class SessionWorker {
   }
   /** Test hook. */
   engineForTests(): ColophonEngine | undefined { return this.engine; }
+}
+
+/** What the library refuses for now, as past the day's limit. */
+function refusedForNow(error: unknown): boolean {
+  return isAccountFault(error) && (error.kind === 'Malformed' || error.kind === 'Refused');
 }
 
 /** Drives `AccountCreation` through its stages with the host's key custody. Every PRF output is wiped on every path. */

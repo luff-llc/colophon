@@ -15,7 +15,6 @@ use colophon_core::v05::account::{
 };
 use colophon_core::v05::engine::exchange::{Fault, Method, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
-use colophon_core::v05::names::shown_text;
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
@@ -117,10 +116,10 @@ impl Env {
                     .map_or(0, |d| d.as_millis() as i64)
             }),
             sleep: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
-            diag: Box::new(|line| eprintln!("{}", shown_text(line))),
+            diag: Box::new(|line| eprintln!("{}", crate::words::plain(line))),
             confirm: (interactive && terminal).then(|| -> Confirm {
                 Box::new(|question| {
-                    eprint!("{}", shown_text(question));
+                    eprint!("{}", crate::words::plain(question));
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).is_ok()
                         && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
@@ -128,7 +127,7 @@ impl Env {
             }),
             answer: terminal.then(|| -> Answer {
                 Box::new(|prompt| {
-                    eprint!("{}", shown_text(prompt));
+                    eprint!("{}", crate::words::plain(prompt));
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).ok()?;
                     let line = line.trim().to_string();
@@ -143,7 +142,7 @@ impl Env {
     }
     /// Say something on standard error.
     pub fn say(&mut self, line: &str) {
-        (self.diag)(line)
+        (self.diag)(&crate::words::plain(line))
     }
     /// Send a request; a transport failure is [`CliError::Transport`].
     pub fn send(
@@ -761,8 +760,8 @@ impl Session {
     }
 
     /// Catch up with every current home of the account and publish what this member holds
-    /// that the home does not. Honours a home's `Retry-After`. A key of the library then does
-    /// what is due (`Account::begin_upkeep`) and publishes that too.
+    /// that the home does not. Honours a home's `Retry-After`. The key of the library that made its
+    /// latest change then does what is due (`Account::begin_upkeep`) and publishes that too.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
         let mut out = self.exchange(env)?;
         // Access given since this member joined: open those parts too, and read them.
@@ -782,6 +781,10 @@ impl Session {
     /// waits for a later sync and does not fail this one.
     fn upkeep(&mut self, env: &mut Env) -> CliResult<bool> {
         let me = [self.id().to_owned()];
+        // One device does it, so that two never race to record the same thing.
+        if self.engine.account().upkeep_falls_to().as_ref() != me.first() {
+            return Ok(false);
+        }
         let mut done = false;
         while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?).transpose() {
             if let Some(refused) = self.act_or_later(action)? {

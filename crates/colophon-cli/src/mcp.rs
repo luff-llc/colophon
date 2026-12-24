@@ -169,7 +169,7 @@ const LIBRARY_TOOLS: &[(&str, &str)] = &[
     ("library_changes", "What is waiting to change in the library (keys, homes, access) and when each takes effect, and what changed that no key on this computer signed."),
     ("library_homes", "The library's homes, and a change to them that waits, with its date."),
     ("library_proposals", "The suggestions made in the parts of the library this key reads, and how each was answered."),
-    ("library_requests", "The devices waiting at the library's home to be let in: who asks, what for, when they asked and when each request ends. Read only: a person lets a device in, or doesn't, on a device of the library or with `colophon approve` / `colophon requests decline`."),
+    ("library_requests", "The devices waiting at the library's home to be let in: who asks, what for, its check (the asking device shows the same one), when they asked and when each request ends. Read only: a person lets a device in, or doesn't, on a device of the library or with `colophon approve` / `colophon requests decline`."),
     ("library_purchases", "The purchases the library keeps: which app bought each, what it covers, until when, and whether it is live or ended. No receipt is returned."),
     ("library_conflicts", "What was changed on two devices at once and kept aside (a book's reading plan, a note's text), with each version and who wrote it. A person keeps one in an app or with `colophon conflicts keep`."),
 ];

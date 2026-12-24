@@ -34,7 +34,7 @@ use colophon_core::v05::engine::paths::pending_path;
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::member_link::{verify_at_home, MemberLink};
 use colophon_core::v05::names;
-use colophon_core::v05::pairing::{scanned_request, FailureLimiter};
+use colophon_core::v05::pairing::{check_of_request, request_check, scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
 use colophon_core::v05::terms::valid_namespace;
 use colophon_core::v05::write::calls::RequestSpec;
@@ -82,7 +82,7 @@ pub(crate) fn ask(env: &mut Env, yes: bool, question: &str, refused: &str) -> Cl
     let asked = env.now();
     match env.confirm.as_mut() {
         Some(ask) => {
-            if !ask(question) {
+            if !ask(&crate::words::plain(question)) {
                 Err(usage(refused))
             } else if env.now().saturating_sub(asked) > ANSWER_MS {
                 Err(usage("nothing changed: the answer came more than four minutes after the question. Run the command again"))
@@ -1405,6 +1405,10 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             ""
         };
         env.say(&format!(
+            "Its check: {}. Whoever lets this in should see the same one.",
+            value["check"].as_str().unwrap_or_default()
+        ));
+        env.say(&format!(
             "{at_home}Give the line below to the person who keeps the library. {}\nThen run any command \
              here; it picks up the approval itself.",
             crate::join::where_to_approve(role, "<line>")
@@ -1964,8 +1968,7 @@ fn approve_bring_in(
     device: &str,
 ) -> CliResult<Reply> {
     let raw = read_request_line(request)?;
-    let info = request_info(&raw)
-        .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
+    let info = crate::requests::read(&raw)?;
     let account = colophon_core::v05::members::Request::parse(&raw, false)?
         .account
         .as_str()
@@ -2167,6 +2170,7 @@ pub fn approve_library(rest: &[String]) -> Option<String> {
             "--purposes",
             "--import-for",
             "--review",
+            "--check",
         ],
         &["--yes", "-y", "--dry-run"],
     )
@@ -2181,6 +2185,30 @@ pub fn approve_library(rest: &[String]) -> Option<String> {
     Some(parsed.account.as_str().to_string())
 }
 
+/// Whether a person typed this check: case, spaces and hyphens don't count.
+fn same_check(given: &str, check: &str) -> bool {
+    let plain = |s: &str| -> String {
+        s.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_uppercase()).collect()
+    };
+    plain(given) == plain(check)
+}
+
+fn check_differs() -> CliError {
+    CliError::refused(
+        "checkDiffers",
+        "that isn't the check of this request, so it may not be the one your device made. \
+         Nobody was let in. Read the check again on the device that asks; if it still differs, \
+         use the line that device shows instead",
+    )
+}
+
+fn needs_check() -> CliError {
+    usage(
+        "nothing changed: this request came through the library's home, so it needs the check the \
+         asking device shows. Pass it with --check \"XXXX XXXX XXXX\", or approve the line the device shows",
+    )
+}
+
 fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
@@ -2193,6 +2221,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             "--purposes",
             "--import-for",
             "--review",
+            "--check",
         ],
         &["--yes", "-y", "--dry-run"],
     )?;
@@ -2205,14 +2234,24 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         return approve_bring_in(env, wanted, &o, &request, &device);
     }
     // A member ID `colophon requests` listed: the request waiting at the library's home.
-    let raw = if colophon_core::v05::ids::is_key_id(line) {
+    let carried = colophon_core::v05::ids::is_key_id(line);
+    let raw = if carried {
         let mut s = requests_session(env, wanted)?;
         crate::requests::request_of(env, &mut s, line)?
     } else {
         read_request_line(line)?
     };
-    let info = request_info(&raw)
-        .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
+    let info = crate::requests::read(&raw)?;
+    let check = check_of_request(&raw)
+        .map_err(|e| CliError::refused("malformed", &format!("that request: {e:?}")))?;
+    if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
+        return Err(check_differs());
+    }
+    // The home chose which request answers an ID, so a person compares it with the device.
+    let unchecked = carried && o.get("--check").is_none();
+    if unchecked && o.get("--import-for").is_some() {
+        return Err(needs_check());
+    }
     if let Some(writer) = o.get("--import-for") {
         return approve_import(env, wanted, &o, writer, info);
     }
@@ -2311,8 +2350,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         _ => "a key",
     };
     let mut preview = format!(
-        "\"{}\" ({kind}) asks to {}.",
-        info.label,
+        "Its check: {check}\n\"{}\" ({kind}) asks to {}.",
+        crate::words::name(&info.label),
         describe(&info.terms)
     );
     if info.kind == "agent" {
@@ -2349,11 +2388,24 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         preview.push_str("\n  This has no end: it lasts until you `colophon revoke` it.");
     }
     preview.push_str(&format!("\n  Its key: {}", info.member));
+    if carried {
+        preview.push_str(
+            "\n  This request came through the library's home. Let it in only if the device that asks shows the same check.",
+        );
+    }
     env.say(&preview);
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, &mut s, o.yes(), "Let it in? [y/N] ", "not let in")?;
+    if unchecked && (o.yes() || env.confirm.is_none()) {
+        return Err(needs_check());
+    }
+    let question = if unchecked {
+        format!("Does the device show {check}, and do you want to let it in? [y/N] ")
+    } else {
+        "Let it in? [y/N] ".to_string()
+    };
+    agree(env, &mut s, o.yes(), &question, "not let in")?;
     let waiting = approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
     if let Some(id) = waiting {
@@ -3978,14 +4030,15 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     use colophon_core::v05::descriptor::Controller;
     let o = Opts::parse(
         rest,
-        &["--service", "--purposes", "--expires", "--longest", "--label"],
+        &["--service", "--purposes", "--expires", "--longest", "--label", "--check"],
         &["--yes", "-y", "--dry-run", "--unlimited", "--approver", "--owner"],
     )?;
     let limited = ["--service", "--purposes", "--expires", "--longest"].iter().any(|k| o.get(k).is_some());
+    let given = limited || o.get("--check").is_some();
     let adding = o.positionals.first().is_some_and(|v| v == "add");
     let asking = o.positionals.first().is_some_and(|v| v == "request");
-    if (!adding && (limited || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner"))) {
-        return Err(usage("--service, --purposes, --expires, --longest and --unlimited go with `keys add`; --label, --owner and --approver with `keys request`"));
+    if (!adding && (given || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner"))) {
+        return Err(usage("--service, --purposes, --expires, --longest, --unlimited and --check go with `keys add`; --label, --owner and --approver with `keys request`"));
     }
     let line = match o.positionals.as_slice() {
         [verb, address @ ..] if verb == "request" && !address.is_empty() => {
@@ -4028,6 +4081,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     // Checked before anything else: a proof that is there must be the key's own.
     let proven = key_request_proven(line)?;
     let id = parsed.id();
+    if !crate::words::is_plain(&controller) {
+        return Err(CliError::refused(
+            "malformed",
+            "that key request holds characters that change what a terminal shows: nothing changed",
+        ));
+    }
     let label = controller["label"].as_str().unwrap_or("Device").to_string();
     let roles: Vec<String> = controller["roles"]
         .as_array()
@@ -4050,6 +4109,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if asked_account != account {
         return Err(usage("that key request is for another library"));
     }
+    let check = request_check(s.engine.account().id(), parsed.key().signing())
+        .map_err(|e| CliError::refused("malformed", &format!("that key request: {e:?}")))?;
+    if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
+        return Err(check_differs());
+    }
+    env.say(&format!("Its check: {check}. The device that asks shows the same one."));
     let me = s.id().to_string();
 
     // Nothing else in the change shows the device holds the key.

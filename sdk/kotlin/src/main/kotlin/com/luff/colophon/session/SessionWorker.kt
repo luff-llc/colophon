@@ -801,8 +801,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (engine == null || locked) return@gated false
         val ownerId = silentOwner(engine) ?: return@gated false
         // The device's own engine says whether anything is due, so the owner's is opened only then.
-        if (!engine.run { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) }?.use { true } ?: false }) return@gated false
-        if (engine.run { it.upkeepFallsTo() } != ownerId) return@gated false
+        val due = try { engine.run { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) }?.use { true } ?: false } }
+        catch (_: AccountException.Refused) { false } catch (_: AccountException.Malformed) { false }
+        if (!due || engine.run { it.upkeepFallsTo() } != ownerId) return@gated false
         var made = false
         withOwner { owner, custody, id -> upkeep(owner, custody, id) { persist(it, owner); made = true } }
         made
