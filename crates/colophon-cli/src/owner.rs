@@ -33,7 +33,7 @@ use colophon_core::v05::engine::paths::pending_path;
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::member_link::{verify_at_home, MemberLink};
 use colophon_core::v05::names;
-use colophon_core::v05::pairing::{check_of_request, scanned_request, FailureLimiter};
+use colophon_core::v05::pairing::{check_of_request, request_check, scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
 use colophon_core::v05::terms::valid_namespace;
 use colophon_core::v05::write::calls::RequestSpec;
@@ -2140,6 +2140,15 @@ fn same_check(given: &str, check: &str) -> bool {
     plain(given) == plain(check)
 }
 
+fn check_differs() -> CliError {
+    CliError::refused(
+        "checkDiffers",
+        "that isn't the check of this request, so it may not be the one your device made. \
+         Nobody was let in. Read the check again on the device that asks; if it still differs, \
+         use the line that device shows instead",
+    )
+}
+
 fn needs_check() -> CliError {
     usage(
         "nothing changed: this request came through the library's home, so it needs the check the \
@@ -2184,12 +2193,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let check = check_of_request(&raw)
         .map_err(|e| CliError::refused("malformed", &format!("that request: {e:?}")))?;
     if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
-        return Err(CliError::refused(
-            "checkDiffers",
-            "that isn't the check of this request, so it may not be the one your device made. \
-             Nobody was let in. Read the check again on the device that asks; if it still differs, \
-             approve the line that device shows instead",
-        ));
+        return Err(check_differs());
     }
     // The home chose which request answers an ID, so a person compares it with the device.
     let unchecked = carried && o.get("--check").is_none();
@@ -3917,14 +3921,15 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     use colophon_core::v05::descriptor::Controller;
     let o = Opts::parse(
         rest,
-        &["--service", "--purposes", "--expires", "--longest", "--label"],
+        &["--service", "--purposes", "--expires", "--longest", "--label", "--check"],
         &["--yes", "-y", "--dry-run", "--unlimited", "--approver", "--owner"],
     )?;
     let limited = ["--service", "--purposes", "--expires", "--longest"].iter().any(|k| o.get(k).is_some());
+    let given = limited || o.get("--check").is_some();
     let adding = o.positionals.first().is_some_and(|v| v == "add");
     let asking = o.positionals.first().is_some_and(|v| v == "request");
-    if (!adding && (limited || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner"))) {
-        return Err(usage("--service, --purposes, --expires, --longest and --unlimited go with `keys add`; --label, --owner and --approver with `keys request`"));
+    if (!adding && (given || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner"))) {
+        return Err(usage("--service, --purposes, --expires, --longest, --unlimited and --check go with `keys add`; --label, --owner and --approver with `keys request`"));
     }
     let line = match o.positionals.as_slice() {
         [verb, address @ ..] if verb == "request" && !address.is_empty() => {
@@ -3988,6 +3993,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if asked_account != account {
         return Err(usage("that key request is for another library"));
     }
+    let check = request_check(s.engine.account().id(), parsed.key().signing())
+        .map_err(|e| CliError::refused("malformed", &format!("that key request: {e:?}")))?;
+    if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
+        return Err(check_differs());
+    }
+    env.say(&format!("Its check: {check}. The device that asks shows the same one."));
     let me = s.id().to_string();
 
     // Nothing else in the change shows the device holds the key.

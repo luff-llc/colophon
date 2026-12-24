@@ -46,7 +46,7 @@ keeping a library (in its own --dir):
   revoke <key>        end a device's, app's or agent's access (its ID, the start of it, or its label)
   keys                every key of the library: its name, kind, when it was added, whether it
                       can change keys, and when a waiting change takes effect
-  keys add <request> [--yes] [--dry-run]
+  keys add <request> [--check <its check>] [--yes] [--dry-run]
                       make another device's key a key of the library (it can then change
                       keys, let devices in and add its own passkey). Nothing to paste back:
                       the device sees it on its next sync. Run again to let it open the

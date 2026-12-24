@@ -224,8 +224,9 @@ A phone or tablet that was let in can open the library but not change its keys. 
 (so it can add its own passkey, let devices in and remove lost ones):
 
 1. On the phone, open Library > Keys > Make This Device a Key, and tap Copy Request.
-2. On the computer that made the library, run `colophon keys add <request>`. It shows who asks and
-   what it may do, and asks before it signs.
+2. On the computer that made the library, run `colophon keys add <request>`. It shows who
+   asks, a check that the asking device shows too (or pass that one with `--check`), and what it
+   may do, and asks before it signs.
 3. There is nothing to paste back: the change is one of the library's law, and the phone sees
    itself as a key when it syncs, so an agent or script finishes this in one run (`--yes`).
 4. The key works at once, unless the library's law makes such changes wait (see "Changes that
