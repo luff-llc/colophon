@@ -192,6 +192,10 @@ pub fn mermaid(w: &World, n: &dyn Names) -> String {
         for (levels, v) in groups {
             m.flow(v, &into, &levels.join(", "));
         }
+        if law.can_change() {
+            m.flow(&law.veto, &into, "may cancel a change");
+            m.flow(&law.recovery, &into, "may recover it");
+        }
         for g in &law.grants {
             let label = format!(
                 "grant: {}{}",

@@ -21,13 +21,15 @@ use colophon_law::evidence::{amend_statement_law, law_digest, DOMAIN};
 use colophon_law::exact::Speakers;
 use colophon_law::file::{check_law, read_law, write_law, FileError};
 use colophon_law::model::{
-    cancel, enact, permits_because, permits_statement, propose, propose_recovery, recover,
+    cancel, enact, law_keys, permits_because, permits_statement, propose, propose_recovery, recover,
     AccountId, Because, Grant, KeyId, Law, Level, Proposal, Reason, Signed, Source, Statement, Validator,
     Warning, What, World,
 };
 use colophon_law::modules::installed::{installed, mark, with_module, without_module, Module};
 use colophon_law::modules::without_holder;
-use colophon_law::rules::{ruled_speaks, rules_moved, settle, turns_on, Answer, RuleUse, Says};
+use colophon_law::rules::{
+    ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
+};
 use colophon_law::show::{mermaid, rule_text, validator_text, Names};
 use colophon_law::store::{now, short, Store};
 
@@ -240,12 +242,17 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
         .law(target)
         .cloned()
         .unwrap_or_else(|| Law::single(Validator::Nobody));
+    if !old.can_change() {
+        return warning_lines(s, before, target);
+    }
     let mut after = s.world.clone();
     after
         .accounts
         .insert(target.to_owned(), old.install(new_law));
     let mut lines = vec![];
-    for lvl in Level::ALL {
+    // The last revision there is: what it says of changing it means nothing.
+    let last = !after.accounts[target].can_change();
+    for lvl in Level::ALL.into_iter().filter(|l| !last || *l != Level::Amend) {
         let (a, b) = (old.validator(lvl), new_law.validator(lvl));
         if a != b {
             let (was, is) = (validator_text(a, &n), validator_text(b, &n));
@@ -261,20 +268,22 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             new_law.default_level.name()
         ));
     }
-    if old.amend_delay != new_law.amend_delay {
+    if !last && old.amend_delay != new_law.amend_delay {
         lines.push(format!(
             "  changes wait {}s, was {}s",
             new_law.amend_delay, old.amend_delay
         ));
     }
-    if old.veto != new_law.veto {
+    if !last && old.veto != new_law.veto {
         lines.push(format!(
             "  who may cancel a waiting change: {} becomes {}",
             validator_text(&old.veto, &n),
             validator_text(&new_law.veto, &n)
         ));
     }
-    if old.recovery != new_law.recovery || old.recovery_delay != new_law.recovery_delay {
+    if !last
+        && (old.recovery != new_law.recovery || old.recovery_delay != new_law.recovery_delay)
+    {
         lines.push(format!(
             "  recovery: {} after {}s becomes {} after {}s",
             validator_text(&old.recovery, &n),
@@ -283,83 +292,42 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             new_law.recovery_delay
         ));
     }
-    // Every act any law in the world names, so effects on accounts downstream show too.
-    let mut acts: Vec<String> = vec![];
-    for l in before.accounts.values().chain(std::iter::once(new_law)) {
-        for a in l.named_acts() {
-            if !acts.contains(&a) {
-                acts.push(a);
-            }
-        }
-    }
     let t = now();
     let (bw, aw) = (before.at(t), after.at(t));
-    // Each key alone, then every key together, so a change only a quorum feels still shows.
-    let mut groups: Vec<(String, Vec<KeyId>)> = s
-        .keys
-        .keys()
+    // Every key this device knows or a law names, each alone and then together, so a change only a
+    // quorum feels still shows.
+    let mut every: Vec<KeyId> = s.keys.keys().cloned().collect();
+    for k in before.accounts.values().chain([new_law]).flat_map(law_keys) {
+        if !every.contains(&k) {
+            every.push(k);
+        }
+    }
+    let mut groups: Vec<(String, Vec<KeyId>)> = every
+        .iter()
         .map(|k| (s.key_name(k), vec![k.clone()]))
         .collect();
-    if s.keys.len() > 1 {
-        groups.push(("all keys together".into(), s.keys.keys().cloned().collect()));
-    }
-    // Each key is asked for twice: with every rule saying no, and with every rule saying yes. What
-    // a rule says at one moment is no property of the law, so the rules themselves are listed below.
-    let willing: Vec<KeyId> = after
-        .rules()
-        .iter()
-        .chain(&before.rules())
-        .map(|r| r.voice().to_owned())
-        .collect();
-    let can = |w: &World, ks: &[KeyId], yes: &dyn Fn(&World, &[KeyId]) -> bool| {
-        if yes(w, ks) {
-            Answer::Yes
-        } else if yes(w, &[ks, &willing].concat()) {
-            Answer::Unknown
-        } else {
-            Answer::No
-        }
-    };
+    groups.push(("all keys together".into(), every));
+    // What a rule says at one moment is no property of the law, so no rule is run: an answer that
+    // turns on one is said as such, and the rules themselves are listed below.
     for (label, ks) in &groups {
-        let mut parts = vec![];
-        for acct in aw.accounts.keys() {
-            let on = if acct == target {
+        let mut parts: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
+        for (account, what, is) in turned(&bw, &aw, ks) {
+            let on = if account == target {
                 String::new()
             } else {
-                format!(" on {}", s.account_name(acct))
+                format!(" on {}", s.account_name(&account))
             };
-            let mut changed: [Vec<&str>; 3] = Default::default();
-            for act in &acts {
-                let may = |w: &World, ks: &[KeyId]| colophon_law::model::permits(w, ks, acct, act);
-                let is = can(&aw, ks, &may);
-                if is != can(&bw, ks, &may) {
-                    changed[is as usize].push(act);
-                }
-            }
-            for (acts, what) in changed.iter().zip([
-                "newly allowed",
-                "newly refused",
-                "from now on only if a rule says yes",
-            ]) {
-                if !acts.is_empty() {
-                    parts.push(format!("{what}{on}: {}", acts.join(", ")));
-                }
-            }
+            parts.entry((on, is as usize)).or_default().push(what);
         }
-        let amends = |law: &Law, w: &World| {
-            can(w, ks, &|w, ks| law.can_change() && Speakers::compute(w, ks).speaks(ks, &law.amend))
-        };
-        let is = amends(&after.accounts[target], &aw);
-        if is != amends(&old, &bw) {
-            parts.push(
-                match is {
-                    Answer::Yes => "gains the power to change this law",
-                    Answer::No => "loses the power to change this law",
-                    Answer::Unknown => "may change this law only if a rule says yes",
-                }
-                .into(),
-            );
-        }
+        let words = [
+            "newly allowed",
+            "newly refused",
+            "from now on only if a rule says yes",
+        ];
+        let parts: Vec<String> = parts
+            .into_iter()
+            .map(|((on, is), what)| format!("{}{on}: {}", words[is], what.join(", ")))
+            .collect();
         if !parts.is_empty() {
             lines.push(format!("  {label}: {}", parts.join("; ")));
         }
@@ -404,7 +372,7 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
         lines.push(format!("  may be decided by other rules, or other settings: {}", moved.join(", ")));
     }
     if lines.is_empty() {
-        lines.push("  nothing changes for any key".into());
+        lines.push("  nothing changes for any key, alone or all together".into());
     }
     for r in new_law.rules() {
         match s.rule(r.digest()).map(|d| d.check()) {
@@ -628,6 +596,9 @@ fn show(s: &Store, id: &str) {
         short(id)
     );
     for l in Level::ALL {
+        if l == Level::Amend && !law.can_change() {
+            continue;
+        }
         println!("  {:<9} {}", l.name(), validator_text(law.validator(l), &n));
     }
     if !law.levels.is_empty() {
@@ -642,14 +613,14 @@ fn show(s: &Store, id: &str) {
             law.default_level.name()
         );
     }
-    if law.amend_delay > 0 || law.veto != Validator::Nobody {
+    if law.can_change() && (law.amend_delay > 0 || law.veto != Validator::Nobody) {
         println!(
             "  changes   wait {}s; may be cancelled by {}",
             law.amend_delay,
             validator_text(&law.veto, &n)
         );
     }
-    if law.recovery != Validator::Nobody {
+    if law.can_change() && law.recovery != Validator::Nobody {
         println!(
             "  recovery  {} may replace this law after {}s, unless cancelled",
             validator_text(&law.recovery, &n),
@@ -687,7 +658,11 @@ fn show(s: &Store, id: &str) {
             "  waiting   a change proposed at {} against revision {}, takes effect from {}",
             p.made_at,
             p.revision,
-            p.made_at.saturating_add(law.amend_delay)
+            p.made_at.saturating_add(if s.recovering.contains(id) {
+                law.recovery_delay
+            } else {
+                law.amend_delay
+            })
         );
     }
 }

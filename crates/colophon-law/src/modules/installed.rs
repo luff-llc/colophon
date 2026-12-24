@@ -252,7 +252,12 @@ pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Ref
     if ids.windows(2).any(|two| two[0] == two[1]) {
         return refuse("two of the module's grants share an id");
     }
-    next.grants.extend(grants);
+    // a grant copied from a later law says when it began there, which means nothing here
+    let begun = |g: Grant| Grant {
+        since: if g.since > law.revision { 0 } else { g.since },
+        ..g
+    };
+    next.grants.extend(grants.into_iter().map(begun));
     check_law(&next).map_err(|e| Refused(e.0))?;
     Ok(next)
 }

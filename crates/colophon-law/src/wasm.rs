@@ -12,8 +12,10 @@ use crate::file::{
     law_json, parse_accounts, parse_json, parse_law, read_law, validator_json, FileError,
 };
 use crate::model::{self, AccountId, Because, KeyId, Level, World};
-use crate::rules::{ruled_speaks, rules_moved, settle, Answer};
+use crate::rules::{ruled_speaks, rules_moved, settle, turned, Answer};
 use crate::show::{mermaid, validator_text, Names};
+
+const LAST: &str = "this law has the last revision there is, so nothing changes it any more";
 
 static mut RESULT: Vec<u8> = Vec::new();
 
@@ -89,14 +91,6 @@ fn now(j: &Value) -> Result<u64, FileError> {
 
 fn world(j: &Value) -> Result<World, FileError> {
     parse_accounts(&j["world"])
-}
-
-fn answer(a: Answer) -> &'static str {
-    match a {
-        Answer::Yes => "yes",
-        Answer::No => "no",
-        Answer::Unknown => "unknown",
-    }
 }
 
 fn world_json(w: &World) -> Value {
@@ -193,18 +187,14 @@ fn handle(text: &str) -> Result<Value, FileError> {
             let before = world(&j)?;
             let t = u(&j, "target")?;
             let new_law = parse_law(&j["law"])?;
+            let old = before
+                .law(&t)
+                .ok_or_else(|| FileError(format!("no account {t}")))?;
+            if !old.can_change() {
+                return Err(FileError(LAST.into()));
+            }
             let mut after = before.clone();
-            let installed = before.law(&t).map_or(new_law.clone(), |old| old.install(&new_law));
-            after.accounts.insert(t.clone(), installed);
-            // Every act any law names, on every account: a change here is felt where others lean on it.
-            let acts: std::collections::BTreeSet<String> = before
-                .accounts
-                .values()
-                .chain([&new_law])
-                .flat_map(model::Law::named_acts)
-                .collect();
-            let time = now(&j)?;
-            let (was, is) = (before.at(time), after.at(time));
+            after.accounts.insert(t.clone(), old.install(&new_law));
             let on = |account: &AccountId| {
                 if *account == t {
                     String::new()
@@ -212,44 +202,36 @@ fn handle(text: &str) -> Result<Value, FileError> {
                     format!(" on {}", names.account(account))
                 }
             };
-            let can = |w: &World, k: &KeyId, account: &str, act: &str| {
-                settle(w.rules(), &vec![], |rules| {
-                    model::permits(w, &[std::slice::from_ref(k), rules].concat(), account, act)
-                })
-            };
-            let amends = |w: &World, k: &KeyId| match w.law(&t) {
-                Some(law) if law.can_change() => {
-                    ruled_speaks(w, &vec![], std::slice::from_ref(k), &law.amend)
+            let time = now(&j)?;
+            let (was, is) = (before.at(time), after.at(time));
+            // Each key the page knows or a law names, then all of them together: a change that only
+            // several feel shows there.
+            let mut every = keys(&j, "speakers")?;
+            for k in before.accounts.values().chain([&new_law]).flat_map(model::law_keys) {
+                if !every.contains(&k) {
+                    every.push(k);
                 }
-                _ => Answer::No,
-            };
+            }
+            let mut groups: Vec<(String, Vec<KeyId>)> =
+                every.iter().map(|k| (names.key(k), vec![k.clone()])).collect();
+            groups.push(("All keys together".into(), every));
             let mut out = vec![];
-            for k in keys(&j, "speakers")? {
+            for (name, ks) in groups {
                 let mut changed: [Vec<String>; 3] = Default::default();
-                for account in is.accounts.keys() {
-                    for act in &acts {
-                        let answer = can(&is, &k, account, act);
-                        if answer != can(&was, &k, account, act) {
-                            changed[answer as usize].push(format!("{act}{}", on(account)));
-                        }
-                    }
+                for (account, what, answer) in turned(&was, &is, &ks) {
+                    changed[answer as usize].push(format!("{what}{}", on(&account)));
                 }
                 let [allowed, refused, waits] = changed;
-                let (a0, a1) = (amends(&was, &k), amends(&is, &k));
-                if ![&allowed, &refused, &waits].iter().all(|c| c.is_empty()) || a0 != a1 {
-                    out.push(json!({"key": k, "name": names.key(&k), "allowed": allowed, "refused": refused,
-                        "waitsOnRule": waits, "amend": if a0 == a1 { Value::Null } else { json!(answer(a1)) }}));
+                if ![&allowed, &refused, &waits].iter().all(|c| c.is_empty()) {
+                    out.push(json!({"name": name, "allowed": allowed, "refused": refused, "waitsOnRule": waits}));
                 }
             }
             let moved: Vec<String> = rules_moved(&before, &after)
                 .into_iter()
                 .map(|(account, what)| format!("{what}{}", on(&account)))
                 .collect();
-            let asks = before
-                .law(&t)
-                .map(|l| validator_text(&l.amend, &names))
-                .unwrap_or_default();
-            Ok(json!({"changes": out, "acts": acts, "adoptionAsks": asks, "rulesMoved": moved}))
+            Ok(json!({"changes": out, "adoptionAsks": validator_text(&old.amend, &names), "rulesMoved": moved,
+                "last": !after.accounts[&t].can_change()}))
         }
         "amend" => {
             let w = world(&j)?;
@@ -257,7 +239,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
             let new_law = parse_law(&j["law"])?;
             if w.law(&t).is_some_and(|l| !l.can_change()) {
                 return Ok(
-                    json!({"ok": false, "why": "this law has the last revision there is, so nothing changes it any more"}),
+                    json!({"ok": false, "why": LAST}),
                 );
             }
             if let Some(l) = w.law(&t).filter(|l| l.amend_delay > 0) {
@@ -277,7 +259,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
                     json!({"ok": false, "why": format!("changing this law asks for {}", validator_text(&v, &names)), "asks": validator_json(&v)}),
                 ),
                 Err(model::Refusal::LastRevision) => Ok(
-                    json!({"ok": false, "why": "this law has the last revision there is, so nothing changes it any more"}),
+                    json!({"ok": false, "why": LAST}),
                 ),
                 Err(model::Refusal::NoSuchAccount(a)) => {
                     Ok(json!({"ok": false, "why": format!("no account {a}")}))
@@ -294,6 +276,8 @@ fn handle(text: &str) -> Result<Value, FileError> {
                     "use": validator_text(&l.use_, &names),
                     "sensitive": validator_text(&l.sensitive, &names),
                     "amend": validator_text(&l.amend, &names),
+                    "veto": validator_text(&l.veto, &names),
+                    "recovery": validator_text(&l.recovery, &names),
                     "grants": l.grants.iter().map(|g| json!({"id": g.id, "holder": validator_text(&g.holder, &names), "acts": g.acts, "passOn": g.pass_on})).collect::<Vec<_>>(),
                 }))
                 .collect();

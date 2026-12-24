@@ -14,7 +14,8 @@ use colophon_law::model::{
 use colophon_law::modules::installed::{with_module, without_module};
 use colophon_law::modules::Refused;
 use colophon_law::rules::{
-    ruled_at, ruled_leave, ruled_speaks, ruled_via, rules_moved, turns_on, Answer, RuleUse, Says,
+    ruled_at, ruled_leave, ruled_speaks, ruled_via, rules_moved, turned, turns_on, Answer, RuleUse,
+    Says,
 };
 use colophon_law::sealing::readers;
 use colophon_law::signed::new_keys_proven;
@@ -275,7 +276,7 @@ fn same_law(law: &Law, old: &Law, v: &Value) {
     check_law(law).expect("a law that was read can be read again");
     assert_eq!(law_digest(law), text(&v["digest"]), "{v}");
     let installed = old.can_change().then(|| law_digest(&old.install(law)));
-    assert_eq!(json!(installed), v["installed"], "{v}");
+    assert_eq!(Some(&json!(installed)), v.get("installed"), "{v}");
 }
 
 fn check(lines: &str, worlds: &BTreeMap<String, World>) -> usize {
@@ -292,6 +293,7 @@ fn check(lines: &str, worlds: &BTreeMap<String, World>) -> usize {
             json!(match open_law(&text(&v["text"])) {
                 Reading::Law(law) => {
                     // the model's own lines stand in no world and say no more than "law"
+                    assert_eq!(laws.is_none(), v.get("digest").is_none(), "{v}");
                     if let Some(world) = &laws {
                         same_law(&law, world.law(&text(&v["over"])).expect("the old law"), &v);
                     }
@@ -399,4 +401,53 @@ fn a_key_named_like_a_rule_is_let_in_by_no_act() {
     assert!(colophon_law::modules::named::build(&law, "a", "device.add", &args).is_err());
     let args = json!({ "key": "k2", "standing": "use" });
     assert!(colophon_law::modules::named::build(&law, "a", "device.add", &args).is_ok());
+}
+
+#[test]
+fn a_preview_tells_what_is_felt_elsewhere_by_several_and_for_acts_no_law_names() {
+    let world = |doors: &Value, revision: u64| {
+        parse_accounts(&json!({
+            "me": { "use": doors, "sensitive": "nobody", "amend": doors, "defaultLevel": "use", "revision": revision },
+            "far": { "use": "nobody", "sensitive": "nobody", "amend": { "account": "me", "level": "use" }, "defaultLevel": "amend" },
+        }))
+        .expect("a world")
+    };
+    let told = |a: &World, b: &World, keys: &[&str]| -> Vec<String> {
+        let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+        let turned = turned(a, b, &keys).into_iter();
+        turned
+            .map(|(account, what, is)| format!("{account} {what}: {is:?}"))
+            .collect()
+    };
+    let both = json!({ "both": [{ "key": "k1" }, { "key": "k2" }] });
+    let (nobody, two) = (world(&json!("nobody"), 0), world(&both, 1));
+    assert_eq!(told(&nobody, &two, &["k1"]), [""; 0]);
+    assert_eq!(
+        told(&nobody, &two, &["k1", "k2"]),
+        [
+            "far any act not listed: Yes",
+            "far changing its law: Yes",
+            "far cancelling a change: Yes",
+            "me any act not listed: Yes",
+            "me changing its law: Yes",
+            "me cancelling a change: Yes",
+        ]
+    );
+    // At the last revision nobody changes the law, whoever it names.
+    let last = world(&both, 9_007_199_254_740_991);
+    assert_eq!(
+        told(&two, &last, &["k1", "k2"]),
+        ["me changing its law: No", "me cancelling a change: No"]
+    );
+}
+
+#[test]
+fn a_module_that_says_when_it_began_elsewhere_goes_into_a_young_law() {
+    let old = Law::single(Validator::Key("k".into()));
+    let grant = parse_grant(
+        &json!({ "id": "module:m/g", "holder": "anyone", "acts": ["read"], "since": 7 }),
+    );
+    let next = with_module(&old, "module:m/", vec![grant.expect("a grant")]).expect("goes in");
+    assert_eq!(next.grants[0].since, 0);
+    assert_eq!(parse_law(&law_json(&next)).expect("a file holds it"), next);
 }

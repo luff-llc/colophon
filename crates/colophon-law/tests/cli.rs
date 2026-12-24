@@ -429,7 +429,7 @@ fn restamps_and_derived_ids() {
     std::fs::write(&draft, j.to_string()).expect("write");
     let p = ok(&["preview", "mike", draft.to_str().expect("path")]);
     assert!(
-        p.contains("nothing changes for any key") && p.contains("becomes a new grant"),
+        p.contains("nothing changes for any key, alone or all together") && p.contains("becomes a new grant"),
         "{p}"
     );
     // A stamp later than the law's revision is refused.

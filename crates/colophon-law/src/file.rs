@@ -610,14 +610,10 @@ pub fn read_law(text: &str) -> Result<Law, FileError> {
 }
 
 /// Could this law, written down, be read again as itself? A draft that could not is refused before
-/// anyone signs it. Its stamps do not count: installing a law makes its own.
+/// anyone signs it.
 pub fn check_law(law: &Law) -> Result<(), FileError> {
-    let law = Law {
-        revision: LARGEST,
-        ..law.clone()
-    };
-    match read_law(&canonical(&law_json(&law))) {
-        Ok(read) if read == law => Ok(()),
+    match read_law(&canonical(&law_json(law))) {
+        Ok(read) if read == *law => Ok(()),
         Ok(_) => err("no law file holds this law: it would be read as another"),
         Err(e) => err(format!("no law file holds this law: {e}")),
     }

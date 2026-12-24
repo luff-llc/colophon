@@ -16,7 +16,8 @@ use serde_json::{json, Map, Value};
 use crate::file::{canonical, err, grant_json, written_as_is, FileError, LARGEST};
 use crate::leaving::{may_leave, Departure, LeaveStatement};
 use crate::model::{
-    permits_at, permits_via, speaks, AccountId, Grant, KeyId, Law, Level, Link, Validator, World,
+    permits, permits_at, permits_via, speaks, AccountId, Grant, KeyId, Law, Level, Link, Validator,
+    World,
 };
 
 /// What the names of rules begin with. No key may have such a name. Lean: `rulePrefix`.
@@ -392,25 +393,96 @@ fn written(w: &World, ways: Vec<Way>) -> String {
     ways.join("\n")
 }
 
+const UNLISTED: &str = "any act not listed";
+const DOORS: [&str; 3] = ["changing its law", "cancelling a change", "recovery"];
+
+/// The ways to change a law, in words, and who holds each. A rule is told which one it is asked
+/// for, so each has its name. A law at its last revision has none.
+fn doors(law: &Law) -> Vec<(&'static str, Vec<Way<'_>>)> {
+    if !law.can_change() {
+        return vec![];
+    }
+    let way = |v, name: &str| (v, name.to_owned());
+    vec![
+        (DOORS[0], vec![way(&law.amend, "")]),
+        (
+            DOORS[1],
+            vec![way(&law.amend, "law.amend"), way(&law.veto, "law.veto")],
+        ),
+        (DOORS[2], vec![way(&law.recovery, "")]),
+    ]
+}
+
+/// What these keys, held together, come to be able to do from one world to the other, or no longer
+/// can: on which account, what, and the answer in `after` with no rule asked. It looks at every act
+/// a law names, at one that none does, and at the ways to change a law.
+pub fn turned(before: &World, after: &World, keys: &[KeyId]) -> Vec<(AccountId, String, Answer)> {
+    let laws = || before.accounts.values().chain(after.accounts.values());
+    let acts: BTreeSet<String> = laws().flat_map(Law::named_acts).collect();
+    let mut other = UNLISTED.to_owned();
+    while acts.contains(&other) {
+        other.push('!');
+    }
+    let asked = |w: &World, account: &str| -> Vec<Answer> {
+        let act = |act: &String| {
+            settle(w.rules(), &vec![], |rules| {
+                permits(w, &[keys, rules].concat(), account, act)
+            })
+        };
+        let named = w.law(account).map(doors).unwrap_or_default();
+        let door = |what: &&str| {
+            let mut answer = Answer::No;
+            for (v, _) in named
+                .iter()
+                .filter(|(x, _)| x == what)
+                .flat_map(|(_, ways)| ways)
+            {
+                answer = match (answer, ruled_speaks(w, &vec![], keys, v)) {
+                    (Answer::Yes, _) | (_, Answer::Yes) => Answer::Yes,
+                    (Answer::Unknown, _) | (_, Answer::Unknown) => Answer::Unknown,
+                    _ => Answer::No,
+                };
+            }
+            answer
+        };
+        let doors = DOORS.iter().map(door);
+        acts.iter().chain([&other]).map(act).chain(doors).collect()
+    };
+    let what: Vec<&str> = acts
+        .iter()
+        .map(String::as_str)
+        .chain([UNLISTED])
+        .chain(DOORS)
+        .collect();
+    let accounts: BTreeSet<&AccountId> = before
+        .accounts
+        .keys()
+        .chain(after.accounts.keys())
+        .collect();
+    let mut out = vec![];
+    for account in accounts {
+        let answers = asked(before, account)
+            .into_iter()
+            .zip(asked(after, account));
+        for (what, (was, is)) in what.iter().zip(answers) {
+            if was != is {
+                out.push((account.clone(), (*what).to_owned(), is));
+            }
+        }
+    }
+    out
+}
+
 /// What may be decided by other rules in `after` than in `before`: another rule, other settings, or
 /// the same one standing somewhere else, here or in an account this one leans on. For each, the
 /// account and what, in words, for a preview: no reader can say from the laws alone what this
 /// changes. It looks at how the laws are written, so it may name an act for which nothing changes; it
 /// leaves none out.
 pub fn rules_moved(before: &World, after: &World) -> Vec<(AccountId, String)> {
-    type Doors = fn(&Law) -> Vec<&Validator>;
-    let doors: [(&str, Doors); 4] = [
-        ("any act not listed", |law| {
-            vec![law.validator(law.default_level)]
-        }),
-        ("changing its law", |law| vec![&law.amend]),
-        ("cancelling a change", |law| vec![&law.amend, &law.veto]),
-        ("recovery", |law| vec![&law.recovery]),
-    ];
     let terms = |g: &Grant| {
         let mut j = grant_json(g);
         if let Some(fields) = j.as_object_mut() {
-            fields.retain(|k, _| !["holder", "since", "acts"].contains(&k.as_str()));
+            fields.retain(|k, _| !["holder", "since"].contains(&k.as_str()));
         }
         canonical(&j)
     };
@@ -425,10 +497,14 @@ pub fn rules_moved(before: &World, after: &World) -> Vec<(AccountId, String)> {
             written(w, ways)
         })
     };
-    let by_door = |w: &World, account: &str, door: Doors| {
+    let by_door = |w: &World, account: &str, what: &str| {
+        let doors = w.law(account).map(doors).unwrap_or_default();
+        let door = doors.into_iter().find(|(x, _)| *x == what);
+        door.map_or(String::new(), |(_, ways)| written(w, ways))
+    };
+    let unlisted = |w: &World, account: &str| {
         w.law(account).map_or(String::new(), |law| {
-            let ways = door(law).into_iter().map(|v| (v, String::new()));
-            written(w, ways.collect())
+            written(w, vec![(law.validator(law.default_level), String::new())])
         })
     };
     let laws = || before.accounts.iter().chain(&after.accounts);
@@ -441,8 +517,11 @@ pub fn rules_moved(before: &World, after: &World) -> Vec<(AccountId, String)> {
                 out.push((account.clone(), act.clone()));
             }
         }
-        for (what, door) in doors {
-            if by_door(before, account, door) != by_door(after, account, door) {
+        if unlisted(before, account) != unlisted(after, account) {
+            out.push((account.clone(), UNLISTED.to_owned()));
+        }
+        for what in DOORS {
+            if by_door(before, account, what) != by_door(after, account, what) {
                 out.push((account.clone(), what.to_owned()));
             }
         }

@@ -251,15 +251,24 @@ fn a_broken_rule_gets_an_answer_and_none_gets_past_a_forbid() {
         state ^= state << 17;
         usize::try_from(state >> 11).expect("64 bits") % n
     };
-    let q = Question {
-        act: "notes.read",
-        account: "ada",
-        at: 1_798_099_200,
-    };
-    let settings = json!({ "off": false, "n": 1 });
+    let settings = [
+        json!({ "off": false, "n": 1 }),
+        json!({ "off": true, "n": [1, { "n": null }] }),
+        json!({ "é\u{1f600}": "\"", "n": 9_007_199_254_740_991_u64 }),
+        json!({}),
+    ];
     let (mut said, mut changed) = ([0; 3], [0; 3]);
-    for _ in 0..6_000 {
+    for _ in 0..8_000 {
         let before = whole[below(whole.len())];
+        // the question each rule was written for, and one time in three any other
+        let odd = below(3) == 0;
+        let mut any = |n: usize| if odd { below(n) } else { 0 };
+        let settings = &settings[any(settings.len())];
+        let q = Question {
+            act: ["notes.read", "notes.read", "read", "\"\u{0}", ""][any(5)],
+            account: ["ada", "", "a\"::\"b"][any(3)],
+            at: [1_798_099_200, 1_798_140_000, 0, 9_007_199_254_740_991][any(4)],
+        };
         let mut source: Vec<char> = before.chars().collect();
         for _ in 0..below(3) {
             // in the middle of something, or between its last brace and the end
@@ -276,10 +285,10 @@ fn a_broken_rule_gets_an_answer_and_none_gets_past_a_forbid() {
             source.splice(i..cut, scraps[below(scraps.len())].chars());
         }
         let source: String = source.into_iter().collect();
-        let says = allows(&source, &settings, &q);
-        assert_eq!(says, allows(&source, &settings, &q), "{source}");
+        let says = allows(&source, settings, &q);
+        assert_eq!(says, allows(&source, settings, &q), "{source}");
         // A rule stays what it is under a comment, and under a `forbid` says no and nothing else.
-        let after = |more: &str| allows(&format!("{more}{source}"), &settings, &q);
+        let after = |more: &str| allows(&format!("{more}{source}"), settings, &q);
         assert_eq!(after("// so\n"), says, "{source}");
         let forbidden = after("forbid(principal, action, resource);");
         assert_eq!(forbidden, says.map(|_| false), "{source}");
