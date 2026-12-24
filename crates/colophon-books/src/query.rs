@@ -166,6 +166,7 @@ fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
         // Component heads, so a sync can tell which books changed from one paged query.
         row["heads"] = json!(b.heads);
         row["finishedYear"] = json!(year(b.current()));
+        patch(&mut row, &b.value, &["suggestedBy"]);
         return row;
     }
     row["fraction"] = b.value.get("fraction").cloned().unwrap_or(json!(0));
@@ -175,7 +176,11 @@ fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
         .copied()
         .unwrap_or(0));
     row["revision"] = b.value["revision"].clone();
-    patch(&mut row, &b.value, &["isbn", "coverID", "cover", "page", "pages"]);
+    patch(
+        &mut row,
+        &b.value,
+        &["isbn", "coverID", "cover", "suggestedBy", "page", "pages"],
+    );
     patch(&mut row, b.current(), &["started"]);
     if let Some(holding) = &b.holding {
         row["holding"] = holding.clone();

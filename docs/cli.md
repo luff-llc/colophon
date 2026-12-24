@@ -672,6 +672,24 @@ replacing a value, and lists every write; books without one are listed under `ne
 none. The logic is `colophon-books` (`lookup`); the apps call it through
 `books_lookup_requests` and `books_lookup_rank`.
 
+`books suggest --title T --author A --from <namespace>:<record id> --label L [--url U]` adds a book
+that an episode or a saved article suggested, as a candidate the person has not decided on. It is
+an `addBook` whose `suggestedBy` is `{ref: {namespace, kind, id}, label, url?}`: `--from
+listening.podcasts:<episode id>` names an `episode`, `--from reading.saved:<item id>` an `item`
+(`--from-kind` names the kind for any other namespace). The label is what a books app shows after
+"Suggested by", so give the show and episode title, or the article title. The plan stays
+`unplanned`; the person keeps the book (`setPlan` `wantToRead`, and it still says what suggested
+it) or dismisses it (`deleteBook`). Without `--id` the book's ID comes from the source, title and
+author, so the same suggestion twice adds it once. `--propose` asks the keeper instead of writing,
+`--dry-run` prints the payload, and `--isbn` adds an ISBN. Over MCP the same write is
+`reading.books__addBook` with `suggestedBy`.
+
+```sh
+colophon books suggest --title 'The Overstory' --author 'Richard Powers' \
+  --from listening.podcasts:3f2a9c1e --label 'Field Notes: Episode 41' \
+  --url 'https://podcasts.example/field-notes/41'
+```
+
 ```sh
 colophon --dir .owner import books books.json
 request=$(colophon --dir .library-agent request --account "$account" --home "$home" \

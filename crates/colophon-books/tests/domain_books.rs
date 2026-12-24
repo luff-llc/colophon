@@ -1227,6 +1227,47 @@ fn a_cover_by_address_is_kept_shown_and_cleared() {
     let rows = q(&s, "books", json!({}));
     assert!(rows["value"]["rows"][0]["cover"].is_null());
 }
+/// A book suggested by an episode or a saved article: `suggestedBy` names the record (a `ref`), a
+/// label and an optional address. It shows in rows and the book; the unplanned book is a
+/// candidate until it is kept (`setPlan` wantToRead) or dismissed (`deleteBook`).
+#[test]
+fn a_suggested_book_carries_its_source_until_kept_or_dismissed() {
+    let from = json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"ep1"},
+        "label":"The Show: Episode 12","url":"https://pod.example/12"});
+    let add = json!({"id":"s","title":"Dune","creator":"Frank Herbert","suggestedBy":from});
+    assert!(validate("addBook", &add));
+    assert!(validate("editBook", &json!({"id":"s","suggestedBy":null})));
+    let saved = json!({"ref":{"namespace":"reading.saved","kind":"item","id":"reader:9"},"label":"An article"});
+    assert!(validate("addBook", &json!({"id":"t","title":"T","creator":"C","suggestedBy":saved})));
+    let bad = [
+        json!({"label":"No ref"}),
+        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"}}),
+        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"},"label":"  "}),
+        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"},"label":"L","url":"ftp://x"}),
+        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"},"label":"L","extra":1}),
+        json!({"ref":{"namespace":"listening.podcasts","id":"e"},"label":"L"}),
+        json!("listening.podcasts:e"),
+    ];
+    for b in bad {
+        let ok = validate("addBook", &json!({"id":"s","title":"T","creator":"C","suggestedBy":b}));
+        assert!(!ok, "{b}");
+    }
+    let mut s = BooksState::default();
+    apply(&mut s, 1, "addBook", add.clone());
+    let rows = q(&s, "books", json!({}));
+    assert_eq!(rows["value"]["rows"][0]["suggestedBy"], from);
+    assert_eq!(rows["value"]["rows"][0]["status"], "unplanned");
+    let book = q(&s, "book", json!({"id":"s"}));
+    assert_eq!(book["value"]["book"]["suggestedBy"], from);
+    // The same suggestion again changes nothing.
+    apply(&mut s, 2, "addBook", add);
+    assert_eq!(q(&s, "openConflicts", json!({}))["value"]["rows"], json!([]));
+    // Kept: planned as want to read, still saying where it came from.
+    apply(&mut s, 3, "setPlan", json!({"id":"s","status":"wantToRead","expect":"op-00001"}));
+    let rows = q(&s, "books", json!({}));
+    assert_eq!(rows["value"]["rows"][0]["status"], "wantToRead");
+    assert_eq!(rows["value"]["rows"][0]["suggestedBy"], from);
+}
 /// A plan changed on two devices: the stale change is kept as an alternative, and "Keep this
 /// plan" (`resolvePlan`) settles it only when it names the plan head shown and exactly the
 /// alternatives shown. A set that has changed since is kept aside too, never applied unseen.
