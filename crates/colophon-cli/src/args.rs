@@ -167,6 +167,11 @@ keeping a library (in its own --dir):
                       a book's editions and covers in outside catalogues (Open Library; Google
                       Books with COLOPHON_GOOGLE_BOOKS_KEY), ranked sure/likely/unsure; only the
                       title, author and ISBN are sent; needs no library
+  books suggest --title <t> --author <a> --from <namespace>:<record id> --label <label>
+       [--url <url>] [--from-kind <kind>] [--isbn <i>] [--id <book id>] [--propose] [--dry-run]
+                      add a book suggested by an episode (listening.podcasts) or a saved item
+                      (reading.saved) as a candidate, \"Suggested by <label>\"; the person keeps it
+                      (setPlan wantToRead) or dismisses it (deleteBook) in their app
   lookup covers [--dry-run] [--check] [--limit N]
                       fill blank covers (and blank ISBN, year, pages) from sure or likely
                       matches, never replacing a value; --check lists filled covers that look
@@ -549,7 +554,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "upgrade" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
-        | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "tier" | "say" | "inbox" | "requests"
+        | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "books" | "rename" | "tier" | "say" | "inbox" | "requests"
         | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "follow" | "now"
         | "mcp-status" => Command::Ext {
