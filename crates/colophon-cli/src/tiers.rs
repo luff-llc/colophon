@@ -4,9 +4,10 @@
 use crate::commands::{ok, Reply};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
-use crate::owner::{agree, dirs, held, link_importer, namespace_add};
+use crate::owner::{agree, dirs, effective_scope, held, link_importer, namespace_add};
 use crate::words::part;
 use colophon_core::tier::{self, Tier};
+use colophon_core::v05::member_link::MemberLink;
 use colophon_core::v05::records::Level;
 use colophon_core::v05::terms::valid_namespace;
 use colophon_core::model::Outcome;
@@ -99,6 +100,16 @@ fn unknown(ns: &str) -> CliError {
     usage(format!("this library keeps no `{ns}` (see `colophon namespaces`)"))
 }
 
+fn write(s: &mut Session, ns: &str, to: Tier) -> CliResult<()> {
+    match s
+        .engine
+        .begin_write(tier::NAMESPACE, tier::KIND, tier::payload(ns, to), Level::Write, fresh()?)?
+    {
+        Ok(action) => s.act(action).map(|_| ()),
+        Err(denial) => Err(CliError::refused(&denial.reason, &denial.detail)),
+    }
+}
+
 fn set(
     env: &mut Env,
     wanted: Option<&str>,
@@ -117,25 +128,39 @@ fn set(
         return Err(unknown(ns));
     }
     let declared = keeps(&owner, tier::NAMESPACE);
-    let mut from = read(&owner, ns)?;
+    let from = read(&owner, ns)?;
     let device = crate::state::MemberFile::load(&device_dir)?;
-    // A link this library's own key did not make says whose the device is elsewhere: keep it.
-    let elsewhere = owner
+    let account = owner.engine.account();
+    let linked = account.is_controller_member(&device.member);
+    // A link to another person's library says whose the device is: keep it.
+    let elsewhere = account.member_link_proof(&device.member).is_some_and(|proof| {
+        MemberLink::parse(proof).map_or(true, |link| link.person != *account.id())
+    });
+    let scope = owner
         .engine
-        .account()
-        .member_link_proof(&device.member)
-        .is_some_and(|proof| proof["body"]["person"] != owner.engine.account().id().as_str());
+        .members()
+        .into_iter()
+        .find(|m| m.member.id == device.member)
+        .map(|m| effective_scope(&m))
+        .unwrap_or_default();
     drop(owner);
-    // The device signs the tiers, so it may hold one that never reached the home: publish that
-    // first and compare with what the device has, or the earlier write would win later.
-    let has_part = declared && device.namespaces.iter().any(|n| n == tier::NAMESPACE);
-    let mut linked = false;
-    if has_part {
-        let mut s = Session::open(env, device_dir.clone())?;
-        s.sync(env)?;
-        from = read(&s, ns)?;
-        linked = s.engine.account().can_import_display_names();
+    // Checked before anything is signed: a device that may only read tiers was limited on purpose.
+    if declared && scope.get(tier::NAMESPACE).is_some_and(|level| *level < 2) {
+        return Err(CliError::refused(
+            "notGranted",
+            &format!(
+                "this computer's device may read `{0}` but not change it. Let it with `colophon access {1} --write {0}`",
+                tier::NAMESPACE, device.member,
+            ),
+        ));
     }
+    let has_part = declared && device.namespaces.iter().any(|n| n == tier::NAMESPACE);
+    // The device signs the tiers, so it may hold one the home does not have, from a publication
+    // that failed. Read without a sync, which would publish it.
+    let kept = match has_part {
+        true => read(&Session::open(env, device_dir.clone())?, ns)?,
+        false => from,
+    };
     if !linked && elsewhere {
         return Err(CliError::refused(
             "outOfScope",
@@ -151,7 +176,7 @@ fn set(
         value["linksDevice"] = json!(!linked);
         ok(value, text)
     };
-    if from == to {
+    if from == to && kept == to {
         let mut r = reply(true, format!("{ns} is already {}. {}.", to.name(), to.about()));
         r.value["linksDevice"] = json!(false);
         return Ok(r);
@@ -160,6 +185,12 @@ fn set(
         "{}: {} -> {}\n{}.\nThe tier gives no one access: who may read or change it stays as it is.",
         part(ns), from.name(), to.name(), to.about(),
     ));
+    if kept != from {
+        env.say(&format!(
+            "This device still has {}, which the home does not. This replaces it.",
+            kept.name(),
+        ));
+    }
     if !linked {
         env.say(
             "This computer's device is not marked as yours yet, and only an owner's device may set \
@@ -204,14 +235,15 @@ fn set(
     }
 
     let mut s = Session::open(env, device_dir)?;
-    s.sync(env)?;
-    match s
-        .engine
-        .begin_write(tier::NAMESPACE, tier::KIND, tier::payload(ns, to), Level::Write, fresh()?)?
-    {
-        Ok(action) => s.act(action)?,
-        Err(denial) => return Err(CliError::refused(&denial.reason, &denial.detail)),
-    };
+    if kept != from {
+        // Signed over what the device kept before anything is sent, so that the home never gets
+        // the old tier without the one that replaces it.
+        write(&mut s, ns, to)?;
+    }
+    if kept == from || s.sync_active(env).is_ok() && read(&s, ns)? != to {
+        s.sync(env)?;
+        write(&mut s, ns, to)?;
+    }
     let published = match s.sync_active(env) {
         Ok(_) => true,
         Err(e) => {

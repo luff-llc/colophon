@@ -44,7 +44,6 @@ fn the_owner_says_how_far_a_part_reaches_and_no_one_gains_access() {
 
     std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
     let made = run(&owner, p, &["create", "--home", ORIGIN, "--namespaces", "notes,reading.saved"]);
-    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
     let made = made.unwrap();
     let account = made["account"].as_str().unwrap().to_string();
     let home = made["home"].as_str().unwrap().to_string();
@@ -110,14 +109,14 @@ fn the_owner_says_how_far_a_part_reaches_and_no_one_gains_access() {
     assert_eq!(seen["value"]["value"]["tier"], "local", "{seen}");
 }
 
-/// A home that cannot be reached for writing.
-struct NoUploads(Box<dyn Transport>);
-impl Transport for NoUploads {
+/// A connection that is lost after this many uploads.
+struct Uploads(usize, Box<dyn Transport>);
+impl Transport for Uploads {
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
         if req.method == Method::Put {
-            return Err("the connection was lost".into());
+            self.0 = self.0.checked_sub(1).ok_or("the connection was lost")?;
         }
-        self.0.send(req)
+        self.1.send(req)
     }
 }
 
@@ -133,22 +132,65 @@ fn library(name: &str, namespaces: &str) -> (relay_support::Relay, PathBuf, Stri
 
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
-fn the_last_tier_the_owner_set_wins_even_when_an_earlier_one_was_not_published() {
+fn a_tier_that_was_not_published_never_reaches_the_home_once_it_is_replaced() {
     let (relay, owner, _) = library("tier-pending", "notes");
     let p = relay.port;
+    let cut = |uploads: usize, words: &[&str]| {
+        let mut cut = env(&owner, p);
+        let home = colophon_cli::transport::local_home(ORIGIN, p.try_into().unwrap());
+        cut.transport = Box::new(Uploads(uploads, home));
+        colophon_cli::commands::run(&mut cut, &args::parse(&strs(words)).unwrap()).unwrap().value
+    };
+    // The library's own key keeps its own copy, so it reads what the home has.
+    let at_home = || run(&owner, p, &["--as", "owner", "tier", "notes"]).unwrap()["tier"].clone();
     run(&owner, p, &["tier", "notes", "tailnet", "--yes"]).unwrap();
     run(&owner, p, &["tier", "notes", "local"]).unwrap();
+    assert_eq!(cut(0, &["tier", "notes", "public", "--yes"])["published"], false);
 
-    let mut cut = env(&owner, p);
-    let real = std::mem::replace(&mut cut.transport, colophon_cli::transport::local_home(ORIGIN, p.try_into().unwrap()));
-    cut.transport = Box::new(NoUploads(real));
-    let kept = colophon_cli::commands::run(&mut cut, &args::parse(&strs(&["tier", "notes", "public", "--yes"])).unwrap()).unwrap();
-    assert_eq!(kept.value["published"], false, "{}", kept.value);
+    // Looking first publishes nothing.
+    let look = run(&owner, p, &["tier", "notes", "local", "--dry-run"]).unwrap();
+    assert_eq!((&look["from"], &look["published"]), (&json!("local"), &json!(false)), "{look}");
+    assert_eq!(at_home(), "local");
+
+    // Nor does a reset that is cut off at any point.
+    assert_eq!(cut(0, &["tier", "notes", "local"])["published"], false);
+    assert_eq!(at_home(), "local");
+    cut(1, &["tier", "notes", "local"]);
+    assert_eq!(at_home(), "local");
 
     let back = run(&owner, p, &["tier", "notes", "local"]).unwrap();
-    assert_eq!((&back["from"], &back["published"]), (&json!("public"), &json!(true)), "{back}");
+    assert_eq!(back["published"], true, "{back}");
     run(&owner, p, &["--as", "device", "sync"]).unwrap();
-    assert_eq!(run(&owner, p, &["tier", "notes"]).unwrap()["tier"], "local");
+    assert_eq!((at_home(), &run(&owner, p, &["tier", "notes"]).unwrap()["tier"]), (json!("local"), &json!("local")));
+}
+
+fn device_of(owner: &Path, account: &str) -> String {
+    let file = std::fs::read(owner.join(account).join("device/member.json")).unwrap();
+    let member: Value = serde_json::from_slice(&file).unwrap();
+    member["member"].as_str().unwrap().into()
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_device_already_marked_as_the_owners_or_kept_to_reading_is_known_before_anything_changes() {
+    // Marked for the display names, before the library keeps any tier.
+    let (relay, owner, account) = library("tier-marked", "notes");
+    let p = relay.port;
+    run(&owner, p, &["namespace", "add", "library.names"]).unwrap();
+    let device = &device_of(&owner, &account);
+    let proof = run(&owner, p, &["members", "link", device, "--project", &account]).unwrap();
+    run(&owner, p, &["members", "link", device, "--proof", proof["proof"].as_str().unwrap()]).unwrap();
+    let first = run(&owner, p, &["tier", "notes", "tailnet", "--yes"]).unwrap();
+    assert_eq!((&first["linksDevice"], &first["tier"]), (&json!(false), &json!("tailnet")), "{first}");
+
+    let (relay, owner, account) = library("tier-reads", "notes");
+    let p = relay.port;
+    run(&owner, p, &["namespace", "add", "library.tiers"]).unwrap();
+    run(&owner, p, &["access", &device_of(&owner, &account), "--read", "library.tiers", "--yes"]).unwrap();
+    let before = run(&owner, p, &["log"]).unwrap();
+    let refused = run(&owner, p, &["tier", "notes", "tailnet", "--yes"]).unwrap_err();
+    assert!(refused.to_string().contains("may read `library.tiers` but not change it"), "{refused}");
+    assert_eq!(run(&owner, p, &["log"]).unwrap(), before);
 }
 
 #[test]

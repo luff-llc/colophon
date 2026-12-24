@@ -140,10 +140,13 @@ pub fn may_bind(tier: Tier, address: IpAddr) -> Result<(), Misplaced> {
 /// never adds came from some other proxy.
 fn carried(header: &str) -> Option<Tier> {
     match header.to_ascii_lowercase().as_str() {
-        "cf-ray" | "cf-connecting-ip" | "cf-visitor" | "cdn-loop" | "tailscale-funnel-request"
-        | "forwarded" | "via" | "x-real-ip" => Some(Tier::Tunnel),
         "tailscale-user-login" | "tailscale-headers-info" | "x-forwarded-for" | "x-forwarded-host"
         | "x-forwarded-proto" => Some(Tier::Tailnet),
+        "cf-ray" | "cf-connecting-ip" | "cf-visitor" | "cdn-loop" | "tailscale-funnel-request"
+        | "forwarded" | "via" | "x-real-ip" | "true-client-ip" | "x-original-forwarded-for" => {
+            Some(Tier::Tunnel)
+        }
+        other if other.starts_with("x-forwarded-") => Some(Tier::Tunnel),
         _ => None,
     }
 }
@@ -152,7 +155,7 @@ fn carried(header: &str) -> Option<Tier> {
 /// the request came from further away. `peer` is the socket's address and `headers` the names of
 /// the request's headers. A refusal means the listener is reachable from where it should not be.
 ///
-/// This catches a proxy that says what it is. One that adds nothing (`ssh -R`, a raw TCP forward),
+/// This catches a proxy that says what it is. One that adds nothing known here (`ssh -R`, a raw TCP forward),
 /// or on a Tailscale listener only the `X-Forwarded-*` that `tailscale serve` adds too, looks like
 /// the listener's own network. So a listener must sit behind no such proxy, and a tier never
 /// stands in for checking who is asking.
@@ -241,7 +244,7 @@ mod tests {
         assert!(arrival(Tier::Tailnet, here, ["Tailscale-User-Login", "X-Forwarded-For"]).is_ok());
         assert!(arrival(Tier::Tunnel, here, ["CF-Ray", "CF-Connecting-IP"]).is_ok());
         // Any other proxy in front of a Tailscale listener that names itself.
-        for header in ["CF-Visitor", "Forwarded", "Via", "X-Real-IP"] {
+        for header in ["CF-Visitor", "Forwarded", "Via", "X-Real-IP", "True-Client-IP", "X-Forwarded-Server"] {
             assert!(arrival(Tier::Tailnet, here, [header]).is_err(), "{header}");
         }
         assert!(arrival(Tier::Local, here, ["X-Forwarded-Proto"]).is_err());

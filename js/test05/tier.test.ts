@@ -56,13 +56,15 @@ test('proxy headers can only make a request look further away, and a mix of them
   // `tailscale serve` in front of a Tailscale listener on this computer.
   const serve = { 'Tailscale-User-Login': 'someone', 'X-Forwarded-For': '100.101.102.103' };
   expect((await ask('tailnet', page, serve, '127.0.0.1')).status).toBe(200);
-  for (const wider of [{ 'CF-Ray': '1' }, { 'CF-Connecting-IP': '203.0.113.9' }, { 'Tailscale-Funnel-Request': '?1' },
-    { 'CF-Ray': '' }, { 'X-Real-IP': '100.101.102.103' }, { Via: '1.1 proxy' }, { Forwarded: 'for=100.101.102.103' }]) {
+  const further: Record<string, string>[] = [{ 'CF-Ray': '1' }, { 'CF-Connecting-IP': '203.0.113.9' }, { 'Tailscale-Funnel-Request': '?1' },
+    { 'CF-Ray': '' }, { 'X-Real-IP': '100.101.102.103' }, { Via: '1.1 proxy' }, { Forwarded: 'for=100.101.102.103' }];
+  for (const wider of further) {
     expect((await ask('tailnet', page, { ...serve, ...wider }, '127.0.0.1')).status).toBe(403);
     expect((await ask('local', page, wider)).status).toBe(403);
   }
   // Claiming to be near does nothing on a listener that is further away.
-  for (const claim of [serve, { 'X-Forwarded-For': '127.0.0.1' }, { Forwarded: 'for=127.0.0.1' }]) {
+  const claims: Record<string, string>[] = [serve, { 'X-Forwarded-For': '127.0.0.1' }, { Forwarded: 'for=127.0.0.1' }];
+  for (const claim of claims) {
     expect((await ask('tunnel', page, claim)).status).toBe(404);
     expect((await ask('public', page, claim)).status).toBe(404);
   }
@@ -73,6 +75,10 @@ test('a page in another charset keeps its bytes', async () => {
   const answer = await ask('public', () => new Response(bytes, { headers: { 'Content-Type': 'text/html; charset=windows-1252' } }));
   expect(answer.status).toBe(200);
   expect(new Uint8Array(await answer.arrayBuffer())).toEqual(bytes);
+  const wide = new Uint8Array(Uint16Array.from(tierMark('public'), c => c.charCodeAt(0)).buffer);
+  const utf16 = await ask('public', () => new Response(wide, { headers: { 'Content-Type': 'text/html; charset="utf-16le"' } }));
+  expect(utf16.status).toBe(200);
+  expect(new Uint8Array(await utf16.arrayBuffer())).toEqual(wide);
 });
 
 test('a page of several parts takes the nearest declared tier, and an unreadable one is local', async () => {
