@@ -479,7 +479,8 @@ actor SessionWorker {
             try loadJournal()
             // A sibling's history joins the records before they are listed: with news in it, the listing is out of date.
             if let listing, !journal.left, !locked, try !importDeviceAuthority(into: storage()) {
-                return try await reconcile(listing: listing)
+                // Marked as read, so the look afterwards rebuilds nothing when the folder is still the same.
+                return try await reconcileMarked(listing)
             }
             return try await reconcile()
         }
@@ -494,12 +495,21 @@ actor SessionWorker {
                 await owner.lock()
             }
             try? await storeForNextOpen()
+            // A locked library shows nothing before it is opened again.
+            if let account = accountID { try? await cache.removeScreen(libraryID: account) }
             await engine?.lock(); engine = nil; memberOpened = false
             await dropCombineReader()
             return snapshot(phase: .locked, members: [], requests: [], notices: .empty)
         }
     }
     func unlock() async throws -> SessionSnapshot { try await gated { locked = false; return try await reconcile() } }
+
+    /// While true, every write is refused as not ready and reads answer as usual (`ColophonSession.holdWrites`).
+    private var writesHeld = false
+    /// Inside the gate: a write under way finishes first, so nothing lands after this returns.
+    func holdWrites() async throws { try await gated { writesHeld = true } }
+    /// Outside the gate, which refuses a cancelled task: a hold always ends.
+    func releaseWrites() { writesHeld = false }
 
     private func listed(_ entries: [MediumEntry]) -> [ListedPath] { entries.map { ListedPath(path: $0.path, version: $0.version) } }
 
@@ -790,21 +800,42 @@ actor SessionWorker {
 
     /// Reseals every fold the saved state left behind (an ordinary save reseals one only past a tail), so the next open
     /// answers its first rows from saved folds. When the app leaves the foreground, and before a lock.
-    func saveForNextOpen() async {
-        _ = try? await gated { try await storeForNextOpen() }
+    /// `screen`: the app's first rows, kept beside the state for the time the next open takes.
+    func saveForNextOpen(screen: OpeningScreenSource? = nil) async {
+        _ = try? await gated { try await storeForNextOpen(screen: screen) }
+    }
+    typealias OpeningScreenSource = @Sendable () async -> OpeningScreen?
+    /// Keeps the app's first rows beside the state just stored, when they were read at exactly its revisions. Otherwise
+    /// the ones kept before name another state, and the next open doesn't show them.
+    private func keepScreen(_ source: OpeningScreenSource?, beside state: SavedState, of engine: ColophonEngine, account: String) async {
+        guard let source, let member = memberID, !locked else { return }
+        let start = ContinuousClock.now
+        // Logged either way: an opening without its rows is explained by the line of the save before it.
+        guard let screen = await source(), !screen.revisions.isEmpty else { return OpenTiming.note("screen.keep", since: start, detail: "none offered") }
+        guard let held = try? await engine.run({ try $0.revisions() }) else { return }
+        let now = Dictionary(held.map { ($0.namespace, $0.revision) }, uniquingKeysWith: { _, last in last })
+        guard screen.revisions.allSatisfy({ now[$0.key] == $0.value }) else {
+            return OpenTiming.note("screen.keep", since: start, detail: "behind: " + screen.revisions.map { "\($0.key) \($0.value) of \(now[$0.key] ?? 0)" }.sorted().joined(separator: ", "))
+        }
+        guard let key = try? configuration.deviceSecrets.key(for: account),
+              let sealed = try? OpeningScreenSeal.seal(screen.bytes, for: .init(library: account, member: member,
+                  scope: configuration.openedNamespaces, checkpoint: state.checkpoint), key: key) else { return }
+        try? await cache.saveScreen(sealed, libraryID: account)
+        OpenTiming.note("screen.keep", since: start, detail: "kept")
     }
     /// Inside the gate.
-    private func storeForNextOpen() async throws {
+    private func storeForNextOpen(screen: OpeningScreenSource? = nil) async throws {
         // Still deferred, nothing was loaded or written since the saved folds: they are what the next open needs.
         guard let engine, let account = accountID, phaseIsReady, !loadDeferred else { return }
         let state = try await engine.run { engine in try withEntropy(32) { try engine.saveForNextOpen(nonceSeed: $0) } }
         try await cache.save(SavedFile.stored(state), libraryID: account)
+        await keepScreen(screen, beside: state, of: engine, account: account)
         lastSavedMark = nil
     }
-    func saveCheckpoint() async throws {
+    func saveCheckpoint(screen: OpeningScreenSource? = nil) async throws {
         try await gated {
             guard let engine, let account = accountID, phaseIsReady || lastPhase.isStopped else { return }
-            try await persistSaved(engine, account: account)
+            try await persistSaved(engine, account: account, screen: screen)
         }
     }
     /// What the last stored saved state held: the engine, its head, its namespace revisions and the paths it holds. A
@@ -815,7 +846,8 @@ actor SessionWorker {
     /// Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a
     /// floor, so a relaunch whose store no longer holds the raise stays stopped (spec §1 "A stop"). An unchanged state is
     /// not sealed again unless `force`.
-    private func persistSaved(_ engine: ColophonEngine, account: String, force: Bool = false) async throws {
+    private func persistSaved(_ engine: ColophonEngine, account: String, force: Bool = false,
+                              screen: OpeningScreenSource? = nil) async throws {
         let state: SavedState
         let previous = lastSavedMark.flatMap { $0.engine == ObjectIdentifier(engine) && $0.account == account ? $0.mark : nil }
         let mark: String
@@ -840,6 +872,7 @@ actor SessionWorker {
             throw error
         }
         try await cache.save(SavedFile.stored(state), libraryID: account)
+        await keepScreen(screen, beside: state, of: engine, account: account)
         lastSavedMark = (ObjectIdentifier(engine), account, mark)
     }
 
@@ -1649,7 +1682,10 @@ actor SessionWorker {
         let id = try checkImportRequest(raw, account: owner.engine.account, spaces: spaces)
         try await gated {
             // The writer whose scope we checked and the signing owner must see the same history.
-            guard try await verifiedHead(reader) == verifiedHead(owner.engine) else { throw SessionError.staleRevision }
+            guard try await verifiedHead(reader) == verifiedHead(owner.engine) else {
+                DeviceLibraryFlow.trace("approval refused: the library's history moved while it was made")
+                throw SessionError.staleRevision
+            }
             try await authorizeImporter(raw, id: id, spaces: spaces, using: owner)
         }
         try await publishCombine(as: owner)
@@ -3074,6 +3110,7 @@ actor SessionWorker {
     /// refusal builds the full snapshot it carries.
     private func writable(observed: UInt64, namespaces: [String: UInt64]? = nil, touched: Set<String> = []) async throws -> (ColophonEngine, KeyCustody) {
         guard !combining else { throw SessionError.destinationChanged }
+        guard !writesHeld else { throw SessionError.notReady }
         // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
         if let settled = try await reconcileEngine() {
             if settled.phase.isStopped { throw await stoppedWriteError() }
@@ -3089,6 +3126,10 @@ actor SessionWorker {
             current = touched.union(["colophon.authority"]).allSatisfy { namespaces[$0] == lastRevisions[$0] }
         } else {
             current = observed == revision
+        }
+        if !current {
+            let moved = (namespaces ?? [:]).filter { $0.value != lastRevisions[$0.key] }.map { "\($0.key) \($0.value) now \(lastRevisions[$0.key] ?? 0)" }
+            DeviceLibraryFlow.trace("write refused, the library moved: seen \(observed) now \(revision), \(moved.sorted())")
         }
         guard current else { throw SessionRefusal(snapshot: try await build(), error: .staleRevision) }
         return (engine, custody)
@@ -3223,9 +3264,9 @@ actor SessionWorker {
         // saved fold fits, then the full query loads the records first.
         // A saved fold answers only when the listing names exactly the operations it folded; otherwise it declines
         // (`unavailable`) and the full query answers.
-        if loadDeferred, let early = try? engine.querySavedEarly(namespace: namespace, name: name, argsJson: args),
+        if loadDeferred, let early = try? await OpenTiming.measure("query.saved", { try engine.querySavedEarly(namespace: namespace, name: name, argsJson: args) }),
            early != "null" {
-            return Self.queryResult(early)
+            return await OpenTiming.measure("query.result") { Self.queryResult(early) }
         }
         let text = try await engine.run { try $0.queryJson(namespace: namespace, name: name, argsJson: args) }
         return Self.queryResult(text)
@@ -3235,7 +3276,15 @@ actor SessionWorker {
         return Data(try await engine.run { try $0.toolsJson() }.utf8)
     }
     /// The engine's `{"ok":true,"value":X}` outcome as the bytes `DomainQueryResult` decodes.
+    ///
+    /// The engine writes a success as `ok` then `value` and nothing else (`colophon_core::model::Outcome`), so the value is
+    /// what stands between the two ends: a whole library is 28 MB at 40,000 episodes, and parsing it only to write it again
+    /// held the first rows. Any other text is parsed.
     static func queryResult(_ text: String) -> Data {
+        let bytes = text.utf8, start = "{\"ok\":true,\"value\":".utf8
+        if bytes.count > start.count + 1, bytes.starts(with: start), bytes.last == UInt8(ascii: "}") {
+            return Data(bytes.dropFirst(start.count).dropLast())
+        }
         guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return Data(text.utf8) }
         if object["ok"] as? Bool == true, let value = object["value"],
            let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]) { return data }

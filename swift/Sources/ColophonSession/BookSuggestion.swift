@@ -149,6 +149,18 @@ extension LibrarySuggestion {
             show("publicationYear", as: "Published")
             show("pages", as: "Pages")
             show("catalogKey", as: "Catalog entry")
+            // The record that suggested the book: its label is what a person can check.
+            switch fields["suggestedBy"] {
+            case .object(let source)?:
+                if case .string(let label)? = source["label"] {
+                    review.append("Suggested by — \(quoted(label))")
+                    shown.insert("suggestedBy")
+                }
+            case .null?:
+                review.append("Suggested by — Remove")
+                shown.insert("suggestedBy")
+            default: break
+            }
         } else if kind == "addNote" || kind == "editNote" {
             show("text", as: "New text")
             if kind == "addNote" {

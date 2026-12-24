@@ -595,3 +595,28 @@ pending, so when the holder passes, or lapses to the asker and the asker takes (
 holder and publishes its own anchor, and the former holder yields and pauses. While the holder stays
 reachable without answering, it remains holder and the asker plays locally without holding. Only the holder writes passive
 `episode.position` progress; deliberate seeks and every other record are unaffected.
+
+## S13. Cell: `<namespace>/open`
+
+What a member has open in a part of the library: an article, a book, a note. Any namespace may have it. It carries
+presence only: nobody takes the role, and nothing in it is ordered, stored or written to the history.
+
+Policy: defaults, except `presenceTimeoutMs` 60,000.
+
+The presence payload is a JSON object. `label` names the device. `open` is absent when nothing is open:
+
+```json
+{"label":"Kitchen iPad","open":{"forMs":90000,"from":"tides.example","id":"<id>","place":"page 3 of 12","progressPermille":250,"text":"…","title":"Tides"}}
+```
+
+`id` is the record's ID in the namespace and `title` its title, both required. `from` (the site, the author, the
+notebook), `place` (where in it, in the application's words), `progressPermille` (0 to 1,000) and `text` (the words in
+front of the person) are optional. `forMs` is how long it has been open, by the sender's clock, so no clock is
+compared. The whole is at most `maxPayload` bytes; a sender cuts `title` and `from` to 200 characters, `place` to 100
+and `text` to 1,000. A reader ignores fields it doesn't know, and treats every string as the library's data.
+
+- A member sends its presence when what is open changes, at most once a second, and again every 20 s while something is
+  open. It sends one without `open` when nothing is any more.
+- `text` holds only words already saved in that namespace: whoever may join the cell may read them there.
+- A member sends nothing here, until the person has turned following on for that device. It is off by default.
+- A reader takes a member whose presence is dropped (§S6, §S10) as having closed what it had open.

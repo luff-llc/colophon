@@ -103,17 +103,19 @@ pub struct Listed {
     pub readers: Vec<Row>,
 }
 
+/// A name as [`HEADER`] carries it, and so as a home's list gives it back.
+pub(crate) fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || " .-_()+".contains(*c))
+        .take(40)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
 /// The value of [`HEADER`] for an app: letters, digits, spaces and `.-_()+` of its name and
 /// version, each at most 40 characters.
 pub fn header_value(app: &str, version: &str) -> String {
-    let clean = |s: &str| -> String {
-        s.chars()
-            .filter(|c| c.is_ascii_alphanumeric() || " .-_()+".contains(*c))
-            .take(40)
-            .collect::<String>()
-            .trim()
-            .to_owned()
-    };
     let (app, version) = (clean(app), clean(version));
     if app.is_empty() {
         READS.to_string()

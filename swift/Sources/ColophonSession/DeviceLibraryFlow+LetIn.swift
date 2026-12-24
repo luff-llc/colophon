@@ -274,16 +274,21 @@ extension DeviceLibraryFlow {
 
     /// Allows the request read by `read(code:)`. `asking.ends` may be earlier than the end the request asked for, never
     /// later and never removed when it asked for one; the access then ends at that time (`terms.expires`).
-    public func allow(_ asking: DeviceAsking) async {
+    ///
+    /// True only once the access is saved. While the flow is busy or the library is closed nothing is saved, and
+    /// `notice` says so: the sheet must never say someone was let in because no failure was reported.
+    @discardableResult public func allow(_ asking: DeviceAsking) async -> Bool {
         if let session, let due = await ownKeyWaits(in: session) {
             notice = LibraryNotice(kind: .waitsForKeyChange(due: due))
-            return
+            return false
         }
         guard canLetDevicesIn else {
             notice = LibraryNotice(kind: .cannotLetIn)
-            return
+            return false
         }
+        var started = false, saved = false
         await manage { [self] session in
+            started = true
             guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
                   approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged
@@ -303,6 +308,8 @@ extension DeviceLibraryFlow {
                 }
                 throw SessionError.leavesBehind(who)
             }
+            saved = true
+            allowedReview = asking.reviewID
             waitingRequests.removeAll { $0.id == asking.id }
             if session.hasConfiguredHomes {
                 await session.syncNow()
@@ -310,7 +317,11 @@ extension DeviceLibraryFlow {
                 if isOffline || !session.homeFaults.isEmpty { notice = LibraryNotice(kind: .letInNotSent(name: asking.name)) }
             }
         }
+        if !started { notice = LibraryNotice(kind: .couldNotFinish) }
+        return saved
     }
+
+    public func wasAllowed(_ asking: DeviceAsking) -> Bool { allowedReview == asking.reviewID }
 
     /// A date as terms write it (spec 0.5 §2: UTC `YYYY-MM-DDTHH:mm:ssZ`).
     nonisolated static func termsDate(_ date: Date) -> String {

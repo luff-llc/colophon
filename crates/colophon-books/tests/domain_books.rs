@@ -366,7 +366,7 @@ fn validation_boundaries_and_generated_specs() {
     assert!(!place(json!(" ")));
     assert!(!place(json!("x".repeat(257))));
     assert_eq!(ReadingBooks.operations().len(), 12);
-    assert_eq!(ReadingBooks.queries().len(), 13);
+    assert_eq!(ReadingBooks.queries().len(), 14);
     let mut s = BooksState::default();
     apply(&mut s, 1, "unknown", json!({}));
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 0);
@@ -1227,6 +1227,47 @@ fn a_cover_by_address_is_kept_shown_and_cleared() {
     let rows = q(&s, "books", json!({}));
     assert!(rows["value"]["rows"][0]["cover"].is_null());
 }
+/// A book suggested by an episode or a saved article: `suggestedBy` names the record (a `ref`), a
+/// label and an optional address. It shows in rows and the book; the unplanned book is a
+/// candidate until it is kept (`setPlan` wantToRead) or dismissed (`deleteBook`).
+#[test]
+fn a_suggested_book_carries_its_source_until_kept_or_dismissed() {
+    let from = json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"ep1"},
+        "label":"The Show: Episode 12","url":"https://pod.example/12"});
+    let add = json!({"id":"s","title":"Dune","creator":"Frank Herbert","suggestedBy":from});
+    assert!(validate("addBook", &add));
+    assert!(validate("editBook", &json!({"id":"s","suggestedBy":null})));
+    let saved = json!({"ref":{"namespace":"reading.saved","kind":"item","id":"reader:9"},"label":"An article"});
+    assert!(validate("addBook", &json!({"id":"t","title":"T","creator":"C","suggestedBy":saved})));
+    let bad = [
+        json!({"label":"No ref"}),
+        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"}}),
+        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"},"label":"  "}),
+        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"},"label":"L","url":"ftp://x"}),
+        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"},"label":"L","extra":1}),
+        json!({"ref":{"namespace":"listening.podcasts","id":"e"},"label":"L"}),
+        json!("listening.podcasts:e"),
+    ];
+    for b in bad {
+        let ok = validate("addBook", &json!({"id":"s","title":"T","creator":"C","suggestedBy":b}));
+        assert!(!ok, "{b}");
+    }
+    let mut s = BooksState::default();
+    apply(&mut s, 1, "addBook", add.clone());
+    let rows = q(&s, "books", json!({}));
+    assert_eq!(rows["value"]["rows"][0]["suggestedBy"], from);
+    assert_eq!(rows["value"]["rows"][0]["status"], "unplanned");
+    let book = q(&s, "book", json!({"id":"s"}));
+    assert_eq!(book["value"]["book"]["suggestedBy"], from);
+    // The same suggestion again changes nothing.
+    apply(&mut s, 2, "addBook", add);
+    assert_eq!(q(&s, "openConflicts", json!({}))["value"]["rows"], json!([]));
+    // Kept: planned as want to read, still saying where it came from.
+    apply(&mut s, 3, "setPlan", json!({"id":"s","status":"wantToRead","expect":"op-00001"}));
+    let rows = q(&s, "books", json!({}));
+    assert_eq!(rows["value"]["rows"][0]["status"], "wantToRead");
+    assert_eq!(rows["value"]["rows"][0]["suggestedBy"], from);
+}
 /// A plan changed on two devices: the stale change is kept as an alternative, and "Keep this
 /// plan" (`resolvePlan`) settles it only when it names the plan head shown and exactly the
 /// alternatives shown. A set that has changed since is kept aside too, never applied unseen.
@@ -1274,4 +1315,104 @@ fn keep_this_plan_names_exactly_the_alternatives_shown() {
     assert!(listed > 0);
     assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":null,"resolves":[]})));
     assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":"x","resolves":["b","a"]})));
+}
+#[test]
+fn find_books_answers_questions_about_reading() {
+    let mut s = BooksState::default();
+    let books = [
+        ("now", "reading", None, Some("atHand")),
+        ("read25", "finished", Some("2025-03-01"), Some("away")),
+        ("read26", "doneEnough", Some("2026-02-01"), Some("atHand")),
+        ("paused", "paused", None, None),
+        ("dropped", "abandoned", None, Some("Studio")),
+    ];
+    let mut n = 0;
+    for (id, status, finished, place) in books {
+        n += 1;
+        apply(
+            &mut s,
+            n,
+            "addBook",
+            json!({"id":id,"title":format!("Title {id}"),"creator":"Writer"}),
+        );
+        n += 1;
+        apply(
+            &mut s,
+            n,
+            "setPlan",
+            json!({"id":id,"status":status,"finished":finished}),
+        );
+        if let Some(place) = place {
+            n += 1;
+            apply(&mut s, n, "setHolding", json!({"id":id,"ownership":"owned","place":place}));
+        }
+    }
+    apply(
+        &mut s,
+        50,
+        "addNote",
+        json!({"id":"n1","book":"read25","text":"The Lighthouse scene"}),
+    );
+    apply(
+        &mut s,
+        51,
+        "addNote",
+        json!({"id":"n2","book":"read25","text":"lighthouse again"}),
+    );
+    apply(
+        &mut s,
+        52,
+        "addNote",
+        json!({"id":"n3","book":"now","text":"Nothing here"}),
+    );
+    let ids = |a: Value| -> Vec<String> {
+        let r = q(&s, "findBooks", a);
+        r["value"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(ids(json!({"statuses":["reading"]})), ["now"]);
+    assert_eq!(
+        ids(json!({"statuses":["finished","doneEnough"]})),
+        ["read26", "read25"]
+    );
+    assert_eq!(
+        ids(json!({"statuses":["finished","doneEnough"],"finishedYear":2025})),
+        ["read25"]
+    );
+    assert_eq!(ids(json!({"place":"atHand"})), ["read26", "now"]);
+    assert_eq!(ids(json!({"place":"away"})), ["read25"]);
+    assert_eq!(
+        ids(json!({"statuses":["paused","abandoned"]})),
+        ["dropped", "paused"]
+    );
+    let found = q(&s, "findBooks", json!({"notes":"LIGHTHOUSE"}));
+    let row = &found["value"]["rows"][0];
+    assert_eq!(found["value"]["total"], 1);
+    assert_eq!(row["id"], "read25");
+    assert_eq!(row["place"], "away");
+    assert_eq!(
+        row["matchedNotes"],
+        json!({"count":2,"newest":{"id":"n2","textPreview":"lighthouse again"}})
+    );
+    // Paging keeps its filters, and bad filters are refused.
+    let first = q(&s, "findBooks", json!({"place":"atHand","limit":1}));
+    let cursor = first["value"]["next"].as_str().unwrap().to_owned();
+    assert_eq!(
+        ids(json!({"place":"atHand","limit":1,"cursor":cursor})),
+        ["now"]
+    );
+    for bad in [
+        json!({"statuses":[]}),
+        json!({"statuses":["reading","reading"]}),
+        json!({"statuses":["someday"]}),
+        json!({"place":""}),
+        json!({"notes":""}),
+        json!({"shelf":"x"}),
+    ] {
+        assert_eq!(q(&s, "findBooks", bad)["reason"], "invalidArgument");
+    }
 }

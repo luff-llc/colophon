@@ -63,6 +63,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         "homes" => matches!(first, Some("remove" | "main")) && !rest.iter().any(|a| a == "--dry-run"),
         "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
         "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
+        "books" => first == Some("suggest") && !rest.iter().any(|a| a == "--dry-run"),
         _ => false,
     }
 }
@@ -209,6 +210,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         },
         "home" => home_command(env, wanted, rest),
         "write" => write_record(env, wanted, rest),
+        "books" => match rest.first().map(String::as_str) {
+            Some("suggest") => suggest_book(env, wanted, &rest[1..]),
+            _ => Err(usage(SUGGEST_USAGE)),
+        },
         "fill" => fill_records(env, wanted, rest),
         "rename" => rename(env, wanted, rest),
         "say" => say(env, wanted, rest),
@@ -216,6 +221,18 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "session" => session(env, wanted, rest),
         "check" => check(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
+        "follow" => {
+            no_more(rest)?;
+            crate::follow::run(env, wanted)
+        }
+        "now" => {
+            let o = Opts::parse(rest, &[], &["--context"])?;
+            no_more(&o.positionals)?;
+            if o.has("--context") {
+                return Ok(crate::now::context(env, wanted));
+            }
+            crate::now::run(env, wanted)
+        }
         "requests" => {
             let mut s = requests_session(env, wanted)?;
             crate::requests::run(env, &mut s, rest)
@@ -2646,7 +2663,19 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     };
     let payload: Value =
         serde_json::from_str(payload).map_err(|_| usage("the payload is a JSON object"))?;
-    let level = if o.has("--propose") {
+    write_one(env, wanted, ns, kind, payload, o.has("--propose"))
+}
+
+/// Write one record as the acting member, at `write`, or at `propose` for the keeper to accept.
+fn write_one(
+    env: &mut Env,
+    wanted: Option<&str>,
+    ns: &str,
+    kind: &str,
+    payload: Value,
+    propose: bool,
+) -> CliResult<Reply> {
+    let level = if propose {
         colophon_core::v05::records::Level::Propose
     } else {
         colophon_core::v05::records::Level::Write
@@ -2673,6 +2702,71 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         " (not yet published)"
     };
     reply.text = Some(format!("Wrote {kind} in {ns}{suffix}."));
+    Ok(reply)
+}
+
+const SUGGEST_USAGE: &str = "books suggest --title <t> --author <a> --from <namespace>:<record id> \
+     --label <label> [--url <url>] [--from-kind <kind>] [--isbn <i>] [--id <book id>] [--propose] [--dry-run]";
+
+/// `books suggest`: add a book to `reading.books` as a candidate the person has not decided on,
+/// saying which record suggested it (an episode in `listening.podcasts`, an item in
+/// `reading.saved`). It is an `addBook` with `suggestedBy`; its plan stays `unplanned` until the
+/// person keeps it (`setPlan` wantToRead) or dismisses it (`deleteBook`). Without `--id` the
+/// book's ID comes from the source and the title, so suggesting the same book from the same
+/// record twice adds it once.
+fn suggest_book(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    use sha2::{Digest, Sha256};
+    let o = Opts::parse(
+        rest,
+        &["--title", "--author", "--from", "--from-kind", "--label", "--url", "--isbn", "--id"],
+        &["--propose", "--dry-run"],
+    )?;
+    if !o.positionals.is_empty() {
+        return Err(usage(SUGGEST_USAGE));
+    }
+    let need = |k: &str| {
+        o.get(k)
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| usage(format!("{k} is needed: {SUGGEST_USAGE}")))
+    };
+    let (title, author, from, label) = (need("--title")?, need("--author")?, need("--from")?, need("--label")?);
+    let (namespace, record) = from
+        .split_once(':')
+        .filter(|(n, r)| valid_namespace(n) && !r.is_empty())
+        .ok_or_else(|| usage("--from is <namespace>:<record id>, e.g. listening.podcasts:<episode id>"))?;
+    let kind = match (o.get("--from-kind"), namespace) {
+        (Some(k), _) => k,
+        (None, "listening.podcasts") => "episode",
+        (None, "reading.saved") => "item",
+        (None, _) => return Err(usage("--from-kind <kind> is needed for that namespace")),
+    };
+    let mut suggested = json!({"ref": {"namespace": namespace, "kind": kind, "id": record}, "label": label});
+    if let Some(url) = o.get("--url") {
+        suggested["url"] = json!(url);
+    }
+    let id = match o.get("--id") {
+        Some(id) => id.to_owned(),
+        None => {
+            let key = format!("{namespace}\n{record}\n{}\n{}", title.trim().to_lowercase(), author.trim().to_lowercase());
+            let hash: String = Sha256::digest(key.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect();
+            format!("suggested-{hash}")
+        }
+    };
+    let mut payload = json!({"id": id, "title": title, "creator": author, "suggestedBy": suggested});
+    if let Some(isbn) = o.get("--isbn") {
+        payload["isbn"] = json!(isbn);
+    }
+    if !colophon_books::validate("addBook", &payload) {
+        return Err(usage("that suggestion is not a valid book: check the label (at most 1024 bytes) and the url (http or https)"));
+    }
+    if o.has("--dry-run") {
+        let text = format!("Would suggest \"{title}\" ({id}), suggested by {label}. Nothing was written.");
+        return Ok(ok(json!({"ok": true, "dryRun": true, "kind": "addBook", "payload": payload}), text));
+    }
+    let mut reply = write_one(env, wanted, "reading.books", "addBook", payload, o.has("--propose"))?;
+    reply.value["id"] = json!(id);
+    let suffix = if reply.value["published"] == true { "" } else { " (not yet published)" };
+    reply.text = Some(format!("Suggested \"{title}\" ({id}), suggested by {label}{suffix}."));
     Ok(reply)
 }
 

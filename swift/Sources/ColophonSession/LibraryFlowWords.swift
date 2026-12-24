@@ -157,6 +157,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return (title,
                     ["What is on \(thisDevice) stays here, but it no longer syncs. Leave it to start fresh; nothing is deleted.",
                      "To open a library you already have, leave first, then choose \(Page.useExisting) in Settings > Library."])
+        case .choiceUnread(let choice):
+            return ("\(appName) couldn’t read \(choice.unreadName)",
+                    [choice.choiceKnown
+                        ? "It’s the library you chose for \(appName) on \(thisDevice). Nothing was changed."
+                        : "What you decided about the two libraries on \(thisDevice) may be in it, so \(appName) won’t choose for you. Nothing was changed.",
+                     (choice.needsUpdate ? "It was changed by a newer version of a LUFF app: update \(appName), or" : "Try again, or")
+                     + " open \(choice.otherName) without it. \(appName) tries again the next time it opens."])
         case .other:
             return ("\(appName) couldn’t open your library",
                     ["Nothing here was changed. Try again, or leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted."])
@@ -255,6 +262,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         static let leaveLibrary = "Leave This Library"
         public static func update(_ appName: String) -> String { "Update \(appName)" }
         public static let tryAgain = "Try Again"
+        static let openWithoutUnread = "Open Without It"
         public static let shareLink = "Share Link"
         public static let cancel = "Cancel"
         public static let unlock = "Open Library"
@@ -325,6 +333,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "That passkey isn’t a library passkey, so it can’t open a library. Library passkeys are named “LUFF library, made in …”. If your library has none, choose \(SignIn.askAnother) instead."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
+        case .openedWithout(let name): return "Opened without \(name), which couldn’t be read. Nothing in it was changed."
         case .suggestionUnconfirmed: return "Your choice was saved here. The library’s decision couldn’t be confirmed."
         case .suggestionChanged(true): return "A suggestion you declined now shows as accepted."
         case .suggestionChanged(false): return "A suggestion you accepted now shows as declined."
@@ -635,6 +644,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if let seen = access.lastSeen { lines.append("Last seen \(Self.day(seen, now: now))") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
+    }
+    /// The follow-along switch, on Apps & agents.
+    public enum FollowAlong {
+        public static let title = "Let Agents Follow Along"
+        public static func footer(device: String) -> String {
+            "Agents you’ve let in know what you play or open in your apps on this \(device) as it happens. Each one still sees only the parts of your library it can read. Nothing about it is kept in your library."
+        }
     }
     public static let noAccess = "No other apps or agents can use your library."
     public enum Suggestions {

@@ -2,6 +2,7 @@ swift.class CellSession: final class CellSession
 swift.class HomeStreamHost: actor HomeStreamHost
 swift.class Library: final class Library
 swift.class MemoryClaimStore: final class MemoryClaimStore
+swift.class OpenItemPublisher: @MainActor final class OpenItemPublisher
 swift.class SQLiteClaimStore: final class SQLiteClaimStore
 swift.class SendFence: final class SendFence
 swift.class SessionCellHost: actor SessionCellHost
@@ -111,8 +112,10 @@ swift.init HomeStreamHost.init(account:home:transport:socket:clock:configure:cur
 swift.init HostTimer.init(cancel:): init(cancel: @escaping @Sendable () -> Void)
 swift.init KeptInput.init(rawValue:): init?(rawValue: String)
 swift.init LeaveOutcome.init(rawValue:): init?(rawValue: String)
-swift.init Library.init(app:settings:ceremonies:): @MainActor init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies())
+swift.init Library.init(app:settings:ceremonies:outboxRules:): @MainActor init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(), outboxRules: [any OutboxRule] = [])
 swift.init MemoryClaimStore.init(_:): init(_ initial: StoredClaim? = nil)
+swift.init OpenItem.init(id:title:from:place:progress:text:): init(id: String, title: String, from: String? = nil, place: String? = nil, progress: Double? = nil, text: String? = nil)
+swift.init OpenItemPublisher.init(library:part:label:): @MainActor init(library: Library, part: String, label: String)
 swift.init RebuildReason.init(rawValue:): init?(rawValue: String)
 swift.init SQLiteClaimStore.init(path:name:busyTimeout:): init(path: URL, name: String, busyTimeout: Duration = .seconds(5)) async throws
 swift.init SendFence.init(): init()
@@ -162,6 +165,7 @@ swift.method HostSocket.close(code:): func close(code: UInt32)
 swift.method HostSocket.send(_:): func send(_ text: String)
 swift.method HostTimer.cancel(): func cancel()
 swift.method Library.backgroundRefresh(): @discardableResult func backgroundRefresh() async -> Bool
+swift.method Library.onHomeStream(_:): @MainActor func onHomeStream(_ handler: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void)
 swift.method Library.projection(_:format:of:in:): func projection<Value>(_ kind: String, format: Int, of _: Value.Type, in folder: URL) -> LibraryProjection<Value> where Value : Decodable, Value : Encodable, Value : Sendable
 swift.method Library.publish(_:to:): func publish<Value>(_ value: Value, to projection: LibraryProjection<Value>) async throws where Value : Decodable, Value : Encodable, Value : Sendable
 swift.method Library.ready(_:): func ready(_ entry: LibraryEntry = .background) async throws -> LibraryHandle
@@ -174,6 +178,8 @@ swift.method ListenerToken.cancel(): func cancel()
 swift.method MemoryClaimStore.fence(): func fence() async throws -> Fence?
 swift.method MemoryClaimStore.load(): func load() async throws -> StoredClaim?
 swift.method MemoryClaimStore.save(_:expected:): func save(_ new: StoredClaim, expected: Fence?) async throws -> SaveOutcome
+swift.method OpenItemPublisher.close(_:): @MainActor func close(_ screen: AnyHashable)
+swift.method OpenItemPublisher.show(_:on:): @MainActor func show(_ item: OpenItem, on screen: AnyHashable)
 swift.method SQLiteClaimStore.fence(): func fence() async throws -> Fence?
 swift.method SQLiteClaimStore.load(): func load() async throws -> StoredClaim?
 swift.method SQLiteClaimStore.save(_:expected:): func save(_ record: StoredClaim, expected: Fence?) async throws -> SaveOutcome
@@ -250,6 +256,12 @@ swift.property LibraryHandle.libraryID: let libraryID: String
 swift.property LibraryHandle.session: let session: ColophonSession
 swift.property LibraryUnavailable.reason: let reason: LibraryReason
 swift.property LibraryUnavailable.state: let state: LibraryState
+swift.property OpenItem.from: var from: String?
+swift.property OpenItem.id: var id: String
+swift.property OpenItem.place: var place: String?
+swift.property OpenItem.progress: var progress: Double?
+swift.property OpenItem.text: var text: String?
+swift.property OpenItem.title: var title: String
 swift.property SQLiteClaimStore.name: let name: String
 swift.property SendFence.isOpen: var isOpen: Bool { get }
 swift.property SessionCellHost.Stats.calls: var calls: Int
@@ -294,6 +306,7 @@ swift.struct HostTimer: struct HostTimer
 swift.struct LibraryHandle: struct LibraryHandle
 swift.struct LibraryUnavailable: struct LibraryUnavailable
 swift.struct ListenerToken: struct ListenerToken
+swift.struct OpenItem: struct OpenItem
 swift.struct SessionCellHost.Stats: struct Stats
 swift.struct SocketHandlers: struct SocketHandlers
 swift.struct StoredClaim: struct StoredClaim

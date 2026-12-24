@@ -1127,9 +1127,10 @@ impl<S: RecordSource> Engine<S> {
         }
     }
 
-    /// Name the app this engine runs in, for homes that keep readers.
+    /// Name the app this engine runs in, for homes that keep readers. Kept as a home gives it back,
+    /// so this app knows its own row.
     pub fn set_app(&mut self, app: &str, version: &str) {
-        self.exchange.app = (app.into(), version.into());
+        self.exchange.app = (readers::clean(app), readers::clean(version));
     }
 
     /// What the homes noted of who follows the library, one row per key and app (its newest), and

@@ -272,6 +272,61 @@ If the change was saved locally but publication is unconfirmed, run
 `colophon --as <account>/owner sync`. Resolve any warnings and inspect
 `law show` as that owner before repeating the change.
 
+## Let an agent follow along
+
+An agent you talk to all day can know what you are doing in your apps without being told: which
+episode plays and where it is, what was just said in it, the article, book or note you have open,
+your latest notes, and what else changed in the parts you let it read. Ask it "what did
+they just say?" while you listen.
+
+1. On the agent's computer, make a key of its own for this. It can only read, and only the parts
+   named here:
+
+   ```sh
+   colophon --dir ~/.colophon-follow request --role agent --label "Follows along" \
+     --read listening.podcasts --account <library id> --home <home>
+   ```
+
+   Name more parts with commas (`reading.saved`, `reading.books`, `notes`), any your library has, to
+   follow those too. Approve the line it prints as for any agent
+   ([An agent on another machine](#an-agent-on-another-machine)). Removing the key in Settings > Library > Access, or with
+   `colophon revoke`, ends it, and what was kept is emptied.
+2. In an app on each device, turn on Settings > Library > Access > Let Agents Follow Along. It is
+   off until you do, and covers every app that shares the library on that device. Without it, the
+   agent knows only what the apps save.
+3. Keep `colophon --dir ~/.colophon-follow follow` running. It holds one live connection to the
+   home, so changes arrive as they happen, and writes what is going on to a file in that folder
+   that only you can read. It holds the key's lock, so give your other commands another key.
+4. Have the agent read `colophon --dir ~/.colophon-follow now --context` before each message. It
+   needs no network and prints nothing when nothing is going on, so a quiet day costs nothing.
+
+**OpenClaw.** The plugin in [`examples/openclaw-follow`](../examples/openclaw-follow) does steps 3
+and 4.
+
+**Claude Code.** Add a hook to `~/.claude/settings.json`; step 3 runs on its own:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "colophon --dir ~/.colophon-follow now --context", "timeout": 5 }] }
+    ]
+  }
+}
+```
+
+What the agent is told goes to the model it runs on, like everything else in your chat with it.
+
+How soon a play or a pause shows depends on the app that plays. One that publishes what plays
+(`NowPlayingPublisher` in ColophonListeningKit) or what is open (`OpenItemPublisher` in
+ColophonHosts) is heard at once. For any other, `follow` shows the place it last saved and says
+that whether it still plays isn't known. A home without live connections is looked at every two
+minutes instead, and tells only what was saved.
+
+`now` alone prints the same for a person, and `--json now` for a program. When `follow` isn't
+running, `now` exits 3 (`notFollowing`), and `now --context` says in one line that the view is off
+and exits 0, because a hook that fails can hold back the person's message.
+
 ## Watching and the call allowance
 
 A home keeps a row for every signed call for about two hours and gives each member
@@ -675,6 +730,24 @@ replacing a value, and lists every write; books without one are listed under `ne
 would fill, and writes nothing. The logic is `colophon-books` (`lookup`); the apps call it through
 `books_lookup_requests` and `books_lookup_rank`.
 
+`books suggest --title T --author A --from <namespace>:<record id> --label L [--url U]` adds a book
+that an episode or a saved article suggested, as a candidate the person has not decided on. It is
+an `addBook` whose `suggestedBy` is `{ref: {namespace, kind, id}, label, url?}`: `--from
+listening.podcasts:<episode id>` names an `episode`, `--from reading.saved:<item id>` an `item`
+(`--from-kind` names the kind for any other namespace). The label is what a books app shows after
+"Suggested by", so give the show and episode title, or the article title. The plan stays
+`unplanned`; the person keeps the book (`setPlan` `wantToRead`, and it still says what suggested
+it) or dismisses it (`deleteBook`). Without `--id` the book's ID comes from the source, title and
+author, so the same suggestion twice adds it once. `--propose` asks the keeper instead of writing,
+`--dry-run` prints the payload, and `--isbn` adds an ISBN. Over MCP the same write is
+`reading.books__addBook` with `suggestedBy`.
+
+```sh
+colophon books suggest --title 'The Overstory' --author 'Richard Powers' \
+  --from listening.podcasts:3f2a9c1e --label 'Field Notes: Episode 41' \
+  --url 'https://podcasts.example/field-notes/41'
+```
+
 ```sh
 colophon --dir .owner import books books.json
 request=$(colophon --dir .library-agent request --account "$account" --home "$home" \
@@ -694,7 +767,23 @@ example `reading.books__books`, `reading.saved__item`, and suggestions such as
 vocabulary for the CLI, the apps' gateways and the relay. To find a book, call
 `reading.books__books` with `search` (title, creator or ISBN) and `status` or `year`; read it
 with `reading.books__book` and its notes with `reading.books__bookNotes`, or search notes with
-`reading.books__searchNotes`; shelf counts are `reading.books__bookCounts`. Saved items are
+`reading.books__searchNotes`; shelf counts are `reading.books__bookCounts`. Questions about
+someone's reading are one read, `reading.books__findBooks`, whose filters combine: `statuses`
+(any of them: `["reading"]` for now, `["finished","doneEnough"]` for read, `["paused","abandoned"]`
+for set aside), `finishedYear`, `place` (`atHand`, `away` or a place's name, as stored) and
+`notes` (words in the book's live notes, any case). Its rows are compact book rows; with
+`notes`, each carries `matchedNotes`, the count and the newest matching note's preview:
+
+```sh
+colophon --dir .library-agent call reading.books__findBooks \
+  --input '{"statuses":["finished","doneEnough"],"finishedYear":2025}'
+colophon --dir .library-agent call reading.books__findBooks --input '{"notes":"lighthouse"}'
+# {"ok":true,"tool":"reading.books__findBooks","result":{"revision":…,"value":{"rows":[{"id":"b1",
+#   "title":"To the Lighthouse","creator":"Virginia Woolf","status":"finished","ownership":"owned",
+#   "place":"away","finished":"2025-03-01","finishedYear":2025,"noteCount":2,"heads":{…},
+#   "matchedNotes":{"count":2,"newest":{"id":"n2","textPreview":"lighthouse again"}}}],
+#   "total":1,"next":null}}}
+``` Saved items are
 `reading.saved__items` (its `query` filters and pages) and `reading.saved__item`, with counts in
 `reading.saved__readingCounts`. Messages are in `notes__notes`.
 
