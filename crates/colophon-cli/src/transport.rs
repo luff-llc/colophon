@@ -130,6 +130,15 @@ impl HttpTransport {
         }
     }
 
+    /// The same with another deadline, for an answer that takes thought.
+    pub(crate) fn with_deadline(loopback_http: bool, deadline: Duration) -> Self {
+        Self {
+            agent: ureq::Agent::new_with_config(Self::config_builder().timeout_global(Some(deadline)).build()),
+            loopback_http,
+            loopback_tls: None,
+        }
+    }
+
     /// The same, and homes on this machine (`loopback_host`) are trusted by `roots_pem` alone: a
     /// test home with its own certificate authority (the release gate, device walks). Every other
     /// host keeps the platform's store, so a test root can never vouch for a home elsewhere.

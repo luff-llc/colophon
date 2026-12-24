@@ -855,6 +855,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_stream_redact_url(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_agent_rule(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_books_import_preview(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_books_import_preview_files(
@@ -1900,7 +1902,7 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_librarygateway_connect_url(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_colophon_ffi_fn_method_librarygateway_decide(`ptr`: Long,`code`: RustBuffer.ByValue,`approve`: Byte,`propose`: Byte,`endsMs`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_decide(`ptr`: Long,`code`: RustBuffer.ByValue,`approve`: Byte,`propose`: Byte,`save`: RustBuffer.ByValue,`endsMs`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_librarygateway_entitlement(`ptr`: Long,`jws`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2264,6 +2266,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_stream_redact_url(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_agent_rule(`name`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_books_import_preview(`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_books_import_preview_files(`names`: RustBuffer.ByValue,`lengths`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2502,6 +2506,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_stream_redact_url() and 0xFFFF) != 1125) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_agent_rule() and 0xFFFF) != 31629) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_books_import_preview() and 0xFFFF) != 53565) {
@@ -3059,7 +3066,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_connect_url() and 0xFFFF) != 41661) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_decide() and 0xFFFF) != 30618) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_decide() and 0xFFFF) != 5552) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_entitlement() and 0xFFFF) != 12684) {
@@ -3074,7 +3081,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_opened() and 0xFFFF) != 58649) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json() and 0xFFFF) != 46694) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json() and 0xFFFF) != 41713) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_receive() and 0xFFFF) != 32263) {
@@ -11135,10 +11142,11 @@ public interface LibraryGatewayInterface {
     fun `connectUrl`(): kotlin.String
     
     /**
-     * The person approves (with `propose` and an end, never past the device's own) or denies the
-     * pending pairing showing `code`. Save `entries` after.
+     * The person approves (with `propose`, the namespaces it may `save` in, and an end, never past the
+     * device's own) or denies the pending pairing showing `code`. Pass only namespaces the person
+     * was shown and this device writes. Save `entries` after.
      */
-    fun `decide`(`code`: kotlin.String, `approve`: kotlin.Boolean, `propose`: kotlin.Boolean, `endsMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String
+    fun `decide`(`code`: kotlin.String, `approve`: kotlin.Boolean, `propose`: kotlin.Boolean, `save`: List<kotlin.String>, `endsMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String
     
     /**
      * Sets the proof of purchase the relay asks of chat apps (opaque here; for Apple apps a
@@ -11164,8 +11172,8 @@ public interface LibraryGatewayInterface {
     fun `opened`(`nowMs`: kotlin.Long): List<kotlin.String>
     
     /**
-     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, ends,
-     * lastUsed}]`.
+     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
+     * ends, lastUsed}]`.
      */
     fun `pairingsJson`(`nowMs`: kotlin.Long): kotlin.String
     
@@ -11427,10 +11435,11 @@ open class LibraryGateway: Disposable, AutoCloseable, LibraryGatewayInterface
 
     
     /**
-     * The person approves (with `propose` and an end, never past the device's own) or denies the
-     * pending pairing showing `code`. Save `entries` after.
+     * The person approves (with `propose`, the namespaces it may `save` in, and an end, never past the
+     * device's own) or denies the pending pairing showing `code`. Pass only namespaces the person
+     * was shown and this device writes. Save `entries` after.
      */
-    @Throws(AccountException::class)override fun `decide`(`code`: kotlin.String, `approve`: kotlin.Boolean, `propose`: kotlin.Boolean, `endsMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String {
+    @Throws(AccountException::class)override fun `decide`(`code`: kotlin.String, `approve`: kotlin.Boolean, `propose`: kotlin.Boolean, `save`: List<kotlin.String>, `endsMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
@@ -11440,6 +11449,7 @@ open class LibraryGateway: Disposable, AutoCloseable, LibraryGatewayInterface
         FfiConverterString.lower(`code`),
         FfiConverterBoolean.lower(`approve`),
         FfiConverterBoolean.lower(`propose`),
+        FfiConverterSequenceString.lower(`save`),
         FfiConverterLong.lower(`endsMs`),
         FfiConverterLong.lower(`nowMs`),_status)
 }
@@ -11526,8 +11536,8 @@ open class LibraryGateway: Disposable, AutoCloseable, LibraryGatewayInterface
 
     
     /**
-     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, ends,
-     * lastUsed}]`.
+     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
+     * ends, lastUsed}]`.
      */
     @Throws(AccountException::class)override fun `pairingsJson`(`nowMs`: kotlin.Long): kotlin.String {
             return FfiConverterString.lift(
@@ -17079,14 +17089,20 @@ public object FfiConverterTypeGatewayStep: FfiConverterRustBuffer<GatewayStep> {
 
 /**
  * A tool call for the host to answer with `answer(call, …)`: the JSON-RPC message (`body`),
- * the pairing that made it, and whether that pairing may suggest changes.
+ * the pairing that made it with the name its chat app gave, whether that pairing may suggest
+ * changes, and the namespaces it may save in: there, what the person asked for in that chat is
+ * done at once (`agent_rule`, with their words and what was there before), and nothing else.
  */
 data class GatewayToolCall (
     val `call`: kotlin.ULong
     , 
     val `pairing`: kotlin.String
     , 
+    val `name`: kotlin.String
+    , 
     val `propose`: kotlin.Boolean
+    , 
+    val `save`: List<kotlin.String>
     , 
     val `body`: kotlin.ByteArray
     
@@ -17107,7 +17123,9 @@ public object FfiConverterTypeGatewayToolCall: FfiConverterRustBuffer<GatewayToo
         return GatewayToolCall(
             FfiConverterULong.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
             FfiConverterByteArray.read(buf),
         )
     }
@@ -17115,14 +17133,18 @@ public object FfiConverterTypeGatewayToolCall: FfiConverterRustBuffer<GatewayToo
     override fun allocationSize(value: GatewayToolCall) = (
             FfiConverterULong.allocationSize(value.`call`) +
             FfiConverterString.allocationSize(value.`pairing`) +
+            FfiConverterString.allocationSize(value.`name`) +
             FfiConverterBoolean.allocationSize(value.`propose`) +
+            FfiConverterSequenceString.allocationSize(value.`save`) +
             FfiConverterByteArray.allocationSize(value.`body`)
     )
 
     override fun write(value: GatewayToolCall, buf: ByteBuffer) {
             FfiConverterULong.write(value.`call`, buf)
             FfiConverterString.write(value.`pairing`, buf)
+            FfiConverterString.write(value.`name`, buf)
             FfiConverterBoolean.write(value.`propose`, buf)
+            FfiConverterSequenceString.write(value.`save`, buf)
             FfiConverterByteArray.write(value.`body`, buf)
     }
 }
@@ -26633,6 +26655,24 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterString.lower(`url`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * One rule of the standing agent (`colophon_agent::rule`, where the names and inputs are listed): JSON
+         * in, JSON out. An app that answers a chat app which may save, or runs an agent of its own, decides
+         * with these and never with a copy.
+         */
+    @Throws(AccountException::class) fun `agentRule`(`name`: kotlin.String, `inputJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_agent_rule(
+    
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`inputJson`),_status)
 }
     )
     }

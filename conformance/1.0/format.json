@@ -11,6 +11,7 @@
     "colophon-law/account/v1": "derived",
     "colophon-law/key/v1": "signed",
     "colophon-law/v1": "signed",
+    "colophon/agent/1": "local",
     "colophon/authority/5": "earlier",
     "colophon/authority/6": "signed",
     "colophon/blob/1": "carried",
