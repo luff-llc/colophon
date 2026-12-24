@@ -163,14 +163,11 @@ fn judge_one(
         &body,
         |_| None,
     );
-    let writes_now = state.member_granted(&hd.author, false)
-        && state.law_allows_records_at(
-            &hd.author,
-            &hd.namespace,
-            Access::Write,
-            state.last_issued_ms(),
-        );
-    if closed.is_none() && !writes_now {
+    // At its own date, as a durable record is judged: a grant that ends later takes nothing back
+    // from what was written while it stood, whatever the history says next.
+    let written_in_time = state.member_granted_at(&hd.author, false, hd.created.1)
+        && state.law_allows_records_at(&hd.author, &hd.namespace, Access::Write, hd.created.1);
+    if closed.is_none() && !written_in_time {
         return Err(LiveVerdict::Refused("notGranted"));
     }
     // What a permission that only ran out was used for in time stands until an entry closes it.

@@ -162,6 +162,14 @@ fn a_higher_generation_replaces_a_lower_one_replays_do_not() {
     assert_eq!(value["value"]["row"]["seconds"], 20.0);
 }
 
+/// Where episode `e1` stands.
+fn seconds(e: &Engine<MemSource>) -> f64 {
+    let Outcome::Success { value, .. } = e.query(LISTEN, "episode", json!({"id": "e1"})).unwrap() else {
+        panic!("missing last position");
+    };
+    value["value"]["row"]["seconds"].as_f64().unwrap()
+}
+
 /// The owner holds a writer to `level` until `until`, as signed at `now`.
 fn limit(s: &mut Shared, id: &str, level: &str, now: i64, until: i64) {
     let owner = s.f.d.clone();
@@ -189,10 +197,54 @@ fn a_last_position_written_in_time_survives_the_end_of_its_writers_access() {
     let later = NOW + 3 * HOUR;
     limit(&mut s, &id, "read", later, later + 48 * HOUR);
     let reader = member_engine(&s.f, &s.host, &s.src, &id, later);
-    let Outcome::Success { value, .. } = reader.query(LISTEN, "episode", json!({"id": "e1"})).unwrap() else {
-        panic!("missing last position");
-    };
-    assert_eq!(value["value"]["row"]["seconds"], 20.0);
+    assert_eq!(seconds(&reader), 20.0);
+}
+
+#[test]
+fn an_entry_after_a_writers_access_ran_out_leaves_its_last_position() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    limit(&mut s, &id, "write", NOW, NOW + HOUR);
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    // An entry that says nothing of the law or of the writer.
+    let owner = s.f.d.clone();
+    let later = NOW + 3 * HOUR;
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, later);
+    let seed = s.host.fresh();
+    let rekey = ctl.account().begin_rekey(&[LISTEN.to_owned()], &[owner], seed).unwrap();
+    engine_finish(&mut ctl, &s.host, &s.src, rekey);
+    assert_eq!(ctl.account().live_heads().len(), 1);
+    assert_eq!(seconds(&ctl), 20.0);
+}
+
+#[test]
+fn a_removed_writers_last_position_is_kept() {
+    for alone in [false, true] {
+        let mut s = shared(&[LISTEN]);
+        let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+        let mut e = s.engine(&id);
+        let live = s.live(&mut e, position("e1", 20.0));
+        let owner = s.f.d.clone();
+        let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+        let me = std::slice::from_ref(&owner);
+        let evidence = if alone {
+            ctl.account().begin_end_member(&id, me)
+        } else {
+            ctl.account().begin_act("device.remove", &json!({"key": id}), vec![], me, None)
+        };
+        let evidence = evidence.unwrap();
+        let vote = s.host.vote(&evidence);
+        let change = ctl.account().begin_law(evidence, vote).unwrap();
+        let stored = engine_finish(&mut ctl, &s.host, &s.src, change);
+        let (slot, bytes) = live.stores.last().unwrap();
+        assert!(stored.stores.iter().any(|(p, b)| p.starts_with("ops/") && b == bytes));
+        // The slot itself goes with its writer.
+        s.src.remove(slot);
+        let reader = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+        assert!(reader.account().live_heads().is_empty());
+        assert_eq!(seconds(&reader), 20.0);
+    }
 }
 
 #[test]

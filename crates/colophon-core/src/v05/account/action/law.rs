@@ -9,6 +9,7 @@
 use super::{Account, PendingAction};
 use crate::v05::descriptor::Controller;
 use crate::v05::history::law as authority;
+use crate::v05::live::LiveHead;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
 use crate::v05::write::authority::prepare_law;
 use crate::v05::write::SignatureResult;
@@ -344,7 +345,10 @@ impl Account {
                 (carried.retained, copies) = self.final_writes(scopes)?;
             }
             // A member the change ends keeps what this device holds of its writing.
-            carried.removed = self.kept_of(&st.members_ended(law, &carried.accounts))?;
+            let ended = st.members_ended(law, &carried.accounts);
+            let last;
+            (carried.removed, last) = self.kept_of(&ended)?;
+            copies.extend(last);
             if !matches!(change, LawChange::Amend(_)) {
                 // Anyone who holds the entry could open them before it is in force. The member
                 // is owed them from then on.
@@ -358,7 +362,9 @@ impl Account {
             if !scopes.is_empty() {
                 (carried.retained, copies) = self.final_writes(scopes)?;
             }
-            carried.removed = self.kept_of(&ended)?;
+            let last;
+            (carried.removed, last) = self.kept_of(&ended)?;
+            copies.extend(last);
         }
         Ok(LawEvidence {
             statement,
@@ -378,18 +384,52 @@ impl Account {
     }
 
     /// For each member, what is kept of its writing when it ends: all this device holds of it.
-    fn kept_of(&self, members: &[String]) -> Result<Vec<Value>> {
-        members
+    /// With it, the copies under `ops/` of its last live positions, which are named too.
+    fn kept_of(&self, members: &[String]) -> Result<(Vec<Value>, Vec<HeldRecord>)> {
+        let mut copies = Vec::new();
+        for head in self.live_heads() {
+            if members.contains(&head.author) && !self.holds_copy(&head.digest) {
+                copies.push(self.last_position(head)?);
+            }
+        }
+        let held: Vec<HeldRecord>;
+        let records = if copies.is_empty() {
+            &self.records
+        } else {
+            held = self.records.iter().chain(&copies).cloned().collect();
+            &held
+        };
+        let rows = members
             .iter()
             .map(|member| {
                 crate::v05::write::records::removed_member(
                     &self.writable_objects(),
-                    &self.records,
+                    records,
                     self.now_ms,
                     member,
                 )
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok((rows, copies))
+    }
+
+    /// Whether the immutable copy of a live record is held already.
+    fn holds_copy(&self, digest: &str) -> bool {
+        self.d.judgement.records.iter().any(|r| r.digest.as_deref() == Some(digest))
+    }
+
+    /// A live position as it is kept once its writer may write no more: a mutable slot cannot
+    /// be an anchor then.
+    fn last_position(&self, head: &LiveHead) -> Result<HeldRecord> {
+        let (header, _) = OperationHeader::parse(&head.bytes)?;
+        require(
+            header.created.1 <= self.issue_ms(),
+            "check the playback device clock before reducing access",
+        )?;
+        Ok(HeldRecord {
+            path: operation_path(&head.author, &head.namespace, head.generation, &head.id),
+            bytes: head.bytes.clone(),
+        })
     }
 
     /// Take only records admitted by the verified local fold after the final
@@ -456,8 +496,7 @@ impl Account {
             )?;
             digests.insert(digest);
         }
-        // Preserve the final verified position under ops/. A mutable slot
-        // itself cannot be an anchor once the writer has lost permission.
+        // Preserve the final verified position under ops/.
         for head in self.live_heads() {
             let Some(digests) =
                 rows.get_mut(&(head.author.as_str(), head.namespace.as_str(), false))
@@ -465,15 +504,7 @@ impl Account {
                 continue;
             };
             if digests.insert(head.digest.as_str()) {
-                let (header, _) = OperationHeader::parse(&head.bytes)?;
-                require(
-                    header.created.1 <= issued_ms,
-                    "check the playback device clock before reducing access",
-                )?;
-                copies.push(HeldRecord {
-                    path: operation_path(&head.author, &head.namespace, head.generation, &head.id),
-                    bytes: head.bytes.clone(),
-                });
+                copies.push(self.last_position(head)?);
             }
         }
         let mut named = Vec::new();
@@ -616,11 +647,13 @@ impl Account {
             self.keys_may(authority::MEMBER_REMOVE, signers),
             "these keys may not end a member alone",
         )?;
+        let (removed, copies) = self.kept_of(&self.d.auth.state().ended_with(member)?)?;
         let carried = authority::Carried {
-            removed: self.kept_of(&self.d.auth.state().ended_with(member)?)?,
+            removed,
             ..Default::default()
         };
-        self.law_evidence(LawChange::End, Vec::new(), signers, carried)
+        let evidence = self.law_evidence(LawChange::End, Vec::new(), signers, carried)?;
+        Ok(evidence.with_copies(copies))
     }
 
     /// What named acts come to against the law in force: the one place an act is built, for
@@ -972,7 +1005,7 @@ impl Account {
         let ended: Vec<String> =
             removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)).collect();
         require(
-            self.kept_of(&ended)? == removed,
+            self.kept_of(&ended)? == (removed, Vec::new()),
             "a member this removes wrote during the delay: cancel and propose again to keep that",
         )?;
         // What closed since was settled by the entry that closed it.

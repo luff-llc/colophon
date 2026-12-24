@@ -173,6 +173,9 @@ pub struct WaitingLaw {
     pub admits: Vec<(String, String)>,
     /// The keys whose access it ends.
     pub removes: Vec<String>,
+    /// It ends someone's writing, and names what is kept of it. What they wrote since is lost
+    /// unless the device that enacts it takes the last records in first.
+    pub ends_writing: bool,
     /// The keys it gives more record access.
     pub widens: Vec<String>,
     /// The library's own keys it adds: `(ID, label)`.
@@ -1835,6 +1838,7 @@ impl Account {
                     recovery,
                     admits,
                     removes: ids("removed"),
+                    ends_writing: !list("removed").is_empty() || !list("retained").is_empty(),
                     widens,
                     adds_keys,
                     adds_owners,
