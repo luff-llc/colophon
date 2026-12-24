@@ -219,6 +219,9 @@ fn warning_text(w: &Warning, n: &Labels) -> String {
         Warning::NamesMissingAccount(a) => {
             format!("it names {a}, which this library does not know")
         }
+        Warning::ChangeWaitsOnRule => {
+            "these rules could change only when an installed rule says yes; if it cannot be run, never".into()
+        }
         Warning::VetoOpen => "anyone at all could cancel a waiting change".into(),
         Warning::LockedOut => {
             "no key anywhere could change or recover these rules: you would be locked out".into()

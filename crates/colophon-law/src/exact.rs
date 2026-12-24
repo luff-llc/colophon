@@ -15,6 +15,7 @@ pub struct Speakers {
 fn eval(keys: &[KeyId], table: &BTreeMap<(AccountId, Level), bool>, v: &Validator) -> bool {
     match v {
         Validator::Key(k) => keys.contains(k),
+        Validator::Rule(r) => keys.iter().any(|k| k == r.voice()),
         Validator::Account(a, l) => table.get(&(a.clone(), *l)).copied().unwrap_or(false),
         Validator::Both(x, y) => eval(keys, table, x) && eval(keys, table, y),
         Validator::Either(x, y) => eval(keys, table, x) || eval(keys, table, y),

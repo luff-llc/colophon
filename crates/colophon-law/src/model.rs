@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::rules::RuleUse;
+
 /// An account's identity, an opaque name. It never changes; keys and laws do. Lean: `AccountId := String`.
 pub type AccountId = String;
 
@@ -58,6 +60,9 @@ impl Level {
 pub enum Validator {
     /// this key
     Key(KeyId),
+    /// this rule says yes. Lean `Rules.lean`: `Validator.rule`, which stands there as a key under
+    /// the rule's own name; here it is a word of its own, so nothing mistakes it for a key.
+    Rule(RuleUse),
     /// whoever can speak for that account at that level: control passes through it
     Account(AccountId, Level),
     /// both must speak
@@ -83,41 +88,65 @@ impl Validator {
         Validator::Either(Box::new(v), Box::new(w))
     }
 
-    /// Lean `Graph.lean`: `Validator.keys`, in order.
-    pub fn keys(&self) -> Vec<KeyId> {
+    /// Visit every key, rule and account it names, in order.
+    fn each<'a>(&'a self, visit: &mut dyn FnMut(&'a Validator)) {
         match self {
-            Validator::Key(k) => vec![k.clone()],
-            Validator::Account(..) | Validator::Anyone | Validator::Nobody => vec![],
-            Validator::AtLeast(_, vs) => vs.iter().flat_map(Validator::keys).collect(),
+            Validator::Key(_) | Validator::Rule(_) | Validator::Account(..) => visit(self),
+            Validator::Anyone | Validator::Nobody => {}
+            Validator::AtLeast(_, vs) => vs.iter().for_each(|v| v.each(visit)),
             Validator::Both(v, w) | Validator::Either(v, w) => {
-                let mut out = v.keys();
-                out.extend(w.keys());
-                out
+                v.each(visit);
+                w.each(visit);
             }
         }
+    }
+
+    /// Every key it names, in order. A rule is no key: nobody holds it, it proves nothing and it
+    /// opens no records. Lean `Graph.lean`: `Validator.keys` without the names of rules.
+    pub fn keys(&self) -> Vec<KeyId> {
+        let mut out = vec![];
+        self.each(&mut |v| {
+            if let Validator::Key(k) = v {
+                out.push(k.clone());
+            }
+        });
+        out
+    }
+
+    /// Every rule it names, in order.
+    pub fn rules(&self) -> Vec<RuleUse> {
+        let mut out = vec![];
+        self.each(&mut |v| {
+            if let Validator::Rule(r) = v {
+                out.push(r.clone());
+            }
+        });
+        out
+    }
+
+    /// Everything that could speak here: the keys, and the rules by the names they speak under.
+    /// Lean `Graph.lean`: `Validator.keys`.
+    fn voices(&self) -> Vec<KeyId> {
+        let mut out = self.keys();
+        out.extend(self.rules().iter().map(|r| r.voice().to_owned()));
+        out
     }
 
     /// Lean `Graph.lean`: `Validator.accounts`, in order.
     pub fn accounts(&self) -> Vec<(AccountId, Level)> {
-        match self {
-            Validator::Account(a, l) => vec![(a.clone(), *l)],
-            Validator::Key(_) | Validator::Anyone | Validator::Nobody => vec![],
-            Validator::AtLeast(_, vs) => vs.iter().flat_map(Validator::accounts).collect(),
-            Validator::Both(v, w) | Validator::Either(v, w) => {
-                let mut out = v.accounts();
-                out.extend(w.accounts());
-                out
+        let mut out = vec![];
+        self.each(&mut |v| {
+            if let Validator::Account(a, l) = v {
+                out.push((a.clone(), *l));
             }
-        }
+        });
+        out
     }
 
     fn has_account(&self) -> bool {
-        match self {
-            Self::Account(..) => true,
-            Self::Both(a, b) | Self::Either(a, b) => a.has_account() || b.has_account(),
-            Self::AtLeast(_, validators) => validators.iter().any(Self::has_account),
-            Self::Key(_) | Self::Anyone | Self::Nobody => false,
-        }
+        let mut found = false;
+        self.each(&mut |v| found |= matches!(v, Validator::Account(..)));
+        found
     }
 
     /// Lean `Tools.lean`: `Validator.open`: accepts someone holding nothing, with every other
@@ -127,15 +156,16 @@ impl Validator {
     }
 
     /// Lean `Tools.lean`: `Validator.closed`: refuses even someone holding every key it names,
-    /// with every account saying yes. `nobody`, "at least 1 of none", "3 of 2".
+    /// with every rule and every account saying yes. `nobody`, "at least 1 of none", "3 of 2".
     pub fn closed(&self) -> bool {
-        !self.speaks_with(&self.keys(), &|_, _| true)
+        !self.speaks_with(&self.voices(), &|_, _| true)
     }
 
     /// Lean: `speaksWith`: does it accept these keys, given an answer for every account?
     pub fn speaks_with(&self, keys: &[KeyId], hop: &dyn Fn(&str, Level) -> bool) -> bool {
         match self {
             Validator::Key(k) => keys.contains(k),
+            Validator::Rule(r) => keys.iter().any(|k| k == r.voice()),
             Validator::Account(a, l) => hop(a, *l),
             Validator::Both(x, y) => x.speaks_with(keys, hop) && y.speaks_with(keys, hop),
             Validator::Either(x, y) => x.speaks_with(keys, hop) || y.speaks_with(keys, hop),
@@ -147,9 +177,10 @@ impl Validator {
         }
     }
 
-    /// Lean `Graph.lean`: `Validator.sources` (keys first, then accounts).
+    /// Lean `Graph.lean`: `Validator.sources` (keys and rules first, then accounts).
     pub fn sources(&self) -> Vec<Source> {
         let mut out: Vec<Source> = self.keys().into_iter().map(Source::Key).collect();
+        out.extend(self.rules().into_iter().map(Source::Rule));
         out.extend(
             self.accounts()
                 .into_iter()
@@ -552,6 +583,7 @@ pub fn newly_refused(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Key(KeyId),
+    Rule(RuleUse),
     Account(AccountId, Level),
 }
 
@@ -880,6 +912,9 @@ pub enum Warning {
     VetoOpen,
     /// no key named anywhere in this world can change this law, by amendment or by recovery
     LockedOut,
+    /// the world's keys can change this law only when a rule says yes: if it says no, or nobody
+    /// can run it, nobody can
+    ChangeWaitsOnRule,
 }
 
 /// Lean `Tools`: `warnings`, in the model's order (validators written as the model spells them).
@@ -920,33 +955,67 @@ pub fn warnings(w: &World, target: &str) -> Vec<Warning> {
     }
     if locked_out(w, target) {
         out.push(Warning::LockedOut);
+    } else if out_of_reach(w, target, Validator::keys) {
+        out.push(Warning::ChangeWaitsOnRule);
     }
     out
 }
 
-/// Lean `Recovery.lean`: `Law.keys`: every key a law names, anywhere in it.
+impl Law {
+    /// Every validator of this law: its five doors, then the holder of each grant.
+    pub fn validators(&self) -> impl Iterator<Item = &Validator> {
+        let doors = [
+            &self.use_,
+            &self.sensitive,
+            &self.amend,
+            &self.recovery,
+            &self.veto,
+        ];
+        doors
+            .into_iter()
+            .chain(self.grants.iter().map(|g| &g.holder))
+    }
+
+    /// Every rule this law names, each use once. Whoever judges by this law has to run them.
+    pub fn rules(&self) -> Vec<RuleUse> {
+        let mut out: Vec<RuleUse> = vec![];
+        for r in self.validators().flat_map(Validator::rules) {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        out
+    }
+}
+
+/// Every key a law names, anywhere in it. Lean `Recovery.lean`: `Law.keys`, without its rules.
 pub fn law_keys(l: &Law) -> Vec<KeyId> {
-    let mut out = vec![];
-    for v in [&l.use_, &l.sensitive, &l.amend, &l.recovery, &l.veto] {
-        out.extend(v.keys());
-    }
-    for g in &l.grants {
-        out.extend(g.holder.keys());
-    }
-    out
+    l.validators().flat_map(Validator::keys).collect()
 }
 
-/// Lean `Recovery.lean`: `lockedOut`: all the keys named in the whole world, held together, can
-/// neither amend this law nor recover it. Legal; a drafting tool says so before adoption.
-pub fn locked_out(w: &World, target: &str) -> bool {
+/// Do all of these voices, from every law in the world and held together, still neither amend
+/// this law nor recover it?
+fn out_of_reach(w: &World, target: &str, voices: fn(&Validator) -> Vec<KeyId>) -> bool {
     let Some(law) = w.law(target) else {
         return false;
     };
-    let mut keys: Vec<KeyId> = w.accounts.values().flat_map(law_keys).collect();
-    keys.sort();
-    keys.dedup();
-    let s = crate::exact::Speakers::compute(w, &keys);
-    !s.speaks(&keys, &law.amend) && !s.speaks(&keys, &law.recovery)
+    let mut all: Vec<KeyId> = w
+        .accounts
+        .values()
+        .flat_map(Law::validators)
+        .flat_map(voices)
+        .collect();
+    all.sort();
+    all.dedup();
+    let s = crate::exact::Speakers::compute(w, &all);
+    !s.speaks(&all, &law.amend) && !s.speaks(&all, &law.recovery)
+}
+
+/// Lean `Recovery.lean`: `lockedOut`: all the keys named in the whole world, held together and
+/// with every rule saying yes, can neither amend this law nor recover it. Legal; a drafting tool
+/// says so before adoption.
+pub fn locked_out(w: &World, target: &str) -> bool {
+    out_of_reach(w, target, Validator::voices)
 }
 
 /// Lean `Recovery.lean`: `proposeRecovery`. Only those the law names for recovery can.

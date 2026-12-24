@@ -45,6 +45,7 @@ fn strs(v: &Value) -> Vec<String> {
 fn source_json(s: &Source) -> Value {
     match s {
         Source::Key(k) => json!({"key": k}),
+        Source::Rule(r) => r.to_json(),
         Source::Account(a, l) => json!({"account": a, "level": l.name()}),
     }
 }
@@ -261,6 +262,7 @@ fn every_vector_matches_the_lean_model() {
                             Warning::NamesMissingAccount(a) => json!({"namesMissingAccount": a}),
                             Warning::LockedOut => json!("lockedOut"),
                             Warning::VetoOpen => json!("vetoOpen"),
+                            Warning::ChangeWaitsOnRule => json!("changeWaitsOnRule"),
                         })
                         .collect();
                 Value::Array(got) == v["expect"]
@@ -420,7 +422,7 @@ fn duplicate_keys_are_refused() {
 #[test]
 fn the_three_functions_match_the_models_bindings() {
     use colophon_law::evidence::{digest, law_digest, statement_bytes};
-    use colophon_law::file::law_json_normal;
+    use colophon_law::file::{canonical, law_json_normal};
     let mut n = 0;
     for line in include_str!("../conformance/bindings.jsonl")
         .lines()
@@ -431,7 +433,7 @@ fn the_three_functions_match_the_models_bindings() {
             "lawDigest" => {
                 let law = parse_law(&b["law"]).expect("law");
                 assert_eq!(
-                    law_json_normal(&law).to_string(),
+                    canonical(&law_json_normal(&law)),
                     b["text"].as_str().expect("text"),
                     "canonical text"
                 );
