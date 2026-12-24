@@ -1910,11 +1910,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func unlockEpochsBeforeLoad(answers: [EpochAnswer]) throws  -> Changes
     
     /**
-     * The key whose device does the library's upkeep in the background: of those that can
-     * do it with nobody asked, the one that signed the latest change of law, or the first by its
-     * ID, so two devices never race to record it. Never a passkey.
+     * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
+     * turns: at once the one whose key made the latest change of law, then an hour later each of
+     * the others, so two rarely record the same thing and one that is gone holds up nothing.
      */
-    func upkeepFallsTo() throws  -> String?
+    func upkeepFallsTo(key: String) throws  -> Bool
     
     /**
      * The verdict the engine would give `bytes` at `path`, without holding them.
@@ -3858,15 +3858,16 @@ open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
 }
     
     /**
-     * The key whose device does the library's upkeep in the background: of those that can
-     * do it with nobody asked, the one that signed the latest change of law, or the first by its
-     * ID, so two devices never race to record it. Never a passkey.
+     * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
+     * turns: at once the one whose key made the latest change of law, then an hour later each of
+     * the others, so two rarely record the same thing and one that is gone holds up nothing.
      */
-open func upkeepFallsTo()throws  -> String?  {
-    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+open func upkeepFallsTo(key: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(
-            self.uniffiCloneHandle(),uniffiCallStatus
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(key),uniffiCallStatus
     )
 })
 }
@@ -23984,7 +23985,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 8873) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 27259) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() != 13329) {

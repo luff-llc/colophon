@@ -846,7 +846,8 @@ class DeviceLibraryFlow(
         // Everything that would be refused later is refused here, before the person compares anything.
         val info = try { accountRequestInfo(envelope) } catch (_: AccountException) { return@withLock null }
         val terms = Json.obj(info.termsJson) ?: return@withLock null
-        if (!AskersWords.isPlain(info.label) || !AskersWords.isPlain(terms)) { _letInProblem.value = LetInProblem.HiddenCharacters; return@withLock null }
+        // The name as it was signed: `info` has it already made plain.
+        if (!AskersWords.isPlain(requestBody(envelope)?.get("label")) || !AskersWords.isPlain(terms)) { _letInProblem.value = LetInProblem.HiddenCharacters; return@withLock null }
         if (!knowsTerms(terms)) { _letInProblem.value = LetInProblem.UnknownTerms; return@withLock null }
         // Let In gives records only, so a request for nothing but services has nothing to allow here.
         if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
@@ -1217,11 +1218,16 @@ class DeviceLibraryFlow(
 
         /** When a device's request (an envelope) stops being one a device allows: its `created` plus the lifetime. */
         fun requestEnd(raw: ByteArray): Long? = try {
-            val body = Json.obj(raw.toString(Charsets.UTF_8))?.string("body")
-            val value = body?.let { Json.obj(java.util.Base64.getDecoder().decode(it).toString(Charsets.UTF_8)) }
+            val value = requestBody(raw)
             if (value?.string("kind") != "device") null
             else value.string("created")?.let { Instant.parse(it).toEpochMilli() + REQUEST_LIFETIME_MS }
         } catch (_: IllegalArgumentException) { null } catch (_: java.time.format.DateTimeParseException) { null }
+
+        /** What a request's envelope signs, as it was signed. */
+        private fun requestBody(raw: ByteArray): Map<String, Any?>? {
+            val body = Json.obj(raw.toString(Charsets.UTF_8))?.string("body") ?: return null
+            return Json.obj(java.util.Base64.getDecoder().decode(body).toString(Charsets.UTF_8))
+        }
     }
 
     /**

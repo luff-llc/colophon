@@ -1388,11 +1388,11 @@ impl AccountEngine {
     pub fn owed_shares(&self) -> Result<Vec<Owed>, AccountError> {
         self.acct(|a| Ok(a.owed_shares().iter().map(cv::owed).collect()))
     }
-    /// The key whose device does the library's upkeep in the background: of those that can
-    /// do it with nobody asked, the one that signed the latest change of law, or the first by its
-    /// ID, so two devices never race to record it. Never a passkey.
-    pub fn upkeep_falls_to(&self) -> Result<Option<String>, AccountError> {
-        self.acct(|a| Ok(a.upkeep_falls_to()))
+    /// Whether the library's upkeep falls to the device of `key` now. The owners' devices take
+    /// turns: at once the one whose key made the latest change of law, then an hour later each of
+    /// the others, so two rarely record the same thing and one that is gone holds up nothing.
+    pub fn upkeep_falls_to(&self, key: String) -> Result<bool, AccountError> {
+        self.acct(|a| Ok(a.now_ms() >= a.upkeep_from_ms(&key)))
     }
     /// What a person must be shown (§17.5). The host keeps `shown_seq` and the transitions it
     /// showed.

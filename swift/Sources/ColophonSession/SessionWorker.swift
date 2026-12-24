@@ -2194,7 +2194,7 @@ actor SessionWorker {
         }
     }
     /// After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody
-    /// and made the library's latest change. One device does it, so two never race to record the same thing. Whether
+    /// and it is its turn (`upkeepFallsTo`), so two rarely race to record the same thing. Whether
     /// anything was made, which the next exchange publishes.
     func keepUp() async throws -> Bool {
         try await gated {
@@ -2206,7 +2206,7 @@ actor SessionWorker {
                     try withEntropy(32) { try account.beginUpkeep(signers: [ownerID], entropy: $0) } != nil
                 }
             } catch ColophonError.malformed, ColophonError.refused { return false }
-            guard due, try await engine.run({ try $0.upkeepFallsTo() }) == ownerID else { return false }
+            guard due, try await engine.run({ try $0.upkeepFallsTo(key: ownerID) }) else { return false }
             var made = false
             try await withOwner { owner, custody, id in
                 try await upkeepForNow(owner, custody: custody, ownerID: id) {
@@ -2420,9 +2420,14 @@ actor SessionWorker {
     }
 
     /// The key-management screen promises a completed removal. Leave a delayed proposal to the explicit law workflow.
-    func checkKeyReplacement(_ id: String) async throws {
+    /// While the key `isLast`, the library refuses to plan its removal, so only the wait is asked about.
+    func checkKeyReplacement(_ id: String, isLast: Bool = false) async throws {
         try await gated {
             guard let engine else { throw SessionError.notReady }
+            if isLast {
+                guard try await lawDelay(engine) == 0 else { throw SessionError.needsProposal }
+                return
+            }
             let args = try JSONSerialization.data(withJSONObject: ["key": id])
             _ = try await actPlan("key.remove", arguments: args, on: engine, requireImmediate: true)
         }

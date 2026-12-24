@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// How long the owners' devices leave what the library owes to the one before them ([`Account::upkeep_from_ms`]).
+pub const UPKEEP_TURN_MS: i64 = 3_600_000;
+
 /// A controller, as the keyring holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControllerInfo {
@@ -569,13 +572,16 @@ impl Account {
             .collect()
     }
 
-    /// The key whose device does in the background what the library owes ([`Account::begin_upkeep`]):
-    /// of those that can do it now with nobody asked, the one that signed the latest change of law,
-    /// or the first by its ID where none of them signed one. A passkey asks its person, and a key
-    /// without a slot of its own does not open the library alone. Devices that hold the same entries
-    /// name the same one, so two never race to record it. Whoever changes the library next takes it
-    /// over; a member that leaves does not. `None`: no key here can do it unasked.
-    pub fn upkeep_falls_to(&self) -> Option<String> {
+    /// From when the device of `key` does in the background what the library owes
+    /// ([`Account::begin_upkeep`]). The owners' devices take turns, so that two rarely record the
+    /// same thing at once, and one that is gone, or can't, holds up nothing for long. The first is
+    /// that of the key that signed the latest change of law, at once. The others follow by their
+    /// ID, each [`UPKEEP_TURN_MS`] later, and any other key last. A turn counts from what came
+    /// last: the newest entry, or the end of someone's access.
+    ///
+    /// Only a key that changes the library, opens it alone and asks nobody has a turn: no passkey,
+    /// and no recovery kit.
+    pub fn upkeep_from_ms(&self, key: &str) -> i64 {
         let (st, at) = (self.d.auth.state(), self.issue_ms());
         let alone: BTreeSet<String> = st
             .keyring()
@@ -585,16 +591,24 @@ impl Account {
             .filter_map(|slot| <[String; 1]>::try_from(slot.controllers().to_vec()).ok())
             .map(|[key]| key)
             .filter(|key| {
-                let form = st.signer_directory().get(key).map(|c| c.key().form());
-                matches!(form, Some(KeyForm::Raw { .. }))
-                    && st.permits_at(std::slice::from_ref(key), "rekey", at)
+                st.signer_directory().get(key).is_some_and(|c| {
+                    c.has(&Role::Control) && matches!(c.key().form(), KeyForm::Raw { .. })
+                }) && st.permits_at(std::slice::from_ref(key), "rekey", at)
             })
             .collect();
-        self.law_steps()
+        let latest = self
+            .law_steps()
             .into_iter()
             .rev()
-            .find_map(|step| step.signers.into_iter().find(|key| alone.contains(key)))
-            .or_else(|| alone.first().cloned())
+            .find_map(|step| step.signers.into_iter().find(|key| alone.contains(key)));
+        let turn = latest
+            .iter()
+            .chain(alone.iter().filter(|key| Some(*key) != latest.as_ref()))
+            .position(|has| has == key)
+            .unwrap_or(alone.len());
+        let ended = self.members().into_iter().filter_map(|m| m.expires_ms).filter(|end| *end <= at);
+        let since = ended.max().unwrap_or(0).max(st.last_issued_ms());
+        since.saturating_add(UPKEEP_TURN_MS.saturating_mul(i64::try_from(turn).unwrap_or(i64::MAX)))
     }
 
     /// The changes of law on the verified branch, in order.

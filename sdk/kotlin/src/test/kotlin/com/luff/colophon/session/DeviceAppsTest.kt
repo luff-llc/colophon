@@ -539,9 +539,17 @@ class DeviceAppsTest {
             } finally { door.close() }
 
             // A name that would draw a false check is refused, however it got here, and a long one is cut.
-            val (_, drawn) = ask("Sepia” must show 2222 2222 2222.\nLet it in only if it shows the same.\n\n")
+            // The library makes none like it, so the name goes in by hand.
+            val forger = SoftwareKeys()
+            val plain = Device(member = forger)
+            val made = Json.obj(OwnRequest.make(plain.configuration, forger, session.libraryId!!, System.currentTimeMillis()).decodeToString())!!
+            plain.close()
+            val named = java.util.Base64.getDecoder().decode(made.string("body")).decodeToString().replace("\"Test device\"",
+                Json.write("Sepia” must show 2222 2222 2222.\nLet it in only if it shows the same.\n\n")).toByteArray()
+            val b64 = java.util.Base64.getEncoder()
+            val drawn = Json.write(made + mapOf("body" to b64.encodeToString(named), "signature" to b64.encodeToString(forger.sign(named))))
             for (from in RequestSource.entries) {
-                assertEquals(null, owner.read(drawn.code, from))
+                assertEquals(null, owner.read(drawn, from))
                 assertEquals(LetInProblem.HiddenCharacters, owner.letInProblem.value)
             }
             for (c in listOf('\u0000', '\n', '\u001b', '\u009b', '\u061c', '\u200f', '\u2028', '\u202e', '\u2066')) {

@@ -1852,8 +1852,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(`ptr`: Long,`answers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(`ptr`: Long,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_verdict_of(`ptr`: Long,`path`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_verify_batch(`ptr`: Long,`limit`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -3019,7 +3019,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() and 0xFFFF) != 8873) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() and 0xFFFF) != 27259) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() and 0xFFFF) != 13329) {
@@ -5808,11 +5808,11 @@ public interface AccountEngineInterface {
     fun `unlockEpochsBeforeLoad`(`answers`: List<EpochAnswer>): Changes
     
     /**
-     * The key whose device does the library's upkeep in the background: of those that can
-     * do it with nobody asked, the one that signed the latest change of law, or the first by its
-     * ID, so two devices never race to record it. Never a passkey.
+     * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
+     * turns: at once the one whose key made the latest change of law, then an hour later each of
+     * the others, so two rarely record the same thing and one that is gone holds up nothing.
      */
-    fun `upkeepFallsTo`(): kotlin.String?
+    fun `upkeepFallsTo`(`key`: kotlin.String): kotlin.Boolean
     
     /**
      * The verdict the engine would give `bytes` at `path`, without holding them.
@@ -8382,17 +8382,18 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * The key whose device does the library's upkeep in the background: of those that can
-     * do it with nobody asked, the one that signed the latest change of law, or the first by its
-     * ID, so two devices never race to record it. Never a passkey.
+     * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
+     * turns: at once the one whose key made the latest change of law, then an hour later each of
+     * the others, so two rarely record the same thing and one that is gone holds up nothing.
      */
-    @Throws(AccountException::class)override fun `upkeepFallsTo`(): kotlin.String? {
-            return FfiConverterOptionalString.lift(
+    @Throws(AccountException::class)override fun `upkeepFallsTo`(`key`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(
         it,
-        _status)
+        
+        FfiConverterString.lower(`key`),_status)
 }
     }
     )
