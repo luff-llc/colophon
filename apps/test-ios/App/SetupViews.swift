@@ -57,7 +57,7 @@ struct SetupView: View {
                 TextField("Paste an invite (CTJ1.…)", text: $invite, axis: .vertical).lineLimit(3...6)
                     .font(.system(.footnote, design: .monospaced)).accessibilityIdentifier("invite")
                 HStack {
-                    Button("Join") { Task { await model.prepareJoin(invite) } }.disabled(invite.isEmpty).accessibilityIdentifier("join")
+                    Button("Join") { Task { await model.prepareJoin(invite, form: form) } }.disabled(invite.isEmpty).accessibilityIdentifier("join")
                     Spacer()
                     if ScannerView.isAvailable { Button("Scan") { scanning = true } }
                 }
@@ -79,10 +79,15 @@ struct SetupView: View {
         // Settings can change under the form (a reset, a test hand-off): show what is stored.
         .onChange(of: model.settings) { _, s in prefix = s.homePrefix; reach = s.reachPrefix; provisioner = s.provisioner; token = s.provisionerToken }
         .sheet(isPresented: $scanning) {
-            ScannerView { text in scanning = false; invite = text; Task { await model.prepareJoin(text) } }
+            ScannerView { text in scanning = false; invite = text; Task { await model.prepareJoin(text, form: form) } }
         }
     }
 
+    private var form: Settings {
+        var form = model.settings
+        form.setHome(prefix: prefix, reach: reach, provisioner: provisioner, token: token)
+        return form
+    }
     private func save() { model.updateHome(prefix: prefix, reach: reach, provisioner: provisioner, token: token) }
 }
 

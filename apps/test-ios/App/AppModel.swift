@@ -212,10 +212,7 @@ struct SyncOutcome: Sendable {
 
     func updateHome(prefix: String, reach: String, provisioner: String, token: String) {
         guard session == nil, waiting == nil else { return }
-        settings.provisionerToken = token.trimmingCharacters(in: .whitespaces)
-        settings.homePrefix = prefix.trimmingCharacters(in: .whitespaces)
-        settings.reachPrefix = reach.trimmingCharacters(in: .whitespaces)
-        settings.provisioner = provisioner.trimmingCharacters(in: .whitespaces)
+        settings.setHome(prefix: prefix, reach: reach, provisioner: provisioner, token: token)
         try? Paths.save(settings)
     }
 
@@ -247,6 +244,8 @@ struct SyncOutcome: Sendable {
     struct PendingInvite: Equatable {
         let text: String
         let invite: PairingPayload.Invite
+        /// The setup form as it stood, when the invite came from there: joining starts from it, cancelling stores none of it.
+        var form: Settings?
         /// The home's host, and the account ID in short form, as the confirmation screen shows them.
         var host: String { URL(string: invite.homePrefix)?.host ?? invite.homePrefix }
         var accountShort: String { String(invite.account.prefix(8)) + "…" + String(invite.account.suffix(4)) }
@@ -257,12 +256,12 @@ struct SyncOutcome: Sendable {
     private(set) var scanned: ScannedRequest?
 
     /// Decodes an invite (bounded) and shows it for confirmation. Stores nothing.
-    func prepareJoin(_ text: String) async {
+    func prepareJoin(_ text: String, form: Settings? = nil) async {
         await perform("Read invite") {
             try checkAttempts()
             do {
                 let invite = try PairingPayload.decodeInvite(text)
-                pendingInvite = PendingInvite(text: text, invite: invite)
+                pendingInvite = PendingInvite(text: text, invite: invite, form: form)
                 record("invite read: home \(pendingInvite?.host ?? "-"), account \(pendingInvite?.accountShort ?? "-"); waiting for confirmation")
             } catch { countFailure(); throw error }
         }
@@ -286,7 +285,8 @@ struct SyncOutcome: Sendable {
                 countFailure()
                 throw Provisioner.Failure(text: "the invite's history does not verify as account \(pending.accountShort); nothing was stored")
             }
-            var next = settings
+            var next = pending.form ?? settings
+            next.failures = settings.failures
             next.join(homePrefix: invite.homePrefix, slot: invite.slot)
             guard let base = next.homeBase, let home = URL(string: base + "/") else { throw SessionError.invalidCommand }
             let app = try deviceApp(next)

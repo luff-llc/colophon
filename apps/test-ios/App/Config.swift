@@ -70,6 +70,13 @@ struct Settings: Codable, Sendable, Equatable {
         return (homePrefix.hasSuffix("/") ? homePrefix : homePrefix + "/") + slot
     }
 
+    mutating func setHome(prefix: String, reach: String, provisioner: String, token: String) {
+        homePrefix = prefix.trimmingCharacters(in: .whitespaces)
+        reachPrefix = reach.trimmingCharacters(in: .whitespaces)
+        self.provisioner = provisioner.trimmingCharacters(in: .whitespaces)
+        provisionerToken = token.trimmingCharacters(in: .whitespaces)
+    }
+
     /// Take the home an invite names. "Reach over" belongs to the home it was set for, so another home is reached as named.
     mutating func join(homePrefix invited: String, slot: String) {
         func base(_ prefix: String) -> String { prefix.hasSuffix("/") ? prefix : prefix + "/" }

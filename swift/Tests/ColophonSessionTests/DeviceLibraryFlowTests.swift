@@ -1844,6 +1844,9 @@ import ColophonHosts
         #expect(flow.notice == nil)
         await session.refresh()
         let entry = try #require(flow.access.first { $0.id == asking.id })
+        #expect(entry.services == [service])
+        #expect(LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone").accessLines(entry)
+            .contains("Signs for https://service.test — photos.read"))
         let held = try #require(await flow.renewalReview(for: entry))
         #expect(held.services == [.init(audience: service.audience, purposes: service.purposes)])
         #expect(held.records.map(\.namespace) == ["reading.saved"])
@@ -1867,12 +1870,12 @@ import ColophonHosts
         let waiting = try #require(DeviceLibraryFlow.joinRequest(.init(id: id, request: bytes, asked: now, ends: now + 600), library: account, now: now))
         let words = LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone")
         #expect(words.joinRequest(waiting, now: now).lines.prefix(2) == [
-            "Asks to sign for https://service.test — all purposes.", "Asks to pass this on to sessions it starts.",
+            "Asks to sign for https://service.test — all purposes.", "Asks to let sessions it starts sign for these services too.",
         ])
         let asking = try #require(await flow.read(code: waiting.code))
         let lines = words.letIn(asking, now: now).lines
         #expect(lines.contains("It can sign for https://service.test — all purposes."))
-        #expect(lines.contains("It can pass this on to sessions it starts."))
+        #expect(lines.contains("It can let sessions it starts sign for these services too."))
         await flow.allow(asking)
         #expect(flow.notice == nil)
         try await session.ensureCatalog()

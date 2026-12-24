@@ -38,8 +38,9 @@ import Testing
         let declared = try SessionWorker.droppingUndeclaredDeviceRecords(asked, declared: ["reading.saved", "library.devices"])
         #expect(declared == asked)
         let only = #"{"records":[{"access":"write","namespace":"library.devices"}]}"#
-        let emptied = try SessionWorker.droppingUndeclaredDeviceRecords(only, declared: [])
-        #expect(emptied == "{}")
+        #expect(throws: SessionError.notReady) { try SessionWorker.droppingUndeclaredDeviceRecords(only, declared: []) }
+        let service = #"{"records":[{"access":"write","namespace":"library.devices"}],"services":[{"audience":"https://service.test","purposes":["x"]}]}"#
+        #expect(throws: SessionError.notReady) { try SessionWorker.droppingUndeclaredDeviceRecords(service, declared: []) }
     }
 
     @Test func theOwnersDeviceDeclaresTheCatalogAndCanWriteItOnce() async throws {

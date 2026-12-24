@@ -43,6 +43,7 @@ struct SessionSnapshot: Sendable {
     var duties: HostDuties = .none
     var combinedInto: LibrarySuccessor? = nil
     var everyday: [String] = []
+    var memberServices: [String: [ServiceTerms]] = [:]
     /// The folder holds saved changes (`ops/`, `state/`), by the worker's last listing and what it wrote since.
     var hasItems = false
     var usable: Bool { [.ready, .refreshing, .waitingForDownload, .retry].contains(phase) || phase.isStopped }
@@ -119,6 +120,9 @@ actor SessionWorker {
     /// The namespaces this device's key writes as an everyday act of an app the library granted them to, as the law
     /// in force says (`lawShowJson`'s `everyday`). Read at every reconcile.
     private var everyday: [String] = []
+    /// What each app and agent may sign for, by member. One whose terms the renewal review does not describe
+    /// (conditions, or sessions of its own), or whose terms cannot be read, is left out. Read at every reconcile.
+    private var memberServices: [String: [ServiceTerms]] = [:]
     /// A replacement of already accepted authority cannot be used for credential discovery in
     /// this worker, even when the regular session subsequently follows the new branch.
     private var reorganizedAuthority: Set<String> = []
@@ -845,13 +849,23 @@ actor SessionWorker {
                           controllers: [Controller] = [], ownerSlots: [Set<String>] = [], notices: SessionNotices = .empty, revisions: [String: UInt64] = [:], homes: [Home] = [], duties: HostDuties = .none, combinedInto: LibrarySuccessor? = nil) -> SessionSnapshot {
         advanceRevision(phase: phase, revisions: revisions)
         return SessionSnapshot(phase: phase, revision: revision, namespaceRevisions: revisions, libraryID: accountID, memberID: memberID,
-                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties, combinedInto: combinedInto, everyday: everyday, hasItems: hasItems)
+                               members: members, controllers: controllers, ownerSlots: ownerSlots, requests: requests, notices: notices, homes: homes, duties: duties, combinedInto: combinedInto, everyday: everyday, memberServices: memberServices, hasItems: hasItems)
     }
 
     /// The revision counter moves whenever the published phase or namespace revisions change.
     private func advanceRevision(phase: SessionPhase, revisions: [String: UInt64]) {
         if phase != lastPhase || revisions != lastRevisions { revision &+= 1 }
         lastPhase = phase; lastRevisions = revisions
+    }
+
+    private nonisolated static func services(of members: [AccountMember], in engine: AccountEngine) -> [String: [ServiceTerms]] {
+        var services: [String: [ServiceTerms]] = [:]
+        for member in members where [.app, .agent].contains(member.kind) && member.revokedAt == nil && !member.provisional {
+            guard let json = try? engine.renewalScopeJson(member: member.id),
+                  let scope = try? JSONDecoder().decode(LibraryRenewal.self, from: Data(json.utf8)) else { continue }
+            services[member.id] = scope.services.map { ServiceTerms(audience: $0.audience, purposes: $0.purposes ?? ["*"]) }
+        }
+        return services
     }
 
     private func build() async throws -> SessionSnapshot {
@@ -865,6 +879,7 @@ actor SessionWorker {
         }
         everyday = combine.everyday ?? []
         let members = try await engine.run { try $0.members() }
+        memberServices = try await engine.run { Self.services(of: members, in: $0) }
         if combine.combinedFrozen == true {
             // A source reader can still need the verified endpoint to publish the signed freeze.
             let homes = configuration.combineSourceOnly ? try await engine.run { try $0.exchangeHomes() } : []
@@ -953,6 +968,7 @@ actor SessionWorker {
         // The moment the stop is verified it is persisted (the sealed saved state carries it as a floor).
         if !lastPhase.isStopped, let account = accountID { try await persistSaved(engine, account: account, force: true) }
         let members = try await engine.run { try $0.members() }
+        memberServices = try await engine.run { Self.services(of: members, in: $0) }
         let homes = try await engine.run { try $0.homes() }
         var revisions: [String: UInt64] = [:]
         if standing.kind == .member, standing.member?.revokedAt == nil {
@@ -2310,7 +2326,8 @@ actor SessionWorker {
     }
     /// An answer that does not parse is a failed read, never an empty library.
     /// The terms without their `library.devices` record when the library doesn't declare it (as the CLI's approve does,
-    /// `drop_undeclared_device_notes`). Never wider than asked: only removes.
+    /// `drop_undeclared_device_notes`). Never wider than asked: only removes. When that is every record it asked for,
+    /// nothing is let in: `notReady`, and allowing it again once the catalog is declared gives it what it asked for.
     nonisolated static func droppingUndeclaredDeviceRecords(_ terms: String, declared: Set<String>) throws -> String {
         let namespace = ColophonSession.deviceNamespace
         guard !declared.contains(namespace),
@@ -2318,7 +2335,8 @@ actor SessionWorker {
               let records = object["records"] as? [[String: Any]],
               records.contains(where: { $0["namespace"] as? String == namespace }) else { return terms }
         let kept = records.filter { $0["namespace"] as? String != namespace }
-        if kept.isEmpty { object.removeValue(forKey: "records") } else { object["records"] = kept }
+        guard !kept.isEmpty else { throw SessionError.notReady }
+        object["records"] = kept
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
     }
     nonisolated static func declaredNames(_ json: String) throws -> Set<String> {

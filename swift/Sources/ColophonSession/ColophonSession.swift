@@ -38,6 +38,7 @@ import Observation
         let spaces = worker.configuration.namespaces.filter { $0 != Self.deviceNamespace }
         return !spaces.isEmpty && Set(spaces).isSubset(of: everydayNamespaces)
     }
+    private(set) var memberServices: [String: [ServiceTerms]] = [:]
     private(set) var libraryKeys: [Controller] = []
     private(set) var libraryOwnerSlots: [Set<String>] = []
     public private(set) var requests: [AccessRequest] = []
@@ -1343,6 +1344,7 @@ import Observation
         if hasItems != snapshot.hasItems { hasItems = snapshot.hasItems }
         if snapshot.usable { everydayNamespaces = snapshot.everyday }
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
+        memberServices = snapshot.memberServices
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
         usable = !lost
@@ -1365,7 +1367,7 @@ import Observation
         }
     }
     private func invalidateContext() {
-        context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
+        context = UUID(); usable = false; members = []; memberServices = [:]; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
     }
     /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's

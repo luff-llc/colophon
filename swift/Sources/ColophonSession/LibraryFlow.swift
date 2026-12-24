@@ -246,7 +246,7 @@ public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
     public var suggests: [String]
     /// The services it asks to sign for.
     public var services: [ServiceTerms]
-    /// It asks to give what it is granted to session keys of its own.
+    /// It asks to let session keys of its own sign for those services.
     public var startsSessions: Bool
     public var asked: Date
     public var ends: Date
@@ -433,6 +433,9 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var changes: [String]
     /// The parts where changes need the person's approval.
     public var suggests: [String]
+    /// The services it may sign for; nil when this device can't list them (its access has conditions, or it may start
+    /// sessions of its own).
+    public internal(set) var services: [ServiceTerms]? = []
     public var ends: Date?
     /// Its access ended (`ends` passed): it stays listed so it can be given access again.
     public var hasEnded = false
@@ -526,7 +529,7 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     var operations: [OperationScope] = []
     /// The services it will be able to sign for.
     public internal(set) var services: [ServiceTerms] = []
-    /// It will be able to give what it is granted to session keys of its own.
+    /// It will be able to let session keys of its own sign for those services.
     public internal(set) var startsSessions = false
     /// The end of its access. Starts as the end the request asks for (nil: none); the approving screen may set an earlier
     /// one before `allow`, never a later one.

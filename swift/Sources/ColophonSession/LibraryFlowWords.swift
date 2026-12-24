@@ -570,6 +570,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !access.reads.isEmpty { lines.append("Reads " + Self.parts(access.reads)) }
         if !access.changes.isEmpty { lines.append("Changes " + Self.parts(access.changes)) }
         if !access.suggests.isEmpty { lines.append(Self.suggestionLine(access.suggests)) }
+        if let services = access.services {
+            lines += services.map { "Signs for \(Self.service($0))" }
+        } else {
+            lines.append("May also sign for services, with terms this device can’t show")
+        }
         if lines.isEmpty { lines.append("Nothing in your library") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
@@ -678,7 +683,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !request.changes.isEmpty { lines.append("Asks to change \(Self.parts(request.changes)).") }
         if !request.suggests.isEmpty { lines.append(Self.suggestionLine(request.suggests)) }
         lines += request.services.map { "Asks to sign for \(Self.service($0))." }
-        if request.startsSessions { lines.append("Asks to pass this on to sessions it starts.") }
+        if request.startsSessions { lines.append("Asks to let sessions it starts sign for these services too.") }
         if lines.isEmpty { lines.append("It asks for nothing in your library.") }
         lines.append("Asked \(Self.when(request.asked, now: now)). The request ends \(Self.when(request.ends, now: now)).")
         return ("“\(request.name)”", lines)
@@ -716,7 +721,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             }
         }
         lines += asking.services.map { "It can sign for \(Self.service($0))." }
-        if asking.startsSessions { lines.append("It can pass this on to sessions it starts.") }
+        if asking.startsSessions { lines.append("It can let sessions it starts sign for these services too.") }
         if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty && asking.services.isEmpty {
             lines.append("It asks for nothing in your library.")
         }
