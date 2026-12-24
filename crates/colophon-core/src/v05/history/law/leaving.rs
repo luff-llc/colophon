@@ -15,7 +15,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::leaving::{may_leave, permits_joint, Departure, JointStatement, LeaveStatement};
 use colophon_law::modules::grant;
 use colophon_law::signed::Signable;
-use colophon_law::{Grant, Law, World};
+use colophon_law::{Grant, Law, Validator, World};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -106,16 +106,6 @@ pub fn joint_statement(state: &State, parts: &BTreeMap<String, String>) -> Resul
         parts: parts.iter().map(|(account, act)| (account.clone(), act.clone())).collect(),
         seen: seen.into_iter().collect(),
     })
-}
-
-/// Whether nobody else holds a grant: it names keys, all of them `theirs`, no account, and is
-/// not open to anyone.
-fn held_only_by(g: &Grant, theirs: impl Fn(&String) -> bool) -> bool {
-    let keys = g.holder.keys();
-    !keys.is_empty()
-        && keys.iter().all(theirs)
-        && g.holder.accounts().is_empty()
-        && !g.holder.open()
 }
 
 /// Whether the law's own rules, its grants aside, name a key.
@@ -241,8 +231,8 @@ impl State {
         self.keep_out(before, signed);
     }
 
-    /// Whoever an owner put out gets nothing from a change signed before that, by any grant only
-    /// they hold, or hold with others who are not in after it.
+    /// Whoever went out gets nothing from a change signed before that, by any grant only they
+    /// hold, or hold with others who are not in after it.
     fn keep_out(&mut self, before: &State, signed: u64) {
         let mut out = before.constitution.put_out.clone();
         out.retain(|_, seq| *seq > signed);
@@ -253,17 +243,57 @@ impl State {
             out.contains_key(id)
                 || (before.latest_member(id).is_some() && !carries_member(&law, id) && !ruled_by(&law, id))
         };
-        let theirs = |g: &&Grant| {
-            held_only_by(g, gone) && g.holder.keys().iter().any(|id| out.contains_key(id))
-        };
-        let account = self.account().as_str().to_owned();
-        let ends = |g: &Grant| EndedGrant {
-            account: account.clone(),
-            grant: g.id.clone(),
-            since: g.since,
-            seq,
-        };
-        self.constitution.left.extend(law.grants.iter().filter(theirs).map(ends));
+        let ends = self.held_only_by(gone, |id| out.contains_key(id), seq);
+        self.constitution.left.extend(ends);
+    }
+
+    /// Every key that may ever speak for `rule`, also as an account this library owns. `None`
+    /// when that is open to others: to anyone, or to an account whose law is elsewhere.
+    fn speakers(&self, rule: &Validator) -> Option<BTreeSet<String>> {
+        let (mut keys, mut visited) = (BTreeSet::new(), BTreeSet::new());
+        let mut pending = vec![rule.clone()];
+        while let Some(rule) = pending.pop() {
+            if rule.open() {
+                return None;
+            }
+            keys.extend(rule.keys());
+            for (account, level) in rule.accounts() {
+                let law = self.written_law(&account)?;
+                if visited.insert((account, level)) {
+                    pending.push(law.validator(level).clone());
+                }
+            }
+        }
+        Some(keys)
+    }
+
+    /// The grants of the library and of the accounts it owns that only `gone` keys hold, one of
+    /// them `going` now, as ended by entry `seq`.
+    fn held_only_by(
+        &self,
+        gone: impl Fn(&String) -> bool,
+        going: impl Fn(&String) -> bool,
+        seq: u64,
+    ) -> Vec<EndedGrant> {
+        let me = self.account().as_str();
+        let owned = self.constitution.owned.iter().map(|(id, law)| (id.as_str(), &law.0));
+        let mut ends = Vec::new();
+        for (account, law) in std::iter::once((me, self.law_in_force())).chain(owned) {
+            for g in law.grants.iter().filter(|g| !self.has_ended(account, g)) {
+                let theirs = self
+                    .speakers(&g.holder)
+                    .is_some_and(|keys| keys.iter().all(&gone) && keys.iter().any(&going));
+                if theirs {
+                    ends.push(EndedGrant {
+                        account: account.to_owned(),
+                        grant: g.id.clone(),
+                        since: g.since,
+                        seq,
+                    });
+                }
+            }
+        }
+        ends
     }
 
     /// The last record of a member, in or out.
@@ -277,7 +307,8 @@ impl State {
     }
 
     /// This library once these grants, each named by its account, id and `since`, have ended,
-    /// and the members that end with them: those in by one, or let in under one.
+    /// and whom that puts out: those in by one, or let in under one. Whoever goes out takes
+    /// along every grant that only they hold, or hold with members already out.
     fn without(
         &self,
         grants: impl IntoIterator<Item = (String, String, u64)>,
@@ -287,11 +318,6 @@ impl State {
         let ends = |(account, grant, since)| EndedGrant { account, grant, since, seq };
         next.constitution.left.extend(grants.into_iter().map(ends));
         let me = self.account().as_str();
-        let homes = |law: &Law| colophon_law::modules::places::homes(law);
-        require(
-            homes(&next.standing_law()) == homes(&self.standing_law()),
-            HOME_STAYS,
-        )?;
         let mut ended = Vec::new();
         loop {
             let law = next.standing_law().into_owned();
@@ -301,7 +327,15 @@ impl State {
                     && (m.via.as_ref().is_some_and(|via| !via.stands(&law))
                         || (carries_member(self.law_in_force(), &id) && !carries_member(&law, &id)))
             });
-            let Some(index) = out else { break };
+            let Some(index) = out else {
+                let gone = |id: &String| ended.contains(id) || self.is_out(id);
+                let more = next.held_only_by(gone, |id| ended.contains(id), seq);
+                if more.is_empty() {
+                    break;
+                }
+                next.constitution.left.extend(more);
+                continue;
+            };
             let member = &mut next.members[index];
             require(member.home == HomeStatus::NotHome, HOME_STAYS)?;
             member.revoked_seq = Some(seq);
@@ -313,6 +347,11 @@ impl State {
             }
             ended.push(id);
         }
+        let homes = |law: &Law| colophon_law::modules::places::homes(law);
+        require(
+            homes(&next.standing_law()) == homes(&self.standing_law()),
+            HOME_STAYS,
+        )?;
         Ok((next, ended))
     }
 
@@ -349,8 +388,7 @@ impl State {
         Ok(next)
     }
 
-    /// The grants that end with these members: each one's own, and every other grant of the
-    /// library's law they hold with nobody but members already out. An approver that is out lets nobody in.
+    /// The grants by which these members are in.
     fn grants_of(&self, members: &[String]) -> Result<Vec<(String, String, u64)>> {
         for id in members {
             let m = self
@@ -360,25 +398,29 @@ impl State {
             require(m.home == HomeStatus::NotHome, HOME_STAYS)?;
         }
         let me = self.account().as_str();
-        let gone = |id: &String| members.contains(id) || self.is_out(id);
-        let theirs = |g: &&Grant| {
-            members.contains(&g.id)
-                || (held_only_by(g, gone) && g.holder.keys().iter().any(|id| members.contains(id)))
-        };
         let law = self.standing_law();
-        Ok(law.grants.iter().filter(theirs).map(|g| (me.to_owned(), g.id.clone(), g.since)).collect())
+        let theirs = law.grants.iter().filter(|g| members.contains(&g.id));
+        Ok(theirs.map(|g| (me.to_owned(), g.id.clone(), g.since)).collect())
     }
 
     /// Whom ending `member` ends: itself, whoever came in under its grants, and so on.
     pub(crate) fn ended_with(&self, member: &str) -> Result<Vec<String>> {
-        let mut ended = vec![member.to_owned()];
-        loop {
-            let (_, all) = self.without(self.grants_of(&ended)?, self.seq() + 1)?;
-            if all.len() <= ended.len() {
-                return Ok(ended);
-            }
-            ended = all;
-        }
+        let grants = self.grants_of(&[member.to_owned()])?;
+        Ok(self.without(grants, self.seq() + 1)?.1)
+    }
+
+    /// Whether a key is in no more: no member, in no rule of the law, and holding no grant.
+    fn holds_nothing(&self, id: &str) -> bool {
+        let owned = self.constitution.owned.iter().map(|(id, law)| (id.as_str(), &law.0));
+        self.latest_member(id).is_none_or(|m| m.revoked_seq.is_some())
+            && !ruled_by(self.law_in_force(), id)
+            && !std::iter::once((self.account().as_str(), self.law_in_force()))
+                .chain(owned)
+                .flat_map(|(account, law)| law.grants.iter().filter(move |g| !self.has_ended(account, g)))
+                .any(|g| {
+                    g.holder.keys().iter().any(|key| key == id)
+                        || self.speakers(&g.holder).is_some_and(|keys| keys.contains(id))
+                })
     }
 
     /// Members ended by signers the law lets do that without a change of law (`member.remove`).
@@ -450,7 +492,12 @@ impl State {
                     return Err(bad_signature("only its holder ends a grant this way").into());
                 }
                 let grant = (s.target.clone(), s.grant.clone(), s.since);
-                Ok(self.end_grants(entry, vec![grant], &removed, retained)?)
+                let mut next = self.end_grants(entry, vec![grant], &removed, retained)?;
+                // Who goes with its last grant is out, as whoever it ended with it.
+                let out: Vec<String> =
+                    removed.into_iter().chain(keys.into_iter().filter(|id| next.holds_nothing(id))).collect();
+                next.constitution.put_out.extend(out.into_iter().map(|id| (id, entry.seq)));
+                Ok(next)
             }
             Signable::Joint(s) => {
                 held_here(

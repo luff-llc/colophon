@@ -173,8 +173,10 @@ fn judge_one(
     if closed.is_none() && !writes_now {
         return Err(LiveVerdict::Refused("notGranted"));
     }
-    // A permission that ran out and was given back holds its slot as before.
-    let closed = closed.filter(|c| !(*c == Retained::InTime && writes_now));
+    // What a permission that only ran out was used for in time stands until an entry closes it.
+    // Nobody signed a list for that, so nobody has copied the last position either: the slot
+    // is still where it is.
+    let closed = closed.filter(|c| *c != Retained::InTime);
     if super::records::live_caveated_at(member, &hd.namespace, hd.authority) {
         return Err(LiveVerdict::Refused(super::Reason::CaveatedLive.as_str()));
     }
@@ -218,7 +220,7 @@ fn judge_one(
     // checks needed to compare and replace the slot, but can never be a head.
     // Only the approved, admitted immutable copy supplies a position.
     if let Some(approved) = closed {
-        return Err(if matches!(approved, Retained::Kept | Retained::InTime) && durable.retains(&body) {
+        return Err(if approved == Retained::Kept && durable.retains(&body) {
             LiveVerdict::Retained
         } else {
             LiveVerdict::Superseded

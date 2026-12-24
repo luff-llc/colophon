@@ -3802,8 +3802,10 @@ fn verdict_with(f: &Fixture, body: &Value, signer: &str) -> String {
     let signature = f.host.ids[signer].sign(&bytes).to_vec();
     let envelope = canonical(&json!({"body": b64(&bytes), "signature": b64(&signature)})).unwrap();
     let mut objects = f.account.objects().clone();
+    let id = colophon_core::v05::encoding::digest(&envelope);
     objects.entries.push(envelope);
-    verify_history(&objects, &Persisted::default(), f.account.now_ms()).code()
+    let verdict = verify_history(&objects, &Persisted::default(), f.account.now_ms());
+    verdict.set_aside.get(&id).map_or_else(|| verdict.code(), |refused| refused.code().to_owned())
 }
 
 #[test]
@@ -6586,6 +6588,78 @@ fn an_app_that_gives_up_its_grant_keeps_what_its_key_wrote() {
     let shown = notebooks(&f);
     assert!(shown.contains("Plans") && shown.contains("From the app"));
     assert!(f.account.members().iter().any(|m| m.member.id == writer && m.writable.is_empty()));
+}
+
+#[test]
+fn an_app_that_gives_up_its_grant_does_not_block_a_change_that_waits_for_it() {
+    let (mut f, _) = with_writer();
+    let home = appoint_home(&mut f);
+    let key = f.host.identity(31);
+    admit(&mut f, &key, "App", "app", agent_terms("write"), agent_terms("write"));
+    do_act(&mut f, "app.add", json!({"keys": [key], "nonce": "app", "scope": {"notes": "write"}}));
+    member_writes(&mut f, &key, "b2", "From the app");
+    let given = law_in_force(&f).grants.into_iter().find(|g| g.id.starts_with("app:")).unwrap();
+    let (grant, app) = (given.id, given.holder.accounts().remove(0).0);
+    delay_changes(&mut f, 3_600);
+
+    let limit = json!({"account": app, "scope": {"notes": "read"}});
+    let ends = f.account.act_preview("app.access", &limit).unwrap().value["endsWriting"].clone();
+    assert!(!ends.as_array().unwrap().is_empty());
+    let evidence = f
+        .account
+        .begin_act("app.access", &limit, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap()
+        .approve_final_sync(ends.as_array().unwrap())
+        .unwrap();
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+    leave(&mut f, &grant, &key);
+
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(notebooks(&f).contains("From the app"));
+}
+
+/// Another device may have dated the last entry a little ahead of this one's clock.
+#[test]
+fn a_clock_a_little_behind_still_ends_a_member_and_makes_the_next_key() {
+    let (mut f, writer) = with_writer();
+    let reader = f.host.identity(31);
+    admit(&mut f, &reader, "Reader", "agent", agent_terms("read"), agent_terms("read"));
+    let mut law = law_in_force(&f);
+    law.levels.insert("member.remove".into(), colophon_law::Level::Sensitive);
+    f.account.advance(f.account.now_ms() + 30_000).unwrap();
+    change_law(&mut f, LawChange::Amend(law));
+
+    let late = f.account.now_ms() - 30_000;
+    let mut behind = Account::open_with_modules(
+        f.account.objects().clone(),
+        vec![],
+        None,
+        Identity::Controller(f.d.clone()),
+        late,
+        &data_modules::registry(),
+    )
+    .unwrap();
+    let inputs = behind.begin_unlock_slot(0).unwrap();
+    behind.finish_unlock_slot(0, &f.host.answer_unlock(&inputs)).unwrap();
+    f.account = behind;
+    assert_eq!(f.account.now_ms(), late);
+
+    let me = [f.d.clone()];
+    let end = f.account.begin_end_member(&writer, &me).unwrap();
+    sign_law(&mut f, end);
+    let seed = f.host.fresh();
+    let next = f.account.begin_upkeep(&me, seed).unwrap().expect("a new key is due");
+    run(&mut f.account, &f.host, next);
+    assert!(holds_key(&f, "notes", 2, &reader) && !holds_key(&f, "notes", 2, &writer));
+    assert_eq!(f.account.now_ms(), late, "the clock is still behind");
+    let seed = f.host.fresh();
+    let again = f.account.begin_share_again(&reader, &me, seed).unwrap();
+    run(&mut f.account, &f.host, again);
+    let ends = f.account.begin_end_sessions(&reader, &me).unwrap();
+    run(&mut f.account, &f.host, ends);
 }
 
 fn limit_writer(f: &mut Fixture, writer: &str, hours: i64, level: &str) {
