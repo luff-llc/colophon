@@ -23582,7 +23582,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() != 46719) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() != 64060) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() != 32684) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes() != 19345) {

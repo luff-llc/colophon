@@ -2762,7 +2762,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() and 0xFFFF) != 46719) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() and 0xFFFF) != 64060) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() and 0xFFFF) != 32684) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes() and 0xFFFF) != 19345) {
