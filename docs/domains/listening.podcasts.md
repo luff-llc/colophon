@@ -207,7 +207,9 @@ published→Instant. `EndEvent` keeps eventID/episode/show/audio/endSeconds/actu
 expectedPosition/expectedState; payload id supplies batch receipt identity. `Capture` keeps
 requestID, originalText, voice:Blob?, voiceMimeType?, surroundingText, targetAgentID?; integrity
 comes from the operation and blob digests. New request references are operation IDs. Anchor
-references use new immutable transcript ID/revision and Blob rather than ciphertext identity.
+references use new immutable transcript ID/revision and Blob rather than ciphertext identity. A
+move to another library keeps the revision an anchor was cited at: find the source by its
+transcript ID and Blob digest, which do not change.
 
 Separate state indexes: shows, episode metadata, state/position heads, queue order/head,
 preferences/heads/receipts, notes/tombstones, recording content, transcript versions/selection,
