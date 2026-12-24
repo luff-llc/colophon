@@ -5,7 +5,7 @@
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-		<string>$(AppIdentifierPrefix)works.luff.device</string>
+		<string>$(AppIdentifierPrefix)works.luff.colophon.testapp.device</string>
 	</array>
 </dict>
 </plist>

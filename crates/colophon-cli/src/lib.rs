@@ -31,6 +31,7 @@ pub mod saved;
 pub mod second_key;
 pub mod sessions;
 pub mod state;
+mod tiers;
 pub mod transport;
 mod upgrade;
 pub mod words;

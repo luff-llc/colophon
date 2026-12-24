@@ -26,8 +26,15 @@ pub const DEVICE_DECISIONS: CatalogNamespace = CatalogNamespace {
     kinds_json: include_str!("../../../kinds/library.devices.kinds.json"),
 };
 
+/// From where each part of the library can be opened ([`crate::tier`]), declared when the owner
+/// first lets one be opened beyond its own computer.
+pub const TIERS: CatalogNamespace = CatalogNamespace {
+    namespace: "library.tiers",
+    kinds_json: include_str!("../../../kinds/library.tiers.kinds.json"),
+};
+
 /// Every catalog namespace.
-pub const ALL: [CatalogNamespace; 6] = [
+pub const ALL: [CatalogNamespace; 7] = [
     CatalogNamespace {
         namespace: "connections",
         kinds_json: include_str!("../../../kinds/connections.kinds.json"),
@@ -42,6 +49,7 @@ pub const ALL: [CatalogNamespace; 6] = [
         namespace: "library.purchases",
         kinds_json: include_str!("../../../kinds/library.purchases.kinds.json"),
     },
+    TIERS,
     CatalogNamespace {
         namespace: "reading.projects",
         kinds_json: include_str!("../../../kinds/reading.projects.kinds.json"),
@@ -49,9 +57,9 @@ pub const ALL: [CatalogNamespace; 6] = [
 ];
 
 /// The namespaces a new library declares, the same set the apps' shared flow declares
-/// (`LibraryCatalog.defaultNamespaces` in Swift): every catalog namespace but display names.
+/// (`LibraryCatalog.defaultNamespaces` in Swift): every catalog namespace but display names and tiers.
 pub fn default_namespaces() -> impl Iterator<Item = CatalogNamespace> {
-    ALL.into_iter().filter(|n| *n != DISPLAY_NAMES)
+    ALL.into_iter().filter(|n| *n != DISPLAY_NAMES && *n != TIERS)
 }
 
 /// Look up a catalog namespace by name.
@@ -110,7 +118,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_leave_out_display_names() {
+    fn defaults_leave_out_display_names_and_tiers() {
         let names: Vec<_> = default_namespaces().map(|n| n.namespace).collect();
         assert_eq!(
             names,

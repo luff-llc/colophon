@@ -291,7 +291,7 @@ pub(crate) fn publication_result<T>(env: &mut Env, mut value: Value, result: Cli
     let mut reply = Reply::ok(value);
     if let Err(e) = result {
         env.say(&format!(
-            "Saved on this computer, but not yet at the library's home: {} The next sync sends it.",
+            "Saved on this computer, but the library's home has not confirmed it: {} The next sync sends it if it is missing there.",
             e.detail()
         ));
         reply.value["sync"] = e.to_json();
