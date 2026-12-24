@@ -53,15 +53,32 @@ const ruledAnswers = {
   ruled: (v, w) => settled(v, w, (keys) => law.permits(w, keys, v.target, v.act, v.now)),
   ruledAmend: (v, w) => settled(v, w, (keys) => !!w[v.target] && law.speaks(w, keys, w[v.target].amend)),
 };
+const reading = (text) => {
+  try {
+    law.readLaw(JSON.parse(text));
+    return "law";
+  } catch (error) {
+    if (error instanceof law.Refused && error.code === "newerFormat") return "update";
+    if (error instanceof law.Refused || error instanceof SyntaxError) return "malformed";
+    throw error;
+  }
+};
 let asked = 0;
-for (const line of readFileSync(at(`${model}rules.jsonl`), "utf8").split("\n")) {
-  const v = line && JSON.parse(line);
-  if (!ruledAnswers[v?.kind]) continue;
-  asked += 1;
-  expectSame(line.slice(0, 200), ruledAnswers[v.kind](v, ruled[v.world]), v.expect);
-}
+let [drawn, read] = [undefined, 0]; // the laws the lines after them are about, and the texts read
+for (const file of ["rules.jsonl", "attack.jsonl"])
+  for (const line of readFileSync(at(`${model}${file}`), "utf8").split("\n")) {
+    const v = line && JSON.parse(line);
+    if (v?.kind === "laws") drawn = Object.fromEntries(Object.entries(v.laws).map(([id, l]) => [id, law.readLaw(l)]));
+    if (v?.kind === "lawread") {
+      read += 1;
+      expectSame(line.slice(0, 200), reading(v.text), v.expect);
+    }
+    if (!ruledAnswers[v?.kind]) continue;
+    asked += 1;
+    expectSame(line.slice(0, 200), ruledAnswers[v.kind](v, v.world ? ruled[v.world] : drawn), v.expect);
+  }
 if (asked === 0) wrong.push("no answer about a rule was judged");
-console.log(`rules: ${asked} reference answers judged`);
+console.log(`rules: ${asked} reference answers judged, ${read} texts of laws read`);
 
 // ---- the signed cases -------------------------------------------------------------------------
 /** What this reader answers to a case, compared with what the case says. */
