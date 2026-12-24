@@ -826,7 +826,7 @@ fn longest_chains(headers: &[HeaderInfo], tips: Vec<String>, most: usize) -> Vec
     }
     let mut chains: Vec<_> =
         tips.iter().map(|tip| (lengths.get(tip.as_str()).copied().unwrap_or(0), tip.clone())).collect();
-    chains.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
+    chains.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     chains.truncate(most);
     chains
 }
@@ -871,7 +871,7 @@ pub fn removed_member(
         let longest = longest_chains(&headers, chain_heads(&headers, member, ns), 16);
         chains.extend(longest.into_iter().map(|(length, digest)| (length, ns.to_string(), digest)));
     }
-    chains.sort_by_key(|(length, ..)| std::cmp::Reverse(*length));
+    chains.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| (&a.1, &a.2).cmp(&(&b.1, &b.2))));
     let named = |namespace: &str, digest: &str| json!({"namespace": namespace, "digest": digest});
     let empty = json!({"member": member, "kept": [], "heads": []}).to_string().len();
     let mut room = room.saturating_sub(empty);

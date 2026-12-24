@@ -6161,6 +6161,8 @@ impl Forger {
 #[test]
 fn a_member_that_fills_the_entry_with_chains_is_still_ended() {
     let (mut f, writer) = with_writer();
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
     let mut session = member_session(&f, &writer);
     let real = write_note(&mut session, &mut f.host, "b9", "Real").records;
     let header = real.iter().find(|r| r.path.starts_with("ops/")).unwrap();
@@ -6179,15 +6181,18 @@ fn a_member_that_fills_the_entry_with_chains_is_still_ended() {
     }
     let now = f.account.now_ms();
     f.account.merge(Incoming { objects: Objects::default(), records }, now).unwrap();
-    // By a change of law that takes its grant away.
+    // By a change of law that takes its grant away, and waits. When it is due it still compares
+    // equal to what this device holds.
     let (me, world) = f.account.law_world();
     let mut law = world.law(&me).unwrap().clone();
     law.grants.retain(|g| g.id != writer);
     let me = [f.d.clone()];
-    let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], &me).unwrap();
+    let evidence = f.account.begin_law_evidence(LawChange::Propose(law), vec![], &me).unwrap();
     assert!(evidence.left_out() > 0);
-    let proofs = f.host.vote(&evidence);
-    f.account.begin_law(evidence, proofs).unwrap();
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    f.account.begin_law_enact(&proposal).unwrap();
 
     // And by the act that ends it.
     let evidence = f.account.begin_end_member(&writer, &me).unwrap();
