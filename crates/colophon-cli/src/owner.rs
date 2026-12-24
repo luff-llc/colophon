@@ -3919,6 +3919,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     };
     let (asked_account, controller, together) = parse_owner_request(line)?;
     let parsed = Controller::parse(controller.clone(), "controller")
+        .and_then(|c| colophon_core::v05::names::check_label(c.label()).map(|()| c))
         .map_err(|e| CliError::refused("malformed", &format!("that key request: {e}")))?;
     if !matches!(
         parsed.key().form(),

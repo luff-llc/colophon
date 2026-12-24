@@ -15,6 +15,7 @@ use colophon_core::v05::account::{
 };
 use colophon_core::v05::engine::exchange::{Fault, Method, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
+use colophon_core::v05::names::shown_text;
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
@@ -110,10 +111,10 @@ impl Env {
                     .map_or(0, |d| d.as_millis() as i64)
             }),
             sleep: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
-            diag: Box::new(|line| eprintln!("{line}")),
+            diag: Box::new(|line| eprintln!("{}", shown_text(line))),
             confirm: (interactive && terminal).then(|| -> Confirm {
                 Box::new(|question| {
-                    eprint!("{question}");
+                    eprint!("{}", shown_text(question));
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).is_ok()
                         && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
@@ -121,7 +122,7 @@ impl Env {
             }),
             answer: terminal.then(|| -> Answer {
                 Box::new(|prompt| {
-                    eprint!("{prompt}");
+                    eprint!("{}", shown_text(prompt));
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).ok()?;
                     let line = line.trim().to_string();

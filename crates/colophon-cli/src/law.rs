@@ -435,7 +435,7 @@ pub fn write(
         }
     }
     // A whole set of rules replaces what is there: someone let in after it was looked at would be put out unseen.
-    let seen = s.engine.account().law_revision();
+    let seen = s.engine.account().head();
     let (action, done, approval) = match rest {
         [cmd, file] if cmd == "adopt" || cmd == "propose" => {
             let draft = read_draft(file)?;
@@ -516,10 +516,10 @@ pub fn write(
     };
     let me = [s.id().to_owned()];
     let evidence = send_last_positions(env, &mut s, |s| {
-        if !matches!(action, LawChange::Cancel) && s.engine.account().law_revision() != seen {
+        if !matches!(action, LawChange::Cancel) && s.engine.account().head() != seen {
             return Err(CliError::refused(
                 "conflict",
-                "the library's rules changed while this was prepared: look at them again (`colophon law show`), then repeat this",
+                "the library changed while this was prepared: look at its rules again (`colophon law show`), then repeat this",
             ));
         }
         Ok(s.engine.account().begin_law_evidence(action.clone(), vec![], &me)?)

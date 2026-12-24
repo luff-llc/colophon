@@ -130,6 +130,16 @@ class MediumTest {
             assertContentEquals(byteArrayOf(1), m.read("ops/a.json"), "the rest of the save is written")
             m.write(listOf(MediumWrite("state/x.json", at(10))))
             assertContentEquals(at(10), other.read("state/x.json"))
+            m.write(listOf(MediumWrite("state/x.json", at(12)), MediumWrite("state/x.json", at(11))))
+            assertContentEquals(at(12), m.read("state/x.json"), "nor within one save")
+            if (m is FolderMedium) {
+                // A save that was left unfinished is completed after another session saved a newer position.
+                m.fault = { if (it.startsWith("move:")) throw java.io.IOException("stopped") }
+                assertFailsWith<StorageException.Unavailable> { m.write(listOf(MediumWrite("state/x.json", at(13)))) }
+                m.fault = null
+                java.nio.file.Files.write(File(m.root, "state/x.json").toPath(), at(14))
+                assertContentEquals(at(14), m.read("state/x.json"))
+            }
             if (m is FolderMedium) m.root.deleteRecursively()
         }
     }

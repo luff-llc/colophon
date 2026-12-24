@@ -6,7 +6,9 @@ import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpRequest
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -84,7 +86,8 @@ class RelayJourneyTest {
                 history = history, headQuorum = homeCount).also { devices.add(it) }
             first.session.create()
             first.session.stopSync()
-            assertEquals(SessionPhase.Ready, first.session.phase, first.describe())
+            // A refresh the first exchange asked for may still be running: it ends at Ready.
+            withTimeoutOrNull(10_000) { first.session.state.first { it.phase == SessionPhase.Ready } } ?: fail(first.describe())
             assertEquals(homeCount, first.session.homes.size, "the homes are appointed at creation")
             note(first.session, "a")
             val required = ByteArray(90_000) { (it * 7).toByte() }

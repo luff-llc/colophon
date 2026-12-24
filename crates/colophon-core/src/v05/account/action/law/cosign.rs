@@ -29,6 +29,7 @@ impl LawEvidence {
                 let raw = m["request"].as_str().ok_or_else(|| malformed("a member without a request"))?;
                 let raw = decode_base64(raw, bounds::REQUEST_BODY * 2 + 4_096)?;
                 let request = crate::v05::members::Request::parse(&raw, true)?;
+                crate::v05::names::check_label(&request.label)?;
                 Ok(json!({"member": request.member_id(), "label": request.label, "terms": m["terms"]}))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -46,6 +47,7 @@ impl LawEvidence {
             .iter()
             .map(|k| {
                 let c = crate::v05::descriptor::Controller::parse(k.clone(), "keys[]")?;
+                crate::v05::names::check_label(c.label())?;
                 Ok((c.id(), c.label().to_owned()))
             })
             .collect()

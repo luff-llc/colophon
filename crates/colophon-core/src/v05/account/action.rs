@@ -525,6 +525,7 @@ impl Account {
     /// `member.signing`, within its lifetime.
     fn spend_pairing(&self, request: &[u8], pairing: ConfirmedPairing) -> Result<()> {
         let req = Request::parse(request, true)?;
+        crate::v05::names::check_label(&req.label)?;
         pairing.spend_for_grant(self.d.auth.account(), &req.signing, self.now_ms)
     }
 

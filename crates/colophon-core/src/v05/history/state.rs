@@ -1368,7 +1368,6 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         (1..=200).contains(&label.len()),
         "label must be 1–200 bytes",
     )?;
-    let label = crate::v05::names::shown(&label);
     let ns = o.array("namespaces")?;
     let mut namespaces = Vec::new();
     for n in ns {

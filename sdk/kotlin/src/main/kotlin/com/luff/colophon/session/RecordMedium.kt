@@ -197,7 +197,7 @@ class FolderMedium(val root: File) : RecordMedium {
             try {
                 val journal = control.listFiles() ?: if (Files.notExists(control.toPath())) emptyArray()
                     else throw StorageException.Unavailable("cannot list ${control.path}")
-                journal.filter { it.name.startsWith("commit-") }.sortedBy { it.lastModified() }.forEach { applyCommit(it) }
+                journal.filter { it.name.startsWith("commit-") }.sortedBy { it.lastModified() }.forEach { applyCommit(it, late = true) }
                 staging.listFiles()?.forEach { dir -> if (Files.notExists(File(control, "commit-${dir.name}").toPath())) dir.deleteRecursively() }
                 journal.filter { it.name.startsWith(".commit-") }.forEach { it.delete() }
             } catch (e: StorageException) {
@@ -219,8 +219,9 @@ class FolderMedium(val root: File) : RecordMedium {
     /**
      * Moves a committed batch's staged files into place (idempotent: an entry whose staged file is gone must already be
      * in place with its bytes), then removes the record and the staging directory. A failure leaves both for the next call.
+     * [late]: a batch an earlier call left, so another session may have saved a newer live value since: that one stays.
      */
-    private fun applyCommit(commit: File) {
+    private fun applyCommit(commit: File, late: Boolean = false) {
         val id = commit.name.removePrefix("commit-")
         val dir = File(staging, id)
         for (e in entries(commit)) {
@@ -232,6 +233,7 @@ class FolderMedium(val root: File) : RecordMedium {
                 continue
             }
             fault?.invoke("move:${e.path}")
+            if (late && target.isFile && RecordPaths.isNewer(e.path, Files.readAllBytes(target.toPath()), Files.readAllBytes(staged.toPath()))) continue
             target.parentFile?.mkdirs()
             move(staged, target)
         }
@@ -301,8 +303,8 @@ class FolderMedium(val root: File) : RecordMedium {
                 val existing = if (target.isFile) Files.readAllBytes(target.toPath()) else null
                 if (existing != null && existing.contentEquals(w.bytes)) continue
                 if (existing != null && !RecordPaths.isReplaceable(w.path)) throw StorageException.Conflict(w.path)
-                if (existing != null && RecordPaths.isNewer(w.path, existing, w.bytes)) continue
                 val earlier = changes[w.path]
+                if ((earlier ?: existing)?.let { RecordPaths.isNewer(w.path, it, w.bytes) } == true) continue
                 if (earlier != null && !earlier.contentEquals(w.bytes) && !RecordPaths.isReplaceable(w.path)) throw StorageException.Conflict(w.path)
                 changes[w.path] = w.bytes
             }

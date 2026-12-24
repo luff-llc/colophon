@@ -30,18 +30,30 @@ fn invisible(c: char) -> bool {
         '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// A label as it is shown. It is what another device called itself, and it is read beside what that device asks for:
-/// a line break, a terminal control or a turn of the writing direction in it could hide or restyle the words around
-/// it. Each becomes a space; the signed bytes keep the label as written.
-pub(crate) fn shown(label: &str) -> String {
-    label
-        .chars()
-        .map(|c| match c {
-            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => ' ',
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect()
+/// What a label may not hold where it is shown beside what its device asks for: a line break, a terminal control or a
+/// turn of the writing direction could hide or restyle the words around it.
+fn restyles(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A label as words show it: each such character is a space. The library keeps the label as it was signed.
+pub fn shown(label: &str) -> String {
+    label.chars().map(|c| if restyles(c) { ' ' } else { c }).collect()
+}
+
+/// Text for a terminal, line breaks and tabs kept.
+pub fn shown_text(text: &str) -> String {
+    text.chars().map(|c| if restyles(c) && c != '\n' && c != '\t' { ' ' } else { c }).collect()
+}
+
+/// Refuse a new label that [`shown`] would change. Only for what is being let in: a library that already holds one
+/// still opens.
+pub fn check_label(label: &str) -> Result<()> {
+    if label.chars().any(restyles) {
+        return Err(malformed("a name can't hold line breaks, terminal controls or marks that turn the writing direction"));
+    }
+    Ok(())
 }
 
 /// Normalize input to NFC and reject blank, oversized, control, invisible and compatibility text.
@@ -106,6 +118,9 @@ mod tests {
     fn a_label_is_shown_without_what_could_hide_the_words_beside_it() {
         assert_eq!(super::shown("Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}"), "Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}");
         assert_eq!(super::shown("Phone\u{1b}[2K\r\nreads: nothing\u{202e}"), "Phone [2K  reads: nothing ");
+        assert_eq!(super::shown_text("a\u{1b}[2K\n\tb"), "a [2K\n\tb");
+        assert!(super::check_label("Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}").is_ok());
+        assert!(super::check_label("Phone\nreads: nothing").is_err());
     }
 
     #[test]

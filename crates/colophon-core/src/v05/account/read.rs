@@ -9,6 +9,7 @@ use crate::v05::descriptor::Role;
 use crate::v05::encoding::{bounds, decode_base64};
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{transition_timing, HomeStatus, Objects, State};
+use crate::v05::names::shown;
 use crate::v05::records::{Level, Outcome as Admission, OwedShare, ProposalState};
 use crate::v05::slots::Slot;
 use crate::v05::terms::{Access, RecordsEntry};
@@ -1891,11 +1892,11 @@ impl Account {
         let mut out: BTreeMap<String, String> = st
             .members()
             .iter()
-            .map(|m| (m.request.member_id(), m.request.label.clone()))
+            .map(|m| (m.request.member_id(), shown(&m.request.label)))
             .collect();
         // Approvers too, which are keys of the law and not of the keyring.
         for (id, c) in st.signer_directory() {
-            out.insert(id.clone(), c.label().to_string());
+            out.insert(id.clone(), shown(c.label()));
         }
         out
     }
@@ -1930,10 +1931,10 @@ impl Account {
                 )
                 .ok()?;
                 Some(if terms.serves_home() {
-                    format!("{} keep the library", request.label)
+                    format!("{} keep the library", shown(&request.label))
                 } else {
                     let records = terms.records().unwrap_or_default();
-                    format!("{} {}", request.label, english_access(records))
+                    format!("{} {}", shown(&request.label), english_access(records))
                 })
             })
             .collect();
@@ -1989,12 +1990,12 @@ impl Account {
         let label_of = |id: &str| -> String {
             st.signer_directory()
                 .get(id)
-                .map(|c| c.label().to_string())
+                .map(|c| shown(c.label()))
                 .or_else(|| {
                     st.members()
                         .iter()
                         .find(|m| m.request.member_id() == id)
-                        .map(|m| m.request.label.clone())
+                        .map(|m| shown(&m.request.label))
                 })
                 .unwrap_or_else(|| id.to_string())
         };
@@ -2046,7 +2047,7 @@ impl Account {
                             "granted",
                             format!(
                                 "{who} let {} {}.",
-                                r.label,
+                                shown(&r.label),
                                 english_access(r.terms.records().unwrap_or_default())
                             ),
                         ),
