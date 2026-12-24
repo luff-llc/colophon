@@ -95,6 +95,8 @@ class DeviceApp(
     val siblings: suspend () -> List<DeviceSibling> = { listOf() },
     val homeTransport: HomeTransport? = null,
     val now: () -> Long = { System.currentTimeMillis() },
+    /** The app's version ("1.4"), told to the library's homes with [appName]. */
+    val appVersion: String = "",
 ) {
     val memberLabel: String get() = "$appName on $deviceLabel"
 
@@ -107,7 +109,7 @@ class DeviceApp(
         SessionConfiguration(memberLabel = memberLabel, memberKind = AccountMemberKind.DEVICE, namespaces = namespaces,
             libraryNamespaces = libraryNamespaces, medium = medium, privateDirectory = privateDirectory, keys = memberKeys,
             ownerController = owner, recoveryKeys = recoveryKeys, homes = listOfNotNull(home), createWithoutHome = home == null,
-            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now)
+            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, appName = appName, appVersion = appVersion)
 }
 
 /** What [ColophonDevice.openOwn] found: this app's library open, or this app not let in yet. */
