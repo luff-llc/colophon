@@ -643,12 +643,13 @@ function readMembers(s, items, admits, issued) {
   if (items === undefined) return [];
   need(Array.isArray(items) && items.length > 0, "an empty members is left out");
   const admitted = items.map((item) => {
-    need(isObject(item) && ["request", "terms", "shares"].every((f) => Object.hasOwn(item, f)), "a member");
+    need(isObject(item) && Object.hasOwn(item, "request"), "a member");
     const r = readSigned(embedded(item.request));
     const b = r.body;
     const { points, terms: asked, known } = readAsked(b);
     need(signed(points[0], r.raw, r.signature, "ieee-p1363"), "request", "badSignature");
     need(b.account === s.library, "a request to another library");
+    need(Object.hasOwn(item, "terms") && Object.hasOwn(item, "shares"), "a member");
     const terms = readTerms(item.terms);
     const id = keyId(points[0]);
     const { records: reads, ends } = terms;
