@@ -199,7 +199,13 @@ impl Account {
     ) -> Result<PendingAction> {
         self.require_writable()?;
         let batch = crate::v05::write::records::prepare_widen(
-            &self.writable_objects(), self.now_ms, signers, member, records, &self.d.keys, seed,
+            &self.writable_objects(),
+            self.now_ms,
+            signers,
+            member,
+            records,
+            &self.d.keys,
+            seed,
         )?;
         Ok(self.batch_action("widen", batch))
     }
@@ -668,7 +674,14 @@ impl Account {
         plan: RemoveRotate,
         slots: Vec<Slot>,
     ) -> Result<PendingAction> {
-        let RemoveRotate { new_seed, seal, signers, rule, remove, keep } = plan;
+        let RemoveRotate {
+            new_seed,
+            seal,
+            signers,
+            rule,
+            remove,
+            keep,
+        } = plan;
         let old = self.current_seed()?;
         let previous = old.seal_previous(&new_seed, &mut Entropy::new(seal))?;
         let mut change = Change::remove_controllers(remove, keep).0;

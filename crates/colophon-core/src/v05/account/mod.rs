@@ -156,13 +156,15 @@ mod unlock;
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
-#[cfg(feature = "v5-writers")]
-pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 pub use action::{
     new_key_statement, proven_key, read_offered_key, ActionInfo, CallTarget, Finished, HomeCall,
     LawChange, LawEvidence, PendingAction, SignerChoice, UnprovenKey,
 };
-pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry};
+#[cfg(feature = "v5-writers")]
+pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
+pub use create::{
+    check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry,
+};
 pub use read::Standing;
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
@@ -301,18 +303,30 @@ fn raised_layout(objects: &Objects, digest: &str) -> Option<u64> {
     use crate::v05::encoding::bounds;
     use crate::v05::history::envelope::AuthEnvelope;
     let entry = objects.entries.iter().find_map(|b| {
-        AuthEnvelope::parse(b, bounds::AUTHORITY_BODY, bounds::AUTHORITY_BODY.saturating_mul(2), false)
-            .ok()
-            .filter(|e| e.digest == digest)
+        AuthEnvelope::parse(
+            b,
+            bounds::AUTHORITY_BODY,
+            bounds::AUTHORITY_BODY.saturating_mul(2),
+            false,
+        )
+        .ok()
+        .filter(|e| e.digest == digest)
     })?;
     if entry.value.get("kind").and_then(serde_json::Value::as_str) != Some("activate") {
         return None;
     }
-    let embedded = entry.value.get("transition").and_then(serde_json::Value::as_str)?;
-    let bytes =
-        crate::v05::encoding::decode_base64(embedded, bounds::TRANSITION_ENVELOPE).ok()?;
-    let t = AuthEnvelope::parse(&bytes, bounds::TRANSITION_ENVELOPE, bounds::TRANSITION_ENVELOPE, false)
-        .ok()?;
+    let embedded = entry
+        .value
+        .get("transition")
+        .and_then(serde_json::Value::as_str)?;
+    let bytes = crate::v05::encoding::decode_base64(embedded, bounds::TRANSITION_ENVELOPE).ok()?;
+    let t = AuthEnvelope::parse(
+        &bytes,
+        bounds::TRANSITION_ENVELOPE,
+        bounds::TRANSITION_ENVELOPE,
+        false,
+    )
+    .ok()?;
     t.value
         .get("change")
         .and_then(|c| c.get("layout"))
@@ -633,7 +647,8 @@ fn prune_heads(objects: &mut Objects, state: &crate::v05::history::State, now_ms
         .iter()
         .enumerate()
         .filter(|(i, b)| {
-            b.len() <= crate::v05::calls::MAX_HEAD_ENVELOPE && (settled[*i].is_none() || keep.contains(i))
+            b.len() <= crate::v05::calls::MAX_HEAD_ENVELOPE
+                && (settled[*i].is_none() || keep.contains(i))
         })
         .map(|(_, b)| b.clone())
         .collect();
@@ -870,7 +885,9 @@ impl Account {
         // Pruned at the earlier of this clock and the one the saved state was made at: a head is
         // dropped only when one kept for its claim is usable at both, so a clock set back between
         // two runs never leaves a claim with only heads that are ahead of it.
-        let prune_clock = persisted.checkpoint_clock().map_or(now_ms, |t| t.min(now_ms));
+        let prune_clock = persisted
+            .checkpoint_clock()
+            .map_or(now_ms, |t| t.min(now_ms));
         if prune_heads(&mut all, d.auth.state(), prune_clock) {
             // Derived again from the exact retained objects, never from a checkpoint folded with
             // the heads just dropped; the marks, the high-water mark and the floors are kept.
@@ -1023,10 +1040,12 @@ impl Account {
         // The records move in: on a first load they are the whole library, and a copy would hold it twice.
         let at_new: Vec<usize> = placed.iter().map(|(at, _)| *at).collect();
         drop(placed);
-        let mut placed = at_new.into_iter().zip(fresh.into_iter().map(|i| HeldRecord {
-            path: std::mem::take(&mut new[i].path),
-            bytes: std::mem::take(&mut new[i].bytes),
-        }));
+        let mut placed = at_new
+            .into_iter()
+            .zip(fresh.into_iter().map(|i| HeldRecord {
+                path: std::mem::take(&mut new[i].path),
+                bytes: std::mem::take(&mut new[i].bytes),
+            }));
         if placed.len() <= 16 {
             for (pos, r) in placed {
                 self.records.insert(pos, r);
@@ -1343,7 +1362,9 @@ impl Account {
     /// step and asks to be updated: `newerFormat`.
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {
         if self.stop_seq().is_some() {
-            return Err(crate::v05::Failure::NewerFormat(self.stopped_write_message()));
+            return Err(crate::v05::Failure::NewerFormat(
+                self.stopped_write_message(),
+            ));
         }
         Ok(())
     }
@@ -1410,7 +1431,10 @@ impl Account {
             Some(&self.d.keys),
             self.modules(),
         )?;
-        let (mine, theirs) = (derived::fingerprint(&self.d)?, derived::fingerprint(&fresh)?);
+        let (mine, theirs) = (
+            derived::fingerprint(&self.d)?,
+            derived::fingerprint(&fresh)?,
+        );
         if mine != theirs {
             let part = mine
                 .iter()
@@ -1461,7 +1485,8 @@ impl Account {
                 .checkpoint()
                 .map_err(|e| crate::v05::malformed(e.0))?;
             require(
-                state.get() == overlay_state.get() && admitted == serde_json::to_string(&all).unwrap_or_default(),
+                state.get() == overlay_state.get()
+                    && admitted == serde_json::to_string(&all).unwrap_or_default(),
                 "the live overlay differs from a fold of the merged order",
             )?;
         }
@@ -1517,7 +1542,11 @@ impl Account {
     }
     /// The namespaces folded, each with the number of operations folded.
     pub(crate) fn fold_lengths(&self) -> BTreeMap<String, usize> {
-        self.d.folded.iter().map(|(ns, f)| (ns.clone(), f.fold.order.len())).collect()
+        self.d
+            .folded
+            .iter()
+            .map(|(ns, f)| (ns.clone(), f.fold.order.len()))
+            .collect()
     }
     /// The rolling hash of the first `n` operations a namespace folds, when it folds that many.
     pub(crate) fn fold_prefix(&self, namespace: &str, n: usize) -> Option<[u8; 32]> {
@@ -1574,10 +1603,19 @@ impl Account {
     }
     /// [`Account::merge_live`] for what the device already held (the engine's first read of its
     /// store): taken even when stopped.
-    pub(crate) fn merge_live_held(&mut self, candidates: Vec<HeldRecord>, now_ms: i64) -> Result<Changes> {
+    pub(crate) fn merge_live_held(
+        &mut self,
+        candidates: Vec<HeldRecord>,
+        now_ms: i64,
+    ) -> Result<Changes> {
         self.merge_live_inner(candidates, now_ms, true)
     }
-    fn merge_live_inner(&mut self, candidates: Vec<HeldRecord>, now_ms: i64, held: bool) -> Result<Changes> {
+    fn merge_live_inner(
+        &mut self,
+        candidates: Vec<HeldRecord>,
+        now_ms: i64,
+        held: bool,
+    ) -> Result<Changes> {
         crate::v05::write::check_issued(now_ms)?;
         // A stopped reader admits no live candidate (§1 "A stop"): what arrives now is ignored, not held.
         if !held && self.stop_seq().is_some() {
@@ -2113,9 +2151,14 @@ impl Account {
     /// Refusal handling compares law standing against the prefix the home acknowledged.
     pub(crate) fn authority_prefix(&self, seq: u64) -> Option<crate::v05::history::State> {
         let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
-        crate::v05::history::home::verify_branch(&self.objects, &self.persisted, anchor, self.now_ms)
-            .ok()
-            .filter(|state| state.history().last() == Some(anchor))
+        crate::v05::history::home::verify_branch(
+            &self.objects,
+            &self.persisted,
+            anchor,
+            self.now_ms,
+        )
+        .ok()
+        .filter(|state| state.history().last() == Some(anchor))
     }
     /// The epoch keys this account holds, for the engine's blob and live-state work.
     /// Crate-private: nothing outside the crate can read a key through it.

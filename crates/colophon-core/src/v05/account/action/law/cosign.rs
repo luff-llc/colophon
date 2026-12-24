@@ -1,0 +1,207 @@
+//! A change of law that one key signs and another must sign too, on two computers.
+//!
+//! The first computer signs the statement and sends the change as data
+//! ([`Account::law_change_json`]). The second reads it against its own verified copy of the
+//! library ([`Account::law_change_from`]), so it judges the change itself and signs no more
+//! than it was shown. Both then build the same body: the change says when it was made and at
+//! which head, and a copy of the library that is at another head refuses it.
+use super::{authority, Account, LawChange, LawEvidence};
+use crate::v05::encoding::decode_base64;
+use crate::v05::encoding::bounds;
+use crate::v05::{malformed, require, Result};
+use colophon_law::{file, model};
+use serde_json::{json, Map, Value};
+
+const FIELDS: [&str; 16] = [
+    "account", "seq", "head", "change", "law", "keys", "issued", "accounts", "members", "access",
+    "removed", "retained", "by", "founded", "links", "proofs",
+];
+
+impl LawEvidence {
+    /// What the change carries besides the law, for a host to show: the members it lets in,
+    /// widens and ends, and the writing it closes.
+    pub fn carried_json(&self) -> Result<Value> {
+        let c = &self.carried;
+        let members = c
+            .members
+            .iter()
+            .map(|m| {
+                let raw = m["request"].as_str().ok_or_else(|| malformed("a member without a request"))?;
+                let raw = decode_base64(raw, bounds::REQUEST_BODY * 2 + 4_096)?;
+                let request = crate::v05::members::Request::parse(&raw, true)?;
+                Ok(json!({"member": request.member_id(), "label": request.label, "terms": m["terms"]}))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"members": members, "access": c.access, "removed": c.removed, "retained": c.retained}))
+    }
+
+    /// Descriptors of the keys the change brings in.
+    pub fn keys(&self) -> &[Value] {
+        &self.keys
+    }
+}
+
+impl Account {
+    /// Whether these keys together may make this change.
+    pub fn law_votes_suffice(&self, change: &LawChange, keys: &[String]) -> bool {
+        let st = self.d.auth.state();
+        let (world, law) = (st.world(), st.law_in_force());
+        match change {
+            LawChange::Amend(_) | LawChange::Propose(_) => model::speaks(&world, keys, &law.amend),
+            LawChange::ProposeRecovery(_) => model::speaks(&world, keys, &law.recovery),
+            LawChange::Cancel => {
+                model::speaks(&world, keys, &law.amend) || model::speaks(&world, keys, &law.veto)
+            }
+            LawChange::Admit(name) | LawChange::Act(name) => {
+                st.permits_at(keys, name, self.now_ms)
+            }
+            LawChange::Together(parts) => {
+                let now = u64::try_from(self.now_ms.max(0)).unwrap_or(0) / 1000;
+                parts.iter().all(|(id, act)| model::permits_at(&world, now, keys, id, act))
+            }
+            LawChange::Leave { account, grant } => world.law(account).is_some_and(|law| {
+                law.grants
+                    .iter()
+                    .any(|g| &g.id == grant && model::speaks(&world, keys, &g.holder))
+            }),
+        }
+    }
+
+    /// Whether these keys may sign an entry of this kind now (`revoke`, `keyring`, …).
+    pub fn keys_may(&self, act: &str, keys: &[String]) -> bool {
+        self.d.auth.state().permits_at(keys, act, self.now_ms)
+    }
+
+    /// The device keys any one of which completes this change, beside the keys that signed it.
+    pub fn law_cosigners(&self, evidence: &LawEvidence) -> Vec<String> {
+        let st = self.d.auth.state();
+        st.controller_ids()
+            .into_iter()
+            .filter(|id| {
+                let mut keys = evidence.signers.clone();
+                keys.push(id.clone());
+                !evidence.signers.contains(id)
+                    && st.signer_directory().get(id).is_some_and(|c| c.key().webauthn().is_none())
+                    && st.controller_provisional(id).is_none()
+                    && !st.suspended(id, self.now_ms)
+                    && self.law_votes_suffice(&evidence.change, &keys)
+            })
+            .collect()
+    }
+
+    /// The change as data, for another key to read, judge and sign.
+    pub fn law_change_json(&self, evidence: &LawEvidence) -> Result<Value> {
+        let (seq, head) = self.head();
+        let c = &evidence.carried;
+        let mut out = json!({
+            "account": self.id().as_str(), "seq": seq, "head": head,
+            "keys": evidence.keys, "issued": evidence.issued_ms, "by": evidence.signers[0],
+            "members": c.members, "access": c.access, "removed": c.removed, "retained": c.retained,
+            "founded": c.founded, "links": c.links, "proofs": c.proofs,
+        });
+        out["change"] = json!(match &evidence.change {
+            LawChange::Amend(_) => "amend",
+            LawChange::Propose(_) => "propose",
+            LawChange::ProposeRecovery(_) => "proposeRecovery",
+            LawChange::Cancel => "cancel",
+            LawChange::Admit(_)
+            | LawChange::Act(_)
+            | LawChange::Together(_)
+            | LawChange::Leave { .. } => {
+                return Err(malformed("a named act is signed by itself"))
+            }
+        });
+        if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
+            &evidence.change
+        {
+            out["law"] = file::law_json(law);
+        }
+        out["accounts"] = Value::Object(
+            c.accounts.iter().map(|(id, law)| (id.clone(), file::law_json(law))).collect(),
+        );
+        Ok(out)
+    }
+
+    /// Read such a change against this copy of the library. The statement is made again here,
+    /// from this copy, so what `cosigner` signs is what the change says.
+    pub fn law_change_from(&self, value: &Value, cosigner: &str) -> Result<LawEvidence> {
+        self.require_writable()?;
+        let bad = || malformed("that is not a change of this library's rules");
+        let o: &Map<String, Value> = value.as_object().ok_or_else(bad)?;
+        require(
+            o.keys().all(|k| FIELDS.contains(&k.as_str())),
+            "that change has a part this version does not know",
+        )?;
+        let text = |name: &str| o.get(name).and_then(Value::as_str).ok_or_else(bad);
+        let list = |name: &str| o.get(name).and_then(Value::as_array).cloned().ok_or_else(bad);
+        let law = |v: &Value| file::parse_law(v).map_err(|e| malformed(e.0));
+        require(text("account")? == self.id().as_str(), "that change is for another library")?;
+        let (seq, head) = self.head();
+        require(
+            o.get("seq").and_then(Value::as_u64) == Some(seq) && text("head")? == head,
+            "the library changed since that change was made: make it again",
+        )?;
+        let st = self.d.auth.state();
+        let issued_ms = o.get("issued").and_then(Value::as_i64).ok_or_else(bad)?;
+        require(
+            issued_ms >= st.last_issued_ms() && issued_ms <= self.now_ms.saturating_add(60_000),
+            "that change is dated wrongly: check both computers' clocks",
+        )?;
+        let next = || law(o.get("law").ok_or_else(bad)?);
+        let change = match text("change")? {
+            "amend" => LawChange::Amend(next()?),
+            "propose" => LawChange::Propose(next()?),
+            "proposeRecovery" => LawChange::ProposeRecovery(next()?),
+            "cancel" => LawChange::Cancel,
+            _ => return Err(bad()),
+        };
+        let statement = match &change {
+            LawChange::Amend(law) | LawChange::Propose(law) => authority::statement(st, law),
+            LawChange::ProposeRecovery(law) => authority::recovery_statement(st, law),
+            LawChange::Cancel => authority::cancel_statement(st),
+            _ => return Err(bad()),
+        };
+        let by = text("by")?.to_owned();
+        require(by != cosigner, "this key signed that change already: another owner signs it")?;
+        let mut accounts = std::collections::BTreeMap::new();
+        for (id, v) in o.get("accounts").and_then(Value::as_object).ok_or_else(bad)? {
+            accounts.insert(id.clone(), law(v)?);
+        }
+        let texts = |name: &str| o.get(name).and_then(Value::as_object).ok_or_else(bad);
+        let mut founded = std::collections::BTreeMap::new();
+        for (id, nonce) in texts("founded")? {
+            founded.insert(id.clone(), nonce.as_str().ok_or_else(bad)?.to_owned());
+        }
+        let proofs = texts("proofs")?.iter().map(|(id, v)| (id.clone(), v.clone())).collect();
+        Ok(LawEvidence {
+            change,
+            statement: (&statement).into(),
+            keys: list("keys")?,
+            signers: vec![by, cosigner.to_owned()],
+            issued_ms,
+            revision: st.law_revision(),
+            carried: authority::Carried {
+                accounts,
+                members: list("members")?,
+                access: list("access")?,
+                removed: list("removed")?,
+                retained: list("retained")?,
+                founded,
+                links: list("links")?,
+                proofs,
+            },
+            approved: true,
+            copies: Vec::new(),
+            library: self.id().as_str().to_owned(),
+            prove: st.proves_new_keys(),
+        })
+    }
+
+    /// The namespaces a change takes a reader away from, once it is in force.
+    pub fn law_change_ends_reading(&self, evidence: &LawEvidence) -> Vec<String> {
+        match &evidence.change {
+            LawChange::Amend(law) => self.ended_readers(law, &evidence.carried.accounts),
+            _ => Vec::new(),
+        }
+    }
+}

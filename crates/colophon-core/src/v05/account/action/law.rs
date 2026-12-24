@@ -19,6 +19,8 @@ use colophon_law::{model, Law};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod cosign;
+
 /// What a law entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LawChange {
@@ -176,6 +178,21 @@ impl LawEvidence {
         Ok(self)
     }
 
+    /// Records of this device the change makes durable. They stay here when the change goes to
+    /// another key to sign ([`Self::with_copies`] puts them back).
+    pub fn copies(&self) -> &[HeldRecord] {
+        &self.copies
+    }
+    /// The same change with this device's own records.
+    pub fn with_copies(mut self, copies: Vec<HeldRecord>) -> Self {
+        self.copies = copies;
+        self
+    }
+    /// The laws the change founds (an app's, a machine's), by account id.
+    pub(crate) fn founded(&self) -> &BTreeMap<String, Law> {
+        &self.carried.accounts
+    }
+
     /// The exact bytes every signer signs, in [`Self::signers`] order: a raw key directly
     /// (`r ‖ s`), a passkey or security key as an assertion whose challenge is
     /// [`Self::challenge`], with user verification.
@@ -203,7 +220,10 @@ impl LawEvidence {
 fn signature_proof(signature: &SignatureResult) -> Value {
     authority::proof_json(
         &signature.signature,
-        signature.assertion.as_ref().map(|(a, c)| (a.as_slice(), c.as_slice())),
+        signature
+            .assertion
+            .as_ref()
+            .map(|(a, c)| (a.as_slice(), c.as_slice())),
     )
 }
 
@@ -229,7 +249,9 @@ pub fn proven_key(library: &str, descriptor: &Value, signature: &SignatureResult
 /// The descriptor and the proof of a key offered as [`proven_key`] makes it, the proof checked.
 pub fn read_offered_key(library: &str, offered: &Value) -> Result<(Value, Option<Value>)> {
     let mut descriptor = offered.clone();
-    let proof = descriptor.as_object_mut().and_then(|key| key.remove("proof"));
+    let proof = descriptor
+        .as_object_mut()
+        .and_then(|key| key.remove("proof"));
     let c = Controller::parse(descriptor.clone(), "key")?;
     if let Some(proof) = &proof {
         authority::check_key_proof(library, &descriptor, &c, proof, None)?;
@@ -522,7 +544,9 @@ impl Account {
     ) -> Result<LawEvidence> {
         let st = self.d.auth.state();
         let mut built = self.build_acts(acts, seed)?;
-        if acts.iter().any(|(act, _)| matches!(act.as_str(), "device.remove" | "key.remove")) {
+        if acts.iter().any(|(act, _)| {
+            matches!(act.as_str(), "device.remove" | "key.remove" | "owner.remove")
+        }) {
             st.check_key_removal(&built.law, self.now_ms)?;
         }
         built.keys.splice(0..0, keys);
@@ -551,12 +575,21 @@ impl Account {
             "only member.add and member.access admit",
         )?;
         let st = self.d.auth.state();
-        if model::speaks(&st.world(), signers, &st.law_in_force().amend) {
+        let amend = &st.law_in_force().amend;
+        // An owner who decides with others starts the change, and they complete it.
+        let shares = !st.permits_at(signers, act, self.now_ms)
+            && amend.keys().iter().any(|key| signers.contains(key));
+        if shares || model::speaks(&st.world(), signers, amend) {
             return self.begin_act(act, args, Vec::new(), signers, seed);
         }
         let (_, carried) = self.act_members(act, args, seed, &mut Vec::new())?;
         st.check_admit(act, &carried, signers, self.now_ms.max(st.last_issued_ms()))?;
-        self.law_evidence(LawChange::Admit(act.to_owned()), Vec::new(), signers, carried)
+        self.law_evidence(
+            LawChange::Admit(act.to_owned()),
+            Vec::new(),
+            signers,
+            carried,
+        )
     }
 
     /// What named acts come to against the law in force: the one place an act is built, for
@@ -580,18 +613,20 @@ impl Account {
             // A law that names no places is served by the homes the library has. Naming one
             // would leave the others out, so the first change of a home names them all.
             if act.starts_with("home.") && places::homes(&built.law).is_empty() {
-                built.law = places::homes_named(&built.law, &st.homes_in_order()).map_err(refused)?;
-                let named = args["home"].as_str().is_some_and(|home| {
-                    places::homes(&built.law).iter().any(|h| h == home)
-                });
+                built.law =
+                    places::homes_named(&built.law, &st.homes_in_order()).map_err(refused)?;
+                let named = args["home"]
+                    .as_str()
+                    .is_some_and(|home| places::homes(&built.law).iter().any(|h| h == home));
                 if (act == "home.add" && named)
-                    || (act == "home.main" && places::main_home(&built.law).as_deref() == args["home"].as_str())
+                    || (act == "home.main"
+                        && places::main_home(&built.law).as_deref() == args["home"].as_str())
                 {
                     continue;
                 }
             }
-            let change = named::build(&built.law, st.account().as_str(), act, &args)
-                .map_err(refused)?;
+            let change =
+                named::build(&built.law, st.account().as_str(), act, &args).map_err(refused)?;
             built.law = change.law;
             built.carried.accounts.extend(change.created);
             built.carried.founded.extend(change.nonces);
@@ -627,9 +662,8 @@ impl Account {
                 Ok((json!({"home": id, "admit": true}), carried))
             }
             "member.access" => {
-                let known = |name: &String| {
-                    ["member", "records", "expires"].contains(&name.as_str())
-                };
+                let known =
+                    |name: &String| ["member", "records", "expires"].contains(&name.as_str());
                 require(
                     args.as_object().is_some_and(|o| o.keys().all(known)),
                     "member.access takes \"member\", \"records\" and \"expires\"",
@@ -651,15 +685,17 @@ impl Account {
                             .ok_or_else(|| malformed("member.access: \"expires\" is a date"))?,
                     ),
                 };
-                carried.access.push(crate::v05::write::records::member_access(
-                    &self.writable_objects(),
-                    self.now_ms,
-                    member,
-                    records,
-                    expires,
-                    &self.d.keys,
-                    seed,
-                )?);
+                carried
+                    .access
+                    .push(crate::v05::write::records::member_access(
+                        &self.writable_objects(),
+                        self.now_ms,
+                        member,
+                        records,
+                        expires,
+                        &self.d.keys,
+                        seed,
+                    )?);
                 // A member the law holds to less, or lets in for less long, is let up to what
                 // it is given here.
                 let mut module = json!({ "member": member, "scope": {} });
@@ -700,7 +736,7 @@ impl Account {
             }
             // A key the law does not know yet comes as its descriptor: the entry carries it,
             // and the module is told its id.
-            "device.add" | "passkey.add" | "securityKey.add" | "approver.add"
+            "device.add" | "passkey.add" | "securityKey.add" | "approver.add" | "owner.add"
                 if args["key"].is_object() =>
             {
                 let (descriptor, _) =
@@ -741,17 +777,16 @@ impl Account {
             seed,
         )?;
         let home = parsed.serves_home();
-        require(
-            !home || act == "home.add",
-            "a home is let in with home.add",
-        )?;
+        require(!home || act == "home.add", "a home is let in with home.add")?;
         carried.members.push(member);
         Ok((id, parsed.depth() > 0, home))
     }
 
     /// The law a named act would leave in force, for a preview before anyone signs.
     pub fn act_draft(&self, act: &str, args: &Value) -> Result<Law> {
-        Ok(self.build_acts(&[(act.to_owned(), args.clone())], None)?.law)
+        Ok(self
+            .build_acts(&[(act.to_owned(), args.clone())], None)?
+            .law)
     }
 
     /// The namespaces a named act takes a reader away from. Each needs a new key epoch once
@@ -835,12 +870,13 @@ impl Account {
                 .get(id)
                 .or_else(|| added.get(id))
                 .ok_or_else(|| malformed("a law signer is not in the law's directory"))?;
-            let assertion = sig.assertion.as_ref().map(|(a, c)| {
-                crate::v05::signature::AssertionBytes {
-                    authenticator_data: a,
-                    client_data: c,
-                }
-            });
+            let assertion =
+                sig.assertion
+                    .as_ref()
+                    .map(|(a, c)| crate::v05::signature::AssertionBytes {
+                        authenticator_data: a,
+                        client_data: c,
+                    });
             let checked = crate::v05::signature::verify_authority_signature(
                 c,
                 &statement_bytes,

@@ -18,8 +18,8 @@ use colophon_core::v05::pairing::{
 use colophon_core::v05::signature::verify_raw;
 use colophon_core::v05::slots::{
     answer_with_identity, part_info, plan_rotation, slot_info, validate_self_slot, validate_slots,
-    validate_vault_entry_slots, OpeningInput, OpeningSecret, Part,
-    PrfAssertion, PrfInput, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget,
+    validate_vault_entry_slots, OpeningInput, OpeningSecret, Part, PrfAssertion, PrfInput,
+    PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget,
 };
 use colophon_core::v05::vault::{
     kit_identity, EcdhOutput, PrfOutput, SoftwareIdentity, VaultPublic, VaultSeed, VaultSession,
@@ -338,7 +338,6 @@ fn the_candidate_genesis_sealed_slot_is_reproduced_and_opens() {
     assert_eq!(opened.public().unwrap(), vault);
     locked(open(&slot, &vault, &controllers, &[], 0));
 }
-
 
 #[test]
 fn the_info_strings_are_the_slot_labels() {
@@ -1255,7 +1254,10 @@ fn previous_vault_is_sealed_to_the_new_vault_under_its_label() {
     hkdf::Hkdf::<sha2::Sha256>::new(Some(b"colophon/vault/4"), &[71; 32])
         .expand(b"identity", &mut identity_seed)
         .unwrap();
-    let dh = SoftwareKeys::from_seed(identity_seed).unwrap().agree(&sealed.enc).unwrap();
+    let dh = SoftwareKeys::from_seed(identity_seed)
+        .unwrap()
+        .agree(&sealed.enc)
+        .unwrap();
     let plain = SealedKey {
         enc: sealed.enc.clone(),
         ciphertext: sealed.ciphertext.clone(),
@@ -1520,7 +1522,10 @@ fn the_failure_limiter_gates_sessions_and_records_every_failure() {
     // The ledger keeps its floor and its watch for a corrected clock: an hour after the clock first fell behind (at
     // t0 - 2h above), it re-anchors (a forward mistake must not stay spent); before that hour it stays floored.
     assert!(!back.may_start(t0 - 7_200_000 + 1_800_000));
-    assert_eq!(back.may_start(t0 - 3_600_000), limiter.may_start(t0 - 3_600_000));
+    assert_eq!(
+        back.may_start(t0 - 3_600_000),
+        limiter.may_start(t0 - 3_600_000)
+    );
 }
 
 /// M1: the QR path and the code path are different session types. A code-flow `Joiner` has no

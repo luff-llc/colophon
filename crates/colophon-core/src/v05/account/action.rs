@@ -16,8 +16,6 @@ pub use law::{
 };
 #[cfg(feature = "v5-writers")]
 mod v5;
-#[cfg(feature = "v5-writers")]
-pub use v5::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 use crate::crypto::Entropy;
 use crate::v05::calls::CallConfig;
 use crate::v05::descriptor::{Controller, MemberRule, Role};
@@ -28,25 +26,26 @@ use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::pairing::ConfirmedPairing;
 use crate::v05::records::{EpochKeys, HeldRecord, Level};
-use crate::v05::slots::{
-    PrfInput, PrfRequest, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget,
-};
+use crate::v05::slots::{PrfInput, PrfRequest, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget};
 use crate::v05::vault::VaultSeed;
 use crate::v05::write::authority::{
-    choose_receipts, prepare_end_sessions_by_member, prepare_resolve, prepare_signed,
-    prepare_veto, PendingBatch, TransitionRule, VerifiedObjects, VetoParams,
+    choose_receipts, prepare_end_sessions_by_member, prepare_resolve, prepare_signed, prepare_veto,
+    PendingBatch, TransitionRule, VerifiedObjects, VetoParams,
 };
 use crate::v05::write::calls::{
-    finish_call, finish_home_batch_call, finish_home_call, finish_link, prepare_call, prepare_link, CallSignerSpec, CallSpec, LinkSpec,
-    PreparedCall, PreparedLink,
+    finish_call, finish_home_batch_call, finish_home_call, finish_link, prepare_call, prepare_link,
+    CallSignerSpec, CallSpec, LinkSpec, PreparedCall, PreparedLink,
 };
 use crate::v05::write::records::{
-    prepare_add_namespaces, prepare_rekey, prepare_resolution, NamespaceDeclaration, OperationSpec, PreparedOperation,
+    prepare_add_namespaces, prepare_rekey, prepare_resolution, NamespaceDeclaration, OperationSpec,
+    PreparedOperation,
 };
 use crate::v05::write::{format_date, Kind, SignatureResult, SigningStep};
 use crate::v05::{malformed, require, Failure, Reason, Result};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
+#[cfg(feature = "v5-writers")]
+pub use v5::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 
 /// Facts about a prepared action a host may need to show or follow up on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -141,9 +140,7 @@ struct PrfStage {
 /// What to do with the built slots.
 enum Plan {
     /// A `keyring` entry that appends slots to the current vault.
-    AddSlot {
-        entry_signers: Vec<String>,
-    },
+    AddSlot { entry_signers: Vec<String> },
     /// A vault entry from a new seed.
     VaultEntry {
         new_seed: VaultSeed,
@@ -610,7 +607,11 @@ impl Account {
     /// none: a new epoch where someone who may no longer read still holds the latest
     /// ([`Account::namespaces_to_rekey`]), then the epochs a member is owed. A host calls it
     /// after each sync as an owner. `None` too when these signers may not, or for now cannot.
-    pub fn begin_upkeep(&self, signers: &[String], seed: [u8; 32]) -> Result<Option<PendingAction>> {
+    pub fn begin_upkeep(
+        &self,
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<Option<PendingAction>> {
         let st = self.d.auth.state();
         if self.require_writable().is_err() || self.d.auth.vault_retiring() {
             return Ok(None);
@@ -620,7 +621,7 @@ impl Account {
         if !stale.is_empty() && may("rekey") {
             return self.begin_rekey(&stale, signers, seed).map(Some);
         }
-        if !may("renew") {
+        if !may(st.renew_act(false, signers, self.now_ms)) {
             return Ok(None);
         }
         // Only a device that opened every epoch a member lacks can pass them on.
@@ -630,7 +631,9 @@ impl Account {
             .filter(|owed| !owed.provisional)
             .map(|owed| owed.member)
             .collect();
-        Ok(owed.iter().find_map(|member| self.begin_renew_shares(member, signers, seed).ok()))
+        Ok(owed
+            .iter()
+            .find_map(|member| self.begin_renew_shares(member, signers, seed).ok()))
     }
 
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
@@ -1284,7 +1287,14 @@ impl Account {
         seed: [u8; 32],
     ) -> Result<std::result::Result<PendingAction, crate::model::Denial>> {
         let payload = self.take_back_payload(namespace, source)?;
-        self.prepare_record(namespace, super::take_back::KIND, payload, Level::Write, None, seed)
+        self.prepare_record(
+            namespace,
+            super::take_back::KIND,
+            payload,
+            Level::Write,
+            None,
+            seed,
+        )
     }
 
     fn prepare_record(
@@ -1357,10 +1367,9 @@ impl Account {
                 .map_err(|error| malformed(error.0))?;
         }
         if kind == "colophon.accept" {
-            let targets = crate::v05::records::resolution_targets(
-                &json!({"kind": kind, "payload": payload}),
-            )
-            .ok_or_else(|| malformed("invalid proposal targets"))?;
+            let targets =
+                crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
+                    .ok_or_else(|| malformed("invalid proposal targets"))?;
             self.d.check_acceptance(namespace, &targets)?;
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
@@ -1486,6 +1495,37 @@ impl Account {
         )?;
         let steps = vec![prepared.step().clone()];
         Ok(self.pending_for("link", Work::Link(Box::new(prepared)), steps))
+    }
+
+    /// Check a signed call as the service `audience` would, over the history this account
+    /// holds: possession, audience, window, the signer's and every link's standing now, and that
+    /// it is for `purpose` (another purpose is `refused:outOfScope`). `replay` is the service's
+    /// own store: a call it has seen is refused. A key of the library may call by its law.
+    pub fn check_call(
+        &self,
+        envelope: &[u8],
+        audience: &str,
+        purpose: &str,
+        replay: &mut dyn crate::v05::replay::ReplayStore,
+    ) -> Result<crate::v05::calls::VerifiedCall> {
+        use crate::v05::calls::{verify_call_parsed, CallConfig, ParsedCall};
+        self.refuse_call_if_stopped()?;
+        let parsed = ParsedCall::parse(envelope)?;
+        if parsed.call().audience != audience {
+            return Err(Failure::Refused(Reason::Audience));
+        }
+        if parsed.call().purpose != purpose {
+            return Err(Failure::Refused(Reason::OutOfScope));
+        }
+        let (audiences, purposes) = ([audience.to_owned()], [purpose.to_owned()]);
+        let config = CallConfig {
+            now_ms: self.now_ms,
+            audiences: &audiences,
+            call_origins: &Default::default(),
+            controller_purposes: &purposes,
+            home_endpoints: &[],
+        };
+        verify_call_parsed(parsed, &self.call_view()?, &config, replay)
     }
 
     /// A call (§12.2) signed by this session's key (a member's, a link's key if `links` are

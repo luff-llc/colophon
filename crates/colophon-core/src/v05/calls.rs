@@ -15,11 +15,11 @@
 //! The replay store (§12.4) is read at step 3 and reserved by compare-and-swap only after step
 //! 8, so no refusal reserves; the reservation is left `Pending` for the service.
 use super::descriptor::{Controller, KeyForm, Policy, Role};
-use super::history::{Claim, NotCurrent, State};
 use super::encoding::{
     bounds, canonical, canonical_body, decode_base64, decode_request_id, digest, is_digest, Obj,
 };
 use super::heads::{verify_head, verify_head_ahead, HeadContext};
+use super::history::{Claim, NotCurrent, State};
 use super::ids::{key_id, AccountId};
 use super::members::MemberKind;
 use super::replay::{ReplayKey, ReplayStore, Reservation, MAX_WINDOW_MS};
@@ -291,7 +291,10 @@ type ViewHead<'a> = (u8, bool, u64, i64, String, &'a Vec<u8>);
 /// everything else. The bound is applied only to the view built from held objects, never to
 /// what a home sends.
 fn view_heads(heads: &[Vec<u8>], st: &State, now_ms: i64) -> Vec<Vec<u8>> {
-    let sized: Vec<&Vec<u8>> = heads.iter().filter(|h| h.len() <= MAX_HEAD_ENVELOPE).collect();
+    let sized: Vec<&Vec<u8>> = heads
+        .iter()
+        .filter(|h| h.len() <= MAX_HEAD_ENVELOPE)
+        .collect();
     if sized.len() <= MAX_VIEW_HEADS {
         return sized.into_iter().cloned().collect();
     }
@@ -314,8 +317,16 @@ fn view_heads(heads: &[Vec<u8>], st: &State, now_ms: i64) -> Vec<Vec<u8>> {
             continue;
         };
         let v = &raw.value;
-        let by = v.get("by").and_then(Value::as_str).unwrap_or_default().to_string();
-        let seq = v.get("authority").and_then(|a| a.get("seq")).and_then(Value::as_u64).unwrap_or(0);
+        let by = v
+            .get("by")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let seq = v
+            .get("authority")
+            .and_then(|a| a.get("seq"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let issued = v
             .get("issued")
             .and_then(Value::as_str)
@@ -337,13 +348,18 @@ fn view_heads(heads: &[Vec<u8>], st: &State, now_ms: i64) -> Vec<Vec<u8>> {
     order.sort_by_key(|o| (o.0, std::cmp::Reverse(o.1)));
     let mut bodies: BTreeSet<Vec<u8>> = BTreeSet::new();
     order.retain(|o| {
-        RawEnvelope::parse(o.5, bounds::HEAD_BODY, false).map_or(true, |raw| bodies.insert(raw.body))
+        RawEnvelope::parse(o.5, bounds::HEAD_BODY, false)
+            .map_or(true, |raw| bodies.insert(raw.body))
     });
     // Each current home's best head, accepted or ahead (fresh first, then the highest seq, the
     // newest), comes right after the fork evidence, so no home can crowd out another's.
     let mut best: BTreeMap<String, (bool, u64, i64, usize)> = BTreeMap::new();
     for (i, (class, fresh, seq, issued, by, _)) in order.iter().enumerate() {
-        if *class == 2 && best.get(by).is_none_or(|(f, s, t, _)| (*fresh, *seq, *issued) > (*f, *s, *t)) {
+        if *class == 2
+            && best
+                .get(by)
+                .is_none_or(|(f, s, t, _)| (*fresh, *seq, *issued) > (*f, *s, *t))
+        {
             best.insert(by.clone(), (*fresh, *seq, *issued, i));
         }
     }
@@ -364,7 +380,11 @@ fn view_heads(heads: &[Vec<u8>], st: &State, now_ms: i64) -> Vec<Vec<u8>> {
         }
     }
     order.sort_by_key(|o| (o.0, std::cmp::Reverse((o.1, o.2, o.3, o.5))));
-    let mut chosen: Vec<Vec<u8>> = order.into_iter().take(MAX_VIEW_HEADS).map(|o| o.5.clone()).collect();
+    let mut chosen: Vec<Vec<u8>> = order
+        .into_iter()
+        .take(MAX_VIEW_HEADS)
+        .map(|o| o.5.clone())
+        .collect();
     chosen.sort();
     chosen
 }
@@ -494,24 +514,40 @@ impl AccountView {
         // unresolved conflicts and when either entry is absent from the verified history.
         if verdict.stop.is_none()
             && !verdict.conflicts.is_empty()
-            && objects.heads.iter().filter(|h| h.len() <= MAX_HEAD_ENVELOPE).count() <= MAX_VIEW_HEADS
+            && objects
+                .heads
+                .iter()
+                .filter(|h| h.len() <= MAX_HEAD_ENVELOPE)
+                .count()
+                <= MAX_VIEW_HEADS
         {
             // Look up the branches only when a held head actually differs. The same
             // ancestry rule also applies to two heads above the original conflict.
             let mut entries = None;
             for envelope in &view.v.heads {
-                let Some((seq, digest, _, _)) = head_claim(envelope) else { continue };
-                let Some(winner) = index(seq).ok().and_then(|i| st.history().get(i)) else { continue };
+                let Some((seq, digest, _, _)) = head_claim(envelope) else {
+                    continue;
+                };
+                let Some(winner) = index(seq).ok().and_then(|i| st.history().get(i)) else {
+                    continue;
+                };
                 if winner == &digest {
                     continue;
                 }
                 let entries = entries.get_or_insert_with(|| {
-                    objects.entries.iter()
+                    objects
+                        .entries
+                        .iter()
                         .filter_map(|b| super::history::parse_entry(b).ok())
                         .map(|e| (e.env.digest.clone(), e))
                         .collect()
                 });
-                if super::history::home::displaced_by_rule_1(entries, &verdict.conflicts, &digest, winner) {
+                if super::history::home::displaced_by_rule_1(
+                    entries,
+                    &verdict.conflicts,
+                    &digest,
+                    winner,
+                ) {
                     view.displaced.insert((seq, digest));
                 }
             }
@@ -1120,7 +1156,8 @@ fn evaluate(view: &AccountView, now_ms: i64, signer: bool) -> Result<(u64, Polic
     // The first such signature must be later. A refresh cannot erase a regression.
     // Never count a displaced head towards quorum or recheck a signature in this loop.
     for (by, seq, issued) in displaced {
-        let first = standing.iter()
+        let first = standing
+            .iter()
             .filter(|h| h.by() == by && h.seq() >= seq)
             .map(|h| h.issued_ms())
             .min();
@@ -1453,12 +1490,7 @@ pub fn home_path_serves_history(path: &str) -> bool {
     bare.strip_prefix("/records/").is_some_and(|p| {
         matches!(
             classify(p),
-            Some(
-                Kind::Authority(_)
-                    | Kind::Pending
-                    | Kind::Receipt
-                    | Kind::Head
-            )
+            Some(Kind::Authority(_) | Kind::Pending | Kind::Receipt | Kind::Head)
         )
     })
 }
@@ -1613,7 +1645,16 @@ pub fn check_home_batch_as_signer(
     paths: &[String],
 ) -> Result<()> {
     let mut store = super::replay::MemoryReplayStore::new();
-    home_request_with(Call::parse(envelope)?, view, cfg, &mut store, req, true, paths).map(|_| ())
+    home_request_with(
+        Call::parse(envelope)?,
+        view,
+        cfg,
+        &mut store,
+        req,
+        true,
+        paths,
+    )
+    .map(|_| ())
 }
 
 /// [`verify_home_request`] for `POST /records/batch` serving `paths` (record paths relative to
@@ -1689,9 +1730,12 @@ fn home_request_with(
             route_write: is_route_upkeep(req.method, req.path),
             batch_paths,
             release_copy: req.method == "POST"
-                && req.path.strip_prefix("/release?generation=")
+                && req
+                    .path
+                    .strip_prefix("/release?generation=")
                     .is_some_and(|generation| super::encoding::is_lower_hex(generation, 32)),
-            combined_history: req.method == "GET" && req.path.split('?').next() == Some("/authority"),
+            combined_history: req.method == "GET"
+                && req.path.split('?').next() == Some("/authority"),
             membership: false,
         },
     )
@@ -1721,7 +1765,8 @@ pub(crate) fn member_allows_home_write(
     }
     use super::terms::Access;
     let grants = |ns: &str, needed: Access| {
-        terms.records()
+        terms
+            .records()
             .is_some_and(|rs| rs.iter().any(|e| e.namespace == ns && e.access >= needed))
     };
     !writes.is_empty()
@@ -1748,9 +1793,10 @@ pub(crate) fn controller_allows_call(
     both(&Role::Approve)
         || both(&Role::Control)
         || (both(&Role::Sign)
-            && [at_s, latest]
-                .iter()
-                .all(|c| c.audiences().is_some_and(|a| a.iter().any(|s| s == audience))))
+            && [at_s, latest].iter().all(|c| {
+                c.audiences()
+                    .is_some_and(|a| a.iter().any(|s| s == audience))
+            }))
         || (both(&Role::Recover) && purpose == HISTORY_READ)
 }
 
@@ -1854,28 +1900,43 @@ fn verify_parsed(
     if &v.history[index(*as_of_seq)?] != as_of_digest {
         return Err(refused(Reason::Fork));
     }
-    let combined = view.state.as_deref().filter(|state| {
-        mode.combined_history && state.combined_frozen()
-    });
-    let closed_release = view.state.as_deref().filter(|state| {
-        mode.release_copy && state.is_closed_test_copy()
-    });
+    let combined = view
+        .state
+        .as_deref()
+        .filter(|state| mode.combined_history && state.combined_frozen());
+    let closed_release = view
+        .state
+        .as_deref()
+        .filter(|state| mode.release_copy && state.is_closed_test_copy());
     let (s, policy, behind) = if combined.is_some() {
         // A terminal branch has no current home to sign a fresh head. This exception is
         // restricted to direct member reads of its authority history.
         require_refused(
             call.links.is_empty()
-                && cfg.home_endpoints.iter().any(|endpoint| endpoint == &call.audience)
+                && cfg
+                    .home_endpoints
+                    .iter()
+                    .any(|endpoint| endpoint == &call.audience)
                 && matches!(call.signer, CallSigner::Member(_)),
             Reason::OutOfScope,
         )?;
-        (held, view.policy_at(held).cloned().ok_or_else(|| malformed("missing policy"))?, false)
-    } else if mode.release_copy
-        && (mode.signer || closed_release.is_some())
-    {
+        (
+            held,
+            view.policy_at(held)
+                .cloned()
+                .ok_or_else(|| malformed("missing policy"))?,
+            false,
+        )
+    } else if mode.release_copy && (mode.signer || closed_release.is_some()) {
         // The signer can use its verified history. A frozen library has no fresh head,
         // so its home judges release against the verified terminal history.
-        (held, view.policy_at(held).cloned().ok_or_else(|| malformed("missing policy"))?, false)
+        (
+            held,
+            view.policy_at(held)
+                .cloned()
+                .ok_or_else(|| malformed("missing policy"))?,
+            false,
+        )
     } else {
         evaluate(view, cfg.now_ms, mode.signer)?
     };
@@ -1915,7 +1976,11 @@ fn verify_parsed(
                 let key = state.signer_directory().get(id).ok_or_else(revoked)?;
                 (key, key)
             } else {
-                let vc = v.controllers.iter().find(|c| &c.id == id).ok_or_else(revoked)?;
+                let vc = v
+                    .controllers
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .ok_or_else(revoked)?;
                 match (vc.at(s), vc.latest()) {
                     (Some(at_s), Some(latest)) if !vc.removed_after(s) => (at_s, latest),
                     _ => return Err(revoked()),
@@ -1926,7 +1991,8 @@ fn verify_parsed(
                     view.state.as_deref().is_some_and(|state| {
                         state.can_release_test_copy(id, cfg.now_ms.max(state.last_issued_ms()))
                             && state.test_copy_release_home().is_some_and(|endpoint| {
-                                endpoint.trim_end_matches('/') == call.audience.trim_end_matches('/')
+                                endpoint.trim_end_matches('/')
+                                    == call.audience.trim_end_matches('/')
                             })
                     }),
                     Reason::OutOfScope,
@@ -2013,7 +2079,9 @@ fn verify_parsed(
         }
         CallSigner::Member(id) if combined.is_some() => {
             let state = combined.ok_or_else(revoked)?;
-            state.combined_history_reader(id, cfg.now_ms).ok_or_else(revoked)?;
+            state
+                .combined_history_reader(id, cfg.now_ms)
+                .ok_or_else(revoked)?;
             member = Some(v.members.iter().find(|m| &m.id == id).ok_or_else(revoked)?);
         }
         CallSigner::Member(id) => match member_at_s(view, id, s, cfg.now_ms) {

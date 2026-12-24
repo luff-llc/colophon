@@ -244,7 +244,10 @@ impl Account {
 
     /// Counts and a review token for this signer, verified history and exact publications.
     /// Compare the token again before the first write, even when the counts match.
-    pub fn take_back_review(&self, source_library: &str) -> Result<(BTreeMap<String, usize>, String)> {
+    pub fn take_back_review(
+        &self,
+        source_library: &str,
+    ) -> Result<(BTreeMap<String, usize>, String)> {
         let selected = self.imported_publications(source_library)?;
         let revisions: BTreeMap<_, _> = selected.keys().map(|ns| (ns, self.revision(ns))).collect();
         let review = digest(&canonical(&json!({
@@ -252,7 +255,10 @@ impl Account {
             "identity": self.identity(), "head": self.head(), "revisions": revisions,
             "publications": selected,
         }))?);
-        let counts = selected.into_iter().map(|(ns, set)| (ns, set.len())).collect();
+        let counts = selected
+            .into_iter()
+            .map(|(ns, set)| (ns, set.len()))
+            .collect();
         Ok((counts, review))
     }
 

@@ -8,7 +8,9 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use colophon_core::v05::terms::Access;
-use colophon_core::v06::session::codec::{CellId, EpochKeys, EpochSecret, EpochTable, SessionEpochs};
+use colophon_core::v06::session::codec::{
+    CellId, EpochKeys, EpochSecret, EpochTable, SessionEpochs,
+};
 use colophon_core::v06::session::endpoint::{Clock, Endpoint, EndpointError};
 use colophon_core::v06::session::{Command, Policy};
 use support::*;

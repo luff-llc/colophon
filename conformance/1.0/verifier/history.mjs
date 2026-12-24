@@ -596,6 +596,8 @@ function applyTogether(s, e, statement, world, evidence, now) {
 /** End a grant and whoever was in by it. The law's text and revision stay, and so does what waits. */
 function endGrant(s, grant, removed, seq) {
   const next = { ...s, ended: [...s.ended, grant], members: new Map(s.members) };
+  const homes = (l) => l.grants.filter((g) => g.id.startsWith("home:") && g.acts.includes("home.carry")).length;
+  need(homes(lawOf(next)) === homes(lawOf(s)), "a home's place goes by a change of law");
   const out = [];
   for (let moved = true; moved; ) {
     moved = false;

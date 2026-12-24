@@ -91,7 +91,10 @@ pub fn parse_history_page(body: &[u8]) -> Result<HistoryPage> {
                 bytes.len() <= MAX_ENTRY_BYTES,
                 "a history entry exceeds the authority envelope bound",
             )?;
-            require(receipt(&bytes).is_err(), "a receipt cannot advance the history cursor")?;
+            require(
+                receipt(&bytes).is_err(),
+                "a receipt cannot advance the history cursor",
+            )?;
             Ok(bytes)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -105,7 +108,11 @@ pub fn parse_history_page(body: &[u8]) -> Result<HistoryPage> {
                 Ok(bytes)
             })
             .collect::<Result<Vec<_>>>()?,
-        _ => return Err(malformed("a history page has at most 512 receipts in an array")),
+        _ => {
+            return Err(malformed(
+                "a history page has at most 512 receipts in an array",
+            ))
+        }
     };
     let more = match &v["more"] {
         Value::Bool(b) => *b,
@@ -238,7 +245,8 @@ pub fn verify_at_head(
         return Err(Failure::Refused(Reason::Conflict));
     }
     if state.combined_frozen() {
-        let reader = state.combined_history_reader(&id, now_ms)
+        let reader = state
+            .combined_history_reader(&id, now_ms)
             .ok_or(Failure::Refused(Reason::Revoked))?;
         if reader.request.body != request.body {
             return Err(Failure::Refused(Reason::Conflict));
@@ -344,13 +352,19 @@ pub(crate) fn accept_at_head(
     // The tip is the home's signed head (§13.3), from a current home that serves at `base`.
     let base = base.trim_end_matches('/');
     if allow_combined && state.combined_frozen() {
-        require(state.members().iter().any(|m| {
-            m.home != crate::v05::history::HomeStatus::NotHome
-                && state.combined_history_reader(&m.request.member_id(), now_ms).is_some()
-                && m.request.endpoints.as_ref().is_some_and(|es| {
-                    es.iter().any(|e| e.trim_end_matches('/') == base)
-                })
-        }), "the history does not name this home")?;
+        require(
+            state.members().iter().any(|m| {
+                m.home != crate::v05::history::HomeStatus::NotHome
+                    && state
+                        .combined_history_reader(&m.request.member_id(), now_ms)
+                        .is_some()
+                    && m.request
+                        .endpoints
+                        .as_ref()
+                        .is_some_and(|es| es.iter().any(|e| e.trim_end_matches('/') == base))
+            }),
+            "the history does not name this home",
+        )?;
         // The signed freeze is terminal. A former home can serve the verified history
         // without its own fresh head, and the caller restores it only for an existing member.
         return Ok(AcceptedAtHead {
@@ -391,7 +405,9 @@ pub(crate) fn accept_at_head(
     };
     let max_age = state.keyring().policy.head_max_age();
     if !signed.fresh(now_ms, max_age) {
-        return Err(Failure::Unavailable("the home's signed head is not fresh".into()));
+        return Err(Failure::Unavailable(
+            "the home's signed head is not fresh".into(),
+        ));
     }
     if signed.seq() != tip {
         return Err(Failure::Unavailable(
@@ -504,7 +520,16 @@ pub fn verify_with_passkey(
         signing.len() == 65 && signing[0] == 4,
         "the passkey's signing point is an uncompressed P-256 point",
     )?;
-    let accepted = accept_at_head(account, seq, head, base, signed_head, entries, now_ms, false)?;
+    let accepted = accept_at_head(
+        account,
+        seq,
+        head,
+        base,
+        signed_head,
+        entries,
+        now_ms,
+        false,
+    )?;
     let controllers = current_passkeys(accepted.state()?, now_ms);
     let id = crate::v05::ids::key_id(signing);
     let signer = controllers
@@ -517,6 +542,37 @@ pub fn verify_with_passkey(
         signer,
         controllers,
     })
+}
+
+/// Accept a history read with a library key's own `colophon.history.read` calls (signed by
+/// `signing`, not a passkey): the checks of [`verify_with_passkey`], and then the signer: a key
+/// the history names, in force at the tip, that may sign calls. A limited approver counts, so
+/// the caller asks the opened account what the key may do. A history that does not name the key
+/// yet is [`AtHead::NotAdmitted`].
+#[allow(clippy::too_many_arguments)]
+pub fn verify_with_key(
+    account: &AccountId,
+    seq: u64,
+    head: &str,
+    signing: &[u8],
+    base: &str,
+    signed_head: &[u8],
+    entries: Vec<Vec<u8>>,
+    now_ms: i64,
+) -> Result<AtHead> {
+    use crate::v05::history::{Claim, NotCurrent, Principal};
+    require(seq >= 1, "the given seq is at least 1")?;
+    require(is_digest(head), "the given head is 64 lowercase hex")?;
+    let accepted = accept_at_head(account, seq, head, base, signed_head, entries, now_ms, false)?;
+    let id = crate::v05::ids::key_id(signing);
+    let claim = Claim::CallSigner { suspended_ok: false };
+    match accepted.state()?.current_principal(&id, claim, now_ms) {
+        Ok(Principal::Controller(c)) if c.key().signing() == signing => {}
+        Err(NotCurrent::Absent | NotCurrent::Provisional) => return Ok(AtHead::NotAdmitted),
+        Err(NotCurrent::Expired) => return Err(Failure::Refused(Reason::Expired)),
+        _ => return Err(Failure::Refused(Reason::Revoked)),
+    }
+    accepted.files().map(AtHead::Admitted)
 }
 
 /// Every current WebAuthn controller of `state` at `now_ms`, by ID.
@@ -540,9 +596,9 @@ fn current_passkeys(state: &crate::v05::history::State, now_ms: i64) -> Vec<Pass
             matches!(
                 state.current_principal(
                     &c.id(),
-                    Claim::Controller {
-                        roles: &[],
-                        suspended_ok: false,
+                    // A key the law names only for recovery reads the history too (§13.4).
+                    Claim::CallSigner {
+                        suspended_ok: false
                     },
                     now_ms,
                 ),
@@ -603,8 +659,8 @@ pub fn current_webauthn_controller(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
     use crate::v05::write::calls::{prepare_history_read, HistoryReadSpec, EMPTY_BODY_SHA256};
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
 
     #[test]
     fn page_path_and_parse() {
@@ -625,10 +681,31 @@ mod tests {
     #[test]
     fn size_bounds() {
         assert!(check_history_size(MAX_ENTRIES, MAX_HISTORY_BYTES).is_ok());
-        assert_eq!(check_history_size(MAX_ENTRIES + 1, 0).err().map(|e| e.code()).as_deref(), Some("unavailable"));
-        assert_eq!(check_history_size(1, MAX_HISTORY_BYTES + 1).err().map(|e| e.code()).as_deref(), Some("unavailable"));
-        let big = format!("{{\"entries\":[{{\"p\":\"{}\"}}]}}", "a".repeat(MAX_ENTRY_BYTES));
-        assert_eq!(parse_history_page(big.as_bytes()).err().map(|e| e.code()).as_deref(), Some("malformed"));
+        assert_eq!(
+            check_history_size(MAX_ENTRIES + 1, 0)
+                .err()
+                .map(|e| e.code())
+                .as_deref(),
+            Some("unavailable")
+        );
+        assert_eq!(
+            check_history_size(1, MAX_HISTORY_BYTES + 1)
+                .err()
+                .map(|e| e.code())
+                .as_deref(),
+            Some("unavailable")
+        );
+        let big = format!(
+            "{{\"entries\":[{{\"p\":\"{}\"}}]}}",
+            "a".repeat(MAX_ENTRY_BYTES)
+        );
+        assert_eq!(
+            parse_history_page(big.as_bytes())
+                .err()
+                .map(|e| e.code())
+                .as_deref(),
+            Some("malformed")
+        );
         let entry = vec![b'{'; MAX_ENTRY_BYTES + 1];
         let err = verified(vec![entry], 0).err().map(|e| e.code());
         assert_eq!(err.as_deref(), Some("malformed"));
@@ -637,7 +714,10 @@ mod tests {
     #[test]
     fn empty_body_digest() {
         use sha2::{Digest, Sha256};
-        let hex: String = Sha256::digest(b"").iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = Sha256::digest(b"")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(hex, EMPTY_BODY_SHA256);
     }
 
@@ -687,15 +767,23 @@ mod tests {
         let body = [9u8; 32];
         for high_s in [false, true] {
             let s = a
-                .assertion(&body, "id.example.com", "https://id.example.com", 0x05, high_s)
+                .assertion(
+                    &body,
+                    "id.example.com",
+                    "https://id.example.com",
+                    0x05,
+                    high_s,
+                )
                 .expect("an assertion");
             let ad = &s.assertion.authenticator_data;
             let cd = &s.assertion.client_data;
-            let all = passkey_points(&body, "id.example.com", ad, cd, &s.signature, None).expect("points");
+            let all = passkey_points(&body, "id.example.com", ad, cd, &s.signature, None)
+                .expect("points");
             assert!(all.contains(&point), "the passkey's point is a candidate");
             assert!(all.len() <= 4);
             let id = crate::v05::ids::key_id(&point);
-            let one = passkey_points(&body, "id.example.com", ad, cd, &s.signature, Some(&id)).expect("the point");
+            let one = passkey_points(&body, "id.example.com", ad, cd, &s.signature, Some(&id))
+                .expect("the point");
             assert_eq!(one, vec![point.clone()]);
             let other = "00".repeat(16);
             let code = passkey_points(&body, "id.example.com", ad, cd, &s.signature, Some(&other))
@@ -710,23 +798,68 @@ mod tests {
         let (a, _) = passkey();
         let body = [9u8; 32];
         let s = a
-            .assertion(&body, "id.example.com", "https://id.example.com", 0x05, false)
+            .assertion(
+                &body,
+                "id.example.com",
+                "https://id.example.com",
+                0x05,
+                false,
+            )
             .expect("an assertion");
         let (ad, cd) = (&s.assertion.authenticator_data, &s.assertion.client_data);
         let code = |r: Result<Vec<Vec<u8>>>| r.err().map(|e| e.code());
         // Another relying party, another challenge, no user presence, a broken signature.
-        assert_eq!(code(passkey_points(&body, "evil.example", ad, cd, &s.signature, None)).as_deref(), Some("badSignature"));
-        assert_eq!(code(passkey_points(&[8u8; 32], "id.example.com", ad, cd, &s.signature, None)).as_deref(), Some("badSignature"));
+        assert_eq!(
+            code(passkey_points(
+                &body,
+                "evil.example",
+                ad,
+                cd,
+                &s.signature,
+                None
+            ))
+            .as_deref(),
+            Some("badSignature")
+        );
+        assert_eq!(
+            code(passkey_points(
+                &[8u8; 32],
+                "id.example.com",
+                ad,
+                cd,
+                &s.signature,
+                None
+            ))
+            .as_deref(),
+            Some("badSignature")
+        );
         let absent = a
-            .assertion(&body, "id.example.com", "https://id.example.com", 0x04, false)
+            .assertion(
+                &body,
+                "id.example.com",
+                "https://id.example.com",
+                0x04,
+                false,
+            )
             .expect("an assertion");
         assert_eq!(
-            code(passkey_points(&body, "id.example.com", &absent.assertion.authenticator_data, &absent.assertion.client_data, &absent.signature, None)).as_deref(),
+            code(passkey_points(
+                &body,
+                "id.example.com",
+                &absent.assertion.authenticator_data,
+                &absent.assertion.client_data,
+                &absent.signature,
+                None
+            ))
+            .as_deref(),
             Some("badSignature")
         );
         let mut der = s.signature.clone();
         der.push(0);
-        assert_eq!(code(passkey_points(&body, "id.example.com", ad, cd, &der, None)).as_deref(), Some("badSignature"));
+        assert_eq!(
+            code(passkey_points(&body, "id.example.com", ad, cd, &der, None)).as_deref(),
+            Some("badSignature")
+        );
         // A registration's clientData is not a get.
         let create = crate::v05::encoding::canonical(&serde_json::json!({
             "type": "webauthn.create",
@@ -734,8 +867,21 @@ mod tests {
             "origin": "https://id.example.com",
         }))
         .expect("json");
-        let c = a.sign_bytes(ad.clone(), create.clone(), false).expect("bytes");
-        assert_eq!(code(passkey_points(&body, "id.example.com", ad, &create, &c.signature, None)).as_deref(), Some("badSignature"));
+        let c = a
+            .sign_bytes(ad.clone(), create.clone(), false)
+            .expect("bytes");
+        assert_eq!(
+            code(passkey_points(
+                &body,
+                "id.example.com",
+                ad,
+                &create,
+                &c.signature,
+                None
+            ))
+            .as_deref(),
+            Some("badSignature")
+        );
     }
 
     #[test]
@@ -755,31 +901,65 @@ mod tests {
         };
         let p = prepare_passkey_history_read(&spec).expect("a passkey history read");
         let body: serde_json::Value = serde_json::from_slice(p.step().body()).expect("json");
-        assert_eq!(body["signer"]["controller"], crate::v05::ids::key_id(&point));
+        assert_eq!(
+            body["signer"]["controller"],
+            crate::v05::ids::key_id(&point)
+        );
         assert_eq!(body["purpose"], "colophon.history.read");
         assert_eq!(body["asOf"]["digest"], account.as_str());
-        assert!(p.step().challenge().is_some(), "the step asks for an assertion");
+        assert!(
+            p.step().challenge().is_some(),
+            "the step asks for an assertion"
+        );
         let s = a
-            .assertion(p.step().body(), "id.example.com", "https://id.example.com", 0x05, false)
+            .assertion(
+                p.step().body(),
+                "id.example.com",
+                "https://id.example.com",
+                0x05,
+                false,
+            )
             .expect("an assertion");
-        let raw = SignatureResult { signature: s.signature.clone(), assertion: None };
-        assert!(finish_history_read(&p, &raw).is_err(), "a passkey read needs its assertion");
+        let raw = SignatureResult {
+            signature: s.signature.clone(),
+            assertion: None,
+        };
+        assert!(
+            finish_history_read(&p, &raw).is_err(),
+            "a passkey read needs its assertion"
+        );
         let sig = SignatureResult {
             signature: s.signature,
             assertion: Some((s.assertion.authenticator_data, s.assertion.client_data)),
         };
         let env = finish_history_read(&p, &sig).expect("an envelope");
         let call = crate::v05::calls::Call::parse(&env).expect("a call");
-        assert!(matches!(call.signer, crate::v05::calls::CallSigner::Controller(_)));
+        assert!(matches!(
+            call.signer,
+            crate::v05::calls::CallSigner::Controller(_)
+        ));
         // Possession is checked: an assertion by another key is refused.
-        let other = crate::keys::testing::SyntheticAuthenticator::from_scalar(&[2; 32]).expect("another");
+        let other =
+            crate::keys::testing::SyntheticAuthenticator::from_scalar(&[2; 32]).expect("another");
         let o = other
-            .assertion(p.step().body(), "id.example.com", "https://id.example.com", 0x05, false)
+            .assertion(
+                p.step().body(),
+                "id.example.com",
+                "https://id.example.com",
+                0x05,
+                false,
+            )
             .expect("an assertion");
         let wrong = SignatureResult {
             signature: o.signature,
             assertion: Some((o.assertion.authenticator_data, o.assertion.client_data)),
         };
-        assert_eq!(finish_history_read(&p, &wrong).err().map(|e| e.code()).as_deref(), Some("badSignature"));
+        assert_eq!(
+            finish_history_read(&p, &wrong)
+                .err()
+                .map(|e| e.code())
+                .as_deref(),
+            Some("badSignature")
+        );
     }
 }

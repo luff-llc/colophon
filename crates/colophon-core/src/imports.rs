@@ -1343,7 +1343,9 @@ impl Account {
     /// of its own on the same machine. The home still checks every imported write.
     pub fn combine_import_scope_of(&self, member: &str) -> Vec<String> {
         // Signed terms bound the request. A later member.limit can narrow them further.
-        let Some(current) = self.members().into_iter()
+        let Some(current) = self
+            .members()
+            .into_iter()
             .find(|m| m.member.id == member && m.member.revoked_at.is_none())
         else {
             return Vec::new();
@@ -1382,8 +1384,13 @@ impl Account {
     }
 
     /// The waiting change of law that lets in the key which signed this import request.
-    pub fn pending_combine_import(&self, request: &[u8]) -> Option<crate::v05::account::WaitingLaw> {
-        let member = crate::v05::members::Request::parse(request, false).ok()?.member_id();
+    pub fn pending_combine_import(
+        &self,
+        request: &[u8],
+    ) -> Option<crate::v05::account::WaitingLaw> {
+        let member = crate::v05::members::Request::parse(request, false)
+            .ok()?
+            .member_id();
         self.law_waiting()
             .into_iter()
             .find(|waiting| waiting.admits.iter().any(|(id, _)| *id == member))
@@ -1510,9 +1517,10 @@ impl Account {
             require(
                 op.version == 1
                     && !op.declared
-                    && self.modules().module(&op.namespace).is_some_and(|module| {
-                        module.operation_spec(&op.kind).is_some()
-                    }),
+                    && self
+                        .modules()
+                        .module(&op.namespace)
+                        .is_some_and(|module| module.operation_spec(&op.kind).is_some()),
                 "the kept library needs a supported source kind and version",
             )
         }
@@ -1655,7 +1663,9 @@ impl Account {
             if blob_kind(&op.kind) || op.kind == BATCH_KIND {
                 continue;
             }
-            let Some(id) = op.payload["id"].as_str() else { continue };
+            let Some(id) = op.payload["id"].as_str() else {
+                continue;
+            };
             let category = if op.declared {
                 op.kind.clone()
             } else {
@@ -1679,13 +1689,16 @@ impl Account {
                 // A device's decisions belong to the library it signed them in: never carried, never
                 // counted as left behind.
                 op.namespace != crate::catalog::DEVICE_DECISIONS.namespace
-                    && self.d
-                    .auth
-                    .member(self.identity().id())
-                    .and_then(|member| member.terms.records())
-                    .and_then(|terms| terms.iter().find(|entry| entry.namespace == op.namespace))
-                    .and_then(|entry| entry.kinds.as_ref())
-                    .is_none_or(|kinds| kinds.contains(&op.kind))
+                    && self
+                        .d
+                        .auth
+                        .member(self.identity().id())
+                        .and_then(|member| member.terms.records())
+                        .and_then(|terms| {
+                            terms.iter().find(|entry| entry.namespace == op.namespace)
+                        })
+                        .and_then(|entry| entry.kinds.as_ref())
+                        .is_none_or(|kinds| kinds.contains(&op.kind))
             }),
         )
     }
@@ -1737,7 +1750,11 @@ impl Account {
     }
 
     /// Preview a fresh kept library with the source's current namespace documents.
-    pub fn combine_new_plan(&self, readers: &[&Account], expires: Option<&crate::v05::account::LibraryExpiry>) -> TransferResult<CopyPlan> {
+    pub fn combine_new_plan(
+        &self,
+        readers: &[&Account],
+        expires: Option<&crate::v05::account::LibraryExpiry>,
+    ) -> TransferResult<CopyPlan> {
         self.check_combine_close()?;
         require(
             self.combined_into().is_none(),
@@ -1769,7 +1786,11 @@ impl Account {
     }
 
     /// The CLI and SDK preview of a combine into a new library.
-    pub fn combine_new_preview(&self, readers: &[&Account], expires: Option<&crate::v05::account::LibraryExpiry>) -> TransferResult<Value> {
+    pub fn combine_new_preview(
+        &self,
+        readers: &[&Account],
+        expires: Option<&crate::v05::account::LibraryExpiry>,
+    ) -> TransferResult<Value> {
         let mut value = json!(self.combine_new_plan(readers, expires)?);
         value["operations"] = value["counts"].take();
         value["intoNew"] = json!(true);
@@ -1780,32 +1801,55 @@ impl Account {
     }
 
     fn combine_known_kinds(&self) -> BTreeMap<String, Vec<String>> {
-        self.d.auth.namespaces().iter().filter_map(|space| {
-            let module = self.modules().module(space)?;
-            let kinds = module.cached_operations().iter().map(|operation| operation.name.clone()).collect();
-            Some((space.clone(), kinds))
-        }).collect()
+        self.d
+            .auth
+            .namespaces()
+            .iter()
+            .filter_map(|space| {
+                let module = self.modules().module(space)?;
+                let kinds = module
+                    .cached_operations()
+                    .iter()
+                    .map(|operation| operation.name.clone())
+                    .collect();
+                Some((space.clone(), kinds))
+            })
+            .collect()
     }
 
     // A screen names a library by the name its people gave it (`library.names`), never by the
     // label its first key was made with ("Owner", a device's name): with none, the app names
     // it by the app that made it and when.
     fn combine_source_label(&self, readers: &[&Account]) -> Option<String> {
-        readers.iter().filter(|reader| reader.id() == self.id() && reader.head() == self.head())
+        readers
+            .iter()
+            .filter(|reader| reader.id() == self.id() && reader.head() == self.head())
             .find_map(|reader| reader.library_display_label())
             .or_else(|| self.library_display_label())
     }
 
     fn combine_app_access(&self, kept: Option<&Account>) -> Vec<Value> {
-        self.d.auth.state().members().iter()
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
             .filter(|m| {
                 let id = m.request.member_id();
                 m.request.kind == crate::v05::members::MemberKind::App
                     && m.revoked_seq.is_none()
                     && m.expires_ms.is_none_or(|end| end >= self.now_ms)
-                    && self.d.auth.state().member_granted_at(&id, false, self.now_ms)
+                    && self
+                        .d
+                        .auth
+                        .state()
+                        .member_granted_at(&id, false, self.now_ms)
                     && kept.is_none_or(|into| {
-                        !into.d.auth.state().member_granted_at(&id, false, into.now_ms)
+                        !into
+                            .d
+                            .auth
+                            .state()
+                            .member_granted_at(&id, false, into.now_ms)
                     })
             })
             .map(|m| {
@@ -1930,9 +1974,7 @@ impl Account {
         }
         let app_access = from.combine_app_access(Some(into));
         if !app_access.is_empty() {
-            blockers.insert(
-                "Apps need to ask for access in the kept library.".into(),
-            );
+            blockers.insert("Apps need to ask for access in the kept library.".into());
         }
         let (mut imports, source_operations) = if from.is_combined_frozen() {
             (ImportReport::default(), Vec::new())
@@ -1953,24 +1995,35 @@ impl Account {
         let before = colophon_law::law_keys(into.d.auth.state().law_in_force());
         let after = colophon_law::law_keys(&draft);
         let newly_named = |id: &String| after.contains(id) && !before.contains(id);
-        let key_access = from.controllers().into_iter()
+        let key_access = from
+            .controllers()
+            .into_iter()
             .filter(|key| newly_named(&key.id))
             .map(|key| key.label)
             .collect::<BTreeSet<_>>()
-            .into_iter().collect();
-        let device_access = from.members().into_iter()
-            .filter(|item| item.member.kind == crate::model::MemberKind::Device && newly_named(&item.member.id))
+            .into_iter()
+            .collect();
+        let device_access = from
+            .members()
+            .into_iter()
+            .filter(|item| {
+                item.member.kind == crate::model::MemberKind::Device && newly_named(&item.member.id)
+            })
             .map(|item| item.member.label)
             .collect::<BTreeSet<_>>()
-            .into_iter().collect();
+            .into_iter()
+            .collect();
         Ok(CombinePlan {
             closing_library_name: from.combine_source_label(readers),
             kept_library_name: into.library_display_label(),
             key_access,
             device_access,
-            status: successor
-                .as_ref()
-                .map(|s| format!("Combined into {}", s.label.as_deref().unwrap_or("another library"))),
+            status: successor.as_ref().map(|s| {
+                format!(
+                    "Combined into {}",
+                    s.label.as_deref().unwrap_or("another library")
+                )
+            }),
             open_kept_library: successor
                 .as_ref()
                 .map(|s| format!("{} {}", s.into, s.address)),
@@ -2007,16 +2060,20 @@ impl Account {
             "verify both libraries before closing",
         )?;
         require(
-            !self.d.judgement.records.iter().any(|r| {
-                matches!(r.outcome, Outcome::Held(_) | Outcome::NewerFormat)
-            }),
+            !self
+                .d
+                .judgement
+                .records
+                .iter()
+                .any(|r| matches!(r.outcome, Outcome::Held(_) | Outcome::NewerFormat)),
             "some source records still need to be verified",
         )?;
         use crate::v05::live::LiveVerdict;
         require(
-            !self.live_verdicts().iter().any(|(_, v)| {
-                matches!(v, LiveVerdict::Quarantined(_) | LiveVerdict::Equivocation)
-            }),
+            !self
+                .live_verdicts()
+                .iter()
+                .any(|(_, v)| matches!(v, LiveVerdict::Quarantined(_) | LiveVerdict::Equivocation)),
             "verify the source's latest changes before closing",
         )?;
         let (report, operations) = self.combine_operations(&[self])?;
@@ -2024,7 +2081,10 @@ impl Account {
         let mut revisions = BTreeMap::new();
         for op in operations {
             if let Some(reason) = op.omission {
-                require(reason != "pending proposal has no accepted result", "resolve pending proposals before closing")?;
+                require(
+                    reason != "pending proposal has no accepted result",
+                    "resolve pending proposals before closing",
+                )?;
                 continue;
             }
             let prior = revisions.entry(op.namespace.clone()).or_default();
@@ -2092,7 +2152,8 @@ impl Account {
                 && into.write_denial(ns).is_none()
                 && entry.is_some_and(|e| {
                     e.kinds.as_ref().is_none_or(|kinds| {
-                        kinds.iter().any(|k| k == kind) && (!may_import || kinds.iter().any(|k| k == BATCH_KIND))
+                        kinds.iter().any(|k| k == kind)
+                            && (!may_import || kinds.iter().any(|k| k == BATCH_KIND))
                     })
                 })
                 && into.modules().role_allows(
@@ -2115,16 +2176,18 @@ impl Account {
         });
         source.retain(|op| {
             let admitted = may_write(&op.namespace, &op.kind)
-                && (!may_import || member.is_some_and(|m| m.terms.conditions().is_none())
+                && (!may_import
+                    || member.is_some_and(|m| m.terms.conditions().is_none())
                     || into.d.auth.kinds(&op.namespace).is_none())
                 && (blob_kind(&op.kind)
                     || match into.d.auth.kinds(&op.namespace) {
                         Some(kinds) => op.declared && kinds.get(&op.kind).is_some(),
                         None => {
                             !op.declared
-                                && into.modules().module(&op.namespace).is_some_and(|m| {
-                                    m.operation_spec(&op.kind).is_some()
-                                })
+                                && into
+                                    .modules()
+                                    .module(&op.namespace)
+                                    .is_some_and(|m| m.operation_spec(&op.kind).is_some())
                         }
                     });
             let counts = if admitted {
@@ -2173,12 +2236,31 @@ impl Account {
             && cant_bring_here.is_empty()
             && from.check_aside_copies(into).is_ok();
         let review = digest(&crate::v05::encoding::canonical(&json!([
-            "bring-in", from.id().as_str(), from.identity().id(), from.head(),
-            into.id().as_str(), into.identity().id(), into.head(), spaces,
-            source.iter().map(|op| &op.signed_body_digest).collect::<Vec<_>>(),
-            prepared.writes.iter().map(|(ns, batch)| (ns, &batch.key)).collect::<Vec<_>>(),
-            operations, cant_bring_here, blockers, imports, prepared.conflicts_expected,
-            prepared.already_imported, can_close_source, import_access_namespaces
+            "bring-in",
+            from.id().as_str(),
+            from.identity().id(),
+            from.head(),
+            into.id().as_str(),
+            into.identity().id(),
+            into.head(),
+            spaces,
+            source
+                .iter()
+                .map(|op| &op.signed_body_digest)
+                .collect::<Vec<_>>(),
+            prepared
+                .writes
+                .iter()
+                .map(|(ns, batch)| (ns, &batch.key))
+                .collect::<Vec<_>>(),
+            operations,
+            cant_bring_here,
+            blockers,
+            imports,
+            prepared.conflicts_expected,
+            prepared.already_imported,
+            can_close_source,
+            import_access_namespaces
         ]))?);
         Ok((
             CombinePlan {
@@ -2275,7 +2357,11 @@ impl Account {
                 }
             };
             if mode == ImportMode::BringIn && !self.permits_bring_in_batch(ns, &batch) {
-                *out.excluded.entry(ns.clone()).or_default().entry(op.kind.clone()).or_default() += 1;
+                *out.excluded
+                    .entry(ns.clone())
+                    .or_default()
+                    .entry(op.kind.clone())
+                    .or_default() += 1;
                 revisions.remove(&op.operation_id);
                 continue;
             }
@@ -2377,7 +2463,11 @@ impl Account {
                         state.validate(kind, &projected.payload, &projected.author, controller)
                     {
                         if mode == ImportMode::BringIn {
-                            *out.excluded.entry(ns.clone()).or_default().entry(op.kind.clone()).or_default() += 1;
+                            *out.excluded
+                                .entry(ns.clone())
+                                .or_default()
+                                .entry(op.kind.clone())
+                                .or_default() += 1;
                             revisions.remove(&op.operation_id);
                         } else {
                             ImportReport::issue(&mut report.operation_blockers, op, &detail);
@@ -2471,9 +2561,17 @@ impl Account {
             let (mut report, operations) = from.combine_operations(readers)?;
             let imports = into.plan_writes(&operations, ImportMode::Combine, &mut report);
             report.require_clear()?;
-            Ok(Some((into.id().clone(), source_signer, kept_signer, adoption, report, imports.writes)))
+            Ok(Some((
+                into.id().clone(),
+                source_signer,
+                kept_signer,
+                adoption,
+                report,
+                imports.writes,
+            )))
         })?;
-        let Some((destination, source_signer, kept_signer, adoption, report, writes)) = prepared else {
+        let Some((destination, source_signer, kept_signer, adoption, report, writes)) = prepared
+        else {
             host.publish_source()?;
             return Ok(ImportReport::default());
         };

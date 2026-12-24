@@ -582,7 +582,8 @@ impl Account {
             .get(&1)
             .filter(|_| st.is_v1())
             .and_then(|genesis| {
-                crate::v05::history::keyring::Keyring::parse(genesis.value["keyring"].clone(), 1).ok()
+                crate::v05::history::keyring::Keyring::parse(genesis.value["keyring"].clone(), 1)
+                    .ok()
             })
             .map(|keyring| crate::v05::history::law::derived_law(&keyring, true));
         let mut out = Vec::new();
@@ -596,7 +597,9 @@ impl Account {
                 Some(_) => Some(entry),
             };
             let Some(signed) = signed else { continue };
-            let Ok(after) = colophon_law::file::parse_law(&signed.value["law"]) else { continue };
+            let Ok(after) = colophon_law::file::parse_law(&signed.value["law"]) else {
+                continue;
+            };
             if let Some(before) = law.replace(after.clone()) {
                 out.push(LawStep {
                     seq,
@@ -747,7 +750,11 @@ impl Account {
             if let Some(seq) = wanted.get(&e.digest) {
                 // A recorded change carries no signature of its own: who asked for it did it.
                 let signers = match e.value["operation"].as_str() {
-                    Some("enact") => e.value["by"].as_str().map(str::to_owned).into_iter().collect(),
+                    Some("enact") => e.value["by"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .into_iter()
+                        .collect(),
                     _ => e.signer_ids(),
                 };
                 out.insert(*seq, signers);
@@ -780,7 +787,9 @@ impl Account {
             ) else {
                 continue;
             };
-            let Some(seq) = wanted.get(&e.digest) else { continue };
+            let Some(seq) = wanted.get(&e.digest) else {
+                continue;
+            };
             if let Some(ms) = e
                 .value
                 .get("issued")
@@ -814,7 +823,11 @@ impl Account {
     /// unchanged. This is never a check of current access.
     pub fn renewal_scope(&self, id: &str) -> Option<crate::v05::terms::Terms> {
         let st = self.d.auth.state();
-        let m = st.members().iter().rev().find(|m| m.request.member_id() == id)?;
+        let m = st
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)?;
         if m.revoked_seq.is_some()
             || m.provisional.is_some()
             || m.terms.import()
@@ -830,7 +843,10 @@ impl Account {
                 .filter(|e| declared.contains(&e.namespace))
                 .filter_map(|entry| {
                     let access = self.record_level(id, entry)?;
-                    Some(RecordsEntry { access, ..entry.clone() })
+                    Some(RecordsEntry {
+                        access,
+                        ..entry.clone()
+                    })
                 })
                 .collect();
             scope.replace_records(allowed);
@@ -928,10 +944,21 @@ impl Account {
     /// replaced as a whole on widening. Never drop its limit, or silently turn a
     /// proposal-only operation into a direct write. Only a new collection gets defaults.
     pub fn agent_edit_options(&self, id: &str) -> Vec<RecordsEntry> {
-        let Some(m) = self.d.auth.state().members().iter().rev().find(|m| m.request.member_id() == id)
-        else { return Vec::new() };
+        let Some(m) = self
+            .d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+        else {
+            return Vec::new();
+        };
         if model_kind(&m.request.kind) != crate::model::MemberKind::Agent
-            || m.revoked_seq.is_some() || m.provisional.is_some() || m.terms.import()
+            || m.revoked_seq.is_some()
+            || m.provisional.is_some()
+            || m.terms.import()
         {
             return Vec::new();
         }
@@ -951,11 +978,49 @@ impl Account {
                     }
                 };
                 if !kinds.is_empty() {
-                    options.push(RecordsEntry { namespace: ns.clone(), access, kinds: Some(kinds) });
+                    options.push(RecordsEntry {
+                        namespace: ns.clone(),
+                        access,
+                        kinds: Some(kinds),
+                    });
                 }
             }
         }
         options
+    }
+
+    /// The members in now that came in through the law's grant `id` (a limited approver's), and
+    /// go when it does.
+    pub fn members_through(&self, id: &str) -> Vec<String> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .filter(|m| m.revoked_seq.is_none() && m.expires_ms.is_none_or(|end| self.now_ms <= end))
+            .filter(|m| m.via.as_ref().is_some_and(|via| via.grant == id))
+            .map(|m| m.request.member_id())
+            .collect()
+    }
+
+    /// The services a member was let in to: each audience and its purposes (`*` is any), as its
+    /// signed terms list them.
+    pub fn member_services(&self, id: &str) -> Vec<(String, Vec<String>)> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+            .and_then(|m| m.terms.services())
+            .unwrap_or_default()
+            .iter()
+            .map(|s| {
+                let purposes = s.purposes.clone().unwrap_or_else(|| vec!["*".into()]);
+                (s.audience.clone(), purposes)
+            })
+            .collect()
     }
 
     /// A member's signed record terms: each namespace and the most it was given there (0 read,
@@ -1240,7 +1305,8 @@ impl Account {
                 ("homes", moves_homes(before, after)),
                 (
                     "recovery",
-                    before.recovery != after.recovery || before.recovery_delay != after.recovery_delay,
+                    before.recovery != after.recovery
+                        || before.recovery_delay != after.recovery_delay,
                 ),
             ]
             .into_iter()
@@ -1426,7 +1492,9 @@ impl Account {
 
     /// The saved fold of `namespace` when this member may read it now: the checks [`Account::query`] makes.
     pub(crate) fn readable_saved_fold(&self, namespace: &str) -> Option<&crate::engine::Namespace> {
-        if self.authorize(namespace, Access::Read).is_some() || self.notreadable(namespace).is_some() {
+        if self.authorize(namespace, Access::Read).is_some()
+            || self.notreadable(namespace).is_some()
+        {
             return None;
         }
         self.saved_fold(namespace)
@@ -1435,7 +1503,12 @@ impl Account {
     /// [`Account::query`] over the fold a saved state restored, before the records are loaded: the same access
     /// checks, answered from what this device folded when it saved. `None` when no saved fold was made under the
     /// standing the account holds now (then only a load answers).
-    pub fn query_saved(&self, namespace: &str, name: &str, args: Value) -> Result<Option<Outcome<Value>>> {
+    pub fn query_saved(
+        &self,
+        namespace: &str,
+        name: &str,
+        args: Value,
+    ) -> Result<Option<Outcome<Value>>> {
         if !args.is_object() {
             return Err(crate::v05::malformed("query arguments must be an object"));
         }
@@ -1471,11 +1544,16 @@ impl Account {
             None => &self.d.folded[namespace].fold,
         };
         if namespace == crate::v05::names::NAMESPACE && name == "displayName" {
-            let id = args["id"].as_str().filter(|_| args.as_object().is_some_and(|m| m.len() == 1))
+            let id = args["id"]
+                .as_str()
+                .filter(|_| args.as_object().is_some_and(|m| m.len() == 1))
                 .ok_or_else(|| crate::v05::malformed("displayName needs an id"))?;
-            let record = fold.query("get", &crate::v05::names::record_args())
+            let record = fold
+                .query("get", &crate::v05::names::record_args())
                 .map_err(|e| crate::v05::malformed(e.to_string()))?;
-            return Ok(Outcome::success(json!({"name": crate::v05::names::label(&record, id)})));
+            return Ok(Outcome::success(
+                json!({"name": crate::v05::names::label(&record, id)}),
+            ));
         }
         let answered = fold.query(name, &args);
         match answered {
@@ -1553,7 +1631,10 @@ impl Account {
                 }
             }
             for mut spec in super::tool_call::kind_operation_specs(kinds) {
-                if matches!(spec.name.as_str(), "kinds" | "list" | "get" | "search" | "read") {
+                if matches!(
+                    spec.name.as_str(),
+                    "kinds" | "list" | "get" | "search" | "read"
+                ) {
                     continue;
                 }
                 let Some(effect) = self.operation_effect(ns, &spec.name) else {
@@ -1656,16 +1737,25 @@ impl Account {
             .into_iter()
             .map(|(id, by, issued_ms, v)| {
                 let recovery = v["operation"] == "proposeRecovery";
-                let delay = if recovery { law.recovery_delay } else { law.amend_delay };
+                let delay = if recovery {
+                    law.recovery_delay
+                } else {
+                    law.amend_delay
+                };
                 let list = |name: &str| v[name].as_array().cloned().unwrap_or_default();
                 let requests: Vec<_> = list("members")
                     .iter()
                     .filter_map(|m| {
-                        let raw = decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2 + 4_096).ok()?;
+                        let raw =
+                            decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2 + 4_096)
+                                .ok()?;
                         crate::v05::members::Request::parse(&raw, false).ok()
                     })
                     .collect();
-                let admits = requests.iter().map(|r| (r.member_id(), r.label.clone())).collect();
+                let admits = requests
+                    .iter()
+                    .map(|r| (r.member_id(), r.label.clone()))
+                    .collect();
                 let ids = |name: &str| {
                     list(name)
                         .iter()
@@ -1690,7 +1780,9 @@ impl Account {
                     id,
                     by,
                     issued_ms,
-                    due_ms: issued_ms.saturating_add(i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX)),
+                    due_ms: issued_ms.saturating_add(
+                        i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX),
+                    ),
                     recovery,
                     admits,
                     removes: ids("removed"),
@@ -1698,7 +1790,11 @@ impl Account {
                     adds_keys,
                     drops_keys,
                     homes,
-                    home_endpoints: requests.iter().filter_map(|r| r.endpoints.clone()).flatten().collect(),
+                    home_endpoints: requests
+                        .iter()
+                        .filter_map(|r| r.endpoints.clone())
+                        .flatten()
+                        .collect(),
                 }
             })
             .collect()
@@ -1708,7 +1804,10 @@ impl Account {
     /// library granted them to (see `State::everyday_writes`). A host may leave those open
     /// while it locks everything else: nothing there asks for a person.
     pub fn everyday_writes(&self) -> Vec<String> {
-        self.d.auth.state().everyday_writes(self.me.id(), self.now_ms)
+        self.d
+            .auth
+            .state()
+            .everyday_writes(self.me.id(), self.now_ms)
     }
 
     /// The revision of the law in force: a law entry's statement names it.
@@ -1733,7 +1832,8 @@ impl Account {
             .iter()
             .map(|m| (m.request.member_id(), m.request.label.clone()))
             .collect();
-        for (id, c) in &st.keyring().controllers {
+        // Approvers too, which are keys of the law and not of the keyring.
+        for (id, c) in st.signer_directory() {
             out.insert(id.clone(), c.label().to_string());
         }
         out
@@ -1784,10 +1884,16 @@ impl Account {
             did.push(("keyAdded", format!("added the key {}", added.join(" and "))));
         }
         if !given.is_empty() {
-            did.push(("widened", format!("gave {} more access", given.join(" and "))));
+            did.push((
+                "widened",
+                format!("gave {} more access", given.join(" and ")),
+            ));
         }
         if !removed.is_empty() {
-            did.push(("revoked", format!("ended the access of {}", removed.join(" and "))));
+            did.push((
+                "revoked",
+                format!("ended the access of {}", removed.join(" and ")),
+            ));
         }
         if !list("links").is_empty() {
             did.push(("linked", "linked a member to a person".to_owned()));

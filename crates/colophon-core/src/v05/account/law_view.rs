@@ -127,6 +127,24 @@ impl Account {
         Ok(view)
     }
 
+    /// [`Self::law_preview`] for a change another key made and asks this one to sign.
+    pub fn law_change_preview(&self, evidence: &super::LawEvidence) -> crate::v05::Result<LawView> {
+        use super::LawChange;
+        let (LawChange::Amend(draft) | LawChange::Propose(draft) | LawChange::ProposeRecovery(draft)) =
+            evidence.change()
+        else {
+            return Ok(ok(json!({"cancels": true}), "Calls off every change that is waiting.\n".into()));
+        };
+        let (me, world, law, n) = self.law_parts()?;
+        let mut after = world.clone();
+        after.accounts.extend(evidence.founded().clone());
+        after.accounts.insert(me.clone(), draft.clone());
+        let mut view = preview(&world, &after, &law, draft, &me, &n);
+        view.value["endsWriting"] = self.ends_writing(draft, evidence.founded());
+        view.value["endsReading"] = json!(self.law_change_ends_reading(evidence));
+        Ok(view)
+    }
+
     /// [`Self::law_preview`] for one named act with its arguments, the accounts it founds
     /// (an app, a machine) included, so the preview shows what their keys gain.
     pub fn act_preview(&self, act: &str, args: &serde_json::Value) -> crate::v05::Result<LawView> {
@@ -150,14 +168,18 @@ impl Account {
         // Whether the law holds the act for its delay: nothing follows it until it is enacted.
         // Use the same membership decision as begin_act. A host must collect the
         // departing members' published work before the owner signs their last heads.
-        view.value["endsMembership"] = json!(!self.d.auth.state().members_ended(&built.law, &built.carried.accounts).is_empty());
+        view.value["endsMembership"] = json!(!self
+            .d
+            .auth
+            .state()
+            .members_ended(&built.law, &built.carried.accounts)
+            .is_empty());
         view.value["endsWriting"] = writing;
         view.value["held"] = json!(law.amend_delay > 0);
         view.value["endsReading"] = json!(self.ended_readers(&built.law, created));
         Ok(view)
     }
 }
-
 
 fn show(law: &Law, n: &Labels) -> LawView {
     let mut text = format!("Law at revision {}\n", law.revision);

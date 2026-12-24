@@ -15,7 +15,10 @@ pub struct Assertion {
 }
 impl Assertion {
     fn new(authenticator_data: Vec<u8>, client_data: Vec<u8>) -> Self {
-        Self { authenticator_data, client_data }
+        Self {
+            authenticator_data,
+            client_data,
+        }
     }
 }
 

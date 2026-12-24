@@ -1628,7 +1628,6 @@ fn the_builder_never_makes_a_header_the_verifier_would_not_admit_at_its_own_stat
     let _ = (parse_date("2026-11-11T08:00:00Z"), Reason::Fork);
 }
 
-
 #[test]
 fn no_mangled_header_panics_the_reader_and_none_is_admitted_as_a_different_record() {
     let mut w = World::new(T0 + 120 * SEC);

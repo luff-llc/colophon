@@ -24,9 +24,9 @@ pub use journey::{
     PlanFacts,
 };
 pub use launch::{
-    AppsInLibrary, Arrival, Decisions, Device, DeviceEvent, DeviceFacts, DeviceNote, DeviceState, Effect, LibrarySide,
-    OpenPhase, OpenedLibrary, OtherApps, Owner, PairChoice, PasskeyOutcome, RecordsOnDevice, Removal, Step, SyncResult,
-    Trigger,
+    AppsInLibrary, Arrival, Decisions, Device, DeviceEvent, DeviceFacts, DeviceNote, DeviceState,
+    Effect, LibrarySide, OpenPhase, OpenedLibrary, OtherApps, Owner, PairChoice, PasskeyOutcome,
+    RecordsOnDevice, Removal, Step, SyncResult, Trigger,
 };
 pub use reasons::{Fault, HomeRefusal, Reason, ReasonInfo, StillWorks, WayOn};
 
@@ -69,7 +69,13 @@ pub fn pair_write_json(input: &[u8]) -> Result<Vec<u8>, String> {
         decisions: Decisions,
     }
     let i: In = serde_json::from_slice(input).map_err(|e| format!("pair write: {e}"))?;
-    serde_json::to_vec(&records::pair_write(&i.member, &i.earlier, &i.kept, &i.decisions)).map_err(|e| e.to_string())
+    serde_json::to_vec(&records::pair_write(
+        &i.member,
+        &i.earlier,
+        &i.kept,
+        &i.decisions,
+    ))
+    .map_err(|e| e.to_string())
 }
 
 /// This device's decisions for a pair, over JSON: `{member, earlier, kept, records}` in, [`Decisions`] out.
@@ -82,7 +88,10 @@ pub fn decisions_json(input: &[u8]) -> Result<Vec<u8>, String> {
         records: Vec<records::DeviceRecord>,
     }
     let i: In = serde_json::from_slice(input).map_err(|e| format!("decisions: {e}"))?;
-    serde_json::to_vec(&records::decisions(&i.records, &i.member, &i.earlier, &i.kept)).map_err(|e| e.to_string())
+    serde_json::to_vec(&records::decisions(
+        &i.records, &i.member, &i.earlier, &i.kept,
+    ))
+    .map_err(|e| e.to_string())
 }
 
 /// A home's refusal code to the reason's refusal, as JSON (`"full"`) or `null`.

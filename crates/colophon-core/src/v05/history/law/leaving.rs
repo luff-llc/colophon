@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+const HOME_STAYS: &str = "a home goes by a change of law, which names who orders the entries next";
+
 /// A grant that ended, and the entry that ended it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndedGrant {
@@ -114,9 +116,10 @@ impl State {
     pub(crate) fn leaving_directory(&self) -> Result<BTreeMap<String, Controller>> {
         let mut directory = self.signer_directory().clone();
         for m in self.members.iter().filter(|m| m.revoked_seq.is_none()) {
-            let id = m.request.member_id();
-            if !directory.contains_key(&id) {
-                directory.insert(id, member_key(m)?);
+            if let std::collections::btree_map::Entry::Vacant(free) =
+                directory.entry(m.request.member_id())
+            {
+                free.insert(member_key(m)?);
             }
         }
         Ok(directory)
@@ -214,6 +217,11 @@ impl State {
         let ends = |(account, grant, since)| EndedGrant { account, grant, since, seq };
         next.constitution.left.extend(grants.into_iter().map(ends));
         let me = self.account().as_str();
+        let homes = |law: &Law| colophon_law::modules::places::homes(law);
+        require(
+            homes(&next.standing_law()) == homes(&self.standing_law()),
+            HOME_STAYS,
+        )?;
         let mut ended = Vec::new();
         loop {
             let law = next.standing_law().into_owned();
@@ -225,10 +233,7 @@ impl State {
             });
             let Some(index) = out else { break };
             let member = &mut next.members[index];
-            require(
-                member.home == HomeStatus::NotHome,
-                "a home goes by a change of law, which names who orders the entries next",
-            )?;
+            require(member.home == HomeStatus::NotHome, HOME_STAYS)?;
             member.revoked_seq = Some(seq);
             member.end_sessions.push(seq);
             let id = member.request.member_id();

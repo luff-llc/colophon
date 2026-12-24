@@ -264,9 +264,7 @@ impl Kind {
     pub fn is_recording(&self) -> bool {
         matches!(
             self,
-            Self::Activate { .. }
-                | Self::Vetoed { .. }
-                | Self::Final { .. }
+            Self::Activate { .. } | Self::Vetoed { .. } | Self::Final { .. }
         )
     }
     fn fields(&self) -> Map<String, Value> {
@@ -326,7 +324,11 @@ impl Kind {
                 }
                 put("shares", Value::Array(shares.clone()));
             }
-            Self::Widen { member, records, shares } => {
+            Self::Widen {
+                member,
+                records,
+                shares,
+            } => {
                 put("member", json!(member));
                 put("records", json!(records));
                 put("shares", json!(shares));

@@ -168,6 +168,7 @@ fn kinds_of(list: &[Value], kind: &str) -> usize {
 
 #[test]
 fn a_transition_is_receipted_due_activated_and_final_across_two_homes_at_quorum_2() {
+    before_v1();
     let Some(mut w) = world("quorum2", "public", 2, true) else {
         return;
     };
@@ -311,6 +312,7 @@ fn entry_json_other(all: &[(u64, Value)], seq: u64) -> Value {
 
 #[test]
 fn a_veto_in_time_is_recorded_and_the_transition_never_activates() {
+    before_v1();
     let Some(mut w) = world_with("veto", "public", 1, true, false) else {
         return;
     };
@@ -341,6 +343,7 @@ fn a_veto_in_time_is_recorded_and_the_transition_never_activates() {
 
 #[test]
 fn a_late_transition_is_refused_but_kept_and_served_and_a_forged_one_is_neither() {
+    before_v1();
     let Some(mut w) = world("late", "public", 1, false) else {
         return;
     };
@@ -503,6 +506,7 @@ fn a_head_the_guard_refuses_is_not_signed() {
 
 #[test]
 fn a_restart_in_the_middle_loses_nothing_receipts_nothing_twice_and_the_feed_resumes() {
+    before_v1();
     let Some(mut w) = world("restart", "public", 1, false) else {
         return;
     };
@@ -789,6 +793,7 @@ fn a8_an_entry_in_the_receipts_array_is_malformed_and_storage_follows_state() {
 /// and the peer never received them. Now they are offered again until it takes them.
 #[test]
 fn a10_an_object_a_peer_refused_for_now_is_forwarded_again() {
+    before_v1();
     let Some(mut w) = world_with("a10", "public", 1, true, false) else {
         return;
     };
@@ -844,6 +849,7 @@ fn a11_the_change_feed_is_served_only_to_an_authorized_caller() {
 /// Two honest homes at `headQuorum` 2 append byte-identical `activate`, `final` and `vetoed`.
 #[test]
 fn two_homes_at_quorum_2_append_identical_activate_vetoed_and_final() {
+    before_v1();
     let Some(mut w) = world("identical", "public", 2, true) else {
         return;
     };
@@ -927,6 +933,7 @@ fn two_homes_at_quorum_2_append_identical_activate_vetoed_and_final() {
 /// Each check reads the home's files, not `/head` (a head read settles the home by itself).
 #[test]
 fn time_driven_work_is_done_on_time_while_idle_passes_are_skipped() {
+    before_v1();
     let Some(mut w) = world("on-time", "public", 1, false) else {
         return;
     };

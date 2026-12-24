@@ -86,8 +86,16 @@ impl P1 {
 pub fn part1(o: &mut Out) {
     let controller = A.clone();
     let keyring5 = keyring(
-        vec![ctrl(&controller, &["approve", "control", "recover"], Some("raw 11"), json!({}))],
-        Kr { rt: 1, ..Kr::default() },
+        vec![ctrl(
+            &controller,
+            &["approve", "control", "recover"],
+            Some("raw 11"),
+            json!({}),
+        )],
+        Kr {
+            rt: 1,
+            ..Kr::default()
+        },
     );
 
     let (agent_sign, agent_agree) = (derived("agent/signing"), derived("agent/agreement"));
@@ -100,19 +108,23 @@ pub fn part1(o: &mut Out) {
                          "by": controller.id, "kind": "genesis", "label": "Identity", "namespaces": [], "keyring": keyring5});
     let g_env = envelope(&genesis, &controller);
     let account = sha(&body_of(&g_env));
-    write(o, "identifiers.json", &json!({
-        "description": "0.5 account ID and references (spec §5).",
-        "cases": [{"source": "0.5/account/records/authority/00000001.json",
-                   "accountID": account, "text": format!("colophon:{account}")}],
-        "references": [
-            {"reference": {"account": account}, "expected": "ok"},
-            {"reference": {"account": &account[..32]}, "expected": "malformed",
-             "why": "an account ID is 64 lowercase hexadecimal characters"},
-            {"reference": {"account": account.to_uppercase()}, "expected": "malformed", "why": "uppercase hex"},
-            {"reference": {"account": account, "hints": []}, "expected": "malformed", "why": "hints, when present, is non-empty"},
-            {"reference": {"account": account, "hints": ["http://home.example/v1"]}, "expected": "malformed", "why": "hints are https only"},
-        ],
-    }));
+    write(
+        o,
+        "identifiers.json",
+        &json!({
+            "description": "0.5 account ID and references (spec §5).",
+            "cases": [{"source": "0.5/account/records/authority/00000001.json",
+                       "accountID": account, "text": format!("colophon:{account}")}],
+            "references": [
+                {"reference": {"account": account}, "expected": "ok"},
+                {"reference": {"account": &account[..32]}, "expected": "malformed",
+                 "why": "an account ID is 64 lowercase hexadecimal characters"},
+                {"reference": {"account": account.to_uppercase()}, "expected": "malformed", "why": "uppercase hex"},
+                {"reference": {"account": account, "hints": []}, "expected": "malformed", "why": "hints, when present, is non-empty"},
+                {"reference": {"account": account, "hints": ["http://home.example/v1"]}, "expected": "malformed", "why": "hints are https only"},
+            ],
+        }),
+    );
 
     let agent_request = json!({"protocol": "colophon/request/5", "account": account,
         "member": {"agreement": b64(&agent_agree.point), "signing": b64(&agent_sign.point)},
