@@ -475,8 +475,15 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         val d = key.keyDescriptor()
         worker.addController(ControllerSpec(d, label, roles, d.form == SignForm.WEBAUTHN, null, listOf()), key)
     } }
-    /** Puts a waiting change of law in force once it is due (`notices.waiting`). */
-    suspend fun enactChange(id: String) = syncMutex.withLock { owner { worker.enactChange(id) } }
+    /**
+     * Puts a waiting change of law in force once it is due (`notices.waiting`). It is refused when someone who loses access by it
+     * wrote since it was signed, so it syncs first, and is refused ([SessionError.NotReady]) where it can't. [withoutLateWrites] goes ahead without that, so that they can't hold it off by writing.
+     */
+    suspend fun enactChange(id: String, withoutLateWrites: Boolean = false) =
+        syncMutex.withLock {
+            if (!withoutLateWrites && homesConfigured && !facade { runSync() }) throw worker.syncFirst()
+            owner { worker.enactChange(id, withoutLateWrites) }
+        }
     /** Calls off every waiting change of law. */
     suspend fun cancelChanges() = syncMutex.withLock { owner { worker.cancelChanges() } }
     /**
@@ -497,6 +504,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             val d = a.provider.keyDescriptor()
             ControllerSpec(d, a.label, a.roles, d.form == SignForm.WEBAUTHN, null, listOf()) to a.provider
         }
+        // One of these that is due takes effect in this call, once this device knows what others wrote meanwhile.
+        if (homesConfigured && worker.dueChangeAwaitsSync()) syncNow()
         val outcome = try { val (o, s) = worker.appointHomes(homes, added); apply(s); o }
         catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
         if (homes.isNotEmpty() && !homesConfigured) { homesConfigured = true; set { copy(syncState = HomeSyncState.Idle) } }

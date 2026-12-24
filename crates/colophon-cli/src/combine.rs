@@ -263,6 +263,16 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
                         .is_ok()
             });
         }
+        // An owner's sync may add an entry, as when someone's access ran out: a key synced
+        // before it is behind, and the next preview would not match this one.
+        let newest = source.iter().map(|s| s.engine.account().head().0).max();
+        source.retain_mut(|session| {
+            Some(session.engine.account().head().0) == newest
+                || session
+                    .sync_required(env)
+                    .map_err(|error| env.say(&format!("Skipping a source key: {}", error.detail())))
+                    .is_ok()
+        });
     }
     source
 }

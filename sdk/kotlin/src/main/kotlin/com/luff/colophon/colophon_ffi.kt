@@ -843,6 +843,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_now_playing_projection(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_request_check(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_clock_sample(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_default_policy(
@@ -1473,6 +1475,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_accountpairing_join_qr(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_constructor_accountpairing_relayed_request(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_accountpairing_scan_request(
     ): Int
     external fun uniffi_colophon_ffi_checksum_constructor_pairingfailurelimiter_fresh(
@@ -1998,6 +2002,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_constructor_accountpairing_join_qr(`account`: RustBuffer.ByValue,`e`: RustBuffer.ByValue,`nb`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_constructor_accountpairing_relayed_request(`account`: RustBuffer.ByValue,`request`: RustBuffer.ByValue,`limiter`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_constructor_accountpairing_scan_request(`account`: RustBuffer.ByValue,`request`: RustBuffer.ByValue,`limiter`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountpairing_abandon(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2248,6 +2254,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_now_playing_projection(`bytes`: RustBuffer.ByValue,`nowMs`: Long,`offsetMs`: Long,`errorMs`: Long,`sampleAgeMs`: Long,`maximumProjectionMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_request_check(`request`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_session_clock_sample(`now`: Long,`t`: Long,`echo`: Long,`hold`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_session_default_policy(uniffi_out_err: UniffiRustCallStatus, 
@@ -2480,6 +2488,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_projection() and 0xFFFF) != 43322) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_request_check() and 0xFFFF) != 21044) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_session_clock_sample() and 0xFFFF) != 26025) {
@@ -3175,7 +3186,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountpairing_confirm() and 0xFFFF) != 36711) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountpairing_digits() and 0xFFFF) != 52369) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountpairing_digits() and 0xFFFF) != 30005) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountpairing_qr_payload() and 0xFFFF) != 12334) {
@@ -3425,6 +3436,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountpairing_join_qr() and 0xFFFF) != 17885) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_constructor_accountpairing_relayed_request() and 0xFFFF) != 32816) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_constructor_accountpairing_scan_request() and 0xFFFF) != 60272) {
@@ -9463,7 +9477,8 @@ public interface AccountPairingInterface {
     fun `confirm`()
     
     /**
-     * The six digits both devices must show the person to compare.
+     * What both devices must show the person to compare: six digits, or the check of a relayed
+     * request (`account_request_check`).
      */
     fun `digits`(): kotlin.String
     
@@ -9662,7 +9677,8 @@ open class AccountPairing: Disposable, AutoCloseable, AccountPairingInterface
 
     
     /**
-     * The six digits both devices must show the person to compare.
+     * What both devices must show the person to compare: six digits, or the check of a relayed
+     * request (`account_request_check`).
      */
     @Throws(AccountException::class)override fun `digits`(): kotlin.String {
             return FfiConverterString.lift(
@@ -9866,6 +9882,27 @@ open class AccountPairing: Disposable, AutoCloseable, AccountPairingInterface
         FfiConverterString.lower(`account`),
         FfiConverterByteArray.lower(`e`),
         FfiConverterByteArray.lower(`nb`),_status)
+}
+    )
+    }
+    
+
+        
+    /**
+     * The existing device got a membership request that someone else carried: a home's meeting
+     * place, its list of requests, a message. `digits` is its check, which the joining device
+     * shows too (`account_request_check`); `confirm` it only when the person says they match.
+     */
+    @Throws(AccountException::class) fun `relayedRequest`(`account`: kotlin.String, `request`: kotlin.ByteArray, `limiter`: PairingFailureLimiter, `nowMs`: kotlin.Long): AccountPairing {
+            return FfiConverterTypeAccountPairing.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_constructor_accountpairing_relayed_request(
+    
+        
+        FfiConverterString.lower(`account`),
+        FfiConverterByteArray.lower(`request`),
+        FfiConverterTypePairingFailureLimiter.lower(`limiter`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     )
     }
@@ -26522,6 +26559,24 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         FfiConverterLong.lower(`errorMs`),
         FfiConverterLong.lower(`sampleAgeMs`),
         FfiConverterLong.lower(`maximumProjectionMs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * What a joining device shows beside its own membership request, for the person to compare with
+         * what the approving device shows (`AccountPairing.relayed_request`): twelve characters in three
+         * groups, such as `K7QF 9M2T XC4D`. It opens the library only once they say the two are the same.
+         * `request` is the request as it was sent, and names the library.
+         */
+    @Throws(AccountException::class) fun `accountRequestCheck`(`request`: kotlin.ByteArray): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_request_check(
+    
+        
+        FfiConverterByteArray.lower(`request`),_status)
 }
     )
     }

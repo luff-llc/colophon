@@ -64,7 +64,7 @@ pub fn check_name(id: &str) -> Result<(), FileError> {
 /// JSON of `{"domain":"colophon-law/account/v1","law":<founding law>,"nonce":<nonce>}`.
 pub fn account_id(founding: &Law, nonce: &str) -> AccountId {
     let j = json!({"domain": "colophon-law/account/v1", "law": crate::file::law_json_normal(founding), "nonce": nonce});
-    format!("a{}", evidence::digest(j.to_string().as_bytes()))
+    format!("a{}", evidence::digest(evidence::canonical(&j).as_bytes()))
 }
 
 /// A key's id: "k" and the SHA-256, in hex, of its compressed SEC1 public key (base64 text).

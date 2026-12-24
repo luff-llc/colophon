@@ -104,8 +104,10 @@
       "0aa39099fb12a53bd14e2421e99c4761"
     ],
     "owned": {},
-    "result": "held",
-    "setAside": {},
+    "result": "ok",
+    "setAside": {
+      "e171a2bd1649fc6a5b3d1ac0afa5fb16f4474474d03737dc36e74ad3daab76ba": "malformed"
+    },
     "waiting": [
       "b0f74a76980ff8cc31092dc036fd7ef357ffef62ba094780ceaa4260fcd31cf1"
     ]
@@ -117,6 +119,6 @@
       "signature": "cKPlLZsG5Z89Kqk99FVKBjKlDmEC1yYqq2Uq6Rq0dBALG/yUwpO1piqvjqRSV5jR8gfddK6x/Pou6xQJQhzq3w=="
     }
   ],
-  "rule": "Without the ordering home's signed recording inside 300 s of the entry, or before its time, an enactment is held: not refused, and not applied.",
+  "rule": "Without the ordering home's signed recording inside 300 s of the entry, or before its time, an enactment does nothing. Nobody signs one, so it stops nothing either: it is set aside until the recording is there and the clock has come to its date.",
   "title": "The wait is over only at a later clock"
 }

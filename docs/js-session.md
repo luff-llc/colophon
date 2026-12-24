@@ -285,8 +285,10 @@ state for host extensions; routes are not a 0.5 requirement.
 
 Every change of keys, homes, access and imports is one change of law, signed once by the owner's key. It takes effect at
 once unless the library's law has a delay. Then it is a `WaitingChange`: `dueMs` says when it may take effect, the
-session that signed it puts it in force once it is due, `enactChange(id)` does so from any device, and
-`cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
+session that signed it puts it in force once it is due, `enactChange(id)` does so from any device
+(`{ withoutLateWrites: true }` when someone who loses access by it wrote since it was signed, to go ahead without that), and
+`cancelChanges()` calls off everything that waits. Unless told to go ahead, finishing one waits for a sync with every home
+that began after it was due, and is refused with `notReady` where there was none. `acknowledgeActivation` marks one change seen and never calls it off.
 A library from before 1.0 may still hold a pending transition: `notices.pending` lists it and `veto` stops it.
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.

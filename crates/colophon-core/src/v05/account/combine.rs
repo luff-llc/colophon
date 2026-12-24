@@ -95,7 +95,7 @@ impl Account {
     }
 
     pub(super) fn combine_draft(&self, into: &Account, labels: &[String]) -> Result<Law> {
-        let left = self.d.auth.state().law_in_force();
+        let left = self.d.auth.state().standing_law();
         let mut draft = into.d.auth.state().law_in_force().clone();
         let mut names = self.key_labels();
         names.extend(self.controllers().into_iter().map(|c| (c.id, c.label)));

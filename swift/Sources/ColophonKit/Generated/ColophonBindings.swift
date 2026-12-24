@@ -4509,7 +4509,8 @@ public protocol AccountPairingProtocol: AnyObject, Sendable {
     func confirm() throws 
     
     /**
-     * The six digits both devices must show the person to compare.
+     * What both devices must show the person to compare: six digits, or the check of a relayed
+     * request (`account_request_check`).
      */
     func digits() throws  -> String
     
@@ -4662,6 +4663,23 @@ public static func joinQr(account: String, e: Data, nb: Data)throws  -> AccountP
 }
     
     /**
+     * The existing device got a membership request that someone else carried: a home's meeting
+     * place, its list of requests, a message. `digits` is its check, which the joining device
+     * shows too (`account_request_check`); `confirm` it only when the person says they match.
+     */
+public static func relayedRequest(account: String, request: Data, limiter: PairingFailureLimiter, nowMs: Int64)throws  -> AccountPairing  {
+    return try  FfiConverterTypeAccountPairing_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_constructor_accountpairing_relayed_request(
+        FfiConverterString.lower(account),
+        FfiConverterData.lower(request),
+        FfiConverterTypePairingFailureLimiter_lower(limiter),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The existing device scanned a membership request from the joining device's screen
      * (§7.3, §7a): the request must verify and name `account`; the pairing is then confirmed
      * for its `member.signing` and may approve that one request. The host attests the scan.
@@ -4720,7 +4738,8 @@ open func confirm()throws   {try rustCallWithError(FfiConverterTypeAccountError_
 }
     
     /**
-     * The six digits both devices must show the person to compare.
+     * What both devices must show the person to compare: six digits, or the check of a relayed
+     * request (`account_request_check`).
      */
 open func digits()throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -22800,6 +22819,20 @@ public func nowPlayingProjection(bytes: Data, nowMs: Int64, offsetMs: Int64, err
 })
 }
 /**
+ * What a joining device shows beside its own membership request, for the person to compare with
+ * what the approving device shows (`AccountPairing.relayed_request`): twelve characters in three
+ * groups, such as `K7QF 9M2T XC4D`. It opens the library only once they say the two are the same.
+ * `request` is the request as it was sent, and names the library.
+ */
+public func accountRequestCheck(request: Data)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_request_check(
+        FfiConverterData.lower(request),uniffiCallStatus
+    )
+})
+}
+/**
  * The §S7 sample of one `pong` (`rtt = max(0, (now - echo) - hold)`, `offset = t - now +
  * floor(rtt / 2)`, `error = ceil(rtt / 2)`), as the machine computes it.
  */
@@ -23223,6 +23256,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_now_playing_projection() != 43322) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_request_check() != 21044) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_session_clock_sample() != 26025) {
@@ -23918,7 +23954,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountpairing_confirm() != 36711) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountpairing_digits() != 52369) {
+    if (uniffi_colophon_ffi_checksum_method_accountpairing_digits() != 30005) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountpairing_qr_payload() != 12334) {
@@ -24168,6 +24204,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_constructor_accountpairing_join_qr() != 17885) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_constructor_accountpairing_relayed_request() != 32816) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_constructor_accountpairing_scan_request() != 60272) {

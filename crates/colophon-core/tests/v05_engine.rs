@@ -1926,6 +1926,7 @@ fn grants_requests_and_principals() {
     let known: BTreeSet<Vec<u8>> = BTreeSet::new();
     let ns = vec!["notes".to_string()];
     let ctx = GrantContext {
+        complete: true,
         account: &account,
         issued_ms: parse_date("2026-11-11T08:00:01Z").unwrap(),
         namespaces: &ns,
@@ -2052,6 +2053,19 @@ fn admission_lows() {
     );
     assert_eq!(
         admit_opened(&json!({"kind":"addNote","payload":{"amount":6}}), entry, &t),
+        Admission::Refused(Reason::OutOfScope)
+    );
+    // An import batch carries no record its writer could not have written alone.
+    let t = Terms::parse(json!({"records":[{"namespace":"notes","access":"write","kinds":["addNote","colophon.importBatch"]}]}), TermsKind::Member).unwrap();
+    let entry = &t.records().unwrap()[0];
+    let batch = |kinds: &[&str]| {
+        let children: Vec<Value> =
+            kinds.iter().map(|k| json!({"kind": k, "payload": {}})).collect();
+        json!({"kind":"colophon.importBatch","payload":{"children": children}})
+    };
+    assert_eq!(admit_opened(&batch(&["addNote", "addNote"]), entry, &t), Admission::Admitted);
+    assert_eq!(
+        admit_opened(&batch(&["addNote", "delete"]), entry, &t),
         Admission::Refused(Reason::OutOfScope)
     );
     let u = Terms::parse(

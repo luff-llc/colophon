@@ -1,23 +1,7 @@
 {
   "format": "1.0",
   "state": "candidate",
-  "open": [
-    {
-      "id": "old-libraries-upgraded",
-      "waitsFor": "Build the library upgrade tool",
-      "what": "The reader of libraries founded before 1.0 leaves once no library needs it."
-    },
-    {
-      "id": "joint-act-and-leave",
-      "waitsFor": "Merge and extend the constitution model",
-      "what": "Two added statement shapes: an act that needs several accounts (parts) and a holder ending its own grant (leave)."
-    },
-    {
-      "id": "epoch-key-sharers",
-      "waitsFor": "Write and freeze the 1.0 format",
-      "what": "A signed case for who may make or share an epoch key: a reader that holds the epoch, signing the whole step."
-    }
-  ],
+  "open": [],
   "markers": {
     "colophon-cli/key/1": "local",
     "colophon-cli/key/2": "local",
@@ -28,7 +12,7 @@
     "colophon-law/key/v1": "signed",
     "colophon-law/v1": "signed",
     "colophon/agent/1": "local",
-    "colophon/authority/5": "retiring",
+    "colophon/authority/5": "earlier",
     "colophon/authority/6": "signed",
     "colophon/blob/1": "carried",
     "colophon/call/5": "signed",
@@ -36,6 +20,7 @@
     "colophon/copy/1": "signed",
     "colophon/engine-checkpoint/5": "local",
     "colophon/entropy/3": "derived",
+    "colophon/epoch-check/1": "derived",
     "colophon/epoch/3": "derived",
     "colophon/equivocation/5": "signed",
     "colophon/head/5": "signed",
@@ -61,6 +46,7 @@
     "colophon/reading.saved/source/1": "derived",
     "colophon/receipt/5": "signed",
     "colophon/recovery/3": "derived",
+    "colophon/request-check/1": "derived",
     "colophon/request/5": "signed",
     "colophon/session-frame/6": "derived",
     "colophon/session-key/6": "derived",
@@ -170,6 +156,15 @@
           "access"
         ]
       },
+      "end": {
+        "required": [
+          "keys",
+          "evidence",
+          "statement",
+          "removed"
+        ],
+        "optional": []
+      },
       "cancel": {
         "required": [
           "keys",
@@ -187,6 +182,17 @@
           "statement"
         ],
         "optional": []
+      },
+      "leave": {
+        "required": [
+          "keys",
+          "evidence",
+          "statement"
+        ],
+        "optional": [
+          "removed",
+          "retained"
+        ]
       },
       "enact": {
         "required": [
@@ -233,15 +239,65 @@
   },
   "statement": {
     "domain": "colophon-law/v1",
-    "fields": [
-      "domain",
-      "target",
-      "seen"
-    ],
-    "oneOf": [
-      "act",
-      "amend"
-    ]
+    "shapes": {
+      "act": {
+        "fields": [
+          "domain",
+          "target",
+          "seen",
+          "act"
+        ],
+        "operations": [
+          "act",
+          "admit",
+          "cancel",
+          "end"
+        ]
+      },
+      "amend": {
+        "fields": [
+          "domain",
+          "target",
+          "seen",
+          "amend"
+        ],
+        "operations": [
+          "amend",
+          "propose",
+          "proposeRecovery"
+        ]
+      },
+      "joint": {
+        "fields": [
+          "domain",
+          "parts",
+          "seen"
+        ],
+        "part": [
+          "target",
+          "act"
+        ],
+        "operations": [
+          "act"
+        ]
+      },
+      "leave": {
+        "fields": [
+          "domain",
+          "target",
+          "seen",
+          "leave"
+        ],
+        "leave": [
+          "grant",
+          "since"
+        ],
+        "operations": [
+          "leave"
+        ]
+      }
+    },
+    "scope": "A joint act and a leave name only the library and accounts it owns. An act shared by two libraries is not part of 1.0."
   },
   "results": [
     "ok",
@@ -258,12 +314,49 @@
     "clockLeadSeconds": 60,
     "foundingNonce": 128,
     "retainedHeads": 16,
-    "largestInteger": 9007199254740991
+    "largestInteger": 9007199254740991,
+    "namespaces": 64,
+    "foundingKeys": 64,
+    "slots": 256
+  },
+  "founding": {
+    "policy": {
+      "callWindow": [30, 3600],
+      "headMaxAge": [30, 86400],
+      "headQuorum": [1, 8],
+      "linkMaxAge": [60, 2592000],
+      "recoveryDelay": [0, 2592000]
+    },
+    "rate": {
+      "signer": {
+        "entries": [16, 1024],
+        "bytes": [1048576, 67108864]
+      },
+      "account": {
+        "entries": [64, 4096],
+        "bytes": [4194304, 268435456]
+      }
+    },
+    "rateHours": 24,
+    "rateEighths": {
+      "act": 4,
+      "admit": 4,
+      "leave": 4,
+      "renew": 4,
+      "end": 5,
+      "proposeRecovery": 5,
+      "cancelNothing": 4,
+      "propose": 6,
+      "amend": 8,
+      "cancel": 8,
+      "enact": 8
+    }
   },
   "suites": [
     "conformance/0.5",
     "conformance/0.6-kinds-v2",
     "conformance/0.6-sessions",
+    "conformance/1.0/founding",
     "conformance/1.0/import",
     "conformance/1.0/law",
     "conformance/device",
@@ -280,6 +373,57 @@
     "forms": [
       "raw",
       "webauthn"
+    ]
+  },
+  "epoch": {
+    "made": [
+      "namespace",
+      "epoch",
+      "seals",
+      "check"
+    ],
+    "share": [
+      "namespace",
+      "epoch",
+      "seals"
+    ],
+    "seal": [
+      "enc",
+      "ciphertext"
+    ],
+    "check": "colophon/epoch-check/1",
+    "info": "colophon/epoch/3"
+  },
+  "requestCheck": {
+    "label": "colophon/request-check/1",
+    "of": [
+      "label",
+      "library",
+      "member.signing"
+    ],
+    "bits": 60,
+    "groups": [
+      4,
+      4,
+      4
+    ],
+    "alphabet": "23456789ABCDEFGHJKLMNPQRSTUVWXYZ",
+    "values": [
+      {
+        "library": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+        "signing": "BJLGmie2CiHPn8co4z48rbJgKTtzRnKarwk3KD8dwhmXtwLK4uADyZySz8KYw1YwCkNpGiW+smoCg/wJ9O+VHI8=",
+        "check": "Z7DD 2Z4C 3MY8"
+      },
+      {
+        "library": "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
+        "signing": "BJLGmie2CiHPn8co4z48rbJgKTtzRnKarwk3KD8dwhmXtwLK4uADyZySz8KYw1YwCkNpGiW+smoCg/wJ9O+VHI8=",
+        "check": "332M WUMK YYVC"
+      },
+      {
+        "library": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+        "signing": "BPA51hVtCtJuyDJNb4HIqyuZw+c+FmxfbFrpZNqHRrR3QmdtJ67CXwFQle1aGPJdCMIjY7X8AwiRr85UDaS5i0c=",
+        "check": "UVYN HXZY E3BX"
+      }
     ]
   }
 }

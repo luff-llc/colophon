@@ -25,7 +25,7 @@ impl fmt::Display for FileError {
 
 impl std::error::Error for FileError {}
 
-fn err<T>(msg: impl Into<String>) -> Result<T, FileError> {
+pub(crate) fn err<T>(msg: impl Into<String>) -> Result<T, FileError> {
     Err(FileError(msg.into()))
 }
 
@@ -152,12 +152,16 @@ pub fn parse_json(text: &str) -> Result<Value, FileError> {
         .map_err(|e| FileError(format!("not readable JSON: {e}")))
 }
 
-fn obj<'a>(j: &'a Value, what: &str) -> Result<&'a Map<String, Value>, FileError> {
+pub(crate) fn obj<'a>(j: &'a Value, what: &str) -> Result<&'a Map<String, Value>, FileError> {
     j.as_object()
         .ok_or_else(|| FileError(format!("{what} must be an object, got {j}")))
 }
 
-fn only_fields(m: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), FileError> {
+pub(crate) fn only_fields(
+    m: &Map<String, Value>,
+    allowed: &[&str],
+    what: &str,
+) -> Result<(), FileError> {
     for k in m.keys() {
         if !allowed.contains(&k.as_str()) {
             return err(format!(
@@ -169,13 +173,13 @@ fn only_fields(m: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(
     Ok(())
 }
 
-fn name(j: &Value, what: &str) -> Result<String, FileError> {
+pub(crate) fn name(j: &Value, what: &str) -> Result<String, FileError> {
     j.as_str()
         .map(str::to_owned)
         .ok_or_else(|| FileError(format!("{what} must be a name (a string), got {j}")))
 }
 
-fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
+pub(crate) fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
     j.as_u64()
         .ok_or_else(|| FileError(format!("{what} must be a whole number, got {j}")))
 }
@@ -218,8 +222,11 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                 Ok(Validator::either(v, w))
             } else if let Some(k) = m.get("atLeast") {
                 only_fields(m, &["atLeast", "of"], "\"atLeast\"")?;
-                let k = usize::try_from(nat(k, "\"atLeast\"")?)
-                    .map_err(|_| FileError("\"atLeast\" is too large".into()))?;
+                // The same limit on every machine, whatever the size of its numbers.
+                let k = u32::try_from(nat(k, "\"atLeast\"")?)
+                    .ok()
+                    .and_then(|k| usize::try_from(k).ok())
+                    .ok_or_else(|| FileError("\"atLeast\" is at most 4294967295".into()))?;
                 let of = m
                     .get("of")
                     .and_then(Value::as_array)
@@ -313,6 +320,16 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     })
 }
 
+fn parse_prove_new_keys(m: &Map<String, Value>) -> Result<Option<bool>, FileError> {
+    match m.get("proveNewKeys") {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(other) => err(format!(
+            "\"proveNewKeys\" must be true or false, got {other}"
+        )),
+    }
+}
+
 pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     let m = obj(j, "a law")?;
     only_fields(
@@ -351,11 +368,7 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     let revision = opt_nat("revision")?;
     let amend_delay = opt_nat("amendDelay")?;
     let recovery_delay = opt_nat("recoveryDelay")?;
-    let prove_new_keys = match m.get("proveNewKeys") {
-        None => true,
-        Some(Value::Bool(b)) => *b,
-        Some(other) => return err(format!("\"proveNewKeys\" must be true or false, got {other}")),
-    };
+    let prove_new_keys = parse_prove_new_keys(m)?.unwrap_or(true);
     let opt_validator = |k: &str| -> Result<Validator, FileError> {
         m.get(k).map_or(Ok(Validator::Nobody), parse_validator)
     };
@@ -713,6 +726,7 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
             "veto",
             "recovery",
             "recoveryDelay",
+            "proveNewKeys",
             "version",
             "drop",
         ],
@@ -759,6 +773,7 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
         default_level: m.get("defaultLevel").map(parse_level).transpose()?,
         levels,
         grants,
+        prove_new_keys: parse_prove_new_keys(m)?,
         drop,
     })
 }
