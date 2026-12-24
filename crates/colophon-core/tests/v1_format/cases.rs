@@ -822,12 +822,30 @@ fn keys(out: &mut Out) {
     );
     let wanted = law(at_least(1, &[key(&a), key(&b)]));
     let good = descriptor(&b, "Second");
+    let pass = descriptor(&passkey, "Passkey");
+    let with_key = |d: &Value, fields: Value| with(d, json!({"key": with(&d["key"], fields)}));
     for keys in [
         vec![descriptor(&a, "Again")],
         vec![good.clone(), good.clone()],
         vec![with(&good, json!({"note": "more"}))],
         vec![json!({"label": "No key", "roles": ["control"]})],
         vec![json!("not a descriptor")],
+        vec![with(&good, json!({"label": ""}))],
+        vec![with(&good, json!({"label": "x".repeat(201)}))],
+        vec![with(&good, json!({"roles": []}))],
+        vec![with(&good, json!({"roles": ["owner"]}))],
+        vec![with(&good, json!({"roles": ["control", "approve"]}))],
+        vec![with(&good, json!({"roles": ["sign"]}))],
+        vec![with(&good, json!({"audiences": [AUD]}))],
+        vec![with(&good, json!({"verification": true}))],
+        vec![with(&good, json!({"holder": ""}))],
+        vec![with_key(&good, json!({"agreement": good["key"]["signing"]}))],
+        vec![with_key(&pass, json!({"rp": "ID.example"}))],
+        vec![with_key(&pass, json!({"credential": ""}))],
+        vec![with_key(&pass, json!({"origins": []}))],
+        vec![with_key(&pass, json!({"origins": ["http://id.example"]}))],
+        vec![with_key(&pass, json!({"authorityOrigins": ["https://other.example"]}))],
+        vec![with(&pass, json!({"verification": false}))],
     ] {
         let mut e = c.change("amend", &wanted, sg![a], 60);
         e.keys = keys;
@@ -878,6 +896,12 @@ fn keys(out: &mut Out) {
             }
         });
         c.refuse(c.sign(&e), "malformed");
+    }
+    for field in ["signature", "authenticatorData", "clientData"] {
+        let id = passkey.id.clone();
+        let mut e = c.change("amend", &wanted, sg![passkey], 120);
+        e.edit = Box::new(move |body| body["evidence"][&id][field] = json!("not base64"));
+        c.refuse(c.sign(&e), "badSignature");
     }
     c.amend(&wanted, sg![passkey], 180);
     c.write(out, "passkey");

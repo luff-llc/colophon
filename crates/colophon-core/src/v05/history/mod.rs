@@ -449,14 +449,14 @@ impl Persisted {
     }
 
     /// Rebuild a checkpoint from retained objects. Recover local head marks and the stop floor
-    /// only from a checkpoint of the current format. Never call this with bytes from a peer.
+    /// only from a checkpoint of the current format; the laws of other libraries, which the
+    /// objects do not hold, from any. Never call this with bytes from a peer.
     pub fn rebuild(objects: &Objects, bytes: &[u8], now_ms: i64) -> Self {
-        let Some(saved) = serde_json::from_slice::<serde_json::Value>(bytes)
-            .ok()
-            .filter(|v| v["version"].as_u64() == Some(u64::from(CHECKPOINT_VERSION)))
-        else {
-            return Self::checkpoint(objects, &Self::default(), now_ms);
-        };
+        let saved: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+        if saved["version"].as_u64() != Some(u64::from(CHECKPOINT_VERSION)) {
+            let previous = Self { libraries: saved_libraries(&saved), ..Self::default() };
+            return Self::checkpoint(objects, &previous, now_ms);
+        }
         let marks = saved
             .get("head_marks")
             .cloned()
@@ -1150,6 +1150,7 @@ impl Folder<'_> {
             }
             for group in &groups {
                 let mut chosen_ok: Option<(&Entry, State)> = None;
+                let mut false_starts = Vec::new();
                 let mut first_result: Option<(&Entry, state::Outcome)> = None;
                 for e in group {
                     let r = match &mut st {
@@ -1165,6 +1166,11 @@ impl Folder<'_> {
                     };
                     match r {
                         Ok(next) => {
+                            // Another envelope over the same genesis is set aside as one over any
+                            // other entry is.
+                            if st.is_none() && next.is_v1() {
+                                verdict.set_aside.append(&mut false_starts.drain(..).collect());
+                            }
                             chosen_ok = Some((*e, next));
                             break;
                         }
@@ -1172,9 +1178,11 @@ impl Folder<'_> {
                             if frozen
                                 || e.is_law()
                                 || e.kind == CombinedLibrary::KIND
-                                || (st.as_ref().is_some_and(State::is_v1)
-                                    && (!matches!(f, Failure::NewerFormat(_))
-                                        || st.as_ref().is_some_and(|s| !state::authenticated_body(s, e))))
+                                || st.as_ref().is_some_and(|s| {
+                                    s.is_v1()
+                                        && !(matches!(f, Failure::NewerFormat(_))
+                                            && state::permits_unknown_kind(s, e))
+                                })
                                 || st.as_ref().is_some_and(|s| {
                                     s.protocol() != e.protocol() || state::retired_in_v1(s, e)
                                 }) =>
@@ -1192,6 +1200,9 @@ impl Folder<'_> {
                             unverified.get_or_insert(Stop::Failed { seq, failure: f });
                         }
                         Err(o) => {
+                            if let (None, state::Outcome::Fail(f)) = (&st, &o) {
+                                false_starts.push((crate::v05::encoding::digest(&e.raw), f.clone()));
+                            }
                             if first_result.is_none()
                                 || matches!(&o, state::Outcome::Fail(Failure::NewerFormat(_)))
                             {
@@ -1710,6 +1721,9 @@ mod tests {
         old["version"] = serde_json::json!(CHECKPOINT_VERSION - 1);
         let folded = Persisted::refold_other_format(&serde_json::to_vec(&old).unwrap()).unwrap();
         assert_eq!(folded.to_bytes().unwrap(), saved.to_bytes().unwrap());
+        // A device, which keeps its objects apart from the checkpoint.
+        let rebuilt = Persisted::rebuild(&objects, &serde_json::to_vec(&old).unwrap(), now);
+        assert_eq!(rebuilt.to_bytes().unwrap(), saved.to_bytes().unwrap());
     }
 
     /// §1 "A stop": a `newerFormat` authority entry stops the reader at its seq, and the

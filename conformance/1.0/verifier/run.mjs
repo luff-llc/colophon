@@ -3,7 +3,7 @@
 import { EPOCH, openEpoch } from "./epochs.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { memberGranted, readWritten, sha, verify } from "./history.mjs";
+import { KINDS, memberGranted, readWritten, sha, verify } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -82,6 +82,7 @@ for (const file of cases) {
 const shapes = Object.fromEntries(Object.entries(json("../format.json").statement.shapes));
 expectSame("the statement shapes listed", law.STATEMENTS, shapes);
 expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch);
+expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);
 

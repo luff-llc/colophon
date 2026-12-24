@@ -16,27 +16,33 @@ fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
     seed(&format!("v1/epoch/{epoch}/{other}"))
 }
 fn check(c: &Case, epoch: u64) -> String {
-    let mut over = format!("colophon/epoch-check/1\n{}\n{NS}\n{epoch}\n", c.id()).into_bytes();
+    check_in(c, NS, epoch)
+}
+fn check_in(c: &Case, ns: &str, epoch: u64) -> String {
+    let mut over = format!("colophon/epoch-check/1\n{}\n{ns}\n{epoch}\n", c.id()).into_bytes();
     over.extend(epoch_key(epoch, false));
     sha(&over)
 }
-fn sealed(c: &Case, epoch: u64, to: &str, agreement: &[u8], key: [u8; 32]) -> Value {
-    let info = format!("colophon/epoch/3\n{}\n{NS}\n{epoch}\n{to}", &c.id()[..32]);
+fn sealed(c: &Case, ns: &str, epoch: u64, to: &str, agreement: &[u8], key: [u8; 32]) -> Value {
+    let info = format!("colophon/epoch/3\n{}\n{ns}\n{epoch}\n{to}", &c.id()[..32]);
     let mut entropy = Entropy::new(seed(&format!("v1/seal/{to}/{epoch}/{}", hex(&key))));
     let s = SealedKey::seal(agreement, &key, info.as_bytes(), &mut entropy).unwrap();
     json!({"enc": b64(&s.enc), "ciphertext": b64(&s.ciphertext)})
 }
 /// A share for the agent, of the epoch's own key or of another.
 fn share(c: &Case, epoch: u64, other: bool) -> Value {
-    let seal = sealed(c, epoch, &AGENT_K.id, &AGENT_A.point, epoch_key(epoch, other));
+    let seal = sealed(c, NS, epoch, &AGENT_K.id, &AGENT_A.point, epoch_key(epoch, other));
     json!({"namespace": NS, "epoch": epoch, "seals": {AGENT_K.id.clone(): seal}})
 }
 /// The epoch as the entry that makes it has it: sealed to the vault, and to nobody else.
-pub(super) fn epoch(c: &Case, number: u64) -> Value {
+fn epoch(c: &Case, number: u64) -> Value {
+    epoch_in(c, NS, number)
+}
+pub(super) fn epoch_in(c: &Case, ns: &str, number: u64) -> Value {
     let vault = &KEY_MATERIAL["vault"];
     let id = key_id(&unb64(vault["signing"].as_str().unwrap()));
-    let seal = sealed(c, number, &id, &unb64(vault["agreement"].as_str().unwrap()), epoch_key(number, false));
-    json!({"namespace": NS, "epoch": number, "seals": {id: seal}, "check": check(c, number)})
+    let seal = sealed(c, ns, number, &id, &unb64(vault["agreement"].as_str().unwrap()), epoch_key(number, false));
+    json!({"namespace": ns, "epoch": number, "seals": {id: seal}, "check": check_in(c, ns, number)})
 }
 /// An entry of another kind than `law`: its signers sign the whole of it, and nothing else.
 pub(super) fn plain(c: &Case, kind: &str, fields: Value, signers: &[&dyn Signer], at: i64) -> Value {
@@ -46,7 +52,7 @@ pub(super) fn plain(c: &Case, kind: &str, fields: Value, signers: &[&dyn Signer]
     c.seal(&body, signers, PLAIN)
 }
 pub(super) fn adds(epoch: Value) -> Value {
-    json!({"namespaces": [{"namespace": NS, "kinds": []}], "epochs": [epoch]})
+    json!({"namespaces": [{"namespace": epoch["namespace"], "kinds": []}], "epochs": [epoch]})
 }
 fn reads(c: &mut Case, epoch: u64, opens: bool) {
     c.readers.push(json!({"member": AGENT_K.id, "agreement": b64(&AGENT_A.scalar),
@@ -237,6 +243,21 @@ fn shares(out: &mut Out) {
     reads(&mut c, 1, true);
     reads(&mut c, 2, true);
     c.write(out, "share-again");
+
+    // K2 may read, and may renew as well as make epochs. It did not let the agent in.
+    let mut c = setup("Shares come from who may renew or rekey, or both");
+    let mut l = c.law.clone();
+    l["levels"]["renew"] = json!("sensitive");
+    l["grants"].as_array_mut().unwrap().push(with(
+        &grant("sharer", key(&*K2), &["renew", "rekey", "read"]),
+        json!({"reach": "sensitive"}),
+    ));
+    c.amend_with(&l, vec![descriptor(&*K2, "Sharer")], sg![A, B], 150);
+    let env = plain(&c, "renew", renew(json!([share(&c, 1, false)])), sg![K2], 160);
+    c.accept(env);
+    reads(&mut c, 1, true);
+    reads(&mut c, 2, false);
+    c.write(out, "share-by-who-renews-and-rekeys");
 
     type Edit<'a> = &'a dyn Fn(&Case) -> Value;
     type Refused<'a> = (&'a str, &'static str, Edit<'a>, &'a [&'a dyn Signer], &'static str);
