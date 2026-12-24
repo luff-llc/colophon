@@ -271,6 +271,7 @@ pub(crate) fn try_merge(other: &Session, into: &mut Session) -> CliResult<(Value
     }
     let mut files = std::collections::BTreeMap::new();
     let mut absent = BTreeSet::new();
+    let mut skipped = BTreeSet::new();
     let mut here = Vec::new();
     let before = into.engine.account().before_merge()?;
     for (ns, batch) in Account::bring_in_batches(from, into.engine.account(), &spaces)? {
@@ -282,7 +283,10 @@ pub(crate) fn try_merge(other: &Session, into: &mut Session) -> CliResult<(Value
                     _ => { absent.insert(file.clone()); }
                 }
             }
-            if absent.contains(&file) {
+            // Only the bytes are missing: who keeps a file that is in the kept library goes on.
+            let named = || matches!(into.engine.blob_manifest(&ns, digest), Ok(colophon_core::model::Outcome::Success { .. }));
+            if absent.contains(&file) && (batch.children[0].kind == "colophon.blobPublish" || !named()) {
+                skipped.insert((ns, batch.key));
                 continue;
             }
         }
@@ -293,7 +297,7 @@ pub(crate) fn try_merge(other: &Session, into: &mut Session) -> CliResult<(Value
     })?;
     let left = Account::bring_in_batches(from, into.engine.account(), &spaces)?
         .iter()
-        .filter(|(ns, b)| !b.children.iter().filter_map(file_digest).any(|d| absent.contains(&(ns.clone(), d.to_owned()))))
+        .filter(|(ns, batch)| !skipped.contains(&(ns.clone(), batch.key.clone())))
         .count();
     // All that the two held must still be there, side by side.
     let check = into.engine.account().check_merge(&before, from, &spaces, &absent)?;

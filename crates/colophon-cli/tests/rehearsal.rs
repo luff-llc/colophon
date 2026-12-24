@@ -1739,6 +1739,20 @@ fn a_bring_in_says_what_it_changes_before_it_is_approved() {
     let first = done["firstDifferences"].to_string();
     assert!(first.contains("archived: added") && first.contains("required: changed"), "{first}");
 
+    // Without the file's bytes here, who keeps it still counts.
+    let write_file = |who: &str, retain: bool| {
+        write(who, "notes", "colophon.blobReference", json!({"reference": "one", "required": false, "retain": retain,
+            "digest": colophon_core::records::digest(b"a picture")}));
+    };
+    let (blobs, aside) = (rig.owner_root.join(&there).join("replica/blobs"), rig.owner_root.with_extension("aside"));
+    write_file(&there, false);
+    std::fs::rename(&blobs, &aside).unwrap();
+    let done = with();
+    assert_eq!((&done["filesNotHere"], &done["changedRecords"]), (&json!(1), &json!({"notes": 1, "work": 1})), "{done:#}");
+    assert!(done["firstDifferences"].to_string().contains("references"), "{done:#}");
+    let _ = std::fs::remove_dir_all(&blobs);
+    std::fs::rename(&aside, &blobs).unwrap();
+
     // Who may open a part of the kept library is not for the other one to say.
     rig.owner_ok(&["--as", &format!("{other}/owner"), "tier", "notes", "public", "--yes"]);
     assert_eq!(with()["cantBringHere"], json!({"library.tiers": {"tier": 1}}));

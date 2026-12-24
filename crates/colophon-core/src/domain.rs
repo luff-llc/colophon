@@ -591,6 +591,10 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn publications(&self) -> impl Iterator<Item = &String> {
+        self.sidecar.publications()
+    }
+
     pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
         self.sidecar.publication_digest(key)
     }

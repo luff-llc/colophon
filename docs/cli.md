@@ -486,7 +486,7 @@ library. Access tiers (`library.tiers`) are never brought in: set them in the ke
 
 `combine --bring-in` shows the same in its preview, with `late`: changes older than one that an
 earlier bring-in brought. They keep their place in the library they come from and count as newer
-here. The bring-in is tried in memory first, so nothing is signed before you approve what it does,
+here. The bring-in is tried in memory first, so nothing is saved or sent before you approve what it does,
 and it is refused when a change would have no effect here. It exits 0 when the kept library reads
 as the preview said.
 

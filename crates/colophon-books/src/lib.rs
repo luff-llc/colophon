@@ -739,7 +739,7 @@ impl BooksState {
                 let reference = json!({
                     "namespace": "reading.books", "kind": "book", "id": s(v, "book"), "anchor": {"note": id}
                 });
-                mark(
+                let mut mark = mark(
                     reference,
                     id,
                     v["quote"].as_str(),
@@ -754,7 +754,10 @@ impl BooksState {
                         revision: &n.added.2 .0,
                         at: v.get("created").cloned().unwrap_or(Value::Null),
                     },
-                )
+                );
+                // By who added it, not by who changed it last.
+                mark.order.1.clone_from(&n.added.1 .0);
+                mark
             })
             .collect()
     }

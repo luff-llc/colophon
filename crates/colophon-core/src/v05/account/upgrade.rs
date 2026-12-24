@@ -32,6 +32,8 @@ pub struct NamespaceCheck {
     /// The first of the differences, as paths. A path names no title or text.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub first_differences: Vec<String>,
+    #[serde(skip)]
+    places: BTreeSet<String>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
@@ -65,6 +67,9 @@ pub struct MergeCheck {
     pub shared_settings: BTreeMap<String, Vec<String>>,
     /// Where the first differences are.
     pub first_differences: Vec<String>,
+    /// Every place that differs, to tell two checks apart.
+    #[serde(skip)]
+    places: BTreeSet<String>,
 }
 impl MergeCheck {
     /// Whether the kept library reads as before, with no new conflict and nothing refused.
@@ -180,10 +185,7 @@ impl Account {
                 if matches!(record.outcome, Outcome::Held(_) | Outcome::NewerFormat) {
                     *out.entry(record.outcome.code()).or_default() += 1;
                 }
-                // An import in a form this version does not take: its records would be missed by nobody.
-                let importer = record.author.as_ref().and_then(|author| self.d.auth.member(author))
-                    .is_some_and(|member| member.terms.import());
-                if importer && record.outcome == Outcome::Refused("invalidPayload") {
+                if self.refuses_import(&record) {
                     *out.entry(record.outcome.code()).or_default() += 1;
                 }
             }
@@ -202,8 +204,9 @@ impl Account {
             let (mut elsewhere, mut too_late) = (BTreeSet::new(), BTreeSet::new());
             for copy in copies.iter().chain(readers) {
                 for record in records(copy) {
-                    // What a copy refuses is not in effect anywhere.
-                    let refused = matches!(record.outcome, Outcome::Refused(_) | Outcome::Invalid(_));
+                    // What a copy refuses is not in effect anywhere, unless it was an import once.
+                    let refused = matches!(record.outcome, Outcome::Refused(_) | Outcome::Invalid(_))
+                        && !self.refuses_import(&record);
                     if refused || here.contains(&(record.path.clone(), record.digest.clone())) {
                         continue;
                     }
@@ -270,6 +273,7 @@ impl Account {
         let mut note = |ns: &str, whose: &str, check: NamespaceCheck, counts: &mut BTreeMap<String, usize>| {
             if check.differences != 0 {
                 counts.insert(ns.to_owned(), check.differences);
+                out.places.extend(check.places.iter().map(|d| format!("{ns}, {whose}: {d}")));
                 let room = SHOWN.saturating_sub(out.first_differences.len());
                 out.first_differences.extend(check.first_differences.iter().take(room).map(|d| format!("{ns}, {whose}: {d}")));
             }
@@ -583,14 +587,22 @@ fn conflicts(state: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// The settings of a namespace that `made` has and `unset` leaves as they are in `fresh`: single
-/// values of the whole part, not its records.
+/// values of the whole part, not its records, and preferences for something that `unset` has too.
 fn settings_made(made: &Value, unset: &Value, fresh: &Value) -> Vec<String> {
     let [made, unset, fresh] = [made, unset, fresh].map(|state| &state["projection"]["Module"]["state"]);
+    let preferences = made["preferences"].as_object().into_iter().flatten()
+        .filter(|(name, _)| {
+            let target = name.split_once(':').and_then(|(_, rest)| rest.rsplit_once(':')).map_or("", |(target, _)| target);
+            unset["preferences"].get(name).is_none()
+                && (target.is_empty() || ["shows", "episodes"].iter().any(|all| unset[all].get(target).is_some()))
+        })
+        .map(|(name, _)| format!("preferences.{name}"));
     made.as_object().into_iter().flatten()
         .filter(|(field, value)| !["prefix", "revision"].contains(&field.as_str())
             && matches!(value, Value::Bool(_) | Value::String(_))
             && **value != fresh[field.as_str()] && unset[field.as_str()] == fresh[field.as_str()])
         .map(|(field, _)| field.clone())
+        .chain(preferences)
         .collect()
 }
 
@@ -753,9 +765,11 @@ impl Same {
     fn compare(&self, old: &Value, new: &Value, path: &mut Vec<String>, out: &mut NamespaceCheck) {
         let differs = |out: &mut NamespaceCheck, path: &[String], why: &str| {
             out.differences += 1;
+            let place = format!("{}: {why}", path.join("."));
             if out.first_differences.len() < SHOWN {
-                out.first_differences.push(format!("{}: {why}", path.join(".")));
+                out.first_differences.push(place.clone());
             }
+            out.places.insert(place);
         };
         match (old, new) {
             (Value::String(a), Value::String(b)) => {
@@ -893,6 +907,15 @@ mod tests {
         assert!(same.equal(&one, &two));
         two["Module"]["state"]["items"]["a"]["value"]["title"] = json!("B");
         assert!(!same.equal(&one, &two));
+    }
+
+    /// A preference that one library has holds for the shows and episodes of both.
+    #[test]
+    fn a_preference_for_something_both_have_is_named() {
+        let state = |state: Value| json!({"projection": {"Module": {"state": state}}});
+        let made = state(json!({"preferences": {"global::speed": {}, "show:s:speed": {}, "episode:mine:speed": {}, "show:both:speed": {}}}));
+        let unset = state(json!({"preferences": {"show:both:speed": {}}, "shows": {"s": {}, "both": {}}, "episodes": {}}));
+        assert_eq!(settings_made(&made, &unset, &state(json!({}))), ["preferences.global::speed", "preferences.show:s:speed"]);
     }
 
     #[test]

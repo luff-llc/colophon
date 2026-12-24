@@ -226,6 +226,11 @@ pub(crate) struct ImportState {
     invalid: BTreeSet<String>,
 }
 impl ImportState {
+    /// The keys of the import batches it holds.
+    pub(crate) fn publications(&self) -> impl Iterator<Item = &String> {
+        self.batches.keys()
+    }
+
     pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
         self.batches.get(key)?.get("digest")?.as_str()
     }
@@ -1834,11 +1839,14 @@ impl Account {
             }
         }
         let (mut imports, mut operations) = self.scoped_import_operations()?;
-        self.leave_out_writer_only(&mut imports, &mut operations);
-        // What links to an item that is not copied, and then what links to that.
+        let whole = self.scan_import(self.read_import_operations(true, None)?, |op| {
+            op.namespace != crate::catalog::DEVICE_DECISIONS.namespace
+        }).1;
+        let conflicts = self.applied(whole.iter(), false).1;
+        // What needs something that is not copied, and then what needs that.
         loop {
+            let mut more = self.leave_out_writer_only(&conflicts, &mut imports, &mut operations);
             let revisions = self.revisions(&operations, false)?;
-            let mut more = false;
             for op in operations.iter_mut().filter(|op| op.omission.is_none()) {
                 if self.links_past(op, &revisions) {
                     op.omission = Some(LINKS_PAST);
@@ -1883,94 +1891,123 @@ impl Account {
     }
 
     fn scoped_import_operations(&self) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
-        Ok(
-            self.scan_import(self.read_import_operations(true, None)?, |op| {
-                // A device's decisions belong to the library it signed them in: never carried, never
-                // counted as left behind.
-                op.namespace != crate::catalog::DEVICE_DECISIONS.namespace
-                    && self
-                        .d
-                        .auth
-                        .member(self.identity().id())
-                        .and_then(|member| member.terms.records())
-                        .and_then(|terms| {
-                            terms.iter().find(|entry| entry.namespace == op.namespace)
-                        })
-                        .and_then(|entry| entry.kinds.as_ref())
-                        .is_none_or(|kinds| kinds.contains(&op.kind))
-            }),
-        )
+        let allowed = |op: &VerifiedOperation| {
+            // A device's decisions belong to the library it signed them in: never carried, never
+            // counted as left behind.
+            op.namespace != crate::catalog::DEVICE_DECISIONS.namespace
+                && self
+                    .d
+                    .auth
+                    .member(self.identity().id())
+                    .and_then(|member| member.terms.records())
+                    .and_then(|terms| terms.iter().find(|entry| entry.namespace == op.namespace))
+                    .and_then(|entry| entry.kinds.as_ref())
+                    .is_none_or(|kinds| kinds.contains(&op.kind))
+        };
+        let mut scanned = self.scan_import(self.read_import_operations(true, None)?, allowed);
+        for record in &self.d.judgement.records {
+            let Some(ns) = record.namespace.as_ref().filter(|_| self.refuses_import(record)) else { continue };
+            if self.scope.as_ref().is_none_or(|scope| scope.contains(ns))
+                && self.authorize(ns, crate::v05::terms::Access::Read).is_none()
+            {
+                scanned.0.operation_blockers.push(ImportIssue {
+                    namespace: ns.clone(),
+                    kind: BATCH_KIND.into(),
+                    level: Level::Write,
+                    version: 1,
+                    count: 1,
+                    reasons: BTreeSet::from(["an import in a form this version does not take".into()]),
+                });
+            }
+        }
+        Ok(scanned)
     }
 
-    /// Leave out, by name, what a copy's own device may not write in anyone's place: a copy says
-    /// nothing of the writers, so a change only a named member or an agent may make is refused.
-    fn leave_out_writer_only(&self, imports: &mut ImportReport, operations: &mut [VerifiedOperation]) {
-        let context = crate::domain::AuthorContext {
-            kind: crate::model::MemberKind::Device,
-            library: self.id().projection_id().into(),
-            grant: None,
-        };
+    /// Whether `record` is an import in a form this version does not take: its records would be
+    /// missed by nobody.
+    pub(super) fn refuses_import(&self, record: &crate::v05::records::Judged) -> bool {
+        record.outcome == Outcome::Refused("invalidPayload")
+            && record.author.as_ref().and_then(|author| self.d.auth.member(author))
+                .is_some_and(|member| member.terms.import())
+    }
+
+    /// Apply `operations` in order, as their writers wrote them or as a copy's own device would.
+    /// Answers the state of each part, and which of them its module set aside as a conflict.
+    fn applied<'a>(
+        &self,
+        operations: impl Iterator<Item = &'a VerifiedOperation>,
+        as_copy: bool,
+    ) -> (BTreeMap<String, crate::domain::State>, BTreeSet<String>) {
+        let library: String = self.id().projection_id().into();
         let seq = self.d.auth.authority_seq();
-        // Each part twice: as its writers wrote it, and as a copy's device would. A module may set a
-        // change aside as a conflict instead of refusing it, and only the second one shows that.
-        let mut states = BTreeMap::<String, [crate::domain::State; 2]>::new();
+        let mut states = BTreeMap::<String, crate::domain::State>::new();
         let mut set_aside = BTreeSet::new();
-        for op in operations.iter().filter(|op| op.omission.is_none() && !blob_kind(&op.kind)) {
-            let states = states.entry(op.namespace.clone()).or_insert_with(|| [(); 2].map(|()| {
+        for op in operations.filter(|op| op.omission.is_none() && !blob_kind(&op.kind)) {
+            let state = states.entry(op.namespace.clone()).or_insert_with(|| {
                 crate::domain::State::new(&op.namespace, self.d.auth.kinds(&op.namespace), self.modules())
-            }));
+            });
             let (clock, author, id) = op.position();
             let position = (clock, author.into(), id.into(), op.signed_body_digest.clone());
-            let mut view = crate::model::OperationView {
+            let agent = !as_copy && op.written.kind == crate::model::MemberKind::Agent;
+            let view = crate::model::OperationView {
                 id: op.operation_id.clone(),
                 kind: op.kind.clone(),
-                author: op.written.author.clone(),
-                author_label: op.written.label.clone(),
-                origin: if op.written.kind == crate::model::MemberKind::Agent { "ai" } else { "person" }.into(),
+                author: if as_copy { "0".repeat(32) } else { op.written.author.clone() },
+                author_label: if as_copy { String::new() } else { op.written.label.clone() },
+                origin: if agent { "ai" } else { "person" }.into(),
                 clock: op.clock,
                 authority: Some(seq),
                 created: op.written.created.clone(),
                 payload: op.payload.clone(),
             };
-            let writer = crate::domain::AuthorContext {
-                kind: op.written.kind,
-                ..context.clone()
+            let context = crate::domain::AuthorContext {
+                kind: if as_copy { crate::model::MemberKind::Device } else { op.written.kind },
+                library: library.clone(),
+                grant: None,
             };
             // Whether this change adds a conflict to a module's. Declared kinds have none.
             let count = |state: &crate::domain::State| if op.declared { 0 } else { state.projection.conflict_count() };
-            let conflicts = |state: &mut crate::domain::State, view: &_, context: &_| {
-                let before = count(state);
-                state.apply_with_context(view, Some(context), crate::v05::kinds::FoldContext {
-                    kind: self.d.auth.state().kind_at(&op.namespace, &op.kind, seq),
-                    controller: is_display_name(&op.namespace, &op.kind),
-                    position: Some(&position),
-                });
-                count(state) > before
-            };
-            let [by_writer, by_copy] = states;
-            let already = !op.declared && conflicts(by_writer, &view, &writer);
-            (view.author, view.author_label, view.origin) = ("0".repeat(32), String::new(), "person".into());
-            // One that stops being a conflict would take effect in the copy and never did here.
-            if conflicts(by_copy, &view, &context) != already {
+            let before = count(state);
+            state.apply_with_context(&view, Some(&context), crate::v05::kinds::FoldContext {
+                kind: self.d.auth.state().kind_at(&op.namespace, &op.kind, seq),
+                controller: is_display_name(&op.namespace, &op.kind),
+                position: Some(&position),
+            });
+            if count(state) > before {
                 set_aside.insert(op.operation_id.clone());
             }
         }
-        let refused: BTreeMap<_, _> = states.into_iter().map(|(ns, [_, state])| {
-            // A change whose target this key can't read, as a note's notebook, has no effect in a copy.
+        (states, set_aside)
+    }
+
+    /// Leave out, by name, what would not do in a copy what it did here (`conflicts` are those of the
+    /// whole library): a change only a named member or an agent may make, since a copy says nothing
+    /// of the writers, and one that needs a record this key can't read. Answers whether any was.
+    fn leave_out_writer_only(
+        &self,
+        conflicts: &BTreeSet<String>,
+        imports: &mut ImportReport,
+        operations: &mut [VerifiedOperation],
+    ) -> bool {
+        let (states, set_aside) = self.applied(operations.iter(), true);
+        let refused: BTreeMap<_, _> = states.into_iter().map(|(ns, state)| {
             let here = self.d.folded.get(&ns).map(|folded| folded.fold.state.without_effect()).unwrap_or_default();
-            let lost: Vec<_> = state.without_effect().difference(&here).cloned().collect();
             let mut refused = state.refused();
-            refused.extend(lost);
+            refused.extend(state.without_effect().difference(&here).cloned());
             (ns, refused)
         }).collect();
+        let mut more = false;
         for op in operations.iter_mut().filter(|op| op.omission.is_none()) {
-            if set_aside.contains(&op.operation_id)
+            // One that stops being a conflict would take effect in the copy and never did here.
+            if set_aside.contains(&op.operation_id) != conflicts.contains(&op.operation_id)
                 || refused.get(&op.namespace).is_some_and(|ids| ids.contains(&op.operation_id))
             {
                 op.omission = Some(WRITER_ONLY);
                 ImportReport::issue(&mut imports.notices, op, WRITER_ONLY);
+                more = true;
             }
         }
+        more
     }
 
     fn preview_empty_destination(
@@ -2155,6 +2192,17 @@ impl Account {
         let writes = self.plan_writes(&plan.operations, &revisions, ImportMode::Copy, &mut report);
         report.require_clear()?;
         require_in_order(&writes)?;
+        // Everything that is here must still be in the plan: a copy that goes on can't take back.
+        let planned = plan.operations.iter().filter(|op| op.omission.is_none())
+            .map(|op| Ok((op.namespace.as_str(), format!("copy-{}", copy_token(self, &op.import_key())?))))
+            .collect::<TransferResult<BTreeSet<_>>>()?;
+        require(
+            self.d.folded.iter().all(|(ns, folded)| {
+                folded.fold.state.publications().all(|key| planned.contains(&(ns.as_str(), key.clone())))
+            }),
+            "the source has changed since this copy was begun, and what it no longer holds is in the copy: \
+             delete the copy and make a new one",
+        )?;
         Ok(writes.writes)
     }
 
@@ -2706,7 +2754,7 @@ impl Account {
                 Ok(Some(batch)) => batch,
                 Ok(None) => {
                     out.already_imported += 1;
-                    if let Some(before) = waiting.get(ns.as_str()).filter(|_| !blob_kind(&op.kind)) {
+                    if let Some(before) = waiting.get(ns.as_str()).filter(|_| op.kind != "colophon.blobPublish") {
                         out.late.insert(ns.clone(), *before);
                     }
                     continue;
@@ -2847,7 +2895,8 @@ impl Account {
                     projection.apply_with_context(&projected, &context, false);
                 }
             }
-            if !blob_kind(&op.kind) {
+            // The first of a file's publications stays, whichever it is.
+            if op.kind != "colophon.blobPublish" {
                 *waiting.entry(ns.as_str()).or_insert(0) += 1;
             }
             out.writes.push((ns.clone(), batch));
