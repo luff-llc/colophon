@@ -235,8 +235,6 @@ class FolderMedium(val root: File) : RecordMedium {
             val staged = File(dir, e.staged)
             val target = file(e.path)
             if (!staged.exists()) {
-                // A replaceable path may hold a newer value than the one this batch put there.
-                if (late && target.isFile && RecordPaths.isReplaceable(e.path)) continue
                 val present = if (target.isFile) Files.readAllBytes(target.toPath()) else null
                 if (present == null || sha256(present) != e.digest) throw StorageException.Unavailable("batch $id lost the staged file of ${e.path}")
                 continue
@@ -244,7 +242,13 @@ class FolderMedium(val root: File) : RecordMedium {
             fault?.invoke("move:${e.path}")
             if (late && target.isFile && RecordPaths.isNewer(e.path, Files.readAllBytes(target.toPath()), Files.readAllBytes(staged.toPath()))) continue
             target.parentFile?.mkdirs()
-            move(staged, target)
+            if (RecordPaths.isReplaceable(e.path)) {
+                // The staged bytes stay until the batch is done: were it left here, they are what a later value is compared with.
+                val moving = File(dir, "${e.staged}.move")
+                Files.copy(staged.toPath(), moving.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                FileOutputStream(moving, true).use { it.fd.sync() }
+                move(moving, target)
+            } else move(staged, target)
         }
         fsyncDir(root)
         commit.delete()
@@ -253,8 +257,8 @@ class FolderMedium(val root: File) : RecordMedium {
     }
 
     override fun listing(): List<MediumEntry> {
-        settle()
         synchronized(lock) {
+            settle()
             val out = ArrayList<MediumEntry>()
             fun walk(dir: File, prefix: String) {
                 val children = dir.listFiles() ?: throw StorageException.Unavailable("cannot list ${dir.path}")
@@ -275,7 +279,7 @@ class FolderMedium(val root: File) : RecordMedium {
         }
     }
 
-    override fun read(path: String): ByteArray {
+    override fun read(path: String): ByteArray = synchronized(lock) {
         settle()
         val f = file(path)
         try {
@@ -290,7 +294,7 @@ class FolderMedium(val root: File) : RecordMedium {
         }
     }
 
-    override fun readBlob(path: String): ByteArray {
+    override fun readBlob(path: String): ByteArray = synchronized(lock) {
         settle()
         val f = file(path)
         if (!f.exists()) return ByteArray(0)

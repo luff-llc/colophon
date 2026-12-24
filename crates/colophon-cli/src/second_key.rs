@@ -80,13 +80,17 @@ pub enum Asks {
     Approver,
 }
 
+/// The name of the device that comes with the key `label`: the key's own where a longer one would not fit.
+pub(crate) fn device_name(label: &str) -> String {
+    let name = format!("{label}'s device");
+    if name.len() > 200 { label.to_owned() } else { name }
+}
+
 /// `keys request <address> --label <name> [--owner | --approver]`. Running it again prints the same line.
 pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResult<Reply> {
     let (approver, together) = (asks == Asks::Approver, asks == Asks::Owner);
-    // An owner's device is named after its key (`…'s device`), and a name holds 200 bytes.
-    let most = if approver { 200 } else { 191 };
-    if label.is_empty() || label.len() > most || colophon_core::v05::names::check_label(label).is_err() {
-        return Err(usage(format!("a label is 1 to {most} bytes, without control characters")));
+    if label.is_empty() || label.len() > 200 || colophon_core::v05::names::check_label(label).is_err() {
+        return Err(usage("a label is 1 to 200 bytes, without control characters"));
     }
     let invite = parse_invite(address)?;
     let account = invite.account.ok_or_else(|| {
@@ -279,7 +283,7 @@ pub fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
         let now = env.now();
         let made = make_device(
             &env.root, &mut owner, &file.account, &file.home,
-            &format!("{}'s device", file.label), &spaces, DEVICE, None, now,
+            &device_name(&file.label), &spaces, DEVICE, None, now,
         );
         match made {
             // This computer's device comes in as anyone does where owners decide together.

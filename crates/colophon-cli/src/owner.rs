@@ -654,10 +654,9 @@ fn create(
         return Err(usage("an expiring library needs the home origin so its slot uses its library ID"));
     }
     let label = o.get("--label").unwrap_or("Owner").to_string();
-    // This computer's device is named after it (`…'s device`), and a name holds 200 bytes.
-    if label.is_empty() || label.len() > 191 || check_label(&label).is_err() {
+    if label.is_empty() || label.len() > 200 || check_label(&label).is_err() {
         return Err(usage(
-            "a label is 1 to 191 bytes, without control characters",
+            "a label is 1 to 200 bytes, without control characters",
         ));
     }
     let modules = crate::modules();
@@ -794,7 +793,7 @@ fn create(
         appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
     }
     let (device_dir, device_member) = make_device(
-        &env.root, &mut owner, &account_id, &home, &format!("{label}'s device"),
+        &env.root, &mut owner, &account_id, &home, &crate::second_key::device_name(&label),
         &spaces, DEVICE, if copy { deadline.map(|end| end as i64) } else { None }, now,
     )?;
 
@@ -4051,7 +4050,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         if !due || account.proposal_effects(&w.id)?.1 {
             return Ok(held(&s, waits, &what, &w.id));
         }
-        if !does_only(&s, &w, &id, act, &args, None) {
+        if !does_only(&s, &w, act, &args, None) {
             return Err(does_more(&label, &w.id));
         }
         if o.has("--dry-run") {
@@ -4115,32 +4114,10 @@ fn waiting_for_key(s: &Session, id: &str) -> Option<colophon_core::v05::account:
     let adds = |w: &colophon_core::v05::account::WaitingLaw| w.adds_keys.iter().any(|(added, _)| added == id);
     s.engine.account().law_waiting().into_iter().find(adds)
 }
-/// Whether the waiting change is what `act` would make now and nothing beside it, so that a question about the act says
-/// all it does. The end of `grant` may differ: it was counted from another day.
-fn does_only(s: &Session, w: &colophon_core::v05::account::WaitingLaw, id: &str, act: &str, args: &Value, grant: Option<&str>) -> bool {
-    use colophon_core::v05::account::LawChange;
-    if w.by != s.id() || w.recovery || w.homes || !w.admits.is_empty() || !w.widens.is_empty()
-        || w.adds_keys.iter().any(|(added, _)| added != id)
-    {
-        return false;
-    }
-    let bare = |law: &colophon_law::Law| {
-        let mut law = law.clone();
-        law.revision = 0;
-        for g in &mut law.grants {
-            g.since = 0;
-            if grant == Some(g.id.as_str()) {
-                g.expires = None;
-            }
-        }
-        law
-    };
-    let Ok(waits) = s.engine.account().waiting_law(&w.id) else { return false };
-    let Ok(evidence) = s.act_evidence(act, args) else { return false };
-    match evidence.change() {
-        LawChange::Amend(law) | LawChange::Propose(law) => bare(law) == bare(&waits),
-        _ => false,
-    }
+/// Whether the waiting change is this key's own and what `act` would make now, with nothing beside it, so that a
+/// question about the act says all it does. The end of `grant` may differ: it was counted from another day.
+fn does_only(s: &Session, w: &colophon_core::v05::account::WaitingLaw, act: &str, args: &Value, grant: Option<&str>) -> bool {
+    s.act_evidence(act, args).is_ok_and(|would| s.engine.account().waiting_is(&w.id, &would, grant))
 }
 fn does_more(label: &str, proposal: &str) -> CliError {
     CliError::refused(
@@ -4222,7 +4199,7 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         })
     };
     let begun = waiting_for_key(s, id);
-    let again = account.law_waiting().into_iter().find(|w| same(w) && does_only(s, w, id, "approver.add", &args, Some(&grant)));
+    let again = account.law_waiting().into_iter().find(|w| same(w) && does_only(s, w, "approver.add", &args, Some(&grant)));
     if let (Some(w), None) = (&begun, &again) {
         return Err(if same(w) { does_more(label, &w.id) } else { waits_otherwise(label, &w.id) });
     }

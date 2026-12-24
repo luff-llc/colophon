@@ -882,6 +882,61 @@ impl Account {
         Ok(*self.d.auth.state().proposed_law(id)?.0)
     }
 
+    /// Whether the waiting change `id` is what `would` makes now and nothing beside it: the same law, the same keys, the
+    /// same members ended and held to less, and nobody let in, widened, linked or founded. `end_of`: the grant whose end
+    /// the caller compares, for one counted from another day.
+    pub fn waiting_is(&self, id: &str, would: &LawEvidence, end_of: Option<&str>) -> bool {
+        let (LawChange::Amend(new) | LawChange::Propose(new)) = &would.change else {
+            return false;
+        };
+        let waiting = self.d.auth.state().waiting_proposals().into_iter().find(|(held, ..)| held == id);
+        let (Some((_, by, _, entry)), Ok(law)) = (waiting, self.waiting_law(id)) else {
+            return false;
+        };
+        let bare = |law: &Law| {
+            let mut law = law.clone();
+            law.revision = 0;
+            for g in &mut law.grants {
+                g.since = 0;
+                if end_of == Some(g.id.as_str()) {
+                    g.expires = None;
+                }
+            }
+            law
+        };
+        let rows = |name: &str| entry[name].as_array().cloned().unwrap_or_default();
+        // What is kept of their writing grows with what they write: whom it is about is what counts.
+        let whom = |rows: &[Value]| -> std::collections::BTreeSet<String> {
+            rows.iter().map(|r| json!([r["member"], r["namespace"], r["level"]]).to_string()).collect()
+        };
+        let keys = |rows: &[Value]| -> std::collections::BTreeSet<String> {
+            rows.iter()
+                .map(|k| {
+                    let mut k = k.clone();
+                    if let Some(fields) = k.as_object_mut() {
+                        fields.remove("proof");
+                    }
+                    k.to_string()
+                })
+                .collect()
+        };
+        let c = &would.carried;
+        let none = |name: &str| match &entry[name] {
+            Value::Null => true,
+            Value::Array(rows) => rows.is_empty(),
+            Value::Object(fields) => fields.is_empty(),
+            _ => false,
+        };
+        would.signers.first() == Some(&by)
+            && entry["operation"] == "propose"
+            && ["members", "access", "links", "accounts", "founded"].iter().all(|name| none(name))
+            && c.members.is_empty() && c.access.is_empty() && c.links.is_empty() && c.accounts.is_empty() && c.founded.is_empty()
+            && keys(&rows("keys")) == keys(&would.keys)
+            && whom(&rows("removed")) == whom(&c.removed)
+            && whom(&rows("retained")) == whom(&c.retained)
+            && bare(&law) == bare(new)
+    }
+
     /// Namespaces to rekey on enactment and whether to check for new writing first.
     pub fn proposal_effects(&self, id: &str) -> Result<(Vec<String>, bool)> {
         let (law, effects) = self.d.auth.state().proposed_law(id)?;
