@@ -186,7 +186,7 @@ fn open(src: &MemSource, identity: &str, account: &str, now: i64) -> Arc<Account
         // blob chunk (0.3 §8.4), so required chunks are asked for by the manifest's names.
         vec![NS.into()],
         0,
-        SavedState { verifier: vec![], checkpoint: vec![], parts: vec![], kept: vec![] },
+        SavedState { verifier: vec![].into(), checkpoint: vec![].into(), parts: vec![], kept: vec![] },
         DEVICE_KEY.to_vec(),
         now,
     )

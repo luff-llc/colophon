@@ -22,8 +22,8 @@ const WRITES: usize = 1000;
 
 fn empty() -> SavedState {
     SavedState {
-        verifier: vec![],
-        checkpoint: vec![],
+        verifier: vec![].into(),
+        checkpoint: vec![].into(),
         parts: vec![], kept: vec![],
     }
 }
