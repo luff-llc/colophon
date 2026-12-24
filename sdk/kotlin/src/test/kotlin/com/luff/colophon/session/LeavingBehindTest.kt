@@ -1,0 +1,230 @@
+package com.luff.colophon.session
+
+import com.luff.colophon.AccountAction
+import com.luff.colophon.AccountDenial
+import com.luff.colophon.AccountEngine
+import com.luff.colophon.AccountIdentity
+import com.luff.colophon.AccountIdentityKind
+import com.luff.colophon.AccountSigningStep
+import com.luff.colophon.Changes
+import com.luff.colophon.Header
+import com.luff.colophon.HttpAnswer
+import com.luff.colophon.NoHandle
+import com.luff.colophon.PrfRequest
+import com.luff.colophon.Signature
+import com.luff.colophon.Written
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Who follows the library, a change that would leave someone behind, and an app whose own access ended. */
+class LeavingBehindTest {
+    private val hour = 3_600_000L
+    private val words = LibraryFlowWords(appName = "Taupe", items = "episodes", device = "phone")
+
+    private class Action : AccountAction(NoHandle) {
+        var chosen = false
+        override fun denial(): AccountDenial? = null
+        override fun prfRequests(): List<PrfRequest> = listOf()
+        override fun steps(): List<AccountSigningStep> = listOf()
+        override fun leaveBehind() { chosen = true }
+    }
+    /** An engine whose answer about who is left behind the test sets; it finishes only what the core would. */
+    private class Engine(var left: String) : AccountEngine(NoHandle) {
+        var finished = 0
+        override fun leftBehindJson(action: AccountAction) = left
+        override fun finish(action: AccountAction, signatures: List<Signature>): Written {
+            check(left == "[]" || (action as Action).chosen) { "the core refuses this" }
+            finished++
+            return Written(listOf(), Changes(0u, 0u, listOf(), listOf(), listOf(), listOf(), listOf(), false, false, false, listOf(), listOf(),
+                listOf(), listOf(), listOf(), listOf(), 0u, null), null)
+        }
+    }
+    private fun lane(engine: AccountEngine): ColophonEngine {
+        val made = ColophonEngine::class.java.declaredConstructors.first { it.parameterCount == 3 }.apply { isAccessible = true }
+            .newInstance("library", AccountIdentity(AccountIdentityKind.MEMBER, "me"), "test") as ColophonEngine
+        ColophonEngine::class.java.getDeclaredField("engine").apply { isAccessible = true }.set(made, engine)
+        return made
+    }
+    private fun row(id: String) = "{\"id\":\"$id\",\"label\":\"Name $id\",\"app\":\"Taupe\",\"version\":\"1.0\",\"lastMs\":5}"
+    private val nobody = KeyCustody(mapOf())
+
+    @Test
+    fun aWriteThatLeavesSomeoneBehindWaitsForThePerson() = runBlocking<Unit> {
+        val engine = Engine("[${row("a")}]")
+        val lane = lane(engine)
+        val action = Action()
+        val refused = assertFailsWith<SessionError.LeavesBehind> { lane.execute(nobody) { action } }
+        assertEquals(listOf(LibraryLeftBehind("a", "Name a", "Taupe", "1.0", 5)), refused.who)
+        assertEquals(0, engine.finished)
+        assertEquals(false, action.chosen)
+
+        // The person saw them and goes ahead; someone they were not shown still stops the change.
+        leavingBehind(refused.who) { lane.execute(nobody) { Action() } }
+        assertEquals(1, engine.finished)
+        engine.left = "[${row("a")},${row("b")}]"
+        val more = assertFailsWith<SessionError.LeavesBehind> { leavingBehind(refused.who) { lane.execute(nobody) { Action() } } }
+        assertEquals(listOf("a", "b"), more.who.map { it.id })
+        assertEquals(1, engine.finished)
+    }
+
+    @Test
+    fun anOwnerEngineAsksTheDevicesOwnEngine() = runBlocking<Unit> {
+        // The owner engine has no home's word and would name everyone; the device's engine knows nobody is left.
+        val owner = Engine("[${row("a")}]")
+        val device = Engine("[]")
+        val lane = lane(owner).also { it.follower = lane(device) }
+        lane.execute(nobody) { Action() }
+        assertEquals(1, owner.finished)
+        device.left = "[${row("b")}]"
+        assertEquals(listOf("b"), assertFailsWith<SessionError.LeavesBehind> { lane.execute(nobody) { Action() } }.who.map { it.id })
+        assertEquals(1, owner.finished)
+    }
+
+    private fun reader(id: String, follows: LibraryReader.Follows, app: String, lastMs: Long, isKey: Boolean = false) =
+        LibraryReader(id, isKey, "Name", app, "1.0", lastMs, 0, 7, follows)
+
+    @Test
+    fun aDeviceStandsWhereItsWorstAppDoes() {
+        val rows = listOf(reader("a", LibraryReader.Follows.CURRENT, "Taupe", 30), reader("a", LibraryReader.Follows.NEEDS_UPDATE, "Tawny", 20),
+            reader("a", LibraryReader.Follows.STUCK, "Sepia", 10), reader("k", LibraryReader.Follows.STUCK, "Taupe", 40, isKey = true))
+        val worst = LibraryFollowing.worst(rows, "a")!!
+        assertEquals("Tawny", worst.app)
+        assertEquals(LibraryFollowing.NeedsUpdate(7), LibraryFollowing.of(worst))
+        assertEquals(30, LibraryFollowing.lastSeen(rows, "a"))
+        assertEquals(40, LibraryFollowing.lastSeen(rows, "k"))
+        assertNull(LibraryFollowing.worst(rows, "k"), "a key is not a device")
+        assertNull(LibraryFollowing.worst(listOf(), "a"), "no home has said")
+    }
+
+    @Test
+    fun onlyARealProblemIsAWarning() {
+        for (quiet in listOf(null, LibraryFollowing.Current, LibraryFollowing.Away)) assertNull(words.followingLine(quiet, "Tawny"))
+        val said = listOf(words.followingLine(LibraryFollowing.Stopped(1), "Tawny")!!, words.followingLine(LibraryFollowing.Stopped(null), null)!!,
+            words.followingLine(LibraryFollowing.NeedsUpdate(1), "Tawny")!!, words.followingLine(LibraryFollowing.NeedsUpdate(null), null)!!)
+        val change = words.leavingBehind(LibraryLeavingBehind(listOf(LibraryLeftBehind("a", "Old tablet", "Tawny", "1.0", 5), LibraryLeftBehind("b", "Helper"))))
+        assertTrue(change.lines.any { "Old tablet" in it && "Tawny 1.0" in it } && change.lines.any { "Helper" in it })
+        val ended = listOf(true, false).flatMap { r -> listOf(true, false).map { words.ownAccessEnded(LibraryOwnAccessEnded(r, 5, it)) } }
+        assertEquals(listOf(true, false, true, false), ended.map { it.action != null })
+        val behind = words.cannotFollow(5)
+        // Two reasons from the core's closed list have words of their own too.
+        val reasons = listOf(mapOf("code" to "cannotFollow", "sinceMs" to 5L), mapOf("code" to "appAccessEnded", "removed" to true),
+            mapOf("code" to "appAccessEnded", "sinceMs" to 5L, "removed" to false)).map { words.reason(LibraryReason(it)) }
+        assertTrue(reasons.none { it.title == "That didn’t finish" })
+        assertEquals("Update Taupe", reasons[0].action)
+        assertNull(reasons[1].action)
+        val all = said + change.title + change.lines + (ended + behind + reasons).flatMap { listOf(it.title, it.line) }
+        for (text in all) for (word in listOf("account", "member", "controller", "grant", "namespace", "authority", "sequence", "—"))
+            assertTrue(!text.contains(word, ignoreCase = true), text)
+    }
+
+    /** The flow with a real relay, whose answers this test extends with a home's list of who follows the library. */
+    @Test(timeout = 300_000)
+    fun theFlowAsksShowsAndGivesBack() = runBlocking<Unit> {
+        var ahead = 0L
+        val now = { System.currentTimeMillis() + ahead }
+        val base = "https://following.test/v1/accounts/kotlin"
+        val relay = RelayHome(base, clockSource = now)
+        val sent = java.util.Collections.synchronizedSet(HashSet<String>())
+        var rows = "[]"
+        val inner = relay.transport()
+        val home = HomeTransport { request ->
+            request.headers.firstOrNull { it.name.equals("Colophon-Reads", ignoreCase = true) }?.let { sent.add(it.value) }
+            val answer = if (request.url.endsWith("/readers")) HttpAnswer(200u, listOf(), "{\"since\":1,\"readers\":$rows}".toByteArray())
+                else inner.send(request)
+            answer.copy(headers = answer.headers + Header("colophon-reads", "1"))
+        }
+        val passkey = TestPasskey()
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String) = RegisteredPasskey(passkey, "{}".toByteArray())
+            override fun authenticator() = passkey.authenticator()
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+            override fun isCancellation(error: Throwable) = false
+        }
+        val dir: File = Files.createTempDirectory("colophon-following-").toFile()
+        fun device(name: String, at: File) = DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf("notes"), medium = MemoryMedium(),
+            privateDirectory = File(at, "session"), memberKeys = SoftwareKeys(), deviceSecrets = MemoryDeviceSecrets(),
+            notes = FileDeviceNote(File(at, "note.json").also { it.parentFile.mkdirs() }), homeTransport = home, now = now, appVersion = "1.4")
+        val libraryKey = SoftwareKeys()
+        val old = LibraryLeftBehind("a", "Old tablet")
+        var asked = 0
+        fun flowFor(app: DeviceApp) = DeviceLibraryFlow(app, LibraryFlowSettings(appName = app.appName, relyingParty = passkey.rp, homeFor = { "$base/" },
+            homeLabel = "Test home", now = now, homeRequest = { account, _ ->
+                // Stands in for the core's refusal: a library made by this build leaves nobody behind.
+                asked++
+                if (kotlinx.coroutines.currentCoroutineContext()[LeavingBehindChosen]?.ids != setOf(old.id)) throw SessionError.LeavesBehind(listOf(old))
+                relay.start(account); relay.memberRequest(account)
+            }), passkeys, libraryKey)
+        val flow = flowFor(device("Taupe", dir))
+        try {
+            flow.start()
+            flow.startNewLibrary()
+            val session = assertIs<LibraryFlowState.Open>(flow.state.value).session
+
+            // The change waits for the person; "Not now" drops it; asked again and allowed, the same change runs.
+            flow.addPasskey()
+            assertEquals(LibraryLeavingBehind(listOf(old)), flow.leavingBehind.value)
+            assertNull(flow.notice.value)
+            assertIs<SessionPhase.Ready>(session.phase)
+            flow.keepEveryone()
+            flow.continueLeavingBehind()
+            assertEquals(1, asked)
+            flow.addPasskey()
+            flow.continueLeavingBehind()
+            assertNull(flow.leavingBehind.value)
+            assertNull(flow.notice.value)
+            assertTrue(assertIs<LibraryFlowState.Open>(flow.state.value).hasPasskey)
+
+            // The home hears which app calls, and its list reaches the Library page.
+            val own = session.memberId!!
+            rows = "[{\"signer\":\"member:$own\",\"app\":\"Tawny\",\"version\":\"1.0\",\"reads\":1,\"seq\":1,\"at\":${now()},\"behindSince\":${now() - 2 * hour}}]"
+            ahead += hour
+            repeat(40) { if (session.state.value.readers.isEmpty()) { session.syncNow(); delay(100) } }
+            assertEquals(setOf("1; Taupe/1.4"), sent.toSet())
+            val device = flow.facts(session.state.value).devices.single()
+            assertIs<LibraryFollowing.Stopped>(device.following)
+            assertEquals("Tawny", device.followingApp)
+            assertTrue(device.lastSeenMs != null)
+
+            // Getting no further is said only after an hour.
+            val state = session.state.value
+            assertNull(flow.facts(state.copy(cannotFollowSinceMs = now() - hour / 2)).cannotFollowSinceMs)
+            assertEquals(1, flow.facts(state.copy(cannotFollowSinceMs = 1)).cannotFollowSinceMs)
+
+            // Another device is let in for an hour; it holds a library key too. Its access runs out, and it says so.
+            val other = flowFor(device("Tawny", File(dir, "other")))
+            other.start()
+            other.askAnotherDevice(flow.facts(session.state.value).libraryAddress!!)
+            val asking = flow.read(assertIs<LibraryFlowState.Waiting>(other.state.value).code)!!
+            flow.allow(asking.copy(endsMs = now() + hour))
+            assertNull(flow.notice.value)
+            other.checkAgain()
+            val joined = assertIs<LibraryFlowState.Open>(other.state.value).session
+            assertNull(other.facts(joined.state.value).ownAccessEnded)
+            ahead += 2 * hour
+            joined.refresh()
+            other.noticeRemoved()
+            val removed = assertIs<LibraryFlowState.Removed>(other.state.value)
+            assertEquals(false to true, removed.ownAccessEnded?.let { it.removed to it.canGiveBack })
+            assertTrue(words.screen(removed)!!.title.contains("ended"))
+
+            // Its key gives the access back, and the home takes that change.
+            other.giveOwnAccessBack()
+            assertIs<LibraryFlowState.Open>(other.state.value)
+            assertNull(other.notice.value, "${joined.homeIssues} ${joined.homeFaults}")
+            assertIs<SessionPhase.Ready>(joined.phase)
+            joined.shutdown()
+        } finally {
+            flow.session?.shutdown()
+            relay.stop()
+            dir.deleteRecursively()
+        }
+    }
+}

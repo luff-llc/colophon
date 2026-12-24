@@ -688,14 +688,16 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         set {
             copy(phase = s.phase, revision = s.revision, namespaceRevisions = s.namespaceRevisions,
                 libraryId = s.libraryId ?: libraryId, memberId = s.memberId ?: memberId, members = s.members, requests = s.requests, combinedInto = s.combinedInto,
-                notices = s.notices, homes = s.homes, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
+                notices = s.notices, homes = s.homes, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }),
+                readers = s.readers, cannotFollowSinceMs = s.cannotFollowSinceMs, lastError = null)
         }
         usable = !lost
         if (!lost) scheduleCheckpoint()
     }
     private fun invalidateContext() {
         usable = false
-        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
+        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf(),
+            readers = listOf(), cannotFollowSinceMs = null) }
     }
     private fun handleCommandError(e: Exception) {
         when (e) {
