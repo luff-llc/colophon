@@ -94,6 +94,31 @@ import ColophonKitStorage
         #expect(await answer() == rows)
     }
 
+    /// Killed after a write and before the state is saved again: the rows shown are the older ones, and the open library
+    /// has the write.
+    @Test func rowsOlderThanTheLastWriteGiveWayToTheWholeState() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let (app, _, session, library) = try await kept(fixture)
+        let folder = app.privateContainer.appendingPathComponent("Checkpoints/\(library)")
+        let aside = app.privateContainer.appendingPathComponent("aside")
+        try FileManager.default.copyItem(at: folder, to: aside)
+        let shown = session.namespaceRevisions["reading.saved"]
+        try await add("Second", to: session)
+        #expect(session.namespaceRevisions["reading.saved"] != shown)
+        session.stopSync()
+        // The save a second after the write has run; put back what a kill before it leaves.
+        try await Task.sleep(for: .seconds(2))
+        _ = try FileManager.default.replaceItemAt(folder, withItemAt: aside)
+
+        #expect(await DeviceLibraryFlow.keptScreen(of: library, in: app) == rows)
+        let next = DeviceLibraryFlow(app: app, settings: settings { current($0) })
+        await next.start()
+        let open = try #require(next.session)
+        let items = String(decoding: try await open.query(namespace: "reading.saved", name: "items", arguments: Data("{}".utf8)), as: UTF8.self)
+        #expect(items.contains("First") && items.contains("Second"))
+        open.stopSync()
+    }
+
     @Test func rowsReadAtAnotherRevisionAreNotKept() async throws {
         let fixture = try DeviceLibraryFlowTests.Fixture()
         let (app, flow, session, library) = try await kept(fixture)
