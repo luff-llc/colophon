@@ -1623,6 +1623,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func lawGraphJson() throws  -> String
     
     /**
+     * The last live position of everyone `change_json` takes writing from, as the record it is
+     * kept as. Store these and send them to every home before the change is signed: a device
+     * that is not an owner may not send another's record, so a copy made with the change could
+     * stay on the device that made it. None once they are held.
+     */
+    func lawLastPositions(changeJson: String, signers: [String]) throws  -> [Store]
+    
+    /**
      * What a draft law would newly allow and refuse for every key, what adopting it needs and
      * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
      */
@@ -3096,6 +3104,23 @@ open func lawGraphJson()throws  -> String  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_law_graph_json(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The last live position of everyone `change_json` takes writing from, as the record it is
+     * kept as. Store these and send them to every home before the change is signed: a device
+     * that is not an owner may not send another's record, so a copy made with the change could
+     * stay on the device that made it. None once they are held.
+     */
+open func lawLastPositions(changeJson: String, signers: [String])throws  -> [Store]  {
+    return try  FfiConverterSequenceTypeStore.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_law_last_positions(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),
+        FfiConverterSequenceString.lower(signers),uniffiCallStatus
     )
 })
 }
@@ -23559,6 +23584,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json() != 55211) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_last_positions() != 44328) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_preview_json() != 9933) {

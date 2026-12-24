@@ -98,7 +98,7 @@ fn main() {
     let code = match outcome {
         Ok(reply) => {
             let _ = match (&reply.text, json) {
-                (Some(t), false) => writeln!(out, "{t}"),
+                (Some(t), false) => writeln!(out, "{}", colophon_core::v05::names::shown_text(t)),
                 _ => writeln!(out, "{}", reply.value),
             };
             reply.exit
@@ -107,7 +107,7 @@ fn main() {
             if json {
                 let _ = writeln!(out, "{}", e.to_json());
             }
-            eprintln!("colophon: {}", e.detail());
+            eprintln!("colophon: {}", colophon_core::v05::names::shown_text(e.detail()));
             if matches!(e, CliError::Usage(_)) {
                 eprintln!("(colophon help lists the commands)");
             }

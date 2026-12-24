@@ -20,6 +20,9 @@ enum NoticeWords {
         "If this wasn’t you, tap \(LibraryFlowWords.StopChange.button) before " + LibraryFlowWords.time(DeviceLibraryFlow.date(ms), now: now) + "."
     }
 
+    /// Shown while more than one change waits: calling one off calls them all off.
+    static let stopsAll = "\(LibraryFlowWords.StopChange.button) stops every change that is waiting, not only this one."
+
     // Why a notice's button didn't finish (`LibraryActionModel`), never the error's own text.
     static let offline = "Couldn’t reach your home, so nothing was sent. Try again when this device is online."
     static let needsKey = "Only a device that can change your library’s keys can do this, such as the one that made it."

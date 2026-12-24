@@ -162,6 +162,125 @@ fn a_higher_generation_replaces_a_lower_one_replays_do_not() {
     assert_eq!(value["value"]["row"]["seconds"], 20.0);
 }
 
+/// Where episode `e1` stands.
+fn seconds(e: &Engine<MemSource>) -> f64 {
+    let Outcome::Success { value, .. } = e.query(LISTEN, "episode", json!({"id": "e1"})).unwrap() else {
+        panic!("missing last position");
+    };
+    value["value"]["row"]["seconds"].as_f64().unwrap()
+}
+
+/// The owner holds a writer to `level` until `until`, as signed at `now`.
+fn limit(s: &mut Shared, id: &str, level: &str, now: i64, until: i64) {
+    let owner = s.f.d.clone();
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, now);
+    let args = json!({"member": id, "scope": {(LISTEN): level}, "expires": until / 1000});
+    let ends = ctl.account().act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+    let evidence = ctl
+        .account()
+        .begin_act("member.limit", &args, vec![], std::slice::from_ref(&owner), None)
+        .unwrap()
+        .approve_final_sync(ends.as_array().unwrap())
+        .unwrap();
+    let vote = s.host.vote(&evidence);
+    let change = ctl.account().begin_law(evidence, vote).unwrap();
+    engine_finish(&mut ctl, &s.host, &s.src, change);
+}
+
+#[test]
+fn a_last_position_written_in_time_survives_the_end_of_its_writers_access() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    limit(&mut s, &id, "write", NOW, NOW + HOUR);
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    let later = NOW + 3 * HOUR;
+    limit(&mut s, &id, "read", later, later + 48 * HOUR);
+    let reader = member_engine(&s.f, &s.host, &s.src, &id, later);
+    assert_eq!(seconds(&reader), 20.0);
+}
+
+#[test]
+fn an_entry_after_a_writers_access_ran_out_leaves_its_last_position() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    limit(&mut s, &id, "write", NOW, NOW + HOUR);
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    // An entry that says nothing of the law or of the writer.
+    let owner = s.f.d.clone();
+    let later = NOW + 3 * HOUR;
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, later);
+    let seed = s.host.fresh();
+    let rekey = ctl.account().begin_rekey(&[LISTEN.to_owned()], &[owner], seed).unwrap();
+    engine_finish(&mut ctl, &s.host, &s.src, rekey);
+    assert_eq!(ctl.account().live_heads().len(), 1);
+    assert_eq!(seconds(&ctl), 20.0);
+}
+
+#[test]
+fn a_removed_writers_last_position_is_kept() {
+    for alone in [false, true] {
+        let mut s = shared(&[LISTEN]);
+        let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+        let mut e = s.engine(&id);
+        let live = s.live(&mut e, position("e1", 20.0));
+        let owner = s.f.d.clone();
+        let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+        let me = std::slice::from_ref(&owner);
+        let evidence = if alone {
+            ctl.account().begin_end_member(&id, me)
+        } else {
+            ctl.account().begin_act("device.remove", &json!({"key": id}), vec![], me, None)
+        };
+        let evidence = evidence.unwrap();
+        let vote = s.host.vote(&evidence);
+        let change = ctl.account().begin_law(evidence, vote).unwrap();
+        let stored = engine_finish(&mut ctl, &s.host, &s.src, change);
+        let (slot, bytes) = live.stores.last().unwrap();
+        assert!(stored.stores.iter().any(|(p, b)| p.starts_with("ops/") && b == bytes));
+        // The slot itself goes with its writer.
+        s.src.remove(slot);
+        let reader = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+        assert!(reader.account().live_heads().is_empty());
+        assert_eq!(seconds(&reader), 20.0);
+    }
+}
+
+#[test]
+fn a_last_position_can_be_kept_before_its_writer_is_removed() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    let owner = s.f.d.clone();
+    let copies = |s: &Shared| {
+        let ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+        let me = std::slice::from_ref(&owner);
+        let evidence = ctl.account().begin_act("device.remove", &json!({"key": id}), vec![], me, None).unwrap();
+        (evidence.copies().to_vec(), evidence)
+    };
+    let (kept, _) = copies(&s);
+    assert_eq!(kept.len(), 1);
+    // Its writer is still in: the copy changes nothing anyone reads, nor what it does next.
+    s.src.put(&kept[0].path, kept[0].bytes.clone());
+    let mut e = s.engine(&id);
+    assert_eq!(seconds(&e), 20.0);
+    s.live(&mut e, position("e1", 30.0));
+    assert_eq!(seconds(&s.engine(&id)), 30.0);
+    let (kept, _) = copies(&s);
+    assert_eq!(kept.len(), 1, "a newer position is kept too");
+    s.src.put(&kept[0].path, kept[0].bytes.clone());
+
+    let (kept, evidence) = copies(&s);
+    assert!(kept.is_empty(), "nothing is left for the change to bring");
+    let vote = s.host.vote(&evidence);
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+    let change = ctl.account().begin_law(evidence, vote).unwrap();
+    engine_finish(&mut ctl, &s.host, &s.src, change);
+    assert_eq!(seconds(&controller_engine(&s.f, &s.host, &s.src, &owner, NOW)), 30.0);
+}
+
 #[test]
 fn only_a_passive_position_may_be_live_and_a_caveated_writer_may_not() {
     let mut s = shared(&[LISTEN]);

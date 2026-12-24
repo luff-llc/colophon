@@ -80,8 +80,10 @@ public enum GateModel {
             if !change.widens.isEmpty { lines.append("Gives more access to " + LibraryFlowWords.andList(change.widens.map { name($0) }) + ".") }
             if change.homes { lines.append("Changes the homes that keep your library.") }
             lines.append(ownChange ? NoticeWords.madeHere : "Made by " + name(change.by) + ".")
-            lines.append("It takes effect " + LibraryFlowWords.when(DeviceLibraryFlow.date(change.dueMs), now: now) + ".")
+            lines.append("It takes effect " + LibraryFlowWords.when(DeviceLibraryFlow.date(change.dueMs), now: now)
+                         + (change.recorded ? "." : ", or shortly after."))
             if notices.mayCancelWaiting, !ownChange { lines.append(NoticeWords.stopIt(before: change.dueMs, now: now)) }
+            if notices.mayCancelWaiting, notices.waiting.count > 1 { lines.append(NoticeWords.stopsAll) }
             lines.append(NoticeWords.waiting)
             let controls = notices.mayCancelWaiting ? [GateControl(.cancelChanges, LibraryFlowWords.StopChange.button, "library.notice.cancel.\(change.id.prefix(8))", .destructive)] : []
             let title = ownKey ? NoticeWords.yourKeyWaiting

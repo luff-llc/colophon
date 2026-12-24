@@ -125,7 +125,7 @@ export class IndexedDBMedium implements RecordMedium {
             existing.onsuccess = () => {
               if (conflict !== undefined) return;
               const row = existing.result as Row | undefined;
-              if (row && sameBytes(row.b, write.bytes)) { applied.push([write.path, row]); return; }
+              if (row && (sameBytes(row.b, write.bytes) || RecordPaths.isNewer(write.path, row.b, write.bytes))) { applied.push([write.path, row]); return; }
               if (row && !RecordPaths.isReplaceable(write.path)) { conflict = write.path; tx.abort(); return; }
               const next: Row = { b: write.bytes, v: ++generation };
               records.put(next, write.path);

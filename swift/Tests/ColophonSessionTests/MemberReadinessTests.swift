@@ -82,6 +82,24 @@ import Testing
         }
     }
 
+    @Test func aSectionTakenAwayIsSkippedWhileAnotherIsOpen() async throws {
+        let device = Device(namespaces: ["notes"])
+        await device.session.create()
+        let held = try #require(device.session.members.first { $0.id == device.session.memberID })
+        for readable in [["tasks"], []] as [[String]] {
+            let grant = AccountGrant(namespaces: ["notes", "tasks"], declaredWritable: [], limited: true, readable: readable, writable: [],
+                                     proposalOnly: [], expires: nil, writeBudget: nil, import: false)
+            let member = AccountMember(id: held.id, label: held.label, kind: held.kind, kindRaw: held.kindRaw, grant: grant, since: held.since,
+                                       revokedAt: nil, writes: held.writes, expiresMs: nil, provisional: false, home: false,
+                                       session: held.session, grantedBy: held.grantedBy)
+            let result = await memberReadiness(member, nowMs: 0, namespaces: ["notes", "tasks"]) {
+                readable.contains($0) ? nil : AccountDenial(reason: .notGranted, reasonRaw: nil, detail: "taken away")
+            }
+            #expect(result.phase == (readable.isEmpty ? .denied : .ready))
+            #expect(result.readable == readable)
+        }
+    }
+
     @Test func aRealMemberEngineWithoutUnlockedEpochKeysIsUnavailable() async throws {
         let device = Device(namespaces: ["notes"])
         await device.session.create()

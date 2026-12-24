@@ -349,7 +349,7 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     assert_eq!((declined.exit_code(), declined.reason()), (1, "usage"));
     assert_eq!(notebooks(&reader), restored);
     let changed = invoke(&owner, p, &["law", "enact", &proposal, "--yes"]).unwrap_err();
-    assert!(changed.detail().contains("writing changed"), "{changed}");
+    assert!(changed.detail().contains("wrote during the delay"), "{changed}");
     run(&owner, p, &["law", "cancel"]);
     let proposal = propose();
     run(&owner, p, &["law", "enact", &proposal, "--yes"]);

@@ -63,6 +63,11 @@ private func activation() -> SeenActivation {
         await GateModel.perform(stop.action, session: session, model: model)
         #expect(session.cancelled == 1)
         #expect(model.error == nil)
+        // Calling one off calls them all off, so with two waiting each card says so.
+        #expect(!waiting[0].lines.contains(NoticeWords.stopsAll))
+        let two = GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, waiting: [change(), change(by: "33333333333333333333333333333333")],
+                                                   mayCancelWaiting: true))
+        #expect(two.count == 2 && two.allSatisfy { $0.lines.contains(NoticeWords.stopsAll) })
     }
 
     /// The notices a person must see, as values: words, identifiers, controls.

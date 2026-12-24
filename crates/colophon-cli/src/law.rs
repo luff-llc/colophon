@@ -34,7 +34,7 @@ pub fn run(env: &mut Env, session: Session, rest: &[String]) -> CliResult<Reply>
                 .filter(|v| !v.is_empty())
             {
                 view.text.push_str(&format!(
-                    "\nReaders leave {}. Each namespace gets a new key afterwards.\n",
+                    "\nReaders leave {}. Each namespace gets a new key afterwards, from an owner's key that may make one.\n",
                     ends.iter()
                         .filter_map(Value::as_str)
                         .collect::<Vec<_>>()
@@ -103,7 +103,7 @@ impl Session {
     }
 
     /// Letting someone in, or giving them more, is also open to a key that may do only that.
-    fn act_evidence(&self, act: &str, args: &Value) -> CliResult<LawEvidence> {
+    pub(crate) fn act_evidence(&self, act: &str, args: &Value) -> CliResult<LawEvidence> {
         let account = self.engine.account();
         let me = [self.id().to_owned()];
         Ok(match act {
@@ -133,6 +133,13 @@ impl Session {
         mut binding: Option<&mut Done>,
     ) -> CliResult<()> {
         let already_retiring = self.engine.account().retiring_vault_namespaces().is_some();
+        let owed = |s: &Self| -> std::collections::BTreeSet<_> {
+            let owed = s.engine.account().owed_shares().into_iter().filter(|o| !o.provisional);
+            owed.map(|o| (o.member, o.namespace, o.epoch)).collect()
+        };
+        let owed_before = owed(self);
+        let keys: std::collections::BTreeSet<_> =
+            self.engine.account().controllers().into_iter().map(|c| c.id).collect();
         let mut stores = self.stage_action_with(action, others)?;
         let me = self.id().to_owned();
         let signers = std::slice::from_ref(&me);
@@ -155,6 +162,7 @@ impl Session {
             let rotate = account.begin_rotate_vault(&me, fresh()?, None, fresh()?)?;
             stores.extend(self.stage_action(rotate)?);
         }
+        let mut rekeyed = false;
         if let Some(done) = &mut binding {
             done.shared = self
                 .engine
@@ -172,15 +180,35 @@ impl Session {
                 stores.extend(self.stage_action(share)?);
             }
         }
-        if !ends.is_empty() {
+        // A removal does not wait for new keys: an owner that may make them does at its next sync.
+        if !ends.is_empty() && self.engine.account().keys_may("rekey", signers) {
+            rekeyed = true;
             let rekey = self
                 .engine
                 .account()
                 .begin_rekey(&ends, signers, fresh()?)?;
             stores.extend(self.stage_action(rekey)?);
         }
+        // A device key that may now change the library opens it alone from the start. Where this key
+        // can't give it that by itself, it gets its slot later.
+        for key in self.engine.account().controllers() {
+            let owns = key.roles.iter().any(|r| r == "control") && key.form == "raw";
+            if !owns || key.has_slot || keys.contains(&key.id) {
+                continue;
+            }
+            if let Ok(slot) = crate::owner::own_slot(self, &me, &key.id, &key.label) {
+                stores.extend(self.stage_action(slot)?);
+            }
+        }
+        // Only a key that can also hand out what a change gives makes it. Nothing is stored yet.
+        if binding.is_some() && !owed(self).is_subset(&owed_before) {
+            return Err(CliError::refused(
+                "unavailable",
+                "this key can't open everything the change gives: put it in force with a key that can",
+            ));
+        }
         if let Some(done) = binding {
-            done.rekeyed = !ends.is_empty();
+            done.rekeyed = rekeyed;
             done.ends = ends;
         }
         // Store each retained operation before the authority that names it.
@@ -189,7 +217,7 @@ impl Session {
         self.commit_actions(&stores).map_err(|e| {
             e.with_detail(|d| {
                 format!(
-                    "{d}. Local save incomplete. Review the library before repeating this change."
+                    "{d}. Look at the library before repeating this change: a save that began is finished by the next command."
                 )
             })
         })
@@ -198,36 +226,90 @@ impl Session {
 
 /// Internal grants and member removals have no approval to close other permissions.
 pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliResult<Done> {
-    named(env, s, act, args, None)
+    let seen = s.engine.account().head();
+    do_act_seen(env, s, act, args, &seen)
 }
 
-/// [`do_act`] for an act that may end someone's writing (holding a member to less): what it
-/// ends is shown, this computer's device syncs first (asked, or `yes`), and the change is
-/// signed with the edits received so far, as `law do` does.
-pub fn do_act_after_final_sync(
+/// [`do_act`] for a decision made at the head `seen`, with a sync since.
+pub(crate) fn do_act_seen(env: &mut Env, s: &mut Session, act: &str, args: &Value, seen: &(u64, String)) -> CliResult<Done> {
+    named(env, s, act, args, seen, None)
+}
+
+/// [`do_act`] for acts signed as one change that may end someone's writing (holding a member to
+/// less): what they end is shown, this computer's device syncs first (asked, or `yes`), and the
+/// change is signed with the edits received so far, as `law do` does.
+pub fn do_acts_after_final_sync(
     env: &mut Env,
     s: &mut Session,
     device: MemberDir,
-    act: &str,
-    args: &Value,
+    acts: &[(String, Value)],
     yes: bool,
 ) -> CliResult<Done> {
-    let plan = s.engine.account().act_preview(act, args)?;
+    let seen = s.engine.account().head();
+    let plan = s.engine.account().acts_preview(acts)?;
     let sync = sync_before_change(env, s, device, yes, plan)?;
-    named(env, s, act, args, Some(&sync))
+    let ends = s.engine.account().acts_end_reading(acts)?;
+    let evidence = send_last_positions(env, s, Some(&seen), |s| {
+        let me = [s.id().to_owned()];
+        Ok(s.engine.account().begin_acts(acts, vec![], &me, Some(fresh()?))?)
+    })?;
+    signed(env, s, evidence, ends, Some(&sync))
 }
 
-/// Complete a named act and its read binding before one publication attempt.
+/// Complete a named act and its read binding before one publication attempt. `seen` is the head the person decided at.
 fn named(
     env: &mut Env,
     s: &mut Session,
     act: &str,
     args: &Value,
+    seen: &(u64, String),
     approval: Option<&FinalSync>,
 ) -> CliResult<Done> {
     let account = s.engine.account();
     let ends = account.act_ends_reading(act, args)?;
-    let evidence = s.act_evidence(act, args)?;
+    let evidence = send_last_positions(env, s, Some(seen), |s| s.act_evidence(act, args))?;
+    signed(env, s, evidence, ends, approval)
+}
+
+/// The change `make` prepares, once every home holds the last live positions it keeps of whoever it
+/// takes writing from: a home that has no room for them is found out before anything is signed.
+/// With `seen`, the head the change was shown at, it is refused once the library has moved on: the same words may then do
+/// something else (at once instead of after a wait, or with another end), or put out someone who was not there.
+pub(crate) fn send_last_positions(
+    env: &mut Env,
+    s: &mut Session,
+    seen: Option<&(u64, String)>,
+    make: impl Fn(&Session) -> CliResult<LawEvidence>,
+) -> CliResult<LawEvidence> {
+    for _ in 0..16 {
+        if seen.is_some_and(|head| *head != s.engine.account().head()) {
+            return Err(CliError::refused(
+                "conflict",
+                "the library changed while this was prepared. Nothing was signed: look at it again, then repeat this",
+            ));
+        }
+        let evidence = make(s)?;
+        if evidence.copies().is_empty() {
+            return Ok(evidence);
+        }
+        let copies: Vec<_> = evidence.copies().iter().map(|r| (r.path.clone(), r.bytes.clone())).collect();
+        s.commit_actions(&copies)?;
+        s.sync_required(env)
+            .map_err(|e| e.with_detail(|d| format!("{d}. Nothing was signed: their last playback positions must reach every home first")))?;
+    }
+    Err(CliError::refused(
+        "unavailable",
+        "a playback position keeps changing: try again once it has stopped. Nothing was signed",
+    ))
+}
+
+fn signed(
+    env: &mut Env,
+    s: &mut Session,
+    evidence: LawEvidence,
+    ends: Vec<String>,
+    approval: Option<&FinalSync>,
+) -> CliResult<Done> {
     let held = matches!(evidence.change(), LawChange::Propose(_));
     let mut done = Done {
         ends,
@@ -324,14 +406,16 @@ pub fn write(
     device: MemberDir,
     rest: &[String],
     yes: bool,
+    drop_late: bool,
 ) -> CliResult<Reply> {
     if let [cmd, act, args] = rest {
         if cmd == "do" {
             let args = read_args(args)?;
+            let seen = s.engine.account().head();
             let plan = s.engine.account().act_preview(act, &args)?;
             let sync = sync_before_change(env, &mut s, device, yes, plan)?;
             let before = s.engine.account().law_revision();
-            let done = named(env, &mut s, act, &args, Some(&sync))?;
+            let done = named(env, &mut s, act, &args, &seen, Some(&sync))?;
             let Done {
                 proposal,
                 revision: rev,
@@ -351,9 +435,14 @@ pub fn write(
                     "\nA reader left {}: what is written there next has a new key.",
                     ends.join(", ")
                 ));
+            } else if !ends.is_empty() && proposal.is_none() {
+                text.push_str(&format!(
+                    "\nA reader left {}. This key may not start a new key there: sync with an owner's key that may.",
+                    ends.join(", ")
+                ));
             } else if !ends.is_empty() {
                 text.push_str(&format!(
-                    "\nA reader leaves {} when this takes effect; a new key starts there then.",
+                    "\nA reader leaves {} when this takes effect. A new key starts there then, if the key that puts it in force may start one.",
                     ends.join(", ")
                 ));
             }
@@ -363,6 +452,8 @@ pub fn write(
             ));
         }
     }
+    // A whole set of rules replaces what is there: someone let in after it was looked at would be put out unseen.
+    let seen = s.engine.account().head();
     let (action, done, approval) = match rest {
         [cmd, file] if cmd == "adopt" || cmd == "propose" => {
             let draft = read_draft(file)?;
@@ -380,36 +471,62 @@ pub fn write(
             s.sync_required(env)?;
             (LawChange::Cancel, "cancel", None)
         }
-        [cmd, proposal, flags @ ..]
-            if cmd == "enact" && (flags.is_empty() || flags == ["--drop-late-writes"]) =>
-        {
+        [cmd, proposal] if cmd == "enact" => {
             s.sync_required(env)?;
             let (ends, check_writes) = s.engine.account().proposal_effects(proposal)?;
+            let newcomers = s.engine.account().newcomers_ended(proposal)?;
+            // Named now: who goes with it may have changed while it waited.
+            let names = s.engine.account().key_names();
+            for id in s.engine.account().members_it_ends(proposal)? {
+                let name = names.get(&id).unwrap_or(&id);
+                let since = if newcomers.contains(&id) { " It was let in after this change was signed." } else { "" };
+                env.say(&format!("\"{name}\" loses access.{since}"));
+            }
+            // Always asked: what it leaves out may be work of someone whose access has ended meanwhile, who is not named.
+            if drop_late {
+                env.say("Where this change ends someone's writing, work it does not list can be left out, even what was written before it was signed.");
+                crate::owner::agree(env, yes, "Sync this device if needed, and put it in force exactly as it was signed? [y/N] ", "proposal remains pending")?;
+            }
             // The proposal already fixes the approved records. Check this device
             // for any later writing before installing that decision.
             let _writer = if check_writes {
-                crate::owner::agree(
-                    env,
-                    yes,
-                    "Sync this device before enacting? New writing requires a new proposal. [y/N] ",
-                    "proposal remains pending",
-                )?;
-                Some(sync_writer(env, &mut s, device)?)
+                if !drop_late {
+                    crate::owner::agree(
+                        env,
+                        yes,
+                        "Sync this device before enacting? New writing requires a new proposal. [y/N] ",
+                        "proposal remains pending",
+                    )?;
+                }
+                // An owner's computer without a device of its own has no writing to take in. A damaged one says so.
+                let kept = [crate::dir::MEMBER_FILE, crate::dir::KEY_FILE, crate::dir::STATE_FILE];
+                if drop_late && !kept.iter().any(|name| device.path.join(name).try_exists().unwrap_or(true)) {
+                    s.engine.check_final_sync_reads()?;
+                    None
+                } else {
+                    Some(sync_writer(env, &mut s, device)?)
+                }
             } else {
                 None
             };
             let account = s.engine.account();
             let before = account.law_revision();
+            let added: Vec<(String, String)> = account
+                .law_waiting()
+                .into_iter()
+                .find(|w| w.id == *proposal)
+                .map(|w| w.adds_keys)
+                .unwrap_or_default();
             let mut binding = Done {
                 ends,
                 ..Done::default()
             };
             // A member being removed can't hold that off by writing: the owner may go ahead
             // with the change exactly as it was signed, without what came later.
-            let action = if flags.is_empty() {
-                account.begin_law_enact(proposal)?
-            } else {
+            let action = if drop_late {
                 account.begin_law_enact_as_signed(proposal)?
+            } else {
+                account.begin_law_enact(proposal)?
             };
             s.install_law(action, &[], Some(&mut binding))?;
             let rev = publish_law(env, &mut s)?;
@@ -419,6 +536,17 @@ pub fn write(
                     "the change or its vault rotation is still pending",
                 ));
             }
+            // Any other key that is in now gets its own way to open the library, as `keys add` gives
+            // it when nothing waits. A passkey's comes from the device that holds it.
+            let me = s.id().to_owned();
+            for (id, label) in added {
+                let lacks = s.engine.account().controllers().into_iter().any(|c| {
+                    c.id == id && !c.has_slot && c.form == "raw"
+                });
+                if lacks {
+                    crate::owner::give_key_slot(env, &mut s, &me, &id, &label)?;
+                }
+            }
             return Ok(ok(
                 json!({"ok": true, "revision": rev}),
                 format!("Enacted the held change. The law is at revision {rev}."),
@@ -426,6 +554,11 @@ pub fn write(
         }
         _ => return Err(usage(USE)),
     };
+    let me = [s.id().to_owned()];
+    let pinned = (!matches!(action, LawChange::Cancel)).then_some(&seen);
+    let evidence = send_last_positions(env, &mut s, pinned, |s| {
+        Ok(s.engine.account().begin_law_evidence(action.clone(), vec![], &me)?)
+    })?;
     let account = s.engine.account();
     let before = account.law_revision();
     // An empty list still needs the share pass when a reader gains access.
@@ -436,7 +569,6 @@ pub fn write(
         }),
         _ => None,
     };
-    let evidence = account.begin_law_evidence(action, vec![], &[s.id().to_owned()])?;
     s.sign_and_install(evidence, approval.as_ref(), binding.as_mut())?;
     let proposal = (done == "propose").then(|| s.engine.account().head().1);
     let rev = publish_law(env, &mut s)?;

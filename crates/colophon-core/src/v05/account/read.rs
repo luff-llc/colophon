@@ -9,6 +9,7 @@ use crate::v05::descriptor::Role;
 use crate::v05::encoding::{bounds, decode_base64};
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{transition_timing, HomeStatus, Objects, State};
+use crate::v05::names::shown;
 use crate::v05::records::{Level, Outcome as Admission, OwedShare, ProposalState};
 use crate::v05::slots::Slot;
 use crate::v05::terms::{Access, RecordsEntry};
@@ -162,21 +163,33 @@ pub struct WaitingLaw {
     pub by: String,
     /// When it was signed, ms.
     pub issued_ms: i64,
-    /// The earliest it can take effect, ms: signed plus the law's delay. The home's recording
-    /// may come a little after signing, and the delay counts from that.
+    /// When it can take effect, ms: the ordering home's recording plus the law's delay. Until
+    /// this device holds that recording (`recorded`) it counts from signing, the earliest it can be.
     pub due_ms: i64,
+    /// Whether this device holds the home's recording.
+    pub recorded: bool,
     /// A recovery (it waits the recovery delay).
     pub recovery: bool,
     /// The keys it lets in: `(ID, label)`.
     pub admits: Vec<(String, String)>,
     /// The keys whose access it ends.
     pub removes: Vec<String>,
+    /// It ends someone's writing, and names what is kept of it. What they wrote since is lost
+    /// unless the device that enacts it takes the last records in first. Also when it would
+    /// put out someone let in since it was signed.
+    pub ends_writing: bool,
     /// The keys it gives more record access.
     pub widens: Vec<String>,
     /// The library's own keys it adds: `(ID, label)`.
     pub adds_keys: Vec<(String, String)>,
+    /// Those of `adds_keys` that may change the law; the others only let someone in.
+    pub adds_owners: Vec<String>,
+    /// Those of `adds_keys` that may let others in only within limits of their own.
+    pub adds_limited: Vec<String>,
     /// The library's own keys it removes.
     pub drops_keys: Vec<String>,
+    /// It takes that one key out as `key.remove` would now, and does nothing beside it.
+    pub removes_key_only: bool,
     /// It changes which homes keep the library, or which one orders it.
     pub homes: bool,
     /// The addresses of the homes it lets in.
@@ -818,6 +831,14 @@ impl Account {
             .find(|level| self.record_allowed(id, entry, *level))
     }
 
+    /// Whether the law lets a member in, or did until its time limit there ran out.
+    fn granted_or_ran_out(&self, id: &str) -> bool {
+        let st = self.d.auth.state();
+        let granted = |at| st.member_granted_at(id, false, at);
+        granted(self.now_ms)
+            || self.member_law_end_ms(id).is_some_and(|end| end < self.now_ms && granted(end))
+    }
+
     /// Preview a date-only renewal. Keep the signed restrictions, including kind lists,
     /// but show only declared records allowed by the current law. The old expiry is
     /// unchanged. This is never a check of current access.
@@ -831,7 +852,7 @@ impl Account {
         if m.revoked_seq.is_some()
             || m.provisional.is_some()
             || m.terms.import()
-            || !st.member_granted_at(id, false, self.now_ms)
+            || !self.granted_or_ran_out(id)
         {
             return None;
         }
@@ -864,13 +885,18 @@ impl Account {
             .iter()
             .filter_map(|m| {
                 let id = m.request.member_id();
-                if m.revoked_seq.is_none() && !st.member_granted_at(&id, false, self.now_ms) {
+                let revoked = m.revoked_seq.is_some();
+                if !revoked && !self.granted_or_ran_out(&id) {
                     return None;
                 }
+                // It ends when its terms or the law say so, whichever is first.
+                let law_end = self.member_law_end_ms(&id).filter(|_| !revoked);
+                let ends_ms = m.expires_ms.into_iter().chain(law_end).min();
                 // A revoked row keeps its own terms, never a later grant to the same ID.
-                let active = m.revoked_seq.is_none()
+                let active = !revoked
                     && m.provisional.is_none()
-                    && m.expires_ms.is_none_or(|end| self.now_ms <= end);
+                    && m.expires_ms.is_none_or(|end| self.now_ms <= end)
+                    && st.member_granted_at(&id, false, self.now_ms);
                 let mut declared_writable = Vec::new();
                 let mut readable = Vec::new();
                 let mut writable = Vec::new();
@@ -914,7 +940,7 @@ impl Account {
                     proposal_only,
                     // A renew to the last date there is (9999-12-31T23:59:59Z) is how a member is
                     // given no end after it had one: shown as none, like a member that never had one.
-                    expires_ms: m.expires_ms.filter(|at| *at < NO_END_MS),
+                    expires_ms: ends_ms.filter(|at| *at < NO_END_MS),
                     provisional: m.provisional.is_some(),
                     home: m.home != HomeStatus::NotHome,
                     session: m.end_sessions.len() as u64,
@@ -992,11 +1018,11 @@ impl Account {
     /// The members in now that came in through the law's grant `id` (a limited approver's), and
     /// go when it does.
     pub fn members_through(&self, id: &str) -> Vec<String> {
-        self.d
-            .auth
-            .state()
+        let state = self.d.auth.state();
+        state
             .members()
             .iter()
+            .filter(|m| state.member_granted_at(&m.request.member_id(), false, self.now_ms))
             .filter(|m| m.revoked_seq.is_none() && m.expires_ms.is_none_or(|end| self.now_ms <= end))
             .filter(|m| m.via.as_ref().is_some_and(|via| via.grant == id))
             .map(|m| m.request.member_id())
@@ -1738,7 +1764,12 @@ impl Account {
     pub fn law_waiting(&self) -> Vec<WaitingLaw> {
         let st = self.d.auth.state();
         let law = st.law_in_force();
-        st.waiting_proposals()
+        let waiting = st.waiting_proposals();
+        if waiting.is_empty() {
+            return Vec::new();
+        }
+        let recorded = st.proposals_recorded(&self.d.effective);
+        waiting
             .into_iter()
             .map(|(id, by, issued_ms, v)| {
                 let recovery = v["operation"] == "proposeRecovery";
@@ -1767,8 +1798,10 @@ impl Account {
                         .filter_map(|m| m["member"].as_str().map(str::to_string))
                         .collect()
                 };
-                let proposed = st.proposed_law(&id).ok().map(|(law, _)| law);
-                let adds_keys = list("keys")
+                let (proposed, accounts) = st
+                    .proposed_law(&id)
+                    .map_or_else(|_| (None, BTreeMap::new()), |(law, with)| (Some(law), with.accounts));
+                let adds_keys: Vec<(String, String)> = list("keys")
                     .iter()
                     .filter_map(|key| {
                         let mut key = key.clone();
@@ -1777,23 +1810,57 @@ impl Account {
                         Some((key.id(), key.label().to_owned()))
                     })
                     .collect();
+                let adds_owners = proposed.as_ref().map_or_else(Vec::new, |next| {
+                    let owners = next.amend.keys();
+                    let added = adds_keys.iter().map(|(id, _)| id.clone());
+                    added.filter(|id| owners.contains(id)).collect()
+                });
+                let adds_limited = proposed.as_ref().map_or_else(Vec::new, |next| {
+                    use colophon_law::modules::approvers::approver_id;
+                    let added = adds_keys.iter().map(|(id, _)| id.clone());
+                    added.filter(|id| next.grants.iter().any(|g| g.id == approver_id(id))).collect()
+                });
                 let drops_keys = proposed.as_ref().map_or_else(Vec::new, |next| {
                     own_keys(law).difference(&own_keys(next)).cloned().collect()
                 });
-                let homes = proposed.is_some_and(|next| moves_homes(law, &next));
+                // Who confirms the removal of the key again confirms all this does.
+                let removes_key_only = match drops_keys.as_slice() {
+                    [key] => self
+                        .begin_act("key.remove", &serde_json::json!({ "key": key }), Vec::new(), std::slice::from_ref(&by), None)
+                        .is_ok_and(|would| self.waiting_is(&id, &would, None)),
+                    _ => false,
+                };
+                let next_law = proposed.map(|next| *next);
+                let homes = next_law.as_ref().is_some_and(|next| moves_homes(law, next));
+                // Also what it takes from someone let in, or given more, since it was signed.
+                let ends_writing = !list("removed").is_empty()
+                    || !list("retained").is_empty()
+                    || st.newcomers_ended(&id, self.now_ms).is_ok_and(|ended| !ended.is_empty())
+                    || next_law.as_ref().is_some_and(|next| !self.writing_scopes(next, &accounts).is_empty());
+                // Given more by the entry, or let up by the law to what its terms already give.
+                let mut widens: Vec<String> = ids("access");
+                widens.extend(st.members_let_up(&next_law.unwrap_or_else(|| law.clone())));
+                widens.sort_unstable();
+                widens.dedup();
+                let recorded_ms = recorded.get(&id).copied();
                 WaitingLaw {
                     id,
                     by,
                     issued_ms,
-                    due_ms: issued_ms.saturating_add(
+                    recorded: recorded_ms.is_some(),
+                    due_ms: recorded_ms.unwrap_or(issued_ms).saturating_add(
                         i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX),
                     ),
                     recovery,
                     admits,
                     removes: ids("removed"),
-                    widens: ids("access"),
+                    ends_writing,
+                    widens,
                     adds_keys,
+                    adds_owners,
+                    adds_limited,
                     drops_keys,
+                    removes_key_only,
                     homes,
                     home_endpoints: requests
                         .iter()
@@ -1835,13 +1902,18 @@ impl Account {
         let mut out: BTreeMap<String, String> = st
             .members()
             .iter()
-            .map(|m| (m.request.member_id(), m.request.label.clone()))
+            .map(|m| (m.request.member_id(), shown(&m.request.label)))
             .collect();
         // Approvers too, which are keys of the law and not of the keyring.
         for (id, c) in st.signer_directory() {
-            out.insert(id.clone(), c.label().to_string());
+            out.insert(id.clone(), shown(c.label()));
         }
         out
+    }
+
+    /// [`Self::key_labels`] with the id beside a label more than one key has: what a person signs names one key.
+    pub fn key_names(&self) -> BTreeMap<String, String> {
+        distinct(self.key_labels())
     }
 
     /// One change of law in the story: what it did to people and keys, or that the rules changed.
@@ -1869,10 +1941,10 @@ impl Account {
                 )
                 .ok()?;
                 Some(if terms.serves_home() {
-                    format!("{} keep the library", request.label)
+                    format!("{} keep the library", shown(&request.label))
                 } else {
                     let records = terms.records().unwrap_or_default();
-                    format!("{} {}", request.label, english_access(records))
+                    format!("{} {}", shown(&request.label), english_access(records))
                 })
             })
             .collect();
@@ -1928,12 +2000,12 @@ impl Account {
         let label_of = |id: &str| -> String {
             st.signer_directory()
                 .get(id)
-                .map(|c| c.label().to_string())
+                .map(|c| shown(c.label()))
                 .or_else(|| {
                     st.members()
                         .iter()
                         .find(|m| m.request.member_id() == id)
-                        .map(|m| m.request.label.clone())
+                        .map(|m| shown(&m.request.label))
                 })
                 .unwrap_or_else(|| id.to_string())
         };
@@ -1985,7 +2057,7 @@ impl Account {
                             "granted",
                             format!(
                                 "{who} let {} {}.",
-                                r.label,
+                                shown(&r.label),
                                 english_access(r.terms.records().unwrap_or_default())
                             ),
                         ),
@@ -2146,4 +2218,17 @@ pub enum Standing {
     Member(Box<MemberInfo>),
     /// Not in the verified history (a prospective identity).
     Unknown(String),
+}
+
+pub(super) fn distinct(mut names: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut times: BTreeMap<String, usize> = BTreeMap::new();
+    for label in names.values() {
+        *times.entry(label.clone()).or_default() += 1;
+    }
+    for (id, label) in &mut names {
+        if times[label.as_str()] > 1 {
+            *label = format!("{label} ({id})");
+        }
+    }
+    names
 }

@@ -33,6 +33,7 @@ extension DeviceLibraryFlow {
             if let removal = waiting.first(where: { $0.dropsKeys.contains(controller.id) }) {
                 key.isBeingRemoved = true
                 key.removingAt = Self.date(removal.dueMs)
+                key.isRemovedWithMore = !removal.removesKeyOnly
             }
             return key
         }
@@ -183,13 +184,14 @@ extension DeviceLibraryFlow {
 
     public var pendingKey: LibraryPendingKey? {
         guard let held = pendingKeyHeld, let session else { return nil }
-        if session.libraryKeys.contains(where: { $0.id == held.id && $0.hasSlot && !$0.provisional }), held.note.replacing == nil {
+        // Its own lock: one it shares with another key doesn't let it open the library alone.
+        if session.libraryOwnerSlots.contains([held.id]), held.note.replacing == nil {
             return nil
         }
         let waiting = session.notices.waiting.first { $0.addsKeys.contains { $0.id == held.id } }
         let until = waiting.map { Self.date($0.dueMs) }
         return LibraryPendingKey(name: held.note.label, kind: held.kind, until: until,
-                                 canFinish: waiting == nil || (until.map { $0 <= settings.now() } ?? false))
+                                 canFinish: waiting.map { $0.recorded && Self.date($0.dueMs) <= settings.now() } ?? true)
     }
 
     public var ownKeyIDs: Set<String> {
@@ -210,7 +212,7 @@ extension DeviceLibraryFlow {
         let held = HeldKey(note: note, id: id, kind: descriptor.relyingParty == settings.relyingParty ? .passkey : .securityKey)
         // Finished elsewhere (another app on this device, or a sync that built its slot): nothing is left to do.
         if note.replacing == nil, let session, let account = session.libraryID,
-           session.libraryKeys.contains(where: { $0.id == id && $0.hasSlot && !$0.provisional }) {
+           session.libraryOwnerSlots.contains([id]) {
             try? clearPendingKey(note, account: account)
             pendingKeyHeld = nil
             return
@@ -454,6 +456,11 @@ extension DeviceLibraryFlow {
         return review
     }
 
+    /// Whether access that ends at `ms` ends when `end` says. The library's rules count in whole seconds.
+    private static func sameEnd(_ ms: Int64?, _ end: Date) -> Bool {
+        abs(date(ms ?? noEndMs).timeIntervalSince(end)) < 1
+    }
+
     public func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result {
         var outcome = LibraryRenewal.Result.reviewAgain
         await manage { session in
@@ -472,10 +479,13 @@ extension DeviceLibraryFlow {
                 notice = LibraryNotice(kind: .notSyncing)
                 return
             }
+            if let change = session.notices.waiting.last(where: { $0.widens.contains(review.member) }) {
+                notice = LibraryNotice(kind: .accessWaiting(name: review.name, until: Self.date(change.dueMs)))
+                outcome = .waiting
+                return
+            }
             let result = try await session.worker.renewalReview(member: review.member)
-            let expected = end.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
-            guard self.session === session, result.sameGrant(as: review),
-                  result.expires == expected else { throw SessionError.staleRevision }
+            guard self.session === session, result.sameGrant(as: review), Self.sameEnd(result.expires, newEnd) else { throw SessionError.staleRevision }
             outcome = .confirmed
         }
         return outcome
@@ -518,18 +528,20 @@ extension DeviceLibraryFlow {
                     terms[index]["kinds"] = kinds
                 }
             }
-            if ends != had {
-                let renew = ends ?? Self.date(Self.noEndMs)
-                guard let had, renew > had else { throw SessionError.invalidCommand }
+            let renew = ends == had ? nil : ends ?? Self.date(Self.noEndMs)
+            if let renew { guard let had, renew > had else { throw SessionError.invalidCommand } }
+            guard renew != nil || !records.isEmpty else { return }
+            let delay = await session.changeDelay()
+            if records.isEmpty, let renew {
                 try await session.renewAccess(memberID: id, until: renew, reviewed: grant, extendingActive: true)
+            } else {
+                // One change of law: where changes wait, a second one would be judged without the first.
+                var change: [String: Any] = ["member": id, "records": terms]
+                if let renew { change["expires"] = try accountFormatDate(ms: Int64((renew.timeIntervalSince1970 * 1000).rounded())) }
+                try await session.editAccess(arguments: JSONSerialization.data(withJSONObject: change, options: [.sortedKeys]), reviewed: grant)
             }
-            if !records.isEmpty {
-                let arguments = try JSONSerialization.data(withJSONObject: ["member": id, "records": terms], options: [.sortedKeys])
-                let delay = await session.changeDelay()
-                try await session.editAccess(arguments: arguments, reviewed: grant)
-                if delay > 0 {
-                    notice = LibraryNotice(kind: .accessWaiting(name: member.label, until: settings.now().addingTimeInterval(delay)))
-                }
+            if delay > 0 {
+                notice = LibraryNotice(kind: .accessWaiting(name: member.label, until: settings.now().addingTimeInterval(delay)))
             }
             if session.hasConfiguredHomes { await session.syncNow() }
         }
@@ -579,7 +591,8 @@ extension DeviceLibraryFlow {
 
     func keySetup(in session: ColophonSession) -> LibraryKeySetup {
         let slotted = Set(session.libraryKeys.filter {
-            $0.hasSlot && !$0.provisional && !$0.suspended && $0.roles.contains(.control)
+            // Its own lock: one it shares with another key doesn't let it open the library alone.
+            session.libraryOwnerSlots.contains([$0.id]) && !$0.provisional && !$0.suspended && $0.roles.contains(.control)
         }.map(\.id))
         let controllers = session.libraryKeys
         return LibraryKeySetup.from(keys(in: session), slotted: slotted, deviceName: thisDeviceRow) { key in

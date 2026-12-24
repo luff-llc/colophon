@@ -1,0 +1,176 @@
+package com.luff.colophon.session
+
+import com.luff.colophon.ControllerRole
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/** Changes that wait out the library's delay: when one takes effect it leaves nothing owed. On a clock the test moves. */
+class WaitingChangesTest {
+    private val now = AtomicLong(Instant.parse("2026-11-20T09:00:00Z").toEpochMilli())
+    private val clock = { now.get() }
+
+    private fun home(relay: RelayHome): HomeConfiguration {
+        var started = false
+        return HomeConfiguration("${relay.base}/", request = { account ->
+            synchronized(relay) { if (!started) { relay.start(account); started = true } }
+            relay.memberRequest(account)
+        }, transport = relay.transport())
+    }
+    private suspend fun settle(device: Device, relay: RelayHome) {
+        repeat(8) {
+            now.addAndGet(1000)
+            val ok = device.session.syncNow()
+            relay.tick()
+            if (ok && device.session.homeIssues.isEmpty() && device.session.homeFaults.isEmpty()) return
+        }
+        fail("did not settle: ${device.describe()}")
+    }
+    private suspend fun waitAnHour(device: Device) =
+        device.session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"${KeyCustody.keyId(device.owner)}"}}""")
+
+    @Test fun aMemberGivenMoreHasTheKeysOnceTheChangeTakesEffectByItself() = runBlocking<Unit> {
+        val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-access", clockSource = clock)
+        val devices = ArrayList<Device>()
+        try {
+            val names = listOf("notes", "tasks")
+            val owner = Device(homes = listOf(home(relay)), createWithoutHome = false, namespaces = names, now = clock).also { devices.add(it) }
+            owner.session.create(); owner.session.stopSync()
+            settle(owner, relay)
+            owner.session.perform(DomainCommand("tasks", "note.put", """{"id":"a","text":"a"}"""), owner.session.observedRevision)
+            val reader = Device(medium = MemoryMedium(owner.medium.snapshot().filterKeys { it.startsWith("authority/") }), namespaces = names,
+                homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
+            reader.session.restore(); reader.session.stopSync()
+            approveByCode(reader.session, owner.session, """{"records":[{"access":"write","namespace":"notes"}]}""")
+            settle(owner, relay); settle(reader, relay); settle(reader, relay)
+            assertFailsWith<Exception> { admitted(reader.session, "tasks") }
+
+            waitAnHour(owner)
+            owner.session.performAct("member.access", """{"member":"${reader.session.memberId}","records":[{"namespace":"tasks","access":"read"}]}""")
+            assertEquals(1, owner.session.notices.waiting.size)
+            settle(owner, relay)
+            assertEquals(1, owner.session.worker.recordDue().notices.waiting.size, "not before its time")
+            // Whatever a change does, what was written while it waited comes in from every home first.
+            assertFalse(owner.session.notices.waiting.single().endsWriting)
+            settle(reader, relay)
+            note(reader.session, "late")
+            settle(reader, relay)
+            assertEquals(0, admitted(owner.session, "notes"))
+            now.addAndGet(3_700_000)
+            val after = owner.session.worker.recordDue()
+            assertTrue(after.notices.waiting.isEmpty(), "in force without a tap")
+            assertTrue(after.notices.notices.owed.isEmpty(), "and nothing is owed")
+            assertEquals(1, admitted(owner.session, "notes"), "what the member wrote came in first")
+            settle(owner, relay); settle(reader, relay); settle(reader, relay)
+            assertEquals(1, admitted(reader.session, "tasks"), "the reader opens what was written before")
+        } finally { devices.forEach { it.close() }; relay.stop() }
+    }
+
+    /** A removal takes in what the homes hold first. It waits while it would lose something, unless the owner says so. */
+    @Test fun aRemovalLosesNothingTheHomesHoldUnlessTheOwnerSaysSo() = runBlocking<Unit> {
+        val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-removal", clockSource = clock)
+        val devices = ArrayList<Device>()
+        try {
+            val owner = Device(homes = listOf(home(relay)), createWithoutHome = false, now = clock).also { devices.add(it) }
+            owner.session.create(); owner.session.stopSync()
+            settle(owner, relay)
+            val phone = Device(medium = MemoryMedium(owner.medium.snapshot().filterKeys { it.startsWith("authority/") }),
+                homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
+            phone.session.restore(); phone.session.stopSync()
+            approveByCode(phone.session, owner.session, """{"records":[{"access":"write","namespace":"notes"}]}""")
+            settle(owner, relay); settle(phone, relay)
+            waitAnHour(owner)
+            owner.session.performAct("device.remove", """{"key":"${phone.session.memberId}"}""")
+            assertTrue(owner.session.notices.waiting.single().endsWriting)
+            settle(owner, relay); settle(phone, relay)
+            // The home has this, and the owner's device does not yet.
+            note(phone.session, "late")
+            settle(phone, relay)
+            now.addAndGet(3_700_000)
+            assertEquals(1, owner.session.worker.recordDue().notices.waiting.size, "the removal would lose it")
+            owner.session.refresh()
+            assertEquals(1, admitted(owner.session, "notes"), "the owner has it now")
+            val id = owner.session.notices.waiting.single().id
+            assertFailsWith<Exception> { owner.session.enactChange(id) }
+            owner.session.enactChange(id, asSigned = true)
+            assertTrue(owner.session.notices.waiting.isEmpty(), "in force as it was signed")
+            assertEquals(0, admitted(owner.session, "notes"), "without what came late")
+        } finally { devices.forEach { it.close() }; relay.stop() }
+    }
+
+    /** A removed key's lock is replaced for every key that stays. Where one of those is a passkey, a person confirms it. */
+    @Test fun aRemovedKeyTakesItsLockWithIt() = runBlocking<Unit> {
+        for (withPasskey in listOf(false, true)) {
+            val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-key-$withPasskey", clockSource = clock)
+            val tablet = SoftwareKeys()
+            val passkey = TestPasskey()
+            val roles = listOf(ControllerRole.APPROVE, ControllerRole.CONTROL)
+            val owner = Device(homes = listOf(home(relay)), createWithoutHome = false, now = clock)
+            try {
+                owner.session.create(); owner.session.stopSync()
+                settle(owner, relay)
+                assertEquals(HomesAppointment.Done, owner.session.appointHomes(listOf(), AdditionalController(tablet, "Tablet", roles)))
+                if (withPasskey) assertEquals(HomesAppointment.Done, owner.session.appointHomes(listOf(), AdditionalController(passkey, "Passkey", roles)))
+                owner.session.stopSync()
+                settle(owner, relay)
+                waitAnHour(owner)
+                val id = KeyCustody.keyId(tablet)
+                owner.session.removeLibraryKey(id)
+                assertEquals(listOf(id), owner.session.notices.waiting.single().dropsKeys)
+                settle(owner, relay)
+                now.addAndGet(3_700_000)
+                val asked = passkey.assertCount
+                val due = owner.session.worker.recordDue()
+                assertEquals(asked, passkey.assertCount, "no passkey is asked in the background")
+                assertEquals(if (withPasskey) 1 else 0, due.notices.waiting.size)
+                if (withPasskey) {
+                    // Without the passkey nothing is half done; with it, removing the key again finishes it.
+                    val removal = owner.session.notices.waiting.single().id
+                    assertFailsWith<SessionError.InvalidCommand> { owner.session.enactChange(removal) }
+                    assertTrue(owner.session.notices.waiting.single().removesKeyOnly, "the change that waits does nothing more")
+                    owner.session.removeLibraryKey(id, listOf(passkey))
+                }
+                owner.session.refresh()
+                assertTrue(owner.session.notices.waiting.isEmpty())
+                assertTrue(!owner.session.notices.notices.vaultRetiring, "the lock it opened is replaced")
+                assertTrue(owner.session.libraryKeys.none { it.id == id })
+                assertEquals(if (withPasskey) 2 else 1, owner.session.libraryOwnerSlots.size, "every key that stays has its own")
+                note(owner.session, "after")
+                settle(owner, relay)
+            } finally { owner.close(); relay.stop() }
+        }
+    }
+
+    /** While a key waits, asking for it again with another standing is refused; asking for the same is the same change. */
+    @Test fun aRetryCannotChangeWhatAWaitingKeyMayDo() = runBlocking<Unit> {
+        val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-standing", clockSource = clock)
+        val owner = Device(homes = listOf(home(relay)), createWithoutHome = false, now = clock)
+        try {
+            owner.session.create(); owner.session.stopSync()
+            settle(owner, relay)
+            waitAnHour(owner)
+            val tablet = SoftwareKeys()
+            val lets = AdditionalController(tablet, "Tablet", listOf(ControllerRole.APPROVE))
+            val pending = assertIs<HomesAppointment.Pending>(owner.session.appointHomes(listOf(), lets))
+            assertTrue(owner.session.notices.waiting.single().addsOwners.isEmpty())
+            assertFailsWith<SessionError.InvalidCommand> {
+                owner.session.appointHomes(listOf(), AdditionalController(tablet, "Tablet", listOf(ControllerRole.APPROVE, ControllerRole.CONTROL)))
+            }
+            assertEquals(pending, owner.session.appointHomes(listOf(), lets))
+            // Nor once it is due: nothing is put in force for another request.
+            settle(owner, relay)
+            now.addAndGet(3_700_000)
+            assertFailsWith<SessionError.InvalidCommand> {
+                owner.session.appointHomes(listOf(), AdditionalController(tablet, "Tablet", listOf(ControllerRole.APPROVE, ControllerRole.CONTROL)))
+            }
+            assertEquals(1, owner.session.notices.waiting.size)
+        } finally { owner.close(); relay.stop() }
+    }
+}

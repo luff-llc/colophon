@@ -303,11 +303,11 @@ import ColophonSavedKit
         try await settle(first, relay, clock)
     }
 
-    /// (5b) The same where changes wait: while it waits the session builds no slot and asks neither key for anything more;
-    /// once it is due this session puts it in force and builds the slot by itself.
-    @Test func aKeyThatWaitsGetsItsSlotByItselfOnceItIsDue() async throws {
+    /// (5b) The same where changes wait: while it waits the session builds no slot and asks neither key for anything more.
+    /// Once it is due this session puts it in force. A device key has its slot with that, a passkey on the next call.
+    @Test(arguments: [false, true]) func aKeyThatWaitedOpensTheLibraryOnceItIsIn(isPasskey: Bool) async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt-waits", clock: { clock.now })
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt-waits-\(isPasskey)", clock: { clock.now })
         defer { relay.stop() }
         let first = Device(createWithoutHome: true, clock: { clock.date })
         await first.session.create()
@@ -319,18 +319,161 @@ import ColophonSavedKit
         try await settle(first, relay, clock)
         try await makeChangesWait(first.session, owner: first.owner)
 
-        let adopted = TestPasskey(credential: Data([4, 5, 6]))
-        try await first.session.addController(adopted, label: "New passkey", roles: [.approve, .control])
+        let adopted = TestPasskey(credential: Data([4, 5, 6])), tablet = SoftwareKeys()
+        let key: any AsyncKeyProvider = isPasskey ? adopted : tablet
+        let id = try await KeyCustody.keyID(of: key)
+        let prompts = { [adopted.assertCount + adopted.prfRequests, passkey.assertCount + passkey.prfRequests] }
+        try await first.session.addController(key, label: "New key", roles: [.approve, .control])
         first.session.stopSync()
-        let prompts = (adopted.assertCount + adopted.prfRequests, passkey.assertCount + passkey.prfRequests)
+        let asked = prompts()
         for _ in 0..<3 { try await settle(first, relay, clock) }
         #expect(first.session.notices.waiting.count == 1, "waiting out the delay: \(describe(first))")
-        #expect(!(try await unlocksAlone(first.medium, passkey: adopted, account: account, clock: clock)), "no slot while it waits")
-        #expect((adopted.assertCount + adopted.prfRequests, passkey.assertCount + passkey.prfRequests) == prompts, "no further prompts while it waits")
+        #expect(!first.session.libraryOwnerSlots.contains([id]), "no slot while it waits")
+        await #expect(throws: SessionError.self, "another standing is another request") {
+            try await first.session.appointHomes([], adding: (key: key, label: "New key", roles: [.approve]))
+        }
         clock.advance(3_601_000)
-        for _ in 0..<2 { try await settle(first, relay, clock) }
+        await #expect(throws: SessionError.self, "also once it is due") {
+            try await first.session.appointHomes([], adding: (key: key, label: "Another name", roles: [.approve, .control]))
+        }
+        #expect(first.session.notices.waiting.count == 1, "and nothing was put in force for it")
+        _ = try await first.session.worker.recordDue()
+        for _ in 0..<3 { try await settle(first, relay, clock) }
         #expect(first.session.notices.waiting.isEmpty, "\(describe(first))")
+        #expect(prompts() == asked, "no passkey is asked in the background")
+        #expect(first.session.libraryOwnerSlots.contains([id]) != isPasskey, "a device key has its slot with the change")
+        guard isPasskey else { return }
+        #expect(try await first.session.appointHomes([], adding: (key: key, label: "New key", roles: [.approve, .control])) == .done)
         #expect(try await unlocksAlone(first.medium, passkey: adopted, account: account, clock: clock), "the new key unlocks alone")
+    }
+
+    /// (5c) A removed key's lock is replaced for every key that stays, in the same step. With a passkey among them nothing
+    /// happens in the background: `enactChange`, with the passkey to confirm, finishes it.
+    @Test(arguments: [false, true]) func aRemovalThatWaitedReplacesTheLock(withPasskey: Bool) async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-lock-\(withPasskey)", clock: { clock.now })
+        defer { relay.stop() }
+        let first = Device(homes: [appointable(relay)], createWithoutHome: false, clock: { clock.date })
+        await first.session.create()
+        first.session.stopSync()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        try await settle(first, relay, clock)
+        let tablet = SoftwareKeys(), passkey = TestPasskey()
+        try #require(try await first.session.appointHomes([], adding: (key: tablet, label: "Tablet", roles: [.approve, .control])) == .done)
+        if withPasskey {
+            try #require(try await first.session.appointHomes([], adding: (key: passkey, label: "Passkey", roles: [.approve, .control])) == .done)
+        }
+        first.session.stopSync()
+        try await settle(first, relay, clock)
+        try await makeChangesWait(first.session, owner: first.owner)
+        let id = try await KeyCustody.keyID(of: tablet)
+        try await first.session.performAct("key.remove", arguments: Data(#"{"key":"\#(id)"}"#.utf8))
+        #expect(first.session.notices.waiting.map(\.dropsKeys) == [[id]])
+        try await settle(first, relay, clock)
+        clock.advance(3_700_000)
+        let prompts = passkey.assertCount + passkey.prfRequests
+        let due = try await first.session.worker.recordDue()
+        #expect(passkey.assertCount + passkey.prfRequests == prompts, "no passkey is asked in the background")
+        #expect(due.notices.waiting.count == (withPasskey ? 1 : 0))
+        if withPasskey {
+            let removal = try #require(first.session.notices.waiting.first?.id)
+            await #expect(throws: (any Error).self) { try await first.session.enactChange(removal) }
+            await first.session.refresh()
+            #expect(first.session.notices.waiting.count == 1, "nothing is half done")
+            // Removing the key again finishes it: the change that waits does that and nothing more.
+            #expect(first.session.notices.waiting.first?.removesKeyOnly == true)
+            try await first.session.removeLibraryKey(id, keeping: [passkey])
+        }
+        await first.session.refresh()
+        #expect(first.session.notices.waiting.isEmpty && !first.session.notices.notices.vaultRetiring, "the lock it opened is replaced")
+        #expect(!first.session.libraryKeys.contains { $0.id == id })
+        #expect(first.session.libraryOwnerSlots.count == (withPasskey ? 2 : 1), "every key that stays has its own")
+        try await save(first, "after")
+        try await settle(first, relay, clock)
+    }
+
+    /// (5d) A member given more while changes wait has the keys once the change takes effect by itself.
+    @Test func accessThatWaitedComesWithItsKeys() async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-access-waits", clock: { clock.now })
+        defer { relay.stop() }
+        let names = ["reading.saved", "notes"]
+        let first = Device(homes: [appointable(relay)], createWithoutHome: false, namespaces: names, clock: { clock.date })
+        await first.session.create()
+        first.session.stopSync()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        let notebook = try DomainCommand(namespace: "notes", kind: "createNotebook", payloadJSON: Data(#"{"id":"old","title":"Earlier notebook"}"#.utf8))
+        _ = try await first.session.perform(notebook, observed: first.session.observedRevision)
+        try await settle(first, relay, clock)
+        let reader = Device(medium: MemoryMedium(files: first.medium.snapshot().filter { $0.key.hasPrefix("authority/") }),
+                            homes: [joining(relay)], createWithoutHome: false, namespaces: names, clock: { clock.date })
+        await reader.session.restore()
+        reader.session.stopSync()
+        try await approveByCode(joining: reader.session, approving: first.session,
+                                grant: RecordGrantOptions(namespaces: ["reading.saved"], access: [.read, .write], expires: nil, writeBudget: nil))
+        try await settle(first, relay, clock)
+        for _ in 0..<2 { try await settle(reader, relay, clock) }
+        let member = try #require(reader.session.memberID)
+        try await makeChangesWait(first.session, owner: first.owner)
+        try await first.session.performAct("member.access", arguments: Data(#"{"member":"\#(member)","records":[{"namespace":"notes","access":"read"}]}"#.utf8))
+        #expect(first.session.notices.waiting.map(\.widens) == [[member]])
+        #expect(first.session.notices.waiting.map(\.endsWriting) == [false])
+        try await settle(first, relay, clock)
+        // Whatever a change does, what was written while it waited comes in from every home first.
+        try await settle(reader, relay, clock)
+        try await save(reader, "late")
+        try await settle(reader, relay, clock)
+        let late = Data("https://example.org/late".utf8), slashed = Data(#"https:\/\/example.org\/late"#.utf8)
+        func hasLate() async throws -> Bool {
+            let view = try await first.session.view(namespace: "reading.saved")
+            return view.range(of: late) != nil || view.range(of: slashed) != nil
+        }
+        #expect(try await !hasLate())
+        clock.advance(3_700_000)
+        let due = try await first.session.worker.recordDue()
+        #expect(due.notices.waiting.isEmpty && due.notices.notices.owed.isEmpty, "in force without a tap, and nothing is owed")
+        #expect(try await hasLate(), "what the member wrote came in first")
+        try await settle(first, relay, clock)
+        for _ in 0..<2 { try await settle(reader, relay, clock) }
+        #expect(try await reader.session.view(namespace: "notes").range(of: Data("Earlier notebook".utf8)) != nil, "the reader opens what was written before")
+    }
+
+    /// A member who loses one section keeps the others, and nothing of the lost one stays on screen.
+    @Test func aSectionTakenAwayLeavesNothingOnScreen() async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-section-lost", clock: { clock.now })
+        defer { relay.stop() }
+        let names = ["reading.saved", "notes"]
+        let first = Device(homes: [appointable(relay)], createWithoutHome: false, namespaces: names, clock: { clock.date })
+        await first.session.create()
+        first.session.stopSync()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        try await settle(first, relay, clock)
+        let reader = Device(medium: MemoryMedium(files: first.medium.snapshot().filter { $0.key.hasPrefix("authority/") }),
+                            homes: [joining(relay)], createWithoutHome: false, namespaces: names, clock: { clock.date })
+        await reader.session.restore()
+        reader.session.stopSync()
+        try await approveByCode(joining: reader.session, approving: first.session,
+                                grant: RecordGrantOptions(namespaces: names, access: [.read], expires: nil, writeBudget: nil))
+        try await settle(first, relay, clock)
+        for _ in 0..<2 { try await settle(reader, relay, clock) }
+        let session = reader.session
+        let notes = NamespaceStore<Int, Data>(session: session, namespace: "notes") { _ in try await session.view(namespace: "notes") }
+        let saved = NamespaceStore<Int, Data>(session: session, namespace: "reading.saved") { _ in try await session.view(namespace: "reading.saved") }
+        _ = try await notes.load(1); _ = try await saved.load(1)
+        let member = try #require(session.memberID)
+        try await first.session.performAct("member.limit", arguments: Data(#"{"member":"\#(member)","scope":{"reading.saved":"read"}}"#.utf8))
+        try await settle(first, relay, clock)
+        // The section goes while a read of it is on its way back.
+        session.afterViewForTests = {
+            session.afterViewForTests = nil
+            for _ in 0..<2 { try? await self.settle(reader, relay, clock) }
+        }
+        await #expect(throws: SessionError.staleRevision) { try await session.view(namespace: "notes") }
+        #expect(session.phase == .ready, "the other section stays open")
+        #expect(session.namespaceRevisions["notes"] == nil)
+        #expect(notes.latest(1) == nil && notes.state == .unavailable)
+        #expect(saved.latest(1) != nil)
     }
 
     /// A home that answers with another identity after a crash (same endpoint, another member) is not appointed again: the

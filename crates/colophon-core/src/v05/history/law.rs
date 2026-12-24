@@ -1008,6 +1008,27 @@ impl State {
             .collect()
     }
 
+    /// The members let in while the change `id` waited, whom it would end: whoever signed it could not know of them.
+    pub(crate) fn newcomers_ended(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
+        let signed = self.waiting_proposal(id)?.seq;
+        let mut ended = self.ended_by_waiting(id, now_ms)?;
+        ended.retain(|id| self.latest_member(id).is_some_and(|m| m.granted_seq > signed));
+        Ok(ended)
+    }
+
+    /// The members the waiting change `id` ends if it takes effect at `now_ms`. One whose time is up loses nothing.
+    pub(crate) fn ended_by_waiting(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
+        let (law, effects) = self.proposed_law(id)?;
+        let mut ended = self.members_ended(&law, &effects.accounts);
+        ended.retain(|id| {
+            self.member_granted_at(id, false, now_ms)
+                && self
+                    .latest_member(id)
+                    .is_some_and(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
+        });
+        Ok(ended)
+    }
+
     /// `removed` says what is kept of the writing of each member a change ends. One it left out
     /// would lose everything it wrote. A library from before 1.0 may hold such an entry.
     fn check_removed(&self, removed: &[String], ended: &[String]) -> Result<()> {
@@ -1097,7 +1118,7 @@ impl State {
 
     // Preview the same account and grant changes that installation makes, including
     // keys shared by an account being removed and one that stays.
-    fn preview_law(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Self {
+    pub(crate) fn preview_law(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Self {
         let mut next = self.clone();
         next.constitution.law = LawFile(self.law_in_force().install(law));
         next.constitution.directory = Some(self.signer_directory().clone());
@@ -1388,6 +1409,20 @@ impl State {
             .filter_map(|(id, bytes)| {
                 let e = super::parse_entry(bytes).ok()?;
                 Some((id.clone(), e.by.clone(), e.issued, e.env.value))
+            })
+            .collect()
+    }
+
+    /// When the ordering home recorded each waiting change, of those `objects` hold a recording of.
+    pub(crate) fn proposals_recorded(&self, objects: &super::Objects) -> BTreeMap<String, i64> {
+        let pending = Pending::parse(&objects.pending);
+        let heads = HeadSet::parse(&objects.heads);
+        let homes = self.constitution.proposal_homes.iter();
+        homes
+            .filter_map(|(id, home)| {
+                let proposal = self.waiting_proposal(id).ok()?;
+                let at = self.recording_time(&proposal, Some(home), &pending, &heads).ok()?;
+                Some((id.clone(), at))
             })
             .collect()
     }
@@ -2007,6 +2042,69 @@ impl State {
             })
             .collect::<Result<Vec<_>>>()?;
         self.preview_law(law, &BTreeMap::new()).check_wait_has_home(&brought)
+    }
+
+    /// A change that waits is only worth signing if it can take effect: a home has to record it,
+    /// and what it gives must not be over by then, by the member's terms or by the law.
+    pub(crate) fn check_can_come_due(
+        &self,
+        next: &Law,
+        carried: &Carried,
+        recovery: bool,
+        issued_ms: i64,
+    ) -> Result<()> {
+        if !self.is_v1() {
+            return Ok(());
+        }
+        let home = self.law_recording_home();
+        require(
+            home.is_some_and(|home| home.expires_ms.is_none_or(|end| end > issued_ms)),
+            "a change can wait only while a home records it: add a home first",
+        )?;
+        let law = self.law_in_force();
+        let delay = if recovery { law.recovery_delay } else { law.amend_delay };
+        // The wait counts from the recording, which may come this much later.
+        let due = i64::try_from(delay.saturating_mul(1000)).map_or(i64::MAX, |delay| {
+            issued_ms.saturating_add(RECEIPT_WINDOW).saturating_add(delay)
+        });
+        // The end the member's terms will have, for each member given anything.
+        let mut ends: BTreeMap<String, Option<i64>> = BTreeMap::new();
+        for id in self.members_let_up(next) {
+            let member = self.members.iter().rev().find(|m| m.request.member_id() == id);
+            ends.insert(id, member.and_then(|m| m.expires_ms));
+        }
+        for item in &carried.access {
+            let Some(id) = item["member"].as_str() else { continue };
+            let member = self.members.iter().rev().find(|m| m.request.member_id() == id);
+            let end = match item["expires"].as_str() {
+                Some(end) => Some(crate::v05::encoding::date(end, "expires")?),
+                None => member.and_then(|m| m.expires_ms),
+            };
+            ends.insert(id.to_owned(), end);
+        }
+        for item in &carried.members {
+            let terms = Terms::parse(item["terms"].clone(), TermsKind::Member)?;
+            ends.insert(embedded_request(item)?.member_id(), terms.expires_ms());
+        }
+        // An end the change itself sets, longer or shorter: what is written between it and the
+        // change's own moment would be taken back.
+        let now = self.law_in_force();
+        let set = next.grants.iter().filter(|g| {
+            !now.grants.iter().any(|old| old.id == g.id && old.expires == g.expires)
+        });
+        require(
+            set.filter_map(|g| g.expires).all(|end| last_ms(end) > due),
+            "that access ends before the change can take effect: choose a later end",
+        )?;
+        for (id, terms) in ends {
+            let grant = colophon_law::modules::grants::member_grant(next, &id);
+            let granted = grant.and_then(|g| g.expires).map(last_ms);
+            require(
+                terms.into_iter().chain(granted).all(|end| end > due),
+                "that access ends before the change can take effect: choose a later end",
+            )?;
+        }
+        Ok(())
     }
 
     /// A wait counts from when the ordering home recorded the change. With no home, or once that

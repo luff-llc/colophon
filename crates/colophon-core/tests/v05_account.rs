@@ -6120,6 +6120,39 @@ fn a_delayed_removal_does_not_silently_drop_what_was_written_meanwhile() {
     assert!(!notebooks(&f).contains("Later"));
 }
 
+#[test]
+fn a_delayed_end_of_access_does_not_silently_drop_what_was_written_meanwhile() {
+    let (mut f, writer) = with_writer();
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
+    let limit = |f: &Fixture, after: i64| {
+        let expires = (f.account.now_ms() + after) / 1000;
+        json!({"member": writer, "scope": {"notes": "write"}, "expires": expires})
+    };
+    // It would be over before it took effect.
+    let early = limit(&f, HOUR / 2);
+    let refused = f
+        .account
+        .begin_act("member.limit", &early, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap_err();
+    assert!(refused.detail().contains("ends before the change can take effect"), "{refused:?}");
+
+    let end = limit(&f, HOUR + HOUR / 2);
+    assert!(do_act(&mut f, "member.limit", end));
+    let proposal = record_head(&mut f, &home);
+    let ends_writing = |f: &Fixture| f.account.law_waiting()[0].ends_writing;
+    assert!(!ends_writing(&f));
+    // No device put it in force until later, and the member wrote on.
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    member_writes(&mut f, &writer, "b2", "Later");
+    assert!(ends_writing(&f) && notebooks(&f).contains("Later"));
+    let refused = f.account.begin_law_enact(&proposal).unwrap_err();
+    assert!(refused.detail().contains("wrote during the delay"), "{refused:?}");
+    let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(notebooks(&f).contains("Plans") && !notebooks(&f).contains("Later"));
+}
+
 /// Whoever the law lets do that alone ends a member at once. A change that already waited
 /// still takes effect, whatever it says of the member, and never brings it back.
 #[test]
@@ -6517,9 +6550,54 @@ fn writing_given_while_a_recovery_waits_does_not_block_it() {
     assert!(notebooks(&f).contains("Plans"));
 
     f.account.advance(f.account.now_ms() + 30 * 24 * HOUR).unwrap();
-    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    // It would be lost, which is said, and whoever wrote it can't hold the recovery off.
+    assert!(f.account.law_waiting()[0].ends_writing);
+    let refused = f.account.begin_law_enact(&proposal).unwrap_err();
+    assert!(refused.detail().contains("wrote during the delay"), "{refused:?}");
+    let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
     run(&mut f.account, &f.host, enact);
     assert!(!notebooks(&f).contains("Plans"));
+}
+
+#[test]
+fn a_held_change_does_not_put_out_someone_let_in_since_unsaid() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let approver = f.host.identity(54);
+    let ends = f.account.now_ms() / 1000 + 90 * 86_400;
+    let key = f.host.raw_controller(&approver, "CI", &["approve"]);
+    let args = json!({"key": key, "scope": {"notes": "read"}, "expires": ends});
+    let evidence =
+        f.account.begin_act("approver.add", &args, vec![], std::slice::from_ref(&f.d), None).unwrap();
+    sign_law(&mut f, evidence);
+    let mut draft = law_in_force(&f);
+    draft.amend_delay += 60;
+    let evidence = f
+        .account
+        .begin_law_evidence(LawChange::Propose(draft), vec![], std::slice::from_ref(&f.d))
+        .unwrap();
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+    assert!(!f.account.law_waiting()[0].ends_writing);
+    f.account.begin_law_enact(&proposal).unwrap();
+
+    // A member that only reads, so that no writing of theirs would say it.
+    let reader = f.host.identity(55);
+    let mut terms = agent_terms("read");
+    terms["expires"] = json!(colophon_core::v05::write::format_date(f.account.now_ms() + 60 * 24 * HOUR));
+    let request = request_for(&f, &f.host, &reader, "Reader", "agent", terms.clone(), f.account.now_ms());
+    let args = json!({"request": b64(&request.raw), "terms": terms});
+    let seed = f.host.fresh();
+    let evidence = f.account.begin_admit("member.add", &args, std::slice::from_ref(&approver), Some(seed)).unwrap();
+    sign_law(&mut f, evidence);
+
+    assert!(f.account.law_waiting()[0].ends_writing);
+    assert_eq!(f.account.newcomers_ended(&proposal).unwrap(), [reader.clone()]);
+    let refused = f.account.begin_law_enact(&proposal).unwrap_err();
+    assert!(refused.detail().contains("let in while it waited"), "{refused:?}");
+    let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(f.account.members().iter().all(|m| m.member.id != reader || m.member.revoked_at.is_some()));
 }
 
 fn leave(f: &mut Fixture, grant: &str, holder: &str) {
@@ -6933,6 +7011,112 @@ fn a_clock_a_little_behind_still_ends_a_member_and_makes_the_next_key() {
     run(&mut f.account, &f.host, ends);
 }
 
+#[test]
+fn a_change_after_a_member_ended_does_not_say_it_comes_back() {
+    let (mut f, writer) = with_writer();
+    let mut law = law_in_force(&f);
+    law.levels.insert("member.remove".into(), colophon_law::Level::Sensitive);
+    change_law(&mut f, LawChange::Amend(law));
+    let me = [f.d.clone()];
+    let end = f.account.begin_end_member(&writer, &me).unwrap();
+    sign_law(&mut f, end);
+
+    let args = json!({"key": f.host.identity(77), "services": {"https://deploy.example": ["deploy"]},
+        "expires": f.account.now_ms() / 1000 + 86_400});
+    let key = f.host.raw_controller(args["key"].as_str().unwrap(), "CI", &["approve"]);
+    let mut args = args;
+    args["key"] = key;
+    let evidence = f.account.begin_act("approver.add", &args, vec![], &me, None).unwrap();
+    let LawChange::Amend(next) = evidence.change().clone() else { panic!("in force at once") };
+    assert!(next.grants.iter().any(|g| g.id == writer), "the law as written still lists it");
+    for view in [
+        f.account.law_preview(&next).unwrap(),
+        f.account.law_change_preview(&evidence).unwrap(),
+        f.account.act_preview("approver.add", &args).unwrap(),
+    ] {
+        assert!(view.text.contains("deploy.example"), "{}", view.text);
+        let said = view.value.to_string();
+        assert!(!said.contains(&writer) && !view.text.contains(&writer), "{said}\n{}", view.text);
+    }
+    sign_law(&mut f, evidence);
+    assert!(f.account.members().iter().all(|m| m.member.id != writer || m.member.revoked_at.is_some()));
+}
+
+/// Giving access never ends any: an earlier end is refused, with what comes beside it.
+#[test]
+fn giving_more_with_an_earlier_end_is_refused() {
+    let (mut f, writer) = with_writer();
+    let date = |f: &Fixture, hours: i64| colophon_core::v05::write::format_date(f.account.now_ms() + hours * HOUR);
+    limit_writer(&mut f, &writer, 48, "write");
+    let give = |f: &Fixture, end: String| {
+        let args = json!({"member": writer, "records": [{"namespace": "notes", "access": "write"}], "expires": end});
+        f.account.begin_act("member.access", &args, vec![], std::slice::from_ref(&f.d), Some([7; 32]))
+    };
+    let refused = give(&f, date(&f, 24)).expect_err("an earlier end");
+    assert!(refused.detail().contains("before its access ends now"), "{refused:?}");
+    let later = give(&f, date(&f, 72)).unwrap();
+    sign_law(&mut f, later);
+}
+
+/// The end is compared to the millisecond, and in a batch with what the acts before it leave.
+#[test]
+fn an_earlier_end_is_judged_where_the_act_stands() {
+    let (mut f, writer) = with_writer();
+    limit_writer(&mut f, &writer, 48, "write");
+    let now = f.account.now_ms();
+    let end = now + 48 * HOUR;
+    let date = colophon_core::v05::write::format_date;
+    let limit = |hours: i64| {
+        ("member.limit".to_owned(), json!({"member": writer, "scope": {"notes": "read"}, "expires": (now + hours * HOUR) / 1000}))
+    };
+    let give = |end: i64| {
+        ("member.access".to_owned(), json!({"member": writer, "records": [{"namespace": "notes", "access": "write"}], "expires": date(end)}))
+    };
+    let sign = |acts: &[(String, serde_json::Value)]| f.account.begin_acts(acts, vec![], std::slice::from_ref(&f.d), Some([7; 32])).map(drop);
+    let early = |r: colophon_core::v05::Result<()>| r.unwrap_err().detail().contains("before its access ends now");
+    assert!(early(sign(&[give(end / 1000 * 1000 - 500)])), "half a second is sooner too");
+    sign(&[limit(24), give(now + 36 * HOUR)]).expect("later than the limit before it");
+    assert!(early(sign(&[limit(96), give(now + 72 * HOUR)])), "sooner than the limit before it");
+    assert!(early(sign(&[give(now + 96 * HOUR), give(now + 72 * HOUR)])));
+}
+
+/// A waiting change that takes a key out says whether it does anything beside that.
+#[test]
+fn a_waiting_removal_says_whether_it_does_more() {
+    let mut f = create(&["notes"]);
+    appoint_home(&mut f);
+    let id = f.host.identity(61);
+    let descriptor = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": descriptor, "standing": "owner"})), "in force at once");
+    delay_changes(&mut f, 3_600);
+    assert!(do_act(&mut f, "key.remove", json!({"key": id})));
+    let waiting = f.account.law_waiting().pop().unwrap();
+    assert_eq!((waiting.drops_keys, waiting.removes_key_only), (vec![id.clone()], true));
+
+    let mut law = f.account.waiting_law(&waiting.id).unwrap();
+    law.amend_delay = 60;
+    change_law(&mut f, LawChange::Propose(law));
+    let waiting = f.account.law_waiting().into_iter().find(|w| w.id != waiting.id).unwrap();
+    assert_eq!((waiting.drops_keys, waiting.removes_key_only), (vec![id], false));
+}
+
+/// What each owner may do alone once another joined is read from the rules, which a person may have changed.
+#[test]
+fn what_joint_owners_do_alone_follows_the_rules() {
+    let mut f = create(&["notes"]);
+    let id = f.host.identity(61);
+    let args = json!({"key": f.host.raw_controller(&id, "Robin", &["approve", "control"])});
+    let alone = |f: &Fixture, act: &str| {
+        [&f.d, &id].map(|key| f.account.keys_may_after("owner.add", &args, act, std::slice::from_ref(key)).unwrap())
+    };
+    assert_eq!(alone(&f, "member.remove"), [true, true]);
+    assert_eq!(alone(&f, "member.add"), [false, false]);
+    let mut law = law_in_force(&f);
+    law.levels.insert("member.remove".into(), colophon_law::Level::Amend);
+    change_law(&mut f, LawChange::Amend(law));
+    assert_eq!(alone(&f, "member.remove"), [false, false]);
+}
+
 fn limit_writer(f: &mut Fixture, writer: &str, hours: i64, level: &str) {
     let until = (f.account.now_ms() + hours * HOUR) / 1000;
     let args = json!({"member": writer, "scope": {"notes": level}, "expires": until});
@@ -7033,4 +7217,119 @@ fn while_changes_wait_the_home_that_orders_them_stays_and_has_no_end() {
     ends.amend_delay = 0;
     change_law(&mut f, LawChange::Amend(ends));
     assert_eq!(law_in_force(&f).amend_delay, 0);
+}
+
+#[test]
+fn access_gives_back_what_only_the_law_held_down() {
+    let (mut f, writer) = with_writer();
+    limit_writer(&mut f, &writer, 48, "read");
+    let give = json!({"member": writer, "records": [{"namespace": "notes", "access": "write"}]});
+    assert!(!do_act(&mut f, "member.access", give.clone()));
+    member_writes(&mut f, &writer, "b2", "Second");
+    assert_eq!(shown(&f), [true, true, false]);
+    // Its terms and the law both give it now.
+    let again = f.account.begin_act("member.access", &give, vec![], std::slice::from_ref(&f.d), None);
+    assert!(again.unwrap_err().detail().contains("no change"));
+}
+
+#[test]
+fn asking_for_what_the_terms_already_give_signs_only_the_rest() {
+    let (mut f, writer) = with_writer();
+    let now = f.account.now_ms();
+    let end = |hours: i64| colophon_core::v05::write::format_date(now + hours * HOUR);
+    limit_writer(&mut f, &writer, 2, "read");
+    let args = |hours, access: &str| {
+        json!({"member": writer, "records": [{"namespace": "notes", "access": access}], "expires": end(hours)})
+    };
+    // Its terms end later than either: only the law's own limit moves.
+    let members = |f: &Fixture| f.account.members().into_iter().find(|m| m.member.id == writer).unwrap();
+    assert_eq!(members(&f).expires_ms, Some(now / 1000 * 1000 + 2 * HOUR));
+    assert!(!do_act(&mut f, "member.access", args(4, "write")));
+    assert_eq!(members(&f).writable, ["notes"]);
+}
+
+#[test]
+fn access_the_law_ended_is_listed_as_ended_and_can_be_renewed() {
+    let (mut f, writer) = with_writer();
+    limit_writer(&mut f, &writer, 2, "write");
+    let ends = f.account.member_law_end_ms(&writer).unwrap();
+    let row = |f: &Fixture| f.account.members().into_iter().find(|m| m.member.id == writer).unwrap();
+    assert_eq!((row(&f).expires_ms, row(&f).writable), (Some(ends), vec!["notes".to_owned()]));
+    f.account.advance(f.account.now_ms() + 3 * HOUR).unwrap();
+    assert_eq!((row(&f).expires_ms, row(&f).writable), (Some(ends), vec![]));
+    assert!(f.account.renewal_scope(&writer).is_some());
+}
+
+#[test]
+fn a_change_is_only_made_to_wait_if_it_can_take_effect() {
+    let refused = |f: &Fixture, change: LawChange| {
+        let refused = f.account.begin_law_evidence(change, vec![], std::slice::from_ref(&f.d));
+        refused.unwrap_err().detail().to_owned()
+    };
+    let f = create_one_controller_no_home();
+    assert!(refused(&f, LawChange::Propose(law_in_force(&f))).contains("add a home first"));
+
+    // A home whose time in the law is over records nothing any more.
+    let mut f = create_one_controller_no_home();
+    let home = appoint_home(&mut f);
+    let mut law = law_in_force(&f);
+    let ends = (f.account.now_ms() + HOUR) / 1000;
+    law.grants.iter_mut().find(|g| g.id == home).unwrap().expires = Some(ends as _);
+    change_law(&mut f, LawChange::Amend(law));
+    let same = |f: &Fixture| LawChange::Propose(law_in_force(f));
+    assert!(f.account.begin_law_evidence(same(&f), vec![], std::slice::from_ref(&f.d)).is_ok());
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    assert!(refused(&f, same(&f)).contains("add a home first"));
+
+    // More time that would be over before the change could be in force.
+    let (mut f, writer) = with_writer();
+    appoint_home(&mut f);
+    delay_changes(&mut f, 14 * 24 * 3_600);
+    let until = |days: i64| {
+        let end = colophon_core::v05::write::format_date(f.account.now_ms() + days * 24 * HOUR);
+        let args = json!({"member": writer, "expires": end});
+        f.account.begin_act("member.access", &args, vec![], std::slice::from_ref(&f.d), None)
+    };
+    assert!(until(10).unwrap_err().detail().contains("choose a later end"));
+    assert!(until(20).is_ok());
+    // The same of an end in the law, and of a key let in for a while.
+    let id = f.host.identity(63);
+    let limit = |days: i64| {
+        let until = (f.account.now_ms() + days * 24 * HOUR) / 1000;
+        let args = json!({"member": writer, "scope": {"notes": "write"}, "expires": until});
+        f.account.begin_act("member.limit", &args, vec![], std::slice::from_ref(&f.d), None)
+    };
+    assert!(limit(20).is_ok());
+    let admit = |days: i64| {
+        let end = colophon_core::v05::write::format_date(f.account.now_ms() + days * 24 * HOUR);
+        let terms = json!({"records": [{"namespace": "notes", "access": "read"}], "expires": end});
+        let request =
+            request_for(&f, &f.host, &id, "Guest", "agent", terms.clone(), f.account.now_ms());
+        let args = json!({"request": b64(&request.raw), "terms": terms});
+        f.account.begin_act("member.add", &args, vec![], std::slice::from_ref(&f.d), Some([7; 32]))
+    };
+    assert!(admit(10).unwrap_err().detail().contains("choose a later end"));
+    assert!(admit(20).is_ok());
+}
+
+#[test]
+fn a_waiting_change_is_due_a_wait_after_its_home_recorded_it() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
+    for (n, standing) in [(61, "owner"), (62, "approve")] {
+        let id = f.host.identity(n);
+        let descriptor = f.host.raw_controller(&id, "New phone", &["approve"]);
+        assert!(do_act(&mut f, "device.add", json!({"key": descriptor, "standing": standing})));
+        let waiting = f.account.law_waiting().into_iter().find(|w| w.adds_keys[0].0 == id).unwrap();
+        assert_eq!(waiting.adds_owners.contains(&id), standing == "owner");
+        assert!(!waiting.recorded);
+        assert_eq!(waiting.due_ms, waiting.issued_ms + HOUR);
+        f.account.advance(f.account.now_ms() + 60_000).unwrap();
+        let recorded = f.account.now_ms();
+        record_head(&mut f, &home);
+        let waiting = f.account.law_waiting().into_iter().find(|w| w.id == waiting.id).unwrap();
+        assert!(waiting.recorded);
+        assert_eq!(waiting.due_ms, recorded + HOUR);
+    }
 }

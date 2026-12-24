@@ -224,9 +224,10 @@ before any namespace is asked about, so a service or identity-only member, or on
 `libraryNamespaces`, is `denied` too and never `ready`. Then, for each namespace in `libraryNamespaces`, the session asks
 the engine's `access`: no denial, the namespace is readable; `notReadable` or `unavailable`, the phase is
 `unavailable(reason)`; `notGranted` for a namespace that the member's verified grant (`me().member.grant.namespaces`)
-does not name is not this member's namespace and is skipped (neither denied nor published); anything else (`revoked`,
-`expired`, `budgetSpent`, `notGranted` on a granted namespace, or a reason the SDK does not know) is `denied`. Revisions
-are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
+does not name is not this member's namespace and is skipped (neither denied nor published), and so is a granted one that
+an owner has since taken away while others are left; anything else (`revoked`, `expired`, `budgetSpent`, `notGranted` on
+every granted namespace, or a reason the SDK does not know) is `denied`. What a session holds of a namespace that was
+taken away is cleared, and a read of it that is still running is `staleRevision`. Revisions are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
 `GrantedNamespacesTests` and `MemberReadinessTests` (Swift), `LibraryNamespacesTest`, `GrantedNamespacesTest` and
 `MemberReadinessTest` (Kotlin), `library-namespaces.test.ts`, `granted-namespaces.test.ts` and
 `member-readiness.test.ts` (JS).
@@ -286,6 +287,11 @@ state for host extensions; routes are not a 0.5 requirement.
 Every change of keys, homes, access and imports is one change of law, signed once by the owner's key. It takes effect at
 once unless the library's law has a delay. Then it is a `WaitingChange`: `dueMs` says when it may take effect, the
 session that signed it puts it in force once it is due, `enactChange(id)` does so from any device, and
+where a key is removed `enactChange(id, keeping)` and `performAct(act, args, keeping)` take the library's other passkeys.
+A change that needs one of those, or gives what this device's key can't open, stays waiting until then.
+Each syncs with every home first, so it waits while a home can't be heard, and is refused if it would take back what
+someone wrote while it waited, or put out someone let in since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, [], true)`)
+to leave it out, or when a home is gone for good. `endsWriting` says when that is likely, as far as this device can tell.
 `cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
 A library from before 1.0 may still hold a pending transition: `notices.pending` lists it and `veto` stops it.
 

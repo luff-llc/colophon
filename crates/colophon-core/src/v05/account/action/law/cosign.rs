@@ -29,6 +29,7 @@ impl LawEvidence {
                 let raw = m["request"].as_str().ok_or_else(|| malformed("a member without a request"))?;
                 let raw = decode_base64(raw, bounds::REQUEST_BODY * 2 + 4_096)?;
                 let request = crate::v05::members::Request::parse(&raw, true)?;
+                crate::v05::names::check_label(&request.label)?;
                 Ok(json!({"member": request.member_id(), "label": request.label, "terms": m["terms"]}))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -38,6 +39,18 @@ impl LawEvidence {
     /// Descriptors of the keys the change brings in.
     pub fn keys(&self) -> &[Value] {
         &self.keys
+    }
+
+    /// The id and the label of each key the change brings in.
+    pub fn new_keys(&self) -> Result<Vec<(String, String)>> {
+        self.keys
+            .iter()
+            .map(|k| {
+                let c = crate::v05::descriptor::Controller::parse(k.clone(), "keys[]")?;
+                crate::v05::names::check_label(c.label())?;
+                Ok((c.id(), c.label().to_owned()))
+            })
+            .collect()
     }
 }
 
@@ -71,6 +84,13 @@ impl Account {
     /// Whether these keys may sign an entry of this kind now (`keyring`, `rekey`, …).
     pub fn keys_may(&self, act: &str, keys: &[String]) -> bool {
         self.d.auth.state().permits_at(keys, act, self.now_ms)
+    }
+
+    /// [`Self::keys_may`], once the act `change` is in force.
+    pub fn keys_may_after(&self, change: &str, args: &Value, act: &str, keys: &[String]) -> Result<bool> {
+        let built = self.build_acts(&[(change.to_owned(), args.clone())], None)?;
+        let after = self.d.auth.state().preview_law(&built.law, &built.carried.accounts);
+        Ok(after.permits_at(keys, act, self.now_ms))
     }
 
     /// The device keys any one of which completes this change, beside the keys that signed it.

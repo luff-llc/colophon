@@ -78,12 +78,6 @@ impl State {
         })
     }
 
-    /// The rows of a waiting change about writing that is still open.
-    pub(crate) fn still_to_close(&self, proposal: &str, rows: Vec<Value>) -> Result<Vec<Value>> {
-        let signed = self.waiting_proposal(proposal)?.seq;
-        Ok(rows.into_iter().filter(|row| !self.closed_since(row, signed)).collect())
-    }
-
     /// The permissions that need an approved snapshot, in signed row order.
     pub fn writing_lost(
         &self,
@@ -143,6 +137,35 @@ impl State {
             }
         }
         changes
+    }
+
+    /// The members a law would let do more, or for longer, within the terms they have.
+    pub(crate) fn members_let_up(&self, law: &Law) -> Vec<String> {
+        let (now, then) = (self.standing_law(), law);
+        let end = |law: &Law, id: &str| {
+            colophon_law::modules::grants::member_grant(law, id)
+                .map(|g| g.expires.unwrap_or(u64::MAX))
+        };
+        let next = self.preview_law(law, &BTreeMap::new());
+        let current = self.members.iter().filter(|m| m.revoked_seq.is_none());
+        current
+            .filter(|m| {
+                let id = m.request.member_id();
+                let longer = end(&now, &id).zip(end(then, &id)).is_some_and(|(a, b)| a < b);
+                longer
+                    || m.terms.records().unwrap_or_default().iter().any(|entry| {
+                        [Access::Read, Access::Propose, Access::Write].into_iter().any(|need| {
+                            let allows = |state: &Self| {
+                                entry.access >= need
+                                    && carries_member(&state.standing_law(), &id)
+                                    && state.law_allows_records_at(&id, &entry.namespace, need, 0)
+                            };
+                            allows(&next) && !allows(self)
+                        })
+                    })
+            })
+            .map(|m| m.request.member_id())
+            .collect()
     }
 
     fn law_lets_write(&self, id: &str, ns: &str, need: Access, at_ms: i64) -> bool {

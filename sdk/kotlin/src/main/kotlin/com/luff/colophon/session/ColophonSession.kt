@@ -361,10 +361,10 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         restore()
         if (!hasUsableContent) throw SessionError.NotReady()
         val lease = context
-        val observed = _state.value.namespaceRevisions[namespace] ?: 0u
+        val observed = _state.value.namespaceRevisions[namespace]
         try {
             val result = worker.query(namespace, name, argumentsJson)
-            if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
+            if (context != lease || !hasUsableContent || _state.value.namespaceRevisions[namespace] != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }
@@ -404,11 +404,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (!hasUsableContent) throw SessionError.NotReady()
         // Fenced as `query` is: a fold that returns after the session locked, lost access or changed account is stale.
         val lease = context
-        val observed = _state.value.namespaceRevisions[namespace] ?: 0u
+        val observed = _state.value.namespaceRevisions[namespace]
         try {
             val result = worker.view(namespace)
             afterViewForTests?.invoke()
-            if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
+            if (context != lease || !hasUsableContent || _state.value.namespaceRevisions[namespace] != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }
@@ -475,8 +475,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         val d = key.keyDescriptor()
         worker.addController(ControllerSpec(d, label, roles, d.form == SignForm.WEBAUTHN, null, listOf()), key)
     } }
-    /** Puts a waiting change of law in force once it is due (`notices.waiting`). */
-    suspend fun enactChange(id: String) = syncMutex.withLock { owner { worker.enactChange(id) } }
+    /**
+     * Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by
+     * itself, unless the change removes a key and [keeping], the library's other passkeys, must confirm their new lock.
+     * It syncs with every home first, and is refused if it would take back what someone wrote while it waited, or put out someone let in since.
+     * Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
+     */
+    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf(), asSigned: Boolean = false) =
+        syncMutex.withLock { owner { worker.enactChange(id, keeping, asSigned) } }
     /** Calls off every waiting change of law. */
     suspend fun cancelChanges() = syncMutex.withLock { owner { worker.cancelChanges() } }
     /**
@@ -655,7 +661,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         dueJob = scope.launch {
             while (isActive) {
                 delay(60_000)
-                if (phase == SessionPhase.Ready) try { apply(worker.recordDue()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                if (phase == SessionPhase.Ready) try { syncMutex.withLock { apply(worker.recordDue()) } } catch (e: CancellationException) { throw e }
+                    // It is tried again; the person can see why it has not happened yet.
+                    catch (e: Exception) { set { copy(lastError = e.message) } }
             }
         }
     }

@@ -534,12 +534,13 @@ impl Account {
     /// `member.signing`, within its lifetime.
     fn spend_pairing(&self, request: &[u8], pairing: ConfirmedPairing) -> Result<()> {
         let req = Request::parse(request, true)?;
+        crate::v05::names::check_label(&req.label)?;
         pairing.spend_for_grant(self.d.auth.account(), &req.signing, self.now_ms)
     }
 
     /// The time an entry made now is given: never before the last entry's, which another device
     /// may have dated a little ahead of this clock.
-    pub(super) fn issue_ms(&self) -> i64 {
+    pub fn issue_ms(&self) -> i64 {
         self.now_ms.max(self.d.auth.state().last_issued_ms())
     }
 

@@ -681,17 +681,9 @@ import ColophonHosts
         #expect(remaining.map(\.id) == [pending.id])
         #expect(remaining.first?.dueMs == due)
         clock.set(due + 1_000)
-        // A different session can put the change in force before the owner supplies the shares.
+        // The session that signed it puts it in force together with the keys it gives: nobody asks or approves again.
         _ = try await kept.worker.recordDue()
         try #require(await kept.syncNow())
-        let afterWait = try await repair.previewCombineAside(pair)
-        #expect(afterWait.importAccessNamespaces == blocked.importAccessNamespaces)
-        if let request {
-            #expect(afterWait.importRequest?.code.flatMap(DeviceLibraryFlow.requestEnvelope) == request)
-            try await kept.worker.approveImportRequest(request, spaces: blocked.importAccessNamespaces)
-        } else {
-            try await repair.requestImportAccess(pair)
-        }
         let ready = try await repair.previewCombineAside(pair)
         try #require(ready.canBringIn)
         #expect(ready.importRequest == nil)

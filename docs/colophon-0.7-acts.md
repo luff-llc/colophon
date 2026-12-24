@@ -132,6 +132,11 @@ change before deciding whether any further action is needed.
 ### Removing a key with a vault slot
 
 Check the held status first. A proposal leaves the current slots and access in force.
+When its delay is over the device that signed it puts it in force with the new vault and
+epochs in one save. If a passkey or security key must confirm its new slot, nothing happens
+in the background: the person removes the key again (`removeLibraryKey`) and confirms. That
+finishes a change that does nothing else (`removes_key_only`); one that does more is
+finished by its ID (`enactChange` with `keeping`). CLI: `colophon law enact <id>`.
 For an immediate removal, the signed history drops every slot that used the departing
 key, including combined slots. Older signatures still need the original key descriptor.
 The remaining owner rotates the vault and starts fresh epochs for all declared namespaces.

@@ -395,6 +395,8 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     /// A removal of this key is waiting; it stops being a key at `removingAt`, when known.
     public var isBeingRemoved = false
     public var removingAt: Date?
+    /// The change that removes it does more than that: it is finished where it was made, not by removing the key again.
+    public var isRemovedWithMore = false
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
         self.changesKeys = changesKeys; self.isLastOwner = isLastOwner
@@ -443,7 +445,8 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
 /// Review of one grant under the current law. While expired these are the rights
 /// that would return, never evidence of current access.
 public struct LibraryRenewal: Sendable, Equatable, Decodable {
-    public enum Result: Sendable, Equatable { case confirmed, reviewAgain, unconfirmed }
+    /// `waiting`: signed, and in force once the library's own delay is over.
+    public enum Result: Sendable, Equatable { case confirmed, waiting, reviewAgain, unconfirmed }
     public struct Record: Sendable, Equatable, Decodable {
         public enum Level: String, Sendable, Decodable { case read = "Read", propose = "Propose", write = "Write" }
         public let namespace: String
@@ -471,9 +474,10 @@ public struct LibraryRenewal: Sendable, Equatable, Decodable {
 
     public var latestEnd: Date? { limit.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
 
+    /// The same access, whatever its end: a renewal moves that, and the library's own limit with it.
     func sameGrant(as other: Self) -> Bool {
         account == other.account && member == other.member && name == other.name && since == other.since
-            && limit == other.limit && records == other.records && services == other.services && remaining == other.remaining
+            && records == other.records && services == other.services && remaining == other.remaining
     }
 }
 

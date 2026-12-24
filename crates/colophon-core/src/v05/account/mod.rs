@@ -2549,7 +2549,7 @@ pub fn request_info(raw: &[u8]) -> Result<AccessRequest> {
     Ok(AccessRequest {
         raw: raw.to_vec(),
         member: req.member_id(),
-        label: req.label.clone(),
+        label: crate::v05::names::shown(&req.label),
         kind: body
             .get("kind")
             .and_then(serde_json::Value::as_str)

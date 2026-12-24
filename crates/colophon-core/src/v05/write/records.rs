@@ -527,7 +527,7 @@ pub fn prepare_share_again(
 /// What `member.access` gives a member already in: `{"member", "shares"}` with wider `records`,
 /// a later end (`expires`), or both. With `seed`, every existing epoch of the newly readable
 /// namespaces is sealed to it, and with a later end every epoch it missed while it had ended.
-/// Records the member already holds as asked are left out; nothing left is no change.
+/// Records its terms already give, as asked or more, are left out; `None` when nothing is left.
 pub fn member_access(
     objects: &Objects,
     now_ms: i64,
@@ -536,7 +536,7 @@ pub fn member_access(
     expires: Option<&str>,
     keys: &EpochKeys,
     seed: Option<[u8; 32]>,
-) -> Result<Value> {
+) -> Result<Option<Value>> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
     let mut m = auth
@@ -552,8 +552,13 @@ pub fn member_access(
             .map(|e| e.take::<32>().map_err(|e| malformed(e.to_string())))
             .transpose()
     };
+    let mut renewed = None;
     if let Some(expires) = expires {
         let ends = crate::v05::encoding::date(expires, "expires")?;
+        require(ends > now_ms, "the later end must be after issued")?;
+        renewed = m.expires_ms.is_some_and(|current| ends > current).then_some((expires, ends));
+    }
+    if let Some((expires, ends)) = renewed {
         m.check_later_end(now_ms, ends)?;
         m.expires_ms = Some(ends);
         change["expires"] = json!(expires);
@@ -568,8 +573,11 @@ pub fn member_access(
             .into_iter()
             .zip(records)
             .filter(|(entry, _)| {
-                m.record_entry_at(&entry.namespace, u64::MAX)
-                    .is_none_or(|prior| entry.access != prior.access || entry.kinds != prior.kinds)
+                m.record_entry_at(&entry.namespace, u64::MAX).is_none_or(|prior| {
+                    // Kinds limit what is written: they say nothing of reading.
+                    entry.access > prior.access
+                        || (entry.access > Access::Read && entry.kinds != prior.kinds)
+                })
             })
             .unzip();
         records = asked;
@@ -589,15 +597,14 @@ pub fn member_access(
             )?);
         }
     }
-    require(
-        !records.is_empty() || expires.is_some(),
-        "member.access: no change",
-    )?;
+    if records.is_empty() && renewed.is_none() {
+        return Ok(None);
+    }
     if !records.is_empty() {
         change["records"] = json!(records);
     }
     change["shares"] = json!(shares);
-    Ok(change)
+    Ok(Some(change))
 }
 
 /// Prepare a controller-signed widen and seal every epoch of newly readable namespaces.

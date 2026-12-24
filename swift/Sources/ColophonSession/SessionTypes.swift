@@ -405,7 +405,9 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     /// The key that signed it.
     public let by: String
     public let issuedMs: Int64
-    /// The earliest it can take effect. The delay counts from the home's recording, so it may be a little later.
+    /// A home recorded it, which is what its delay counts from: `dueMs` is exact. Before that it is the earliest it can be.
+    public let recorded: Bool
+    /// When it can take effect.
     public let dueMs: Int64
     /// A recovery: it waits the recovery delay.
     public let recovery: Bool
@@ -413,20 +415,26 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let admits: [Key]
     /// The members whose access it ends.
     public let removes: [String]
+    /// It ends someone's writing, as far as this device can tell now. What they wrote since it was signed is not taken back unasked (`enactChange`).
+    public let endsWriting: Bool
     /// The members it gives more.
     public let widens: [String]
     /// The library's own keys it adds.
     public let addsKeys: [Key]
+    /// Those of `addsKeys` that may change the library's rules; the others only let someone in.
+    public let addsOwners: [String]
     /// The library's own keys it removes.
     public let dropsKeys: [String]
+    /// It takes that one key out and does nothing beside it: removing the key again finishes it (`removeLibraryKey`).
+    public let removesKeyOnly: Bool
     /// It changes which homes keep the library, or which one orders it.
     public let homes: Bool
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
-    public init(id: String, by: String, issuedMs: Int64, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [],
-                widens: [String] = [], addsKeys: [Key] = [], dropsKeys: [String] = [], homes: Bool = false, homeEndpoints: [String] = []) {
-        self.id = id; self.by = by; self.issuedMs = issuedMs; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
-        self.removes = removes; self.widens = widens; self.addsKeys = addsKeys; self.dropsKeys = dropsKeys; self.homes = homes
+    public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [], endsWriting: Bool = false,
+                widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], dropsKeys: [String] = [], removesKeyOnly: Bool = false, homes: Bool = false, homeEndpoints: [String] = []) {
+        self.id = id; self.by = by; self.issuedMs = issuedMs; self.recorded = recorded; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
+        self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.dropsKeys = dropsKeys; self.removesKeyOnly = removesKeyOnly; self.homes = homes
         self.homeEndpoints = homeEndpoints
     }
     /// `lawWaitingJson`'s rows.

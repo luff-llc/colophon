@@ -127,14 +127,15 @@ pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Report, u
             sentence = f.to_uppercase() + &sentence[1..];
         }
         lines.push(format!(
-            "- {sentence}, signed by {}, waits until {}. Then `colophon law enact {}` finishes it; \
+            "- {sentence}, signed by {}, waits until {}{}. Then `colophon law enact {}` finishes it; \
              `colophon law cancel` calls it off before then.",
             named(&names, std::slice::from_ref(&w.by)),
             when(w.due_ms),
+            if w.recorded { "" } else { " or shortly after, once a home has recorded it" },
             w.id
         ));
         rules.push(json!({
-            "proposal": w.id, "by": w.by, "dueAt": format_date(w.due_ms),
+            "proposal": w.id, "by": w.by, "dueAt": format_date(w.due_ms), "recorded": w.recorded,
             "admits": w.admits.iter().map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>(),
             "removes": w.removes, "widens": w.widens, "recovery": w.recovery,
         }));
