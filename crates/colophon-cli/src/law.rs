@@ -482,24 +482,30 @@ pub fn write(
                 let since = if newcomers.contains(&id) { " It was let in after this change was signed." } else { "" };
                 env.say(&format!("\"{name}\" loses access.{since}"));
             }
-            if drop_late && !newcomers.is_empty() {
-                crate::owner::agree(env, yes, "Put the change in force all the same? [y/N] ", "proposal remains pending")?;
+            // Always asked: what it leaves out may be work of someone whose access has ended meanwhile, who is not named.
+            if drop_late {
+                env.say("Where this change ends someone's writing, work it does not list can be left out, even what was written before it was signed.");
+                crate::owner::agree(env, yes, "Put it in force exactly as it was signed? [y/N] ", "proposal remains pending")?;
             }
             // The proposal already fixes the approved records. Check this device
             // for any later writing before installing that decision.
-            // An owner's computer without a device of its own has no writing to take in.
-            let _writer = if check_writes && (!drop_late || device.path.exists()) {
-                crate::owner::agree(
-                    env,
-                    yes,
-                    if drop_late {
-                        "Sync this device before enacting? Where this change ends someone's writing, all it does not list is left out, even what was written before it was signed. [y/N] "
-                    } else {
-                        "Sync this device before enacting? New writing requires a new proposal. [y/N] "
-                    },
-                    "proposal remains pending",
-                )?;
-                Some(sync_writer(env, &mut s, device)?)
+            let _writer = if check_writes {
+                if !drop_late {
+                    crate::owner::agree(
+                        env,
+                        yes,
+                        "Sync this device before enacting? New writing requires a new proposal. [y/N] ",
+                        "proposal remains pending",
+                    )?;
+                }
+                // An owner's computer without a device of its own has no writing to take in. A damaged one says so.
+                let kept = [crate::dir::MEMBER_FILE, crate::dir::KEY_FILE, crate::dir::STATE_FILE];
+                if drop_late && !kept.iter().any(|name| device.path.join(name).exists()) {
+                    s.engine.check_final_sync_reads()?;
+                    None
+                } else {
+                    Some(sync_writer(env, &mut s, device)?)
+                }
             } else {
                 None
             };

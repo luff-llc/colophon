@@ -1653,6 +1653,8 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     later(&held);
     let proposal = held["proposal"].as_str().unwrap();
     assert!(rig.owner(&["law", "enact", proposal, "--yes"]).is_err(), "later writing needs a word from the owner");
+    // As it was signed, but never unasked.
+    assert!(rig.owner(&["law", "enact", proposal, "--drop-late-writes"]).is_err());
     rig.owner_ok(&["law", "enact", proposal, "--drop-late-writes", "--yes"]);
     let kept = rig.owner_ok(&["read", "notes"]).to_string();
     assert!(kept.contains("before") && !kept.contains("late"), "{kept}");

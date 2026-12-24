@@ -4201,6 +4201,19 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         .map_err(|e| usage(e.0))?;
     let asked = limits(&built.law);
     let words = asked.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
+    // Rules that leave the level of an act out have it put back, by which any other key given that act gains.
+    let put_back = |new: &colophon_law::Law| {
+        let law = &world.accounts[&me];
+        let others = |act: &String| {
+            law.grants.iter().any(|g| g.id != colophon_law::modules::approvers::approver_id(id) && g.acts.contains(act))
+        };
+        let acts: Vec<&str> = new.levels.iter()
+            .filter(|(act, level)| law.levels.get(*act) != Some(level) && others(act))
+            .map(|(act, _)| act.as_str()).collect();
+        (!acts.is_empty()).then(|| {
+            format!("It also puts into the library's rules, so other keys given them may use them too: {}.", acts.join(", "))
+        })
+    };
     // The same request again: its length, counted from when the waiting one was signed, comes to the same end. New
     // limits for an approver bring no key in: their wait shows in its grant alone.
     let grant = colophon_law::modules::approvers::approver_id(id);
@@ -4227,7 +4240,11 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         if over {
             let ends = waits.as_ref().and_then(|g| g.expires).and_then(|at| i64::try_from(at).ok());
             // Its last second is still its own.
-            if world.accounts[&me].restamped(&account.waiting_law(&w.id)?).contains(&grant) {
+            let waiting = account.waiting_law(&w.id)?;
+            if let Some(line) = put_back(&waiting) {
+                env.say(&line);
+            }
+            if world.accounts[&me].restamped(&waiting).contains(&grant) {
                 env.say(&goes_with(account, &grant).1);
             }
             if !o.has("--dry-run") {
@@ -4270,14 +4287,8 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     if replaces {
         preview.push_str("\n  It is an approver already: this replaces its limits.");
     }
-    // Rules that leave the level of an act out have it put back, by which any other key given that act gains.
-    let law = &world.accounts[&me];
-    let others = |act: &String| law.grants.iter().any(|g| g.id != grant && g.acts.contains(act));
-    let put_back: Vec<&str> = built.law.levels.iter()
-        .filter(|(act, level)| law.levels.get(*act) != Some(level) && others(act))
-        .map(|(act, _)| act.as_str()).collect();
-    if !put_back.is_empty() {
-        preview.push_str(&format!("\n  It also puts into the library's rules, so other keys given them may use them too: {}.", put_back.join(", ")));
+    if let Some(line) = put_back(&built.law) {
+        preview.push_str(&format!("\n  {line}"));
     }
     if ends {
         preview.push_str(&format!("\n  {}", goes_with(account, &grant).1));
