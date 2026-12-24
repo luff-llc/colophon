@@ -19,9 +19,6 @@ enum PackFile {
         var size: Int
     }
 
-    /// Whether a pack can hold the record at all: alone in one, it stays under the limit.
-    static func canHold(_ path: String, size: Int) -> Bool { encode(records: [(path, Data())]).count + size <= maximumBytes }
-
     static func encode(records: [(key: String, value: Data)]) -> Data {
         let headerSize = magic.count + 8 + records.reduce(0) { $0 + 2 + $1.key.utf8.count + 8 }
         var header = Data(magic)
@@ -51,8 +48,7 @@ enum PackFile {
     }
 
     /// The index in a pack's header (`header` holds at least its declared length); nil when it is not well formed.
-    /// `size` is the pack file's size: the records lie in it from the header on, one after the other, as `encode` writes
-    /// them.
+    /// `size` is the pack file's size: every record must lie inside it.
     static func index(_ header: Data, size: Int) -> Index? {
         let bytes = [UInt8](header)
         guard let declared = headerLength(header), declared <= bytes.count, declared <= size else { return nil }
@@ -67,19 +63,17 @@ enum PackFile {
         guard let count = u(4) else { return nil }
         var entries: [String: (offset: Int, length: Int)] = [:]
         var paths: [String] = []
-        var next = declared
-        paths.reserveCapacity(min(count, declared / 11)) // a record takes at least 11 bytes of the header
+        paths.reserveCapacity(count)
         for _ in 0 ..< count {
             guard let n = u(2), at + n <= bytes.count,
                   let path = String(bytes: bytes[at ..< at + n], encoding: .utf8) else { return nil }
             at += n
-            guard let offset = u(4), let length = u(4), offset == next,
+            guard let offset = u(4), let length = u(4), offset >= declared, offset + length <= size,
                   (try? RecordPaths.validate(path)) != nil, entries[path] == nil else { return nil }
-            next += length
             entries[path] = (offset, length)
             paths.append(path)
         }
-        guard at == declared, next <= size else { return nil }
+        guard at == declared else { return nil }
         return Index(entries: entries, paths: paths, size: size)
     }
 

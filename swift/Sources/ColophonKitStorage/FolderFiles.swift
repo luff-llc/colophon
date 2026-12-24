@@ -33,12 +33,7 @@ final class DirectoryHandle: @unchecked Sendable {
 
     /// The bytes of the regular file `name`; nil when it is absent. A symbolic link or a non-regular file is refused.
     func read(_ name: String, maximumBytes: Int) throws -> Data? {
-        try file(name, maximumBytes: maximumBytes)?.bytes
-    }
-
-    /// The same, with the version of the very file that was read, taken before its first byte: a later change shows.
-    func file(_ name: String, maximumBytes: Int) throws -> (bytes: Data, version: FileVersion)? {
-        let fd = openat(self.fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK) // a named pipe is refused, not waited for
+        let fd = openat(self.fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0 {
             if errno == ENOENT { return nil }
             throw FolderFiles.failure(errno, name)
@@ -47,7 +42,6 @@ final class DirectoryHandle: @unchecked Sendable {
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw FolderFiles.failure(errno, name) }
         guard (info.st_mode & S_IFMT) == S_IFREG else { throw StorageError.invalidPath(name) }
-        _ = fcntl(fd, F_SETFL, 0)
         guard Int(info.st_size) <= maximumBytes else { throw StorageError.limitExceeded }
         var data = Data(count: Int(info.st_size))
         var offset = 0
@@ -64,12 +58,12 @@ final class DirectoryHandle: @unchecked Sendable {
         // A file that grew after fstat is not ours to judge here; one byte more means it changed under us.
         var probe: UInt8 = 0
         guard Darwin.read(fd, &probe, 1) == 0 else { throw StorageError.unavailable("Changed while read: \(name)") }
-        return (data, FileVersion(info))
+        return data
     }
 
     /// `length` bytes at `offset` of the regular file `name` (a record inside a pack); nil when the file is absent.
     func readRange(_ name: String, offset: Int, length: Int) throws -> Data? {
-        let fd = openat(self.fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK) // a named pipe is refused, not waited for
+        let fd = openat(self.fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0 {
             if errno == ENOENT { return nil }
             throw FolderFiles.failure(errno, name)
@@ -78,7 +72,6 @@ final class DirectoryHandle: @unchecked Sendable {
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw FolderFiles.failure(errno, name) }
         guard (info.st_mode & S_IFMT) == S_IFREG else { throw StorageError.invalidPath(name) }
-        _ = fcntl(fd, F_SETFL, 0)
         guard offset >= 0, length >= 0, offset + length <= Int(info.st_size) else {
             throw StorageError.unavailable("Short pack: \(name)")
         }
@@ -168,21 +161,6 @@ final class DirectoryHandle: @unchecked Sendable {
             out.append(Entry(name: name, isDirectory: kind == S_IFDIR, isSymlink: kind == S_IFLNK, isRegular: kind == S_IFREG, info: info))
         }
         return out
-    }
-}
-
-/// A file as it was at one moment: replaced or written into since, it is another version.
-struct FileVersion: Equatable {
-    let inode: ino_t
-    let size: off_t
-    let times: [Int]
-    init(_ info: stat) {
-        inode = info.st_ino; size = info.st_size
-        times = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
-    }
-    /// The same file, not written into since; its permissions or name may have changed.
-    func hasSameContents(as other: FileVersion) -> Bool {
-        inode == other.inode && size == other.size && times.prefix(2) == other.times.prefix(2)
     }
 }
 

@@ -47,20 +47,6 @@ in 0.5.x or in a host.
   - the JS session did not load a member's engine when there was nothing to unlock, so a revoked
     member reopening cold came out `failed` instead of `denied`.
 
-## Storage folder
-
-- **Only Colophon writes pack files.** The Swift `FolderMedium` keeps many settled records in one file under
-  `packs/`. A pack that is missing, damaged or can't be opened is handled: packing leaves the records it can't
-  check where they are. While a pack can't be opened, records found elsewhere are still read; reading one that is not
-  found, listing the folder, writing a new one and packing report an error, because the pack may hold it (when only
-  its permissions changed while the app runs, its list is known and the first three go on). What is not handled is another program that changes a pack file, or its permissions,
-  while packing runs, or changes it and changes it back between two reads: a read can then fail, or give an
-  older copy of a record. Leave the files in `packs/` alone; sync and backup programs that copy whole files are
-  fine.
-- **Another program should write a record whole and move it into place.** One that opens a record's file, empties it
-  and writes it again piece by piece while packing runs can lose the pieces it writes after packing has taken the
-  file away.
-
 ## Blobs
 
 - Nothing collects blobs. The core runs no garbage collection, the Swift session's
