@@ -575,11 +575,7 @@ impl AuthorityRule {
     pub fn requires_uv(self) -> bool {
         matches!(
             self,
-            Self::Control
-                | Self::Recovery
-                | Self::KeyringEntry
-                | Self::Transition
-                | Self::Veto
+            Self::Control | Self::Recovery | Self::KeyringEntry | Self::Transition | Self::Veto
         )
     }
 }

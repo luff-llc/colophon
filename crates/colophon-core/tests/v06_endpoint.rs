@@ -127,7 +127,10 @@ impl Net {
                     continue;
                 }
                 let s = self.eps[f.to].receive(&f.bytes, clock(self.now), &epochs());
-                assert!(self.eps[f.to].keys_consistent(), "codec and machine key sets differ");
+                assert!(
+                    self.eps[f.to].keys_consistent(),
+                    "codec and machine key sets differ"
+                );
                 self.post(f.to, s);
             }
             for i in 0..self.eps.len() {
@@ -198,11 +201,20 @@ fn a_lost_answer_is_retried_when_frames_are_dropped_for_want_of_a_window() {
     // a's join hello was lost; nobody holds, so nothing else is sent.
     assert!(!net.window_open(1, 0));
     // a takes: its `state` reaches b without a window, b probes, the exchange completes.
-    net.command(0, Command::Take { state: Some(bytes("s0")) });
+    net.command(
+        0,
+        Command::Take {
+            state: Some(bytes("s0")),
+        },
+    );
     net.run_until(12_000);
     assert!(net.window_open(0, 1) && net.window_open(1, 0));
     assert_eq!(net.eps[1].machine().holder(), Some(net.eps[0].me()));
-    let probes = net.sent.iter().filter(|s| s.1 == 1 && s.2 == "hello").count();
+    let probes = net
+        .sent
+        .iter()
+        .filter(|s| s.1 == 1 && s.2 == "hello")
+        .count();
     assert!(probes >= 2, "b probed after the lost answer");
 }
 
@@ -228,7 +240,11 @@ fn an_echo_older_than_sixty_seconds_is_not_honoured() {
     // The late answer arrived at 62.02 s and did not open b's window: b's fresh was 61 s old.
     assert!(!net.window_open(1, 0));
     net.run_until(62_100);
-    let late = net.sent.iter().filter(|s| s.0 >= 62_000 && s.2 == "hello").count();
+    let late = net
+        .sent
+        .iter()
+        .filter(|s| s.0 >= 62_000 && s.2 == "hello")
+        .count();
     assert!(late >= 2, "a new exchange started: {:?}", net.sent);
     // …but the new hellos it provoked are timely, and both windows open.
     net.run_until(64_000);
@@ -244,13 +260,22 @@ fn a_frame_from_an_unknown_key_draws_one_hello_per_ask_timeout() {
     let ep = epochs();
     c.command(Command::Join { state: None }, clock(0), &ep);
     a.command(Command::Join { state: None }, clock(0), &ep);
-    let s = a.command(Command::Take { state: Some(bytes("x")) }, clock(10), &ep);
+    let s = a.command(
+        Command::Take {
+            state: Some(bytes("x")),
+        },
+        clock(10),
+        &ep,
+    );
     let state = s.frames().last().unwrap().to_vec();
     let stripped = edit(&state, |m| {
         m.remove("delegation");
     });
     let r = c.receive(&stripped, clock(20), &ep);
-    assert_eq!(r.dropped.as_ref().map(|d| d.reason.clone()), Some(DropReason::NoKey));
+    assert_eq!(
+        r.dropped.as_ref().map(|d| d.reason.clone()),
+        Some(DropReason::NoKey)
+    );
     let hellos: Vec<_> = r
         .effects
         .iter()
@@ -278,11 +303,23 @@ fn a_read_only_member_cannot_take_even_if_its_own_view_says_write() {
     net.command(0, Command::Join { state: None });
     net.run_until(2_000);
     assert!(net.window_open(1, 0), "r may join: it reads the namespace");
-    net.command(0, Command::Take { state: Some(bytes("mine")) });
+    net.command(
+        0,
+        Command::Take {
+            state: Some(bytes("mine")),
+        },
+    );
     net.run_until(20_000);
     assert!(net.eps[0].machine().is_holder());
-    assert_eq!(net.eps[1].machine().holder(), None, "b never accepts r as holder");
-    assert!(net.drops[1].is_empty(), "the frames open; the machine ignores them");
+    assert_eq!(
+        net.eps[1].machine().holder(),
+        None,
+        "b never accepts r as holder"
+    );
+    assert!(
+        net.drops[1].is_empty(),
+        "the frames open; the machine ignores them"
+    );
 }
 
 fn holder_and_follower() -> (World, Net) {
@@ -291,7 +328,12 @@ fn holder_and_follower() -> (World, Net) {
     net.command(0, Command::Join { state: None });
     net.command(1, Command::Join { state: None });
     net.run_until(1_000);
-    net.command(0, Command::Take { state: Some(bytes("s0")) });
+    net.command(
+        0,
+        Command::Take {
+            state: Some(bytes("s0")),
+        },
+    );
     net.run_until(3_000);
     assert_eq!(net.eps[1].machine().holder(), Some(w.a.id.as_str()));
     (w, net)
@@ -300,17 +342,28 @@ fn holder_and_follower() -> (World, Net) {
 #[test]
 fn revocation_mid_session_drops_the_member_everywhere() {
     let (w, mut net) = holder_and_follower();
-    let without_a = SessionAccount::new(ACCOUNT).with_member(&w.b.point, 0, None, &[(NS, Access::Write)]);
+    let without_a =
+        SessionAccount::new(ACCOUNT).with_member(&w.b.point, 0, None, &[(NS, Access::Write)]);
     let s = net.eps[1].set_account(without_a, clock(net.now), &epochs());
     net.post(1, s);
     assert_eq!(net.eps[1].receiver().keys_for(&w.a.id), 0);
     assert_eq!(net.eps[1].machine().windows_for(&w.a.id), 0);
     let before = net.drops[1].len();
-    net.command(0, Command::Publish { id: id("p1"), payload: bytes("after") });
+    net.command(
+        0,
+        Command::Publish {
+            id: id("p1"),
+            payload: bytes("after"),
+        },
+    );
     net.run_until(net.now + 6_000);
     assert!(net.drops[1].len() > before);
-    assert!(net.drops[1][before..].iter().all(|d| matches!(d, DropReason::Delegation(_))));
-    assert!(!net.events[1].iter().any(|(_, e)| matches!(e, Event::Message { .. })));
+    assert!(net.drops[1][before..]
+        .iter()
+        .all(|d| matches!(d, DropReason::Delegation(_))));
+    assert!(!net.events[1]
+        .iter()
+        .any(|(_, e)| matches!(e, Event::Message { .. })));
 }
 
 #[test]
@@ -327,11 +380,16 @@ fn a_new_session_number_mid_session_drops_the_old_key() {
     let before = net.drops[1].len();
     net.run_until(net.now + 6_000);
     assert!(net.drops[1].len() > before, "a's beats are dropped");
-    assert!(net.drops[1][before..].iter().all(|d| matches!(d, DropReason::Delegation(_))));
+    assert!(net.drops[1][before..]
+        .iter()
+        .all(|d| matches!(d, DropReason::Delegation(_))));
     // a's own endpoint, told of its new session number, retires its key.
     let s = net.eps[0].set_account(bumped_view(&w), clock(net.now), &epochs());
     assert!(s.effects.iter().all(|e| !matches!(e, Effect::Send { .. })));
-    assert_eq!(net.eps[0].begin_delegation(t0(), t0() + 1_000), Err(colophon_core::v06::session::keys::KeyError::Retired));
+    assert_eq!(
+        net.eps[0].begin_delegation(t0(), t0() + 1_000),
+        Err(colophon_core::v06::session::keys::KeyError::Retired)
+    );
 }
 
 fn bumped_view(w: &World) -> SessionAccount {
@@ -350,25 +408,60 @@ fn an_expired_delegation_stops_sending_until_renewed() {
     net.command(0, Command::Join { state: None });
     net.command(1, Command::Join { state: None });
     net.run_until(1_000);
-    net.command(0, Command::Take { state: Some(bytes("s0")) });
+    net.command(
+        0,
+        Command::Take {
+            state: Some(bytes("s0")),
+        },
+    );
     net.run_until(70_000);
     // At 80 s past t0 the 20 s window plus 60 s slack is over: the next beat cannot be sealed.
     let s = net.eps[0].tick(clock(85_000), &epochs());
-    let unsent = s
-        .effects
-        .iter()
-        .any(|e| matches!(e, Effect::Unsent { error: SealError::DelegationWindow, .. }));
+    let unsent = s.effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Unsent {
+                error: SealError::DelegationWindow,
+                ..
+            }
+        )
+    });
     assert!(unsent || s.frames().next().is_none());
-    let s = net.eps[0].command(Command::Publish { id: id("late"), payload: bytes("x") }, clock(85_000), &epochs());
-    assert!(s.effects.iter().any(|e| matches!(e, Effect::Unsent { error: SealError::DelegationWindow, .. })));
+    let s = net.eps[0].command(
+        Command::Publish {
+            id: id("late"),
+            payload: bytes("x"),
+        },
+        clock(85_000),
+        &epochs(),
+    );
+    assert!(s.effects.iter().any(|e| matches!(
+        e,
+        Effect::Unsent {
+            error: SealError::DelegationWindow,
+            ..
+        }
+    )));
     // The host renews the delegation for the same key; b replaces it and keeps the window.
-    let body = net.eps[0].begin_delegation(t0() + 80_000, t0() + 86_400_000).unwrap();
+    let body = net.eps[0]
+        .begin_delegation(t0() + 80_000, t0() + 86_400_000)
+        .unwrap();
     let sig = host_sign(&w.a, &body);
-    net.eps[0].finish_delegation(&body, &sig, clock(85_000)).unwrap();
+    net.eps[0]
+        .finish_delegation(&body, &sig, clock(85_000))
+        .unwrap();
     net.now = 85_000;
-    net.command(0, Command::Publish { id: id("renewed"), payload: bytes("y") });
+    net.command(
+        0,
+        Command::Publish {
+            id: id("renewed"),
+            payload: bytes("y"),
+        },
+    );
     net.run_until(87_000);
-    assert!(net.events[1].iter().any(|(_, e)| matches!(e, Event::Message { id: i, .. } if *i == id("renewed"))));
+    assert!(net.events[1]
+        .iter()
+        .any(|(_, e)| matches!(e, Event::Message { id: i, .. } if *i == id("renewed"))));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -382,9 +475,11 @@ fn anchor(position: u64, playing: bool, at: u64) -> Bytes {
 
 fn became(net: &Net, i: usize, via: Via, since: u64) -> Option<(u64, Claim, Bytes)> {
     net.events[i].iter().rev().find_map(|(t, e)| match e {
-        Event::BecameHolder { claim, snapshot, via: v } if *v == via && *t >= since => {
-            Some((*t, claim.clone(), snapshot.clone()))
-        }
+        Event::BecameHolder {
+            claim,
+            snapshot,
+            via: v,
+        } if *v == via && *t >= since => Some((*t, claim.clone(), snapshot.clone())),
         _ => None,
     })
 }
@@ -396,13 +491,28 @@ fn handoff(seed: u64, loss: u64) -> Route {
     net.command(1, Command::Join { state: None });
     net.run_until(2_000);
     // a plays.
-    net.command(0, Command::Take { state: Some(anchor(0, true, 2_000)) });
+    net.command(
+        0,
+        Command::Take {
+            state: Some(anchor(0, true, 2_000)),
+        },
+    );
     for k in 1..=4u64 {
         net.run_until(2_000 + k * 3_000);
-        net.command(0, Command::Publish { id: id(&format!("a{k}")), payload: anchor(k * 3_000, true, net.now) });
+        net.command(
+            0,
+            Command::Publish {
+                id: id(&format!("a{k}")),
+                payload: anchor(k * 3_000, true, net.now),
+            },
+        );
     }
     net.run_until(30_000);
-    assert_eq!(net.eps[1].machine().holder(), Some(w.a.id.as_str()), "seed {seed}");
+    assert_eq!(
+        net.eps[1].machine().holder(),
+        Some(w.a.id.as_str()),
+        "seed {seed}"
+    );
     // b asks; a's application pauses and passes with its exact stopped position.
     net.command(1, Command::Ask);
     let stopped = anchor(12_345, false, 0);
@@ -417,17 +527,34 @@ fn handoff(seed: u64, loss: u64) -> Route {
     };
     while net.now < deadline && became(&net, 1, Via::Pass, 0).is_none() && !corrected {
         net.run_until(net.now + 100);
-        let asked = net.events[0].iter().any(|(_, e)| matches!(e, Event::AskReceived { from } if *from == w.b.id));
+        let asked = net.events[0]
+            .iter()
+            .any(|(_, e)| matches!(e, Event::AskReceived { from } if *from == w.b.id));
         if asked && !passed && net.eps[0].machine().is_holder() {
             passed = true;
-            net.command(0, Command::Pass { to: w.b.id.clone(), snapshot: stopped.clone() });
+            net.command(
+                0,
+                Command::Pass {
+                    to: w.b.id.clone(),
+                    snapshot: stopped.clone(),
+                },
+            );
         }
         // If the pass arrived after b took on the ask timeout (§S5), b's application is told
         // and publishes the passed position as a correction.
         if let Some(snap) = late_pass(&net) {
             if net.eps[1].machine().is_holder() {
-                assert_eq!(snap, stopped, "seed {seed}: the late pass carries the stopped position");
-                net.command(1, Command::Publish { id: id("correction"), payload: snap });
+                assert_eq!(
+                    snap, stopped,
+                    "seed {seed}: the late pass carries the stopped position"
+                );
+                net.command(
+                    1,
+                    Command::Publish {
+                        id: id("correction"),
+                        payload: snap,
+                    },
+                );
                 corrected = true;
             }
         }
@@ -436,7 +563,10 @@ fn handoff(seed: u64, loss: u64) -> Route {
     // took on the ask timeout (reported, then corrected), or, when loss kept the group from
     // being timely (§S0) and a lapsed to b, by a take, with a's state reported as displaced.
     let route = if let Some((_, claim, snapshot)) = became(&net, 1, Via::Pass, 0) {
-        assert_eq!(snapshot, stopped, "the new holder starts from exactly the stopped position");
+        assert_eq!(
+            snapshot, stopped,
+            "the new holder starts from exactly the stopped position"
+        );
         assert_eq!(claim.rank, 1);
         assert_eq!(claim.via.as_deref(), Some(w.a.id.as_str()));
         Route::Pass
@@ -444,14 +574,23 @@ fn handoff(seed: u64, loss: u64) -> Route {
         Route::LatePass
     } else {
         net.run_until(net.now + 20_000);
-        assert!(net.eps[1].machine().is_holder(), "seed {seed}: b never held");
+        assert!(
+            net.eps[1].machine().is_holder(),
+            "seed {seed}: b never held"
+        );
         let displaced = net.events[1]
             .iter()
             .any(|(_, e)| matches!(e, Event::Displaced { from, .. } if *from == w.a.id));
         // Revision 15: a pass is resent until acknowledged, so a pass a sent always reaches
         // b's application; without one, b took over a's claim and a's state was reported.
-        assert!(!passed, "seed {seed}: a's pass never reached b's application");
-        assert!(displaced, "seed {seed}: b took over a live holder without a report");
+        assert!(
+            !passed,
+            "seed {seed}: a's pass never reached b's application"
+        );
+        assert!(
+            displaced,
+            "seed {seed}: b took over a live holder without a report"
+        );
         Route::Take
     };
     assert!(!net.eps[0].machine().is_holder());
@@ -462,7 +601,11 @@ fn handoff(seed: u64, loss: u64) -> Route {
     while net.now < until && net.eps[0].machine().state() != net.eps[1].machine().state() {
         net.run_until(net.now + 1_000);
     }
-    assert_eq!(net.eps[0].machine().holder(), Some(w.b.id.as_str()), "seed {seed}");
+    assert_eq!(
+        net.eps[0].machine().holder(),
+        Some(w.b.id.as_str()),
+        "seed {seed}"
+    );
     let settled = net.eps[1].machine().state().clone();
     assert_eq!(
         net.eps[0].machine().state(),
@@ -485,8 +628,13 @@ fn handoff(seed: u64, loss: u64) -> Route {
     while net.now < deadline && became(&net, 0, Via::Take, asked_at).is_none() {
         net.run_until(net.now + 100);
     }
-    let (t, _, snapshot) = became(&net, 0, Via::Take, asked_at).unwrap_or_else(|| panic!("seed {seed}: no take"));
-    assert!(t - asked_at <= 15_000 + 1_000, "seed {seed}: took after {} ms", t - asked_at);
+    let (t, _, snapshot) =
+        became(&net, 0, Via::Take, asked_at).unwrap_or_else(|| panic!("seed {seed}: no take"));
+    assert!(
+        t - asked_at <= 15_000 + 1_000,
+        "seed {seed}: took after {} ms",
+        t - asked_at
+    );
     assert_eq!(snapshot, settled, "a takes with the last state it held");
     assert!(net.eps[0].machine().is_holder());
     // Honest members never drop a frame for a cryptographic or shape reason.
@@ -520,7 +668,10 @@ fn playback_handoff_over_a_lossy_duplicating_reordering_carrier() {
             count(Route::LatePass),
             count(Route::Take)
         );
-        assert!(count(Route::Pass) * 3 >= routes.len(), "the pass path is common: {routes:?}");
+        assert!(
+            count(Route::Pass) * 3 >= routes.len(),
+            "the pass path is common: {routes:?}"
+        );
     }
 }
 
@@ -532,7 +683,12 @@ fn the_same_inputs_give_the_same_bytes() {
         net.command(0, Command::Join { state: None });
         net.command(1, Command::Join { state: None });
         net.run_until(1_000);
-        net.command(0, Command::Take { state: Some(bytes("s")) });
+        net.command(
+            0,
+            Command::Take {
+                state: Some(bytes("s")),
+            },
+        );
         net.run_until(10_000);
         let mut out: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
         for f in &net.flights {
@@ -556,11 +712,21 @@ fn exchange(a: &mut Endpoint, b: &mut Endpoint, frames: Vec<Vec<u8>>, t: u64) ->
         let mut back = Vec::new();
         for f in wire.drain(..) {
             sent.push(f.clone());
-            back.extend(b.receive(&f, clock(t), &ep).frames().map(<[u8]>::to_vec).collect::<Vec<_>>());
+            back.extend(
+                b.receive(&f, clock(t), &ep)
+                    .frames()
+                    .map(<[u8]>::to_vec)
+                    .collect::<Vec<_>>(),
+            );
             assert!(b.keys_consistent());
         }
         for f in back {
-            wire.extend(a.receive(&f, clock(t), &ep).frames().map(<[u8]>::to_vec).collect::<Vec<_>>());
+            wire.extend(
+                a.receive(&f, clock(t), &ep)
+                    .frames()
+                    .map(<[u8]>::to_vec)
+                    .collect::<Vec<_>>(),
+            );
         }
     }
     sent
@@ -581,13 +747,21 @@ fn a_closed_key_reopens_only_through_a_new_challenge() {
     let ep = epochs();
     let mut b = endpoint(&w.b, &view, 120, Policy::default());
     b.command(Command::Join { state: None }, clock(0), &ep);
-    let mut keys: Vec<Endpoint> = (0..5).map(|i| endpoint(&w.a, &view, 121 + i, Policy::default())).collect();
+    let mut keys: Vec<Endpoint> = (0..5)
+        .map(|i| endpoint(&w.a, &view, 121 + i, Policy::default()))
+        .collect();
     let mut first = Vec::new();
     let mut t = 10;
     for (i, a) in keys.iter_mut().enumerate() {
         let mut f = frames_of(a.command(Command::Join { state: None }, clock(t), &ep));
         if i == 0 {
-            f.extend(frames_of(a.command(Command::Take { state: Some(bytes("old")) }, clock(t), &ep)));
+            f.extend(frames_of(a.command(
+                Command::Take {
+                    state: Some(bytes("old")),
+                },
+                clock(t),
+                &ep,
+            )));
         }
         let sent = exchange(a, &mut b, f, t);
         if i == 0 {
@@ -598,17 +772,35 @@ fn a_closed_key_reopens_only_through_a_new_challenge() {
         t += 2_000;
     }
     let k1 = keys[0].key_id().to_owned();
-    assert!(!b.machine().knows_key(&w.a.id, &k1), "the fifth key closed the first");
-    assert!(!b.receiver().knows(&w.a.id, &k1), "and nothing is kept for it");
+    assert!(
+        !b.machine().knows_key(&w.a.id, &k1),
+        "the fifth key closed the first"
+    );
+    assert!(
+        !b.receiver().knows(&w.a.id, &k1),
+        "and nothing is kept for it"
+    );
     assert_eq!(b.machine().windows_for(&w.a.id), 4);
     // The replays: every one of them, at a time when the old echoed fresh is still recent.
     let claim = b.machine().accepted().cloned();
-    let old_echo = first.iter().filter(|f| String::from_utf8_lossy(f).contains("delegation")).count();
+    let old_echo = first
+        .iter()
+        .filter(|f| String::from_utf8_lossy(f).contains("delegation"))
+        .count();
     assert!(old_echo > 0);
     for f in &first {
         let s = b.receive(f, clock(t), &ep);
-        assert!(!s.events().any(|e| matches!(e, Event::Message { .. } | Event::Snapshot { .. } | Event::BecameHolder { .. } | Event::HolderChanged { .. })));
-        assert!(!b.machine().window_admits(&w.a.id, &k1, u64::MAX), "a replay reopened the key");
+        assert!(!s.events().any(|e| matches!(
+            e,
+            Event::Message { .. }
+                | Event::Snapshot { .. }
+                | Event::BecameHolder { .. }
+                | Event::HolderChanged { .. }
+        )));
+        assert!(
+            !b.machine().window_admits(&w.a.id, &k1, u64::MAX),
+            "a replay reopened the key"
+        );
         assert_eq!(b.machine().accepted().cloned(), claim);
     }
     assert!(b.machine().candidates_for(&w.a.id) <= 4);
@@ -622,12 +814,33 @@ fn a_closed_key_reopens_only_through_a_new_challenge() {
     exchange(&mut keys[0], &mut b, f, t);
     assert!(!b.machine().window_admits(&w.a.id, &k1, u64::MAX));
     t += 2_000;
-    let p1 = frames_of(keys[0].command(Command::Publish { id: id("p1"), payload: bytes("p1") }, clock(t), &ep));
+    let p1 = frames_of(keys[0].command(
+        Command::Publish {
+            id: id("p1"),
+            payload: bytes("p1"),
+        },
+        clock(t),
+        &ep,
+    ));
     exchange(&mut keys[0], &mut b, p1, t);
-    assert!(b.machine().window_admits(&w.a.id, &k1, u64::MAX), "the owner reopened it");
-    let p2 = frames_of(keys[0].command(Command::Publish { id: id("new"), payload: bytes("new") }, clock(t), &ep));
+    assert!(
+        b.machine().window_admits(&w.a.id, &k1, u64::MAX),
+        "the owner reopened it"
+    );
+    let p2 = frames_of(keys[0].command(
+        Command::Publish {
+            id: id("new"),
+            payload: bytes("new"),
+        },
+        clock(t),
+        &ep,
+    ));
     exchange(&mut keys[0], &mut b, p2, t + 1_500);
-    assert_eq!(b.machine().state(), &bytes("new"), "the reopened key is acted on");
+    assert_eq!(
+        b.machine().state(),
+        &bytes("new"),
+        "the reopened key is acted on"
+    );
 }
 
 /// A home replaying frames of a hundred old keys of `a` cannot affect a's current key, and
@@ -641,16 +854,39 @@ fn a_hundred_old_keys_cannot_touch_the_current_key() {
     b.command(Command::Join { state: None }, clock(0), &ep);
     let mut current = endpoint(&w.a, &view, 151, Policy::default());
     let mut f = frames_of(current.command(Command::Join { state: None }, clock(10), &ep));
-    f.extend(frames_of(current.command(Command::Take { state: Some(bytes("s")) }, clock(10), &ep)));
+    f.extend(frames_of(current.command(
+        Command::Take {
+            state: Some(bytes("s")),
+        },
+        clock(10),
+        &ep,
+    )));
     exchange(&mut current, &mut b, f, 10);
     let k = current.key_id().to_owned();
     assert!(b.machine().window_admits(&w.a.id, &k, u64::MAX));
     for i in 0..100u64 {
-        let mut old = Endpoint::new(cell(), &w.a.id, Policy::default(), None, view.clone(), &mut [10 + i as u8; 32], [i as u8; 16], clock(0)).unwrap();
+        let mut old = Endpoint::new(
+            cell(),
+            &w.a.id,
+            Policy::default(),
+            None,
+            view.clone(),
+            &mut [10 + i as u8; 32],
+            [i as u8; 16],
+            clock(0),
+        )
+        .unwrap();
         let body = old.begin_delegation(t0(), t0() + 86_400_000).unwrap();
-        old.finish_delegation(&body, &host_sign(&w.a, &body), clock(0)).unwrap();
+        old.finish_delegation(&body, &host_sign(&w.a, &body), clock(0))
+            .unwrap();
         let mut f = frames_of(old.command(Command::Join { state: None }, clock(20), &ep));
-        f.extend(frames_of(old.command(Command::Presence { payload: bytes("old") }, clock(20), &ep)));
+        f.extend(frames_of(old.command(
+            Command::Presence {
+                payload: bytes("old"),
+            },
+            clock(20),
+            &ep,
+        )));
         for x in f {
             b.receive(&x, clock(20 + i), &ep);
         }
@@ -658,8 +894,18 @@ fn a_hundred_old_keys_cannot_touch_the_current_key() {
         assert!(b.machine().windows_for(&w.a.id) <= 4);
         assert!(b.receiver().keys_for(&w.a.id) <= 8);
     }
-    assert!(b.machine().window_admits(&w.a.id, &k, u64::MAX), "the current key is untouched");
-    let s = current.command(Command::Publish { id: id("p"), payload: bytes("after") }, clock(200), &ep);
+    assert!(
+        b.machine().window_admits(&w.a.id, &k, u64::MAX),
+        "the current key is untouched"
+    );
+    let s = current.command(
+        Command::Publish {
+            id: id("p"),
+            payload: bytes("after"),
+        },
+        clock(200),
+        &ep,
+    );
     for x in frames_of(s) {
         b.receive(&x, clock(200), &ep);
     }
@@ -682,19 +928,51 @@ fn unknown_key_hellos_are_limited_per_member_and_in_all() {
     let mut hellos = 0;
     for (i, m) in extra.iter().enumerate() {
         let mut tx = sender(m, &view, 140 + i as u8, cell());
-        let f = tx.seal(&Frame { from: m.id.clone(), to: None, retain: false, body: Body::Ping { t: 1 } }, &ep, t0()).unwrap();
-        let stripped = edit(&f, |o| { o.remove("delegation"); });
+        let f = tx
+            .seal(
+                &Frame {
+                    from: m.id.clone(),
+                    to: None,
+                    retain: false,
+                    body: Body::Ping { t: 1 },
+                },
+                &ep,
+                t0(),
+            )
+            .unwrap();
+        let stripped = edit(&f, |o| {
+            o.remove("delegation");
+        });
         hellos += b.receive(&stripped, clock(10), &ep).frames().count();
-        let fake = edit(&stripped, |o| { o.insert("from".into(), serde_json::json!(member(90 + i as u8).id)); });
-        assert_eq!(b.receive(&fake, clock(10), &ep).frames().count(), 0, "no hello to a fake member");
+        let fake = edit(&stripped, |o| {
+            o.insert("from".into(), serde_json::json!(member(90 + i as u8).id));
+        });
+        assert_eq!(
+            b.receive(&fake, clock(10), &ep).frames().count(),
+            0,
+            "no hello to a fake member"
+        );
     }
     assert_eq!(hellos, 4, "four a second in all");
     // A second later the budget is back, but each member still waits askTimeoutMs.
     let mut later = 0;
     for (i, m) in extra.iter().enumerate() {
         let mut tx = sender(m, &view, 160 + i as u8, cell());
-        let f = tx.seal(&Frame { from: m.id.clone(), to: None, retain: false, body: Body::Ping { t: 1 } }, &ep, t0()).unwrap();
-        let stripped = edit(&f, |o| { o.remove("delegation"); });
+        let f = tx
+            .seal(
+                &Frame {
+                    from: m.id.clone(),
+                    to: None,
+                    retain: false,
+                    body: Body::Ping { t: 1 },
+                },
+                &ep,
+                t0(),
+            )
+            .unwrap();
+        let stripped = edit(&f, |o| {
+            o.remove("delegation");
+        });
         later += b.receive(&stripped, clock(1_100), &ep).frames().count();
     }
     assert_eq!(later, 4);
@@ -709,8 +987,14 @@ fn local_authority_follows_the_account() {
         .with_member(&w.a.point, 0, None, &[(NS, Access::Read)])
         .with_member(&w.b.point, 0, None, &[(NS, Access::Write)]);
     let s = net.eps[0].set_account(read.clone(), clock(net.now), &ep);
-    assert!(s.effects.iter().any(|e| matches!(e, Effect::Send { kind: "bye", .. })));
-    assert!(s.effects.iter().any(|e| matches!(e, Effect::Persist { released: true, .. })));
+    assert!(s
+        .effects
+        .iter()
+        .any(|e| matches!(e, Effect::Send { kind: "bye", .. })));
+    assert!(s
+        .effects
+        .iter()
+        .any(|e| matches!(e, Effect::Persist { released: true, .. })));
     net.post(0, s);
     assert!(!net.eps[0].machine().is_holder());
     let s = net.eps[0].command(Command::Take { state: None }, clock(net.now), &ep);
@@ -736,12 +1020,19 @@ fn local_authority_follows_the_account() {
     assert!(net.eps[0].machine().is_holder());
     assert_eq!(net.eps[1].machine().holder(), Some(w.a.id.as_str()));
     // Without the namespace it leaves and seals nothing at all.
-    let none = SessionAccount::new(ACCOUNT).with_member(&w.b.point, 0, None, &[(NS, Access::Write)]);
+    let none =
+        SessionAccount::new(ACCOUNT).with_member(&w.b.point, 0, None, &[(NS, Access::Write)]);
     let s = net.eps[0].set_account(none, clock(net.now), &ep);
     assert!(!net.eps[0].entitled());
     assert!(!net.eps[0].machine().joined());
     assert!(s.effects.iter().all(|e| !matches!(e, Effect::Send { .. })));
-    assert!(s.effects.iter().any(|e| matches!(e, Effect::Unsent { error: SealError::NotEntitled, .. })));
+    assert!(s.effects.iter().any(|e| matches!(
+        e,
+        Effect::Unsent {
+            error: SealError::NotEntitled,
+            ..
+        }
+    )));
 }
 
 #[test]
@@ -751,15 +1042,43 @@ fn policies_are_checked_at_construction() {
     assert!(largest <= 16_384, "{largest}");
     let w = world();
     let bad = [
-        Policy { max_payload: 8_193, ..Policy::default() },
-        Policy { max_payload: 0, ..Policy::default() },
-        Policy { fold: Fold::Append, max_payload: 4, ..Policy::default() },
-        Policy { beat_ms: 0, ..Policy::default() },
-        Policy { holder_timeout_ms: 5_000, ..Policy::default() },
-        Policy { tail: 0, ..Policy::default() },
+        Policy {
+            max_payload: 8_193,
+            ..Policy::default()
+        },
+        Policy {
+            max_payload: 0,
+            ..Policy::default()
+        },
+        Policy {
+            fold: Fold::Append,
+            max_payload: 4,
+            ..Policy::default()
+        },
+        Policy {
+            beat_ms: 0,
+            ..Policy::default()
+        },
+        Policy {
+            holder_timeout_ms: 5_000,
+            ..Policy::default()
+        },
+        Policy {
+            tail: 0,
+            ..Policy::default()
+        },
     ];
     for p in bad {
-        let e = Endpoint::new(cell(), &w.a.id, p.clone(), None, w.view(), &mut [1; 32], [1; 16], clock(0));
+        let e = Endpoint::new(
+            cell(),
+            &w.a.id,
+            p.clone(),
+            None,
+            w.view(),
+            &mut [1; 32],
+            [1; 16],
+            clock(0),
+        );
         assert!(matches!(e, Err(EndpointError::Policy(_))), "{p:?}");
     }
 }
@@ -774,17 +1093,27 @@ fn a_ninth_key_never_evicts_an_open_keys_replay_window() {
     let ep = epochs();
     let mut b = endpoint(&w.b, &view, 170, Policy::default());
     b.command(Command::Join { state: None }, clock(0), &ep);
-    let mut keys: Vec<Endpoint> = (0..9).map(|i| endpoint(&w.a, &view, 171 + i, Policy::default())).collect();
+    let mut keys: Vec<Endpoint> = (0..9)
+        .map(|i| endpoint(&w.a, &view, 171 + i, Policy::default()))
+        .collect();
     let mut presence = None;
     for (i, a) in keys.iter_mut().enumerate().take(4) {
         let t = 10 + 2_000 * i as u64;
         let f = frames_of(a.command(Command::Join { state: None }, clock(t), &ep));
         exchange(a, &mut b, f, t);
         if i == 0 {
-            let p = frames_of(a.command(Command::Presence { payload: bytes("here") }, clock(t), &ep));
+            let p = frames_of(a.command(
+                Command::Presence {
+                    payload: bytes("here"),
+                },
+                clock(t),
+                &ep,
+            ));
             for x in &p {
                 let s = b.receive(x, clock(t), &ep);
-                assert!(s.events().any(|e| matches!(e, Event::PresenceChanged { .. })));
+                assert!(s
+                    .events()
+                    .any(|e| matches!(e, Event::PresenceChanged { .. })));
             }
             presence = p.into_iter().next();
         }
@@ -804,7 +1133,11 @@ fn a_ninth_key_never_evicts_an_open_keys_replay_window() {
     // one, while the machine dropped a candidate.)
     let replay = presence.unwrap();
     let s = b.receive(&replay, clock(30_000), &ep);
-    assert_eq!(s.dropped.map(|d| d.reason), Some(DropReason::Replay), "the open key kept its window");
+    assert_eq!(
+        s.dropped.map(|d| d.reason),
+        Some(DropReason::Replay),
+        "the open key kept its window"
+    );
     assert!(b.keys_consistent());
     assert_eq!(b.machine().windows_for(&w.a.id), 4);
 }
@@ -882,5 +1215,9 @@ fn replayed_candidate_hellos_cannot_starve_a_new_key() {
         t += 50;
     }
     let opened = opened_at.expect("the new key's window never opened");
-    assert!(opened - start <= 1_500 + 100, "opened after {} ms", opened - start);
+    assert!(
+        opened - start <= 1_500 + 100,
+        "opened after {} ms",
+        opened - start
+    );
 }

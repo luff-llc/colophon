@@ -38,8 +38,8 @@ use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::records::{
     admit, admit_opened, chain_heads, epoch_info, judge_core, operation_id, revocation_reach,
-    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeldRecord,
-    Judgement, Kept, Level, NamespaceView, OperationHeader, RecordAuthority,
+    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeldRecord, Judgement, Kept,
+    Level, NamespaceView, OperationHeader, RecordAuthority,
 };
 use crate::v05::terms::{Access, Terms, TermsKind};
 use crate::v05::vault::SealedBox;
@@ -230,12 +230,20 @@ pub fn prepare_add_namespaces(
         let key = EpochKey::from_secret(auth.account(), &d.namespace, 1, bytes);
         bytes = [0; 32];
         std::hint::black_box(&bytes);
-        let seal = seal_json(auth.account(), &key, &vault.id(), &vault.agreement, &mut entropy)?;
+        let seal = seal_json(
+            auth.account(),
+            &key,
+            &vault.id(),
+            &vault.agreement,
+            &mut entropy,
+        )?;
         // Documents go in by name, as the verifier requires.
         let mut kinds = d.kinds.clone();
         kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         v2 |= before_v1
-            && kinds.iter().any(|kind| kind["version"].as_u64().is_some_and(|v| v >= 2));
+            && kinds
+                .iter()
+                .any(|kind| kind["version"].as_u64().is_some_and(|v| v >= 2));
         let mut declaration = json!({"namespace": d.namespace, "kinds": kinds});
         let mut seals = serde_json::Map::new();
         seals.insert(vault.id(), seal);
@@ -514,21 +522,25 @@ pub fn member_access(
             .into_iter()
             .zip(records)
             .filter(|(entry, _)| {
-                m.record_entry_at(&entry.namespace, u64::MAX).is_none_or(|prior| {
-                    entry.access != prior.access || entry.kinds != prior.kinds
-                })
+                m.record_entry_at(&entry.namespace, u64::MAX)
+                    .is_none_or(|prior| entry.access != prior.access || entry.kinds != prior.kinds)
             })
             .unzip();
         records = asked;
         let wanted = m
             .check_widen(now_ms, auth.namespaces(), &parsed)?
             .into_iter()
-            .flat_map(|ns| {
-                (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch))
-            })
+            .flat_map(|ns| (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch)))
             .collect();
         if let Some(seed) = part()? {
-            shares.extend(shares_for(&auth, keys, member, &m.request.agreement, &wanted, seed)?);
+            shares.extend(shares_for(
+                &auth,
+                keys,
+                member,
+                &m.request.agreement,
+                &wanted,
+                seed,
+            )?);
         }
     }
     require(
@@ -554,7 +566,9 @@ pub fn prepare_widen(
 ) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+    let m = auth
+        .member(member)
+        .ok_or_else(|| malformed("the member does not exist"))?;
     let all = crate::v05::members::Widen::parse_records(json!(records))?;
     // Entries the member already holds as asked are left out, so giving a member one more
     // namespace with its current ones listed changes only the new one. Nothing left is no change.
@@ -562,23 +576,27 @@ pub fn prepare_widen(
         .into_iter()
         .zip(records.iter().cloned())
         .filter(|(entry, _)| {
-            m.record_entry_at(&entry.namespace, u64::MAX).is_none_or(|prior| {
-                entry.access != prior.access || entry.kinds != prior.kinds
-            })
+            m.record_entry_at(&entry.namespace, u64::MAX)
+                .is_none_or(|prior| entry.access != prior.access || entry.kinds != prior.kinds)
         })
         .unzip();
     if parsed.is_empty() {
         return Err(malformed("widen: no change"));
     }
     let added = m.check_widen(now_ms, auth.namespaces(), &parsed)?;
-    let wanted = added.into_iter().flat_map(|ns| {
-        (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch))
-    }).collect();
+    let wanted = added
+        .into_iter()
+        .flat_map(|ns| (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch)))
+        .collect();
     let shares = shares_for(&auth, keys, member, &m.request.agreement, &wanted, seed)?;
     prepare_signed(
         objects,
         now_ms,
-        Kind::Widen { member: member.to_string(), records, shares },
+        Kind::Widen {
+            member: member.to_string(),
+            records,
+            shares,
+        },
         now_ms,
         signers,
     )
@@ -764,9 +782,7 @@ pub fn prepare_revoke(
             let (reached, _) = revocation_reach(&headers, member, &[], &pairs0);
             let mut kept: Vec<String> = headers
                 .iter()
-                .filter(|h| {
-                    h.live && !reached.contains(&h.digest)
-                })
+                .filter(|h| h.live && !reached.contains(&h.digest))
                 .map(|h| h.digest.clone())
                 .collect();
             kept.sort();
@@ -1333,7 +1349,10 @@ fn seal_operation(key: &EpochKey, nonce: &[u8; 12], plain: &[u8], aad: &[u8]) ->
 
 impl PreparedOperation {
     pub(crate) fn chain(&self) -> (String, String) {
-        (self.step.signer().to_owned(), self.key.namespace().to_owned())
+        (
+            self.step.signer().to_owned(),
+            self.key.namespace().to_owned(),
+        )
     }
 
     /// The signing step: the header body, the author as signer.

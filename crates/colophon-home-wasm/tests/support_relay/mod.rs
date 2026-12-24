@@ -53,7 +53,8 @@ pub fn prerequisites() -> Option<(PathBuf, PathBuf)> {
             wasm.exists()
         );
         // On CI a test that cannot run fails; it never passes by skipping.
-        if std::env::var_os("CI").is_some() || std::env::var_os("COLOPHON_REQUIRE_RELAY").is_some() {
+        if std::env::var_os("CI").is_some() || std::env::var_os("COLOPHON_REQUIRE_RELAY").is_some()
+        {
             panic!("CI: {missing}");
         }
         eprintln!("SKIPPED: {missing}");
@@ -103,7 +104,10 @@ pub fn http(
         .parse()
         .unwrap();
     let hs = lines
-        .filter_map(|l| l.split_once(": ").map(|(k, v)| (k.to_lowercase(), v.to_string())))
+        .filter_map(|l| {
+            l.split_once(": ")
+                .map(|(k, v)| (k.to_lowercase(), v.to_string()))
+        })
         .collect();
     (status, hs, raw[split + 4..].to_vec())
 }
@@ -118,7 +122,11 @@ pub struct HomeKeys {
 impl HomeKeys {
     pub fn new(n: u8) -> Self {
         let sk = SigningKey::from_slice(&[n; 32]).unwrap();
-        let point = sk.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+        let point = sk
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec();
         let id = key_id(&point);
         Self { sk, point, id }
     }
@@ -187,7 +195,10 @@ impl Relay {
         port: u16,
         limits: Value,
     ) -> Self {
-        Self::launch(keys, account, base, dir, clock_ms, resolve, port, limits, None).0
+        Self::launch(
+            keys, account, base, dir, clock_ms, resolve, port, limits, None,
+        )
+        .0
     }
     /// A relay with no scheduler timer, traced: it waits at the trace point `pause_at` (the first
     /// time it is reached) until the file `resume` in `dir` exists. Returns the relay and its trace
@@ -201,7 +212,17 @@ impl Relay {
         pause_at: &str,
     ) -> (Self, std::sync::mpsc::Receiver<String>) {
         let limits = json!({"tickMs": 0});
-        let (relay, rx) = Self::launch(keys, account, base, dir, clock_ms, &[], 0, limits, Some(pause_at));
+        let (relay, rx) = Self::launch(
+            keys,
+            account,
+            base,
+            dir,
+            clock_ms,
+            &[],
+            0,
+            limits,
+            Some(pause_at),
+        );
         (relay, rx.unwrap())
     }
     fn launch(
@@ -229,7 +250,10 @@ impl Relay {
             .arg(&config)
             .env("COLOPHON_RELAY_PORT", port.to_string())
             .env("COLOPHON_RELAY_DATA", dir.join("data"))
-            .env("COLOPHON_RELAY_HOME_SLOTS", format!("home={account}@{base}"))
+            .env(
+                "COLOPHON_RELAY_HOME_SLOTS",
+                format!("home={account}@{base}"),
+            )
             .env("COLOPHON_HOME_KEY", keys.jwk())
             .env("COLOPHON_HOME_WASM", wasm)
             .env("COLOPHON_PEER_ALLOW_PRIVATE", "1")
@@ -237,7 +261,10 @@ impl Relay {
             .env("COLOPHON_RELAY_RESOLVE_FILE", dir.join("resolve.json"))
             .env(
                 "COLOPHON_RELAY_TICK_MS",
-                limits.get("tickMs").and_then(Value::as_u64).map_or("0".to_string(), |t| t.to_string()),
+                limits
+                    .get("tickMs")
+                    .and_then(Value::as_u64)
+                    .map_or("0".to_string(), |t| t.to_string()),
             )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -293,7 +320,10 @@ impl Relay {
         stdin.flush().unwrap();
         loop {
             let mut line = String::new();
-            assert!(stdout.read_line(&mut line).unwrap() > 0, "the relay exited before it ticked");
+            assert!(
+                stdout.read_line(&mut line).unwrap() > 0,
+                "the relay exited before it ticked"
+            );
             if serde_json::from_str::<Value>(&line).ok() == Some(json!({"ticked": true})) {
                 return;
             }
@@ -323,15 +353,19 @@ impl Relay {
         );
         (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
     }
-/// The serving intervals a home slot's committed state holds (`[from, through]`, ms; `through`
+    /// The serving intervals a home slot's committed state holds (`[from, through]`, ms; `through`
     /// `None` while open), read from `home-state.json`.
     pub fn serving(&self) -> Vec<(i64, Option<i64>)> {
         use base64::engine::general_purpose::STANDARD;
         let text = std::fs::read_to_string(self.dir.join("data/home/home-state.json")).unwrap();
         let outer: String = serde_json::from_str(&text).unwrap();
         let slot: Value = serde_json::from_slice(&STANDARD.decode(outer).unwrap()).unwrap();
-        let home: Value =
-            serde_json::from_slice(&STANDARD.decode(slot["home_state"].as_str().unwrap()).unwrap()).unwrap();
+        let home: Value = serde_json::from_slice(
+            &STANDARD
+                .decode(slot["home_state"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         home["serving"]
             .as_array()
             .unwrap()
@@ -410,15 +444,15 @@ impl Wire for RealRelay<'_> {
             rest.split('?').next().unwrap_or(rest)
         ));
         let headers = req.headers.clone();
-        let (status, hs, body) = http(
-            relay.port,
-            method,
-            &relay.url(rest),
-            &headers,
-            &req.body,
-        );
+        let (status, hs, body) = http(relay.port, method, &relay.url(rest), &headers, &req.body);
         if status >= 400 && status != 404 {
-            eprintln!("{method} {rest} -> {status} {}", String::from_utf8_lossy(&body).chars().take(300).collect::<String>());
+            eprintln!(
+                "{method} {rest} -> {status} {}",
+                String::from_utf8_lossy(&body)
+                    .chars()
+                    .take(300)
+                    .collect::<String>()
+            );
         }
         Response {
             status,
@@ -507,7 +541,10 @@ pub fn appoint_homes(f: &mut Fixture, homes: &[(&HomeKeys, &str)]) {
         appoint.push(json!({"request": b64(&req.raw), "terms": {"serves": ["home"]}}));
     }
     if !crate::support::old() {
-        let acts: Vec<_> = appoint.into_iter().map(|home| ("home.add".to_owned(), home)).collect();
+        let acts: Vec<_> = appoint
+            .into_iter()
+            .map(|home| ("home.add".to_owned(), home))
+            .collect();
         let seed = f.host.fresh();
         let evidence = f
             .account
@@ -570,7 +607,12 @@ pub fn write_clock(path: &std::path::Path, ms: i64) {
 pub fn write_resolve(path: &std::path::Path, resolve: &[(&str, u16)]) {
     let map: serde_json::Map<String, Value> = resolve
         .iter()
-        .map(|(b, p)| (b.to_string(), json!(format!("http://127.0.0.1:{p}/v1/libraries/home"))))
+        .map(|(b, p)| {
+            (
+                b.to_string(),
+                json!(format!("http://127.0.0.1:{p}/v1/libraries/home")),
+            )
+        })
         .collect();
     let staged = path.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&staged, Value::Object(map).to_string()).unwrap();
@@ -614,13 +656,18 @@ pub fn heads_exchanged(a: &Relay, id_a: &str, b: &Relay, id_b: &str, at: i64) {
     let since = colophon_core::v05::write::format_date(at);
     let holds = |r: &Relay, id: &str| {
         let (s, bytes) = r.get(&format!("/records/heads/{id}.json"));
-        s == 200 && serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
-            let body = base64::engine::general_purpose::STANDARD.decode(v["body"].as_str()?).ok()?;
-            let h: Value = serde_json::from_slice(&body).ok()?;
-            Some(h["issued"].as_str()? >= since.as_str())
-        }) == Some(true)
+        s == 200
+            && serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
+                let body = base64::engine::general_purpose::STANDARD
+                    .decode(v["body"].as_str()?)
+                    .ok()?;
+                let h: Value = serde_json::from_slice(&body).ok()?;
+                Some(h["issued"].as_str()? >= since.as_str())
+            }) == Some(true)
     };
-    forwarded("each home holds the other's fresh head", &[a, b], || holds(a, id_b) && holds(b, id_a));
+    forwarded("each home holds the other's fresh head", &[a, b], || {
+        holds(a, id_b) && holds(b, id_a)
+    });
 }
 
 /// Wait until `f` holds, polling; panics with `what` after `secs` seconds.
@@ -700,7 +747,9 @@ pub fn home_call_with(
         Identity::Controller(id) => ("controller", id.clone()),
         Identity::Member(id) => ("member", id.clone()),
     };
-    call_as(host, account, kind, &id, audience, purpose, args, now_ms, request_id)
+    call_as(
+        host, account, kind, &id, audience, purpose, args, now_ms, request_id,
+    )
 }
 
 /// A call signed by the principal `kind` (`member` or `controller`) `id`, whose key the host
@@ -822,16 +871,16 @@ pub fn provide_call<S: colophon_core::v05::engine::RecordSource>(
         .exchange_begin_call(home, n.ticket, &key, fresh_request_id())
         .unwrap();
     let sigs = host.sign(action.steps());
-    let w = e.finish_write(action, sigs).expect("the engine's own check of its call");
-    e.exchange_provide_call(home, n.ticket, &w.artifact.unwrap()).unwrap();
+    let w = e
+        .finish_write(action, sigs)
+        .expect("the engine's own check of its call");
+    e.exchange_provide_call(home, n.ticket, &w.artifact.unwrap())
+        .unwrap();
 }
 
 /// Wait for the first of the trace markers `any` (a bound, not a timing assertion: the marker is
 /// the event). Returns the marker seen and the lines before it.
-pub fn trace_marker(
-    rx: &std::sync::mpsc::Receiver<String>,
-    any: &[&str],
-) -> (String, Vec<String>) {
+pub fn trace_marker(rx: &std::sync::mpsc::Receiver<String>, any: &[&str]) -> (String, Vec<String>) {
     let mut seen = Vec::new();
     loop {
         let line = rx

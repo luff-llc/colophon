@@ -32,14 +32,19 @@ fn invisible(c: char) -> bool {
 
 /// Normalize input to NFC and reject blank, oversized, control, invisible and compatibility text.
 pub fn normalize(name: &str) -> Result<String> {
-    if name.len() > MAX_NAME_BYTES * 4 || name.trim().is_empty()
+    if name.len() > MAX_NAME_BYTES * 4
+        || name.trim().is_empty()
         || name.chars().any(|c| c.is_control() || invisible(c))
     {
-        return Err(malformed("use a visible display name of 1 to 96 UTF-8 bytes"));
+        return Err(malformed(
+            "use a visible display name of 1 to 96 UTF-8 bytes",
+        ));
     }
     let normalized: String = name.nfc().collect();
     if normalized.len() > MAX_NAME_BYTES || !is_nfkc(&normalized) {
-        return Err(malformed("use a display name of 1 to 96 UTF-8 bytes without compatibility characters"));
+        return Err(malformed(
+            "use a display name of 1 to 96 UTF-8 bytes without compatibility characters",
+        ));
     }
     Ok(normalized)
 }
@@ -48,13 +53,18 @@ pub(crate) fn normalize_payload(payload: &mut Value) -> Result<()> {
     if payload["id"] != RECORD {
         return Err(malformed("library.names uses only the names record ID"));
     }
-    let labels = payload["labels"].as_object_mut()
+    let labels = payload["labels"]
+        .as_object_mut()
         .ok_or_else(|| malformed("names: labels must be an object"))?;
     for (id, name) in labels {
         if !valid_id(id) {
-            return Err(malformed("names: use the full account, controller or member ID"));
+            return Err(malformed(
+                "names: use the full account, controller or member ID",
+            ));
         }
-        let text = name.as_str().ok_or_else(|| malformed("names: labels must be strings"))?;
+        let text = name
+            .as_str()
+            .ok_or_else(|| malformed("names: labels must be strings"))?;
         *name = Value::String(normalize(text)?);
     }
     Ok(())
@@ -67,7 +77,9 @@ pub fn label(record: &Value, id: &str) -> String {
 }
 
 pub(crate) fn verified_label(record: &Value, id: &str) -> Option<String> {
-    let text = valid_id(id).then(|| record["value"]["labels"][id].as_str()).flatten()?;
+    let text = valid_id(id)
+        .then(|| record["value"]["labels"][id].as_str())
+        .flatten()?;
     normalize(text).ok().filter(|normalized| normalized == text)
 }
 
@@ -80,7 +92,14 @@ mod tests {
     fn names_normalize_and_reject_invisible_or_oversized_input() {
         assert_eq!(normalize("Jose\u{301}").unwrap(), "José");
         assert_eq!(normalize("美香").unwrap(), "美香");
-        for invalid in [" ", "Mike\n", "M\u{202e}ike", "\u{200d}", "Ｍike", &"é".repeat(49)] {
+        for invalid in [
+            " ",
+            "Mike\n",
+            "M\u{202e}ike",
+            "\u{200d}",
+            "Ｍike",
+            &"é".repeat(49),
+        ] {
             assert!(normalize(invalid).is_err(), "{invalid:?}");
         }
     }

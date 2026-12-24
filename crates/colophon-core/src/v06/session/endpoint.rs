@@ -136,31 +136,77 @@ pub fn validate_policy(policy: &Policy, cell: &CellId) -> Result<usize, String> 
     }
     let id = "f".repeat(32);
     let big = Claim::passed(MAX_TERM, &id, &id);
-    let blob = Bytes(vec![0xff; usize::try_from(p.max_payload).unwrap_or(usize::MAX)]);
+    let blob = Bytes(vec![
+        0xff;
+        usize::try_from(p.max_payload).unwrap_or(usize::MAX)
+    ]);
     let fid = Id([0xff; 16]);
     let bodies = vec![
         Body::Hello {
             fresh: fid,
             echo: vec![fid; MAX_ECHO],
-            seen: Some(Seen { claim: big.clone(), seq: Some(MAX_INT) }),
+            seen: Some(Seen {
+                claim: big.clone(),
+                seq: Some(MAX_INT),
+            }),
             heard: None,
             lapsed: false,
         },
-        Body::State { claim: big.clone(), seq: MAX_INT, snapshot: blob.clone() },
-        Body::Beat { claim: big.clone(), seq: MAX_INT },
-        Body::Msg { claim: big.clone(), seq: MAX_INT, origin: id.clone(), id: fid, payload: blob.clone() },
-        Body::Submit { id: fid, payload: blob.clone() },
-        Body::Refuse { id: fid, reason: "z".repeat(MAX_REASON) },
-        Body::Presence { payload: blob.clone() },
+        Body::State {
+            claim: big.clone(),
+            seq: MAX_INT,
+            snapshot: blob.clone(),
+        },
+        Body::Beat {
+            claim: big.clone(),
+            seq: MAX_INT,
+        },
+        Body::Msg {
+            claim: big.clone(),
+            seq: MAX_INT,
+            origin: id.clone(),
+            id: fid,
+            payload: blob.clone(),
+        },
+        Body::Submit {
+            id: fid,
+            payload: blob.clone(),
+        },
+        Body::Refuse {
+            id: fid,
+            reason: "z".repeat(MAX_REASON),
+        },
+        Body::Presence {
+            payload: blob.clone(),
+        },
         Body::Ask { claim: big.clone() },
-        Body::Pass { claim: big.clone(), next: big.clone(), seq: MAX_INT, snapshot: blob.clone() },
+        Body::Pass {
+            claim: big.clone(),
+            next: big.clone(),
+            seq: MAX_INT,
+            snapshot: blob.clone(),
+        },
         Body::Decline { claim: big.clone() },
         Body::Take { claim: big.clone() },
         Body::Ping { t: MAX_INT },
-        Body::Pong { t: MAX_INT, echo: MAX_INT, hold: MAX_INT },
-        Body::Yielded { claim: big.clone(), seq: MAX_INT, snapshot: blob },
-        Body::Ack { yielded: None, passed: Some(big.clone()) },
-        Body::Bye { claim: Some(big), leaving: false },
+        Body::Pong {
+            t: MAX_INT,
+            echo: MAX_INT,
+            hold: MAX_INT,
+        },
+        Body::Yielded {
+            claim: big.clone(),
+            seq: MAX_INT,
+            snapshot: blob,
+        },
+        Body::Ack {
+            yielded: None,
+            passed: Some(big.clone()),
+        },
+        Body::Bye {
+            claim: Some(big),
+            leaving: false,
+        },
     ];
     // The largest delegation: every field at its longest.
     let body = format!(
@@ -300,18 +346,29 @@ impl Endpoint {
     /// The exact `colophon/session-key/6` body for the host to sign `raw` with this member's
     /// key (0.5 §3.4), for the window `[not_before_ms, expires_ms]` (at most 86,400 s). A key
     /// whose member's session number changed is retired: a new session needs a new endpoint.
-    pub fn begin_delegation(&self, not_before_ms: i64, expires_ms: i64) -> Result<Vec<u8>, KeyError> {
+    pub fn begin_delegation(
+        &self,
+        not_before_ms: i64,
+        expires_ms: i64,
+    ) -> Result<Vec<u8>, KeyError> {
         let session = self
             .account
             .member(&self.me)
             .map(|m| m.session)
             .ok_or(KeyError::Window)?;
-        self.sender.delegation_body(session, not_before_ms, expires_ms)
+        self.sender
+            .delegation_body(session, not_before_ms, expires_ms)
     }
     /// Install the host's signature over a body from [`Endpoint::begin_delegation`], after
     /// verifying it under this member's key in the account view.
-    pub fn finish_delegation(&mut self, body: &[u8], signature: &[u8], clock: Clock) -> Result<(), String> {
-        self.sender.install(body, signature, &self.account, clock.wall_ms)
+    pub fn finish_delegation(
+        &mut self,
+        body: &[u8],
+        signature: &[u8],
+        clock: Clock,
+    ) -> Result<(), String> {
+        self.sender
+            .install(body, signature, &self.account, clock.wall_ms)
     }
 
     /// A newly accepted authority head (§S1, §S2). The host calls this before delivering any
@@ -321,7 +378,12 @@ impl Endpoint {
     /// reduced to read, it releases and seals only what a reader may send; without the
     /// namespace, it leaves and seals nothing. A new session number retires its key.
     /// A view of another account than the cell's changes nothing.
-    pub fn set_account(&mut self, account: SessionAccount, clock: Clock, epochs: &dyn EpochKeys) -> Step {
+    pub fn set_account(
+        &mut self,
+        account: SessionAccount,
+        clock: Clock,
+        epochs: &dyn EpochKeys,
+    ) -> Step {
         if account.account() != self.cell.account {
             return Step::default();
         }
@@ -357,10 +419,12 @@ impl Endpoint {
             None if self.entitled => {
                 // Without the namespace nothing this member sends would be accepted: leave.
                 if self.machine.joined() {
-                    outs.extend(
-                        self.machine
-                            .handle(Input::App { command: Command::Leave }, clock.mono_ms),
-                    );
+                    outs.extend(self.machine.handle(
+                        Input::App {
+                            command: Command::Leave,
+                        },
+                        clock.mono_ms,
+                    ));
                 }
                 self.entitled = false;
             }
@@ -405,8 +469,16 @@ impl Endpoint {
 
     /// A link outage reported after the fact ([`Input::Outage`]): no carrier worked for the
     /// last `down_ms`, and, when `ended`, one works again now.
-    pub fn outage(&mut self, down_ms: u64, ended: bool, clock: Clock, epochs: &dyn EpochKeys) -> Step {
-        let outs = self.machine.handle(Input::Outage { down_ms, ended }, clock.mono_ms);
+    pub fn outage(
+        &mut self,
+        down_ms: u64,
+        ended: bool,
+        clock: Clock,
+        epochs: &dyn EpochKeys,
+    ) -> Step {
+        let outs = self
+            .machine
+            .handle(Input::Outage { down_ms, ended }, clock.mono_ms);
         Step {
             effects: self.run(outs, clock, epochs),
             dropped: None,

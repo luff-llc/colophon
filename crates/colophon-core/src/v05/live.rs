@@ -131,7 +131,10 @@ fn judge_one(
     let Some(member) = auth.member(&hd.author) else {
         return Err(LiveVerdict::Refused("notGranted"));
     };
-    let vk = super::records::verified_key(&super::records::bytes_digest(&h.bytes), &member.request.signing);
+    let vk = super::records::verified_key(
+        &super::records::bytes_digest(&h.bytes),
+        &member.request.signing,
+    );
     let known = cache.as_ref().is_some_and(|c| c.sig_known(&vk));
     if !skip_signature && !known {
         if OperationHeader::verify(&env, &member.request.signing).is_err() {

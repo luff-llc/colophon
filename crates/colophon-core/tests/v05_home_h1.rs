@@ -4,9 +4,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use colophon_core::v05::{
     encoding::{canonical, digest, parse_date},
-    history::home::{
-        admit, finish_receipt, HomeState, Refusal, ServingInterval,
-    },
+    history::home::{admit, finish_receipt, HomeState, Refusal, ServingInterval},
     history::{verify_history, Objects, Persisted},
 };
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
@@ -40,9 +38,11 @@ fn time(bytes: &[u8]) -> i64 {
     parse_date(body(bytes)["issued"].as_str().unwrap()).unwrap()
 }
 fn key_for(id: &str) -> SigningKey {
-    let keys: Value =
-        serde_json::from_slice(&fs::read(root().join("crates/colophon-core/tests/v5_candidate/key-material.json")).unwrap())
-            .unwrap();
+    let keys: Value = serde_json::from_slice(
+        &fs::read(root().join("crates/colophon-core/tests/v5_candidate/key-material.json"))
+            .unwrap(),
+    )
+    .unwrap();
     for k in keys["software"].as_array().unwrap() {
         if k["id"] == id {
             return SigningKey::from_slice(
@@ -103,7 +103,9 @@ fn ids(name: &str, now: i64) -> (String, String, String) {
             .collect(),
         ..Default::default()
     };
-    let st = verify_history(&objects, &Persisted::default(), now).state.unwrap();
+    let st = verify_history(&objects, &Persisted::default(), now)
+        .state
+        .unwrap();
     (
         st.account().as_str().to_string(),
         st.current_homes()[0].request.member_id(),
@@ -129,7 +131,13 @@ fn the_checkpoint_pending_objects_are_never_stale() {
         &stamp(at + 1),
     )
     .unwrap();
-    let held = home.persisted().unwrap().objects().cloned().unwrap().pending;
+    let held = home
+        .persisted()
+        .unwrap()
+        .objects()
+        .cloned()
+        .unwrap()
+        .pending;
     let listed: Vec<Vec<u8>> = home
         .pending_page(0, 64, at + 1)
         .unwrap()
@@ -138,9 +146,18 @@ fn the_checkpoint_pending_objects_are_never_stale() {
         .map(|o| o.envelope)
         .collect();
     assert_eq!(listed.len(), 2, "the transition and the home's receipt");
-    assert_eq!(held, listed, "the checkpoint holds exactly the stored pending objects");
+    assert_eq!(
+        held, listed,
+        "the checkpoint holds exactly the stored pending objects"
+    );
     // And after a restart.
-    let again = restore(&home).persisted().unwrap().objects().cloned().unwrap().pending;
+    let again = restore(&home)
+        .persisted()
+        .unwrap()
+        .objects()
+        .cloned()
+        .unwrap()
+        .pending;
     assert_eq!(again, listed);
 }
 
@@ -168,7 +185,10 @@ fn heads_over_an_unchanged_history_do_not_accumulate() {
         }
     }
     eprintln!("home state bytes after 1, 40 and 1,000 heads: {sizes:?}");
-    assert!(sizes[2] <= sizes[0] + 64, "the state does not grow with heads: {sizes:?}");
+    assert!(
+        sizes[2] <= sizes[0] + 64,
+        "the state does not grow with heads: {sizes:?}"
+    );
 }
 
 /// H1 and M1 in the core: the first entry must be the provisioned account's genesis (nothing
@@ -220,11 +240,18 @@ fn a_first_upload_ahead_of_the_home_clock_is_retried_then_appoints() {
     // 30 s before the appointing entry, which comes due only then: within the 60 s allowance,
     // so not refused for good.
     let early = admit_first(&home_id, &account, &held, &e2, &stamp(at - 30_000));
-    assert_eq!(early.unwrap_err().code(), "unavailable", "held, to be sent again");
-    assert!(matches!(
-        admit_first(&home_id, &account, &held, &e2, &stamp(at)).unwrap(),
-        FirstUpload::Home(_)
-    ), "the same entry once the clock passed appoints the home");
+    assert_eq!(
+        early.unwrap_err().code(),
+        "unavailable",
+        "held, to be sent again"
+    );
+    assert!(
+        matches!(
+            admit_first(&home_id, &account, &held, &e2, &stamp(at)).unwrap(),
+            FirstUpload::Home(_)
+        ),
+        "the same entry once the clock passed appoints the home"
+    );
     // More than 60 s ahead is refused (§13.1).
     assert_eq!(
         admit_first(&home_id, &account, &held, &e2, &stamp(at - 61_000)).unwrap_err(),

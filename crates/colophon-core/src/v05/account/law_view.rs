@@ -150,14 +150,18 @@ impl Account {
         // Whether the law holds the act for its delay: nothing follows it until it is enacted.
         // Use the same membership decision as begin_act. A host must collect the
         // departing members' published work before the owner signs their last heads.
-        view.value["endsMembership"] = json!(!self.d.auth.state().members_ended(&built.law, &built.carried.accounts).is_empty());
+        view.value["endsMembership"] = json!(!self
+            .d
+            .auth
+            .state()
+            .members_ended(&built.law, &built.carried.accounts)
+            .is_empty());
         view.value["endsWriting"] = writing;
         view.value["held"] = json!(law.amend_delay > 0);
         view.value["endsReading"] = json!(self.ended_readers(&built.law, created));
         Ok(view)
     }
 }
-
 
 fn show(law: &Law, n: &Labels) -> LawView {
     let mut text = format!("Law at revision {}\n", law.revision);

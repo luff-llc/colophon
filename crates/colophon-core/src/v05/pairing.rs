@@ -529,12 +529,12 @@ impl ExistingAwaitingReveal {
         now_ms: i64,
     ) -> Result<PairingCode, PairingAbort> {
         let id = self.reservation;
-        let result = if limiter.effective(now_ms) > self.started_ms.saturating_add(CEREMONY_TIMEOUT_MS)
-        {
-            Err(PairingAbort::Timeout)
-        } else {
-            self.finish(e, nb)
-        };
+        let result =
+            if limiter.effective(now_ms) > self.started_ms.saturating_add(CEREMONY_TIMEOUT_MS) {
+                Err(PairingAbort::Timeout)
+            } else {
+                self.finish(e, nb)
+            };
         if result.is_err() {
             limiter.end(id, now_ms);
         }
@@ -601,8 +601,8 @@ pub fn scanned_request(
     request: &[u8],
     permit: Permit,
 ) -> Result<ConfirmedPairing, PairingAbort> {
-    let req = super::members::Request::parse(request, true)
-        .map_err(|_| PairingAbort::InvalidRequest)?;
+    let req =
+        super::members::Request::parse(request, true).map_err(|_| PairingAbort::InvalidRequest)?;
     if req.account != *expected {
         return Err(PairingAbort::WrongAccount);
     }
@@ -778,8 +778,15 @@ impl FailureLimiter {
         self.generation = self.generation.saturating_add(1);
     }
     fn counted(&self, now: i64) -> usize {
-        self.failures_ms.iter().filter(|t| **t > now - HOUR_MS).count()
-            + self.reserved.iter().filter(|(_, t)| *t > now - HOUR_MS).count()
+        self.failures_ms
+            .iter()
+            .filter(|t| **t > now - HOUR_MS)
+            .count()
+            + self
+                .reserved
+                .iter()
+                .filter(|(_, t)| *t > now - HOUR_MS)
+                .count()
     }
     /// End the session holding reservation `id` without a confirmed pairing (abandoned, dropped,
     /// timed out): it stays counted. A host that drops a session calls this.
@@ -833,7 +840,10 @@ impl FailureLimiter {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.reserved.push((id, now));
-        self.live = Some(Live { id, started_ms: now });
+        self.live = Some(Live {
+            id,
+            started_ms: now,
+        });
         self.changed();
         Ok(Permit {
             at_ms: now,
@@ -895,7 +905,13 @@ impl FailureLimiter {
     /// not open under `key` for exactly this account, or when they hold a generation below
     /// `floor`: a missing, edited, foreign or older ledger never restores the budget. Empty bytes
     /// with no floor are a new ledger.
-    pub fn open(bytes: &[u8], account: &AccountId, key: &[u8; 32], floor: u64, now_ms: i64) -> Self {
+    pub fn open(
+        bytes: &[u8],
+        account: &AccountId,
+        key: &[u8; 32],
+        floor: u64,
+        now_ms: i64,
+    ) -> Self {
         if bytes.is_empty() && floor == 0 {
             return Self::new();
         }

@@ -13,11 +13,11 @@ mod support;
 #[path = "../../colophon-home-wasm/tests/support_relay/mod.rs"]
 mod support_relay;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use colophon_core::v05::account::{Change, Incoming};
 use colophon_core::v05::encoding::{canonical, digest};
 use colophon_core::v05::history::home::{
     admit, admit_pending_batch, admit_with, finish_receipt, HomeState, Refusal, ServingInterval,
 };
-use colophon_core::v05::account::{Change, Incoming};
 use colophon_core::v05::history::Objects;
 use colophon_core::v05::write::authority::TransitionRule;
 use colophon_core::v05::write::format_date;
@@ -48,7 +48,10 @@ fn setup() -> (Fixture, HomeState, HomeKeys) {
     let b = HomeState::new(
         kb.id.clone(),
         f.account.objects(),
-        vec![ServingInterval { from_ms: now, through_ms: None }],
+        vec![ServingInterval {
+            from_ms: now,
+            through_ms: None,
+        }],
         now,
     )
     .unwrap();
@@ -57,10 +60,27 @@ fn setup() -> (Fixture, HomeState, HomeKeys) {
 fn approve(f: &mut Fixture, n: u8, at: i64) -> Vec<u8> {
     f.account.advance(at).unwrap();
     let id = f.host.identity(n);
-    let req = request_for(f, &f.host, &id, "Phone", "device", terms_for(&[(NS, "write")]), at);
+    let req = request_for(
+        f,
+        &f.host,
+        &id,
+        "Phone",
+        "device",
+        terms_for(&[(NS, "write")]),
+        at,
+    );
     let seed = f.host.fresh();
     let pairing = paired(f, &req);
-    let action = f.account.begin_approve(&req.raw, terms_for(&[(NS, "write")]), &[f.d.clone()], seed, pairing).unwrap();
+    let action = f
+        .account
+        .begin_approve(
+            &req.raw,
+            terms_for(&[(NS, "write")]),
+            &[f.d.clone()],
+            seed,
+            pairing,
+        )
+        .unwrap();
     run(&mut f.account, &f.host, action).entries[0].1.clone()
 }
 
@@ -76,7 +96,12 @@ fn a_non_primary_home_takes_an_upload_a_primary_head_covers_after_being_offline(
     assert_eq!(s2, s1 + 1);
     // B was offline for 20 minutes: the entries are far more than 300 s behind its clock.
     let now = format_date(t + 1_200_000);
-    let b = admit(&b, &head(&ka, &account, s2, &body_digest(&e2), t + 20_000), &now).state;
+    let b = admit(
+        &b,
+        &head(&ka, &account, s2, &body_digest(&e2), t + 20_000),
+        &now,
+    )
+    .state;
     // Alone, E1 is not covered (A's head names E2, which B does not hold yet), so the clock rule
     // applies to it and it is late.
     let alone = admit(&b, &e1, &now);
@@ -86,12 +111,23 @@ fn a_non_primary_home_takes_an_upload_a_primary_head_covers_after_being_offline(
     assert_eq!(a.result, Ok(()));
     let a = admit(&a.state, &e2, &now);
     assert_eq!(a.result, Ok(()));
-    assert_eq!(a.state.persisted().unwrap().high_water.map(|(s, _)| s), Some(s2));
+    assert_eq!(
+        a.state.persisted().unwrap().high_water.map(|(s, _)| s),
+        Some(s2)
+    );
     // At the primary (A), the same late entry is refused: the clock rule is the primary's.
     let (mut f2, _, ka2) = setup();
     let now2 = f2.account.now_ms();
-    let a_home = HomeState::new(ka2.id.clone(), f2.account.objects(),
-        vec![ServingInterval { from_ms: now2, through_ms: None }], now2).unwrap();
+    let a_home = HomeState::new(
+        ka2.id.clone(),
+        f2.account.objects(),
+        vec![ServingInterval {
+            from_ms: now2,
+            through_ms: None,
+        }],
+        now2,
+    )
+    .unwrap();
     let late = approve(&mut f2, 43, now2 + 60_000);
     let r = admit(&a_home, &late, &format_date(now2 + 60_000 + 1_200_000));
     assert_eq!(r.result, Err(Refusal::Late));
@@ -112,8 +148,16 @@ fn fork_evidence_heads_are_kept_but_at_most_four_per_home() {
     st = a.state;
     for i in 0..6u8 {
         let other = digest(&[i; 8]);
-        let a = admit(&st, &head(&ka, &account, s1, &other, t + 2_000 + i64::from(i) * 1_000), &now);
-        assert_eq!(a.result, Ok(()), "a current home's head over another digest is evidence, kept");
+        let a = admit(
+            &st,
+            &head(&ka, &account, s1, &other, t + 2_000 + i64::from(i) * 1_000),
+            &now,
+        );
+        assert_eq!(
+            a.result,
+            Ok(()),
+            "a current home's head over another digest is evidence, kept"
+        );
         st = a.state;
     }
     let heads = st.persisted().unwrap().objects().unwrap().heads.clone();
@@ -121,7 +165,9 @@ fn fork_evidence_heads_are_kept_but_at_most_four_per_home() {
         .iter()
         .filter(|h| {
             let v: Value = serde_json::from_slice(h).unwrap();
-            let b: Value = serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap()).unwrap();
+            let b: Value =
+                serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap())
+                    .unwrap();
             b["authority"]["digest"] != d1.as_str()
         })
         .count();
@@ -134,32 +180,75 @@ fn fork_evidence_heads_are_kept_but_at_most_four_per_home() {
 
 /// Three homes, A the primary; the home state of A.
 fn three_homes() -> (Fixture, HomeState, [HomeKeys; 3]) {
-    let keys = [HomeKeys::new(0x77), HomeKeys::new(0x78), HomeKeys::new(0x7a)];
+    let keys = [
+        HomeKeys::new(0x77),
+        HomeKeys::new(0x78),
+        HomeKeys::new(0x7a),
+    ];
     let mut f = create_with(&[NS], "public", 1);
-    appoint_homes(&mut f, &[(&keys[0], BASE_A), (&keys[1], BASE_B), (&keys[2], "https://home-c.example")]);
+    appoint_homes(
+        &mut f,
+        &[
+            (&keys[0], BASE_A),
+            (&keys[1], BASE_B),
+            (&keys[2], "https://home-c.example"),
+        ],
+    );
     let now = f.account.now_ms();
-    let a = HomeState::new(keys[0].id.clone(), f.account.objects(),
-        vec![ServingInterval { from_ms: now, through_ms: None }], now).unwrap();
+    let a = HomeState::new(
+        keys[0].id.clone(),
+        f.account.objects(),
+        vec![ServingInterval {
+            from_ms: now,
+            through_ms: None,
+        }],
+        now,
+    )
+    .unwrap();
     (f, a, keys)
 }
 fn receipt(keys: &HomeKeys, account: &str, object: &str, received: i64) -> Vec<u8> {
-    let body = canonical(&json!({"protocol": "colophon/receipt/5", "account": account, "object": object,
-        "received": format_date(received), "by": keys.id})).unwrap();
+    let body = canonical(
+        &json!({"protocol": "colophon/receipt/5", "account": account, "object": object,
+        "received": format_date(received), "by": keys.id}),
+    )
+    .unwrap();
     canonical(&json!({"body": STANDARD.encode(&body), "signature": STANDARD.encode(keys.sign(&body).signature)})).unwrap()
 }
 fn merge(f: &mut Fixture, pending: Vec<Vec<u8>>, at: i64) {
-    f.account.merge(Incoming { objects: Objects { pending, ..Objects::default() }, records: vec![] }, at).unwrap();
+    f.account
+        .merge(
+            Incoming {
+                objects: Objects {
+                    pending,
+                    ..Objects::default()
+                },
+                records: vec![],
+            },
+            at,
+        )
+        .unwrap();
 }
 
 /// A transition by one unit, receipted by home A. Returns (transition, its digest, A's state).
 fn receipted(f: &mut Fixture, a: HomeState, ka: &HomeKeys, t: i64) -> (Vec<u8>, String, HomeState) {
     receipted_with(f, a, ka, t, 600)
 }
-fn receipted_with(f: &mut Fixture, a: HomeState, ka: &HomeKeys, t: i64, window: u64) -> (Vec<u8>, String, HomeState) {
+fn receipted_with(
+    f: &mut Fixture,
+    a: HomeState,
+    ka: &HomeKeys,
+    t: i64,
+    window: u64,
+) -> (Vec<u8>, String, HomeState) {
     f.account.advance(t).unwrap();
     let action = f
         .account
-        .begin_transition(&Change::policy(json!({"callWindow": window})), &[f.d.clone()], TransitionRule::Control)
+        .begin_transition(
+            &Change::policy(json!({"callWindow": window})),
+            &[f.d.clone()],
+            TransitionRule::Control,
+        )
         .unwrap();
     let tr = run(&mut f.account, &f.host, action).pending[0].clone();
     let d = body_digest(&tr);
@@ -168,7 +257,8 @@ fn receipted_with(f: &mut Fixture, a: HomeState, ka: &HomeKeys, t: i64, window: 
     assert_eq!(adm.result, Ok(()));
     let draft = &adm.receipts[0];
     let env = canonical(&json!({"body": STANDARD.encode(&draft.body),
-        "signature": STANDARD.encode(ka.sign(&draft.body).signature)})).unwrap();
+        "signature": STANDARD.encode(ka.sign(&draft.body).signature)}))
+    .unwrap();
     let a = finish_receipt(&adm.state, &d, &env, &now).unwrap();
     merge(f, vec![env], t + 1_000);
     (tr, d, a)
@@ -188,7 +278,10 @@ fn a_late_veto_with_its_receipt_is_stored_however_full_the_unmatched_buffer() {
     // B floods A: 4,096 receipts of objects nobody holds.
     let flood_at = t + 2_000;
     for chunk in (0..4_096u32).collect::<Vec<_>>().chunks(16) {
-        let objs: Vec<Vec<u8>> = chunk.iter().map(|i| receipt(&kb, &account, &digest(&i.to_le_bytes()), flood_at)).collect();
+        let objs: Vec<Vec<u8>> = chunk
+            .iter()
+            .map(|i| receipt(&kb, &account, &digest(&i.to_le_bytes()), flood_at))
+            .collect();
         let (next, _, _) = admit_pending_batch(&a, &objs, &format_date(flood_at)).unwrap();
         a = next;
     }
@@ -196,18 +289,32 @@ fn a_late_veto_with_its_receipt_is_stored_however_full_the_unmatched_buffer() {
     let veto_at = t + 3_000;
     f.account.advance(veto_at).unwrap();
     let action = f.account.begin_veto(&d, &[f.p.clone()]).unwrap();
-    let veto = run(&mut f.account, &f.host, action).pending.iter().find(|p| {
-        let v: Value = serde_json::from_slice(p).unwrap();
-        let b: Value = serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap()).unwrap();
-        b["protocol"] == "colophon/veto/5"
-    }).unwrap().clone();
+    let veto = run(&mut f.account, &f.host, action)
+        .pending
+        .iter()
+        .find(|p| {
+            let v: Value = serde_json::from_slice(p).unwrap();
+            let b: Value =
+                serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap())
+                    .unwrap();
+            b["protocol"] == "colophon/veto/5"
+        })
+        .unwrap()
+        .clone();
     let dv = body_digest(&veto);
     let rb = receipt(&kb, &account, &dv, veto_at + 10_000);
     let late = format_date(veto_at + 400_000);
     let (next, results, own) = admit_pending_batch(&a, &[veto.clone(), rb], &late).unwrap();
-    assert_eq!(results, vec![Ok(()), Ok(())], "the late veto and its receipt are stored");
+    assert_eq!(
+        results,
+        vec![Ok(()), Ok(())],
+        "the late veto and its receipt are stored"
+    );
     assert!(own.is_empty(), "A signs no receipt of a late veto");
-    let held = next.pending_object(&dv, veto_at + 400_000).unwrap().expect("the veto is held and listed");
+    let held = next
+        .pending_object(&dv, veto_at + 400_000)
+        .unwrap()
+        .expect("the veto is held and listed");
     assert_eq!(held.receipts.len(), 1);
     // C's share is its own: its receipt of an object A does not hold yet is kept, and counts
     // once the object arrives (here: a second transition C receipted before A saw it).
@@ -215,23 +322,48 @@ fn a_late_veto_with_its_receipt_is_stored_however_full_the_unmatched_buffer() {
     f.account.advance(t2).unwrap();
     let action = f
         .account
-        .begin_transition(&Change::policy(json!({"callWindow": 601})), &[f.d.clone(), f.p.clone()], TransitionRule::Control)
+        .begin_transition(
+            &Change::policy(json!({"callWindow": 601})),
+            &[f.d.clone(), f.p.clone()],
+            TransitionRule::Control,
+        )
         .unwrap();
     let tr2 = run(&mut f.account, &f.host, action).pending[0].clone();
     let d2 = body_digest(&tr2);
     let rc = receipt(&kc, &account, &d2, t2 + 1_000);
     let a2 = admit(&next, &rc, &format_date(t2 + 1_500)).state;
     let a2 = admit(&a2, &tr2, &format_date(t2 + 2_000)).state;
-    let by: Vec<String> = a2.pending_object(&d2, t2 + 2_000).unwrap().unwrap().receipts.iter()
-        .map(|r| { let v: Value = serde_json::from_slice(r).unwrap(); let b: Value = serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap()).unwrap(); b["by"].as_str().unwrap().to_string() })
+    let by: Vec<String> = a2
+        .pending_object(&d2, t2 + 2_000)
+        .unwrap()
+        .unwrap()
+        .receipts
+        .iter()
+        .map(|r| {
+            let v: Value = serde_json::from_slice(r).unwrap();
+            let b: Value =
+                serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap())
+                    .unwrap();
+            b["by"].as_str().unwrap().to_string()
+        })
         .collect();
-    assert!(by.contains(&kc.id), "C's receipt was kept although B's share is full: {by:?}");
+    assert!(
+        by.contains(&kc.id),
+        "C's receipt was kept although B's share is full: {by:?}"
+    );
     // B's receipts expire 300 s + the recovery delay + 7 days after their `received`: then B's
     // share is free again.
     let later = flood_at + 300_000 + 3_600_000 + 7 * 86_400_000 + 1_000;
     let r_new = receipt(&kb, &account, &digest(b"new object"), later);
     let after = admit(&a2, &r_new, &format_date(later));
-    assert_ne!(after.result, Err(Refusal::Verification(colophon_core::v05::Failure::Unavailable("unmatched receipt capacity of this home".into()))));
+    assert_ne!(
+        after.result,
+        Err(Refusal::Verification(
+            colophon_core::v05::Failure::Unavailable(
+                "unmatched receipt capacity of this home".into()
+            )
+        ))
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -264,25 +396,49 @@ fn settled_objects_do_not_count_toward_the_cap_and_are_dropped_after_seven_days(
     let (tr2, d2, a2) = receipted_with(&mut f, a, &ka, t2, 700);
     let rb = receipt(&kb, &account, &d2, t2 + 2_000);
     let r = admit(&a2, &rb, &format_date(t2 + 2_500));
-    assert_eq!(r.result, Ok(()), "B's receipt of the new transition is stored");
+    assert_eq!(
+        r.result,
+        Ok(()),
+        "B's receipt of the new transition is stored"
+    );
     let a2 = r.state;
     f.account.advance(t2 + 3_000).unwrap();
     let action = f.account.begin_veto(&d2, &[f.p.clone()]).unwrap();
-    let veto = run(&mut f.account, &f.host, action).pending.iter().find(|p| {
-        let v: Value = serde_json::from_slice(p).unwrap();
-        let b: Value = serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap()).unwrap();
-        b["protocol"] == "colophon/veto/5"
-    }).unwrap().clone();
+    let veto = run(&mut f.account, &f.host, action)
+        .pending
+        .iter()
+        .find(|p| {
+            let v: Value = serde_json::from_slice(p).unwrap();
+            let b: Value =
+                serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap())
+                    .unwrap();
+            b["protocol"] == "colophon/veto/5"
+        })
+        .unwrap()
+        .clone();
     let dv = body_digest(&veto);
     let rv = receipt(&kb, &account, &dv, t2 + 4_000);
-    let (a3, results, own) = admit_pending_batch(&a2, &[veto, rv], &format_date(t2 + 4_000)).unwrap();
-    assert_eq!(results, vec![Ok(()), Ok(())], "the veto and B's receipt of it are stored");
+    let (a3, results, own) =
+        admit_pending_batch(&a2, &[veto, rv], &format_date(t2 + 4_000)).unwrap();
+    assert_eq!(
+        results,
+        vec![Ok(()), Ok(())],
+        "the veto and B's receipt of it are stored"
+    );
     assert_eq!(own.len(), 1, "A receipts the veto");
     let _ = tr2;
     // Seven days after the first transition's due time, its objects are dropped.
     let later = due + 7 * 86_400_000 + 1_000;
-    let r = admit(&a3, &receipt(&kb, &account, &digest(b"x"), later), &format_date(later));
-    assert!(r.state.stored_objects() < 100, "{}", r.state.stored_objects());
+    let r = admit(
+        &a3,
+        &receipt(&kb, &account, &digest(b"x"), later),
+        &format_date(later),
+    );
+    assert!(
+        r.state.stored_objects() < 100,
+        "{}",
+        r.state.stored_objects()
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -304,11 +460,19 @@ fn a_late_activate_is_refused_when_it_arrives_as_a_candidate() {
     f.account.advance(t).unwrap();
     let action = f
         .account
-        .begin_transition(&Change::policy(json!({"callWindow": 650})), &[f.d.clone()], TransitionRule::Control)
+        .begin_transition(
+            &Change::policy(json!({"callWindow": 650})),
+            &[f.d.clone()],
+            TransitionRule::Control,
+        )
         .unwrap();
     let tr = run(&mut f.account, &f.host, action).pending[0].clone();
     let d = body_digest(&tr);
-    merge(&mut f, vec![receipt(&kb, &account, &d, t + 1_000)], t + 1_000);
+    merge(
+        &mut f,
+        vec![receipt(&kb, &account, &d, t + 1_000)],
+        t + 1_000,
+    );
     // A second copy of the account, before X: the activate comes from it.
     let mut other = Account::open_with_modules(
         f.account.objects().clone(),
@@ -324,12 +488,33 @@ fn a_late_activate_is_refused_when_it_arrives_as_a_candidate() {
     let act = other.record_due().unwrap()[0].entries[0].1.clone();
     f.account.advance(due + 500).unwrap();
     let id = f.host.identity(44);
-    let req = request_for(&f, &f.host, &id, "Phone", "device", terms_for(&[(NS, "write")]), due + 500);
+    let req = request_for(
+        &f,
+        &f.host,
+        &id,
+        "Phone",
+        "device",
+        terms_for(&[(NS, "write")]),
+        due + 500,
+    );
     let seed = f.host.fresh();
     let pairing = paired(&f, &req);
-    let action = f.account.begin_approve(&req.raw, terms_for(&[(NS, "write")]), &[f.d.clone()], seed, pairing).unwrap();
+    let action = f
+        .account
+        .begin_approve(
+            &req.raw,
+            terms_for(&[(NS, "write")]),
+            &[f.d.clone()],
+            seed,
+            pairing,
+        )
+        .unwrap();
     let x = run(&mut f.account, &f.host, action).entries[0].1.clone();
-    assert_eq!(entry_seq(&x), entry_seq(&act), "X and the activate are at the same seq");
+    assert_eq!(
+        entry_seq(&x),
+        entry_seq(&act),
+        "X and the activate are at the same seq"
+    );
     // Extending A's branch, the activate is refused late (the rule as it stood).
     let at = format_date(due + 2_000);
     assert_eq!(admit(&a, &act, &at).result, Err(Refusal::Late));
@@ -337,16 +522,34 @@ fn a_late_activate_is_refused_when_it_arrives_as_a_candidate() {
     let with_x = admit(&a, &x, &format_date(due + 1_000));
     assert_eq!(with_x.result, Ok(()));
     let cand = admit(&with_x.state, &act, &at);
-    assert_eq!(cand.result, Err(Refusal::Late), "a candidate must not bypass the late-activation rule");
+    assert_eq!(
+        cand.result,
+        Err(Refusal::Late),
+        "a candidate must not bypass the late-activation rule"
+    );
     // For ever: later, and again.
     let again = admit(&cand.state, &act, &format_date(due + 60_000));
     assert_eq!(again.result, Err(Refusal::Late));
     // T and B's receipt are still listed, so a veto can still be judged.
-    let held = again.state.pending_object(&d, due + 60_000).unwrap().expect("T is held");
+    let held = again
+        .state
+        .pending_object(&d, due + 60_000)
+        .unwrap()
+        .expect("T is held");
     assert_eq!(held.receipts.len(), 1);
     let x_seq = entry_seq(&x) as usize;
-    let entries = again.state.persisted().unwrap().objects().unwrap().entries.clone();
-    assert!(!entries.iter().any(|e| body_digest(e) == body_digest(&act)), "the activate is not stored");
+    let entries = again
+        .state
+        .persisted()
+        .unwrap()
+        .objects()
+        .unwrap()
+        .entries
+        .clone();
+    assert!(
+        !entries.iter().any(|e| body_digest(e) == body_digest(&act)),
+        "the activate is not stored"
+    );
     assert!(entries.len() >= x_seq);
 }
 
@@ -374,12 +577,24 @@ fn legacy_unattributable_candidate_does_not_consume_an_honest_homes_slot() {
 fn candidate_evidence_slots(legacy: bool) {
     use colophon_core::v05::account::{Account, Identity};
     let keys: Vec<_> = (0x77..0x7f).map(HomeKeys::new).collect();
-    let bases: Vec<_> = (0..8).map(|i| format!("https://home{i}.example/v1/libraries/home/")).collect();
+    let bases: Vec<_> = (0..8)
+        .map(|i| format!("https://home{i}.example/v1/libraries/home/"))
+        .collect();
     let mut f = create_with(&[NS], "public", 1);
-    let homes: Vec<_> = keys.iter().zip(&bases).map(|(k, b)| (k, b.as_str())).collect();
+    let homes: Vec<_> = keys
+        .iter()
+        .zip(&bases)
+        .map(|(k, b)| (k, b.as_str()))
+        .collect();
     appoint_homes(&mut f, &homes);
     let (ka, kb, kc) = (&keys[0], &keys[1], &keys[2]);
-    let a = HomeState::new(ka.id.clone(), f.account.objects(), Vec::new(), f.account.now_ms()).unwrap();
+    let a = HomeState::new(
+        ka.id.clone(),
+        f.account.objects(),
+        Vec::new(),
+        f.account.now_ms(),
+    )
+    .unwrap();
     let account = f.account.id().as_str().to_string();
     let t = f.account.now_ms() + 60_000;
     let (_tr, d, a) = receipted(&mut f, a, ka, t);
@@ -399,7 +614,8 @@ fn candidate_evidence_slots(legacy: bool) {
     let mut objects = f.account.objects().clone();
     objects.pending.retain(|p| {
         let v: Value = serde_json::from_slice(p).unwrap();
-        let b: Value = serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap()).unwrap();
+        let b: Value =
+            serde_json::from_slice(&STANDARD.decode(v["body"].as_str().unwrap()).unwrap()).unwrap();
         !(b["protocol"] == "colophon/receipt/5" && b["by"] == ka.id.as_str())
     });
     objects.pending.push(receipt(kb, &account, &d, t + 1_500));
@@ -415,15 +631,36 @@ fn candidate_evidence_slots(legacy: bool) {
     // X at A before T is due, and A's head over it.
     f.account.advance(t + 3_000).unwrap();
     let id = f.host.identity(45);
-    let req = request_for(&f, &f.host, &id, "Phone", "device", terms_for(&[(NS, "write")]), t + 3_000);
+    let req = request_for(
+        &f,
+        &f.host,
+        &id,
+        "Phone",
+        "device",
+        terms_for(&[(NS, "write")]),
+        t + 3_000,
+    );
     let seed = f.host.fresh();
     let pairing = paired(&f, &req);
-    let action = f.account.begin_approve(&req.raw, terms_for(&[(NS, "write")]), &[f.d.clone()], seed, pairing).unwrap();
+    let action = f
+        .account
+        .begin_approve(
+            &req.raw,
+            terms_for(&[(NS, "write")]),
+            &[f.d.clone()],
+            seed,
+            pairing,
+        )
+        .unwrap();
     let x = run(&mut f.account, &f.host, action).entries[0].1.clone();
     let (n, dx) = (entry_seq(&x), body_digest(&x));
     let a = admit(&a, &x, &format_date(t + 3_000));
     assert_eq!(a.result, Ok(()));
-    let a = admit(&a.state, &head(ka, &account, n, &dx, t + 4_000), &format_date(t + 4_000));
+    let a = admit(
+        &a.state,
+        &head(ka, &account, n, &dx, t + 4_000),
+        &format_date(t + 4_000),
+    );
     assert_eq!(a.result, Ok(()));
     let a = a.state;
     // R and R2: T's activate at n, from the two other copies.
@@ -436,7 +673,13 @@ fn candidate_evidence_slots(legacy: bool) {
     assert_eq!((entry_seq(&r), entry_seq(&r2)), (n, n));
     assert_ne!(dr, dr2);
     let held = |s: &HomeState, d: &str| {
-        s.persisted().unwrap().objects().unwrap().entries.iter().any(|e| body_digest(e) == d)
+        s.persisted()
+            .unwrap()
+            .objects()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| body_digest(e) == d)
     };
     let now = format_date(due + 2_000);
     // Alone, R is refused and not stored.
@@ -450,20 +693,45 @@ fn candidate_evidence_slots(legacy: bool) {
     assert!(held(&with.state, &dr), "kept as evidence");
     let a = with.state;
     let branch_n = |s: &HomeState| {
-        let h = admit(s, &head(ka, &account, n, &dx, due + 3_000), &format_date(due + 3_000));
+        let h = admit(
+            s,
+            &head(ka, &account, n, &dx, due + 3_000),
+            &format_date(due + 3_000),
+        );
         h.result
     };
-    assert_eq!(branch_n(&a), Ok(()), "A can still sign over X: its verdict is unchanged");
+    assert_eq!(
+        branch_n(&a),
+        Ok(()),
+        "A can still sign over X: its verdict is unchanged"
+    );
     // B pushes its old covering head out of the four off-branch heads, then covers R2.
     let mut a = a;
     for i in 0..5 {
-        a = admit(&a, &head(kb, &account, n, &format!("{i:064x}"), due + 1_600 + i), &now).state;
+        a = admit(
+            &a,
+            &head(kb, &account, n, &format!("{i:064x}"), due + 1_600 + i),
+            &now,
+        )
+        .state;
     }
-    assert!(!a.persisted().unwrap().objects().unwrap().heads.iter().any(|h| {
-        let env: Value = serde_json::from_slice(h).unwrap();
-        let b: Value = serde_json::from_slice(&STANDARD.decode(env["body"].as_str().unwrap()).unwrap()).unwrap();
-        b["by"] == kb.id && b["authority"]["digest"] == dr
-    }), "the original covering head was evicted");
+    assert!(
+        !a.persisted()
+            .unwrap()
+            .objects()
+            .unwrap()
+            .heads
+            .iter()
+            .any(|h| {
+                let env: Value = serde_json::from_slice(h).unwrap();
+                let b: Value = serde_json::from_slice(
+                    &STANDARD.decode(env["body"].as_str().unwrap()).unwrap(),
+                )
+                .unwrap();
+                b["by"] == kb.id && b["authority"]["digest"] == dr
+            }),
+        "the original covering head was evicted"
+    );
     // Ownership survives the actual home checkpoint serialization used by the WASM host.
     let a = HomeState::from_bytes(&a.to_bytes().unwrap()).unwrap();
     if legacy {
@@ -474,16 +742,28 @@ fn candidate_evidence_slots(legacy: bool) {
         let legacy = HomeState::from_bytes(&serde_json::to_vec(&bytes).unwrap()).unwrap();
         let bytes: Value = serde_json::from_slice(&legacy.to_bytes().unwrap()).unwrap();
         assert_eq!(bytes["candidate_slots"], json!({}));
-        assert!(held(&legacy, &dr), "the unattributable non-standing candidate is held");
+        assert!(
+            held(&legacy, &dr),
+            "the unattributable non-standing candidate is held"
+        );
         let covered = admit(&legacy, &head(kc, &account, n, &dr2, due + 1_900), &now);
         assert_eq!(covered.result, Ok(()));
         let honest = admit(&covered.state, &r2, &now);
         assert_eq!(honest.result, Err(Refusal::Conflict), "X still stands");
-        assert!(held(&honest.state, &dr2), "C's independently covered candidate is admitted as evidence");
+        assert!(
+            held(&honest.state, &dr2),
+            "C's independently covered candidate is admitted as evidence"
+        );
         let restarted = HomeState::from_bytes(&honest.state.to_bytes().unwrap()).unwrap();
-        assert!(held(&restarted, &dr2), "honest evidence survives serialization");
+        assert!(
+            held(&restarted, &dr2),
+            "honest evidence survives serialization"
+        );
         let bytes: Value = serde_json::from_slice(&restarted.to_bytes().unwrap()).unwrap();
-        assert_eq!(bytes["candidate_slots"][n.to_string()], json!({kc.id.clone(): dr2}));
+        assert_eq!(
+            bytes["candidate_slots"][n.to_string()],
+            json!({kc.id.clone(): dr2})
+        );
         assert_eq!(branch_n(&restarted), Ok(()));
         return;
     }
@@ -499,10 +779,12 @@ fn candidate_evidence_slots(legacy: bool) {
     // Every remaining current home has its own slot, even after four entries at this seq.
     let mut a = c_too.state;
     let env: Value = serde_json::from_slice(&r).unwrap();
-    let body: Value = serde_json::from_slice(&STANDARD.decode(env["body"].as_str().unwrap()).unwrap()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&STANDARD.decode(env["body"].as_str().unwrap()).unwrap()).unwrap();
     for (i, key) in keys[3..].iter().enumerate() {
         let mut body = body.clone();
-        body["receipts"] = json!([STANDARD.encode(receipt(key, &account, &d, t + 1_600 + i as i64))]);
+        body["receipts"] =
+            json!([STANDARD.encode(receipt(key, &account, &d, t + 1_600 + i as i64))]);
         let mut env = env.clone();
         env["body"] = json!(STANDARD.encode(canonical(&body).unwrap()));
         let candidate = canonical(&env).unwrap();
@@ -513,8 +795,17 @@ fn candidate_evidence_slots(legacy: bool) {
         assert!(held(&result.state, &digest), "each current home has a slot");
         a = result.state;
     }
-    assert_eq!(a.persisted().unwrap().objects().unwrap().entries.iter().filter(|e| entry_seq(e) == n).count(), 8);
-
+    assert_eq!(
+        a.persisted()
+            .unwrap()
+            .objects()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|e| entry_seq(e) == n)
+            .count(),
+        8
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -537,7 +828,11 @@ fn an_old_full_set_candidate_is_refused_late_not_kept_as_evidence() {
     let (p, k) = (f.p.clone(), f.k.clone());
     let action = f
         .account
-        .begin_transition(&Change::policy(json!({"callWindow": 640})), &[f.d.clone(), p, k], TransitionRule::Control)
+        .begin_transition(
+            &Change::policy(json!({"callWindow": 640})),
+            &[f.d.clone(), p, k],
+            TransitionRule::Control,
+        )
         .unwrap();
     let tr = run(&mut f.account, &f.host, action).pending[0].clone();
     let d = body_digest(&tr);
@@ -554,37 +849,89 @@ fn an_old_full_set_candidate_is_refused_late_not_kept_as_evidence() {
     // X, issued before A receipts T.
     f.account.advance(t + 200).unwrap();
     let id = f.host.identity(46);
-    let req = request_for(&f, &f.host, &id, "Phone", "device", terms_for(&[(NS, "write")]), t + 200);
+    let req = request_for(
+        &f,
+        &f.host,
+        &id,
+        "Phone",
+        "device",
+        terms_for(&[(NS, "write")]),
+        t + 200,
+    );
     let seed = f.host.fresh();
     let pairing = paired(&f, &req);
-    let action = f.account.begin_grant(&req.raw, terms_for(&[(NS, "write")]), &[f.d.clone()], seed, pairing).unwrap();
+    let action = f
+        .account
+        .begin_grant(
+            &req.raw,
+            terms_for(&[(NS, "write")]),
+            &[f.d.clone()],
+            seed,
+            pairing,
+        )
+        .unwrap();
     let x = run(&mut f.account, &f.host, action).entries[0].1.clone();
     let (n, dx) = (entry_seq(&x), body_digest(&x));
     let a = admit(&a, &x, &format_date(t + 200)).state;
-    let a = admit(&a, &head(&ka, &account, n, &dx, t + 250), &format_date(t + 250)).state;
+    let a = admit(
+        &a,
+        &head(&ka, &account, n, &dx, t + 250),
+        &format_date(t + 250),
+    )
+    .state;
     // A receipts T.
     let adm = admit(&a, &tr, &format_date(t + 300));
     assert_eq!(adm.result, Ok(()));
     let draft = &adm.receipts[0];
     let env = canonical(&json!({"body": STANDARD.encode(&draft.body),
-        "signature": STANDARD.encode(ka.sign(&draft.body).signature)})).unwrap();
+        "signature": STANDARD.encode(ka.sign(&draft.body).signature)}))
+    .unwrap();
     let a = finish_receipt(&adm.state, &d, &env, &format_date(t + 300)).unwrap();
-    other.merge(Incoming { objects: Objects { pending: vec![env], ..Objects::default() }, records: vec![] }, t + 400).unwrap();
+    other
+        .merge(
+            Incoming {
+                objects: Objects {
+                    pending: vec![env],
+                    ..Objects::default()
+                },
+                records: vec![],
+            },
+            t + 400,
+        )
+        .unwrap();
     other.advance(t + 1_000).unwrap();
     let r = other.record_due().unwrap()[0].entries[0].1.clone();
     let dr = body_digest(&r);
     assert_eq!(entry_seq(&r), n);
     // B's head over R; R reaches A 400 s after its `issued`.
     let late = t + 1_000 + 400_000;
-    let a = admit(&a, &head(&kb, &account, n, &dr, t + 1_500), &format_date(late)).state;
+    let a = admit(
+        &a,
+        &head(&kb, &account, n, &dr, t + 1_500),
+        &format_date(late),
+    )
+    .state;
     let got = admit(&a, &r, &format_date(late));
     assert_eq!(got.result, Err(Refusal::Late));
-    let held = got.state.persisted().unwrap().objects().unwrap().entries.iter().any(|e| body_digest(e) == dr);
+    let held = got
+        .state
+        .persisted()
+        .unwrap()
+        .objects()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| body_digest(e) == dr);
     assert!(!held, "an old full set is not kept, even as evidence");
     let slots = |state: &HomeState| {
-        serde_json::from_slice::<Value>(&state.to_bytes().unwrap()).unwrap()["candidate_slots"].clone()
+        serde_json::from_slice::<Value>(&state.to_bytes().unwrap()).unwrap()["candidate_slots"]
+            .clone()
     };
-    assert_eq!(slots(&got.state), slots(&a), "a refusal must leave evidence ownership intact");
+    assert_eq!(
+        slots(&got.state),
+        slots(&a),
+        "a refusal must leave evidence ownership intact"
+    );
 }
 
 /// Successively smaller recording digests all stand (§8.6), but displaced winners must not
@@ -609,11 +956,13 @@ fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence
     .unwrap();
     let r = other.record_due().unwrap()[0].entries[0].1.clone();
     let env: Value = serde_json::from_slice(&r).unwrap();
-    let body: Value = serde_json::from_slice(&STANDARD.decode(env["body"].as_str().unwrap()).unwrap()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&STANDARD.decode(env["body"].as_str().unwrap()).unwrap()).unwrap();
     let mut variants = Vec::new();
     for i in 0..32 {
         let mut body = body.clone();
-        body["receipts"] = json!([STANDARD.encode(receipt(&kb, &account, &transition, t + 1_500 + i))]);
+        body["receipts"] =
+            json!([STANDARD.encode(receipt(&kb, &account, &transition, t + 1_500 + i))]);
         let mut env = env.clone();
         env["body"] = json!(STANDARD.encode(canonical(&body).unwrap()));
         variants.push(canonical(&env).unwrap());
@@ -657,14 +1006,22 @@ fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence
             }
         }
         let p = signer.persisted().unwrap();
-        let retained = p.objects().unwrap().entries.iter().filter(|e| entry_seq(e) == n);
+        let retained = p
+            .objects()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|e| entry_seq(e) == n);
         assert_eq!(retained.count(), 4);
         // With no further covering slot, keep following the verified branch
         // without signing at this sequence on incomplete evidence.
         let clock = format_date(due + 2_004);
         let next = admit(&signer, &variants[4], &clock);
         assert_eq!(next.result, Ok(()));
-        assert!(next.state.guard_head(n, &body_digest(&variants[4]), &clock, &clock).is_err());
+        assert!(next
+            .state
+            .guard_head(n, &body_digest(&variants[4]), &clock, &clock)
+            .is_err());
     }
     // Two local signatures race the peer forwarding its covering head. The
     // third winner reaches us before the peer's head over the middle one.
@@ -675,7 +1032,10 @@ fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence
         let clock = format_date(at);
         let admitted = admit(&signer, candidate, &clock);
         assert_eq!(admitted.result, Ok(()));
-        let (guarded, _) = admitted.state.guard_head(n, &digest, &clock, &clock).unwrap();
+        let (guarded, _) = admitted
+            .state
+            .guard_head(n, &digest, &clock, &clock)
+            .unwrap();
         let signed = admit(&guarded, &head(&ka, &account, n, &digest, at), &clock);
         assert_eq!(signed.result, Ok(()));
         signer = signed.state;
@@ -692,7 +1052,16 @@ fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence
     let restored = HomeState::from_bytes(&covered.state.to_bytes().unwrap()).unwrap();
     let (corrected, _) = restored.guard_head(n, &winning, &clock, &clock).unwrap();
     let persisted = corrected.persisted().unwrap();
-    assert_eq!(persisted.objects().unwrap().entries.iter().filter(|e| entry_seq(e) == n).count(), 3);
+    assert_eq!(
+        persisted
+            .objects()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|e| entry_seq(e) == n)
+            .count(),
+        3
+    );
     a = admit(&a, &variants[0], &now).state;
     a = admit(&a, &head(&kb, &account, n, &evidence, due + 1_500), &now).state;
     for candidate in &variants[1..] {
@@ -700,9 +1069,21 @@ fn grinding_standing_candidates_keeps_only_the_winner_and_covering_home_evidence
         assert_eq!(result.result, Ok(()), "each smaller digest stands");
         a = HomeState::from_bytes(&result.state.to_bytes().unwrap()).unwrap();
         let p = a.persisted().unwrap();
-        let at_seq: Vec<_> = p.objects().unwrap().entries.iter().filter(|e| entry_seq(e) == n).collect();
-        assert_eq!(at_seq.len(), 2, "only the winner and B's evidence are retained");
+        let at_seq: Vec<_> = p
+            .objects()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|e| entry_seq(e) == n)
+            .collect();
+        assert_eq!(
+            at_seq.len(),
+            2,
+            "only the winner and B's evidence are retained"
+        );
         assert!(at_seq.iter().any(|e| body_digest(e) == evidence));
-        assert!(at_seq.iter().any(|e| body_digest(e) == body_digest(candidate)));
+        assert!(at_seq
+            .iter()
+            .any(|e| body_digest(e) == body_digest(candidate)));
     }
 }

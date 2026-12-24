@@ -303,7 +303,11 @@ pub(super) fn create_with_modules(namespaces: &[&str], v: u8, modules: ModuleReg
     let k = host.kit(20 + v);
     let p = host.passkey();
     let params = params(&mut host, &d, &p, &k, namespaces);
-    let begin = if old() { Creation::begin_before_v1 } else { Creation::begin_with_modules };
+    let begin = if old() {
+        Creation::begin_before_v1
+    } else {
+        Creation::begin_with_modules
+    };
     let mut creation = begin(params, Identity::Controller(d.clone()), T0, modules).unwrap();
     assert_eq!(
         creation.prf_requests().len(),

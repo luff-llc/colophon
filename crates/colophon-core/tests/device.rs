@@ -207,7 +207,9 @@ fn removal_locks_and_says_so() {
     let mut m = Device::default();
     launch(&mut m, facts(Some("L"), Some(note("L", true))));
     let mut gone = opened("L");
-    gone.removed = Some(Removal { since_ms: Some(NOW - 1) });
+    gone.removed = Some(Removal {
+        since_ms: Some(NOW - 1),
+    });
     let s = m.step(DeviceEvent::Opened { opened: gone }, NOW);
     assert_eq!(
         s.state,
@@ -483,28 +485,84 @@ fn the_reason_vectors_match_the_core() {
 #[test]
 fn decisions_are_read_only_from_records_this_device_signed() {
     use colophon_core::device::records::*;
-    let mine = Decisions { choice: Some(PairChoice::Separate), bringing: false, brought_in: false, working: Some(LibrarySide::Earlier), closed: None };
+    let mine = Decisions {
+        choice: Some(PairChoice::Separate),
+        bringing: false,
+        brought_in: false,
+        working: Some(LibrarySide::Earlier),
+        closed: None,
+    };
     let write = pair_write("me", "E", "K", &mine);
     assert_eq!(write.kind, "pair");
-    let held = DeviceRecord { id: write.id.clone(), author: "me".into(), fields: write.fields.clone() };
+    let held = DeviceRecord {
+        id: write.id.clone(),
+        author: "me".into(),
+        fields: write.fields.clone(),
+    };
     assert_eq!(decisions(std::slice::from_ref(&held), "me", "E", "K"), mine);
-    assert_eq!(decisions(std::slice::from_ref(&held), "me", "E", "another"), Decisions::default());
-    assert_eq!(decisions(std::slice::from_ref(&held), "me", "K", "E"), Decisions::default());
-    let forged = DeviceRecord { author: "someone".into(), ..held };
-    assert_eq!(decisions(&[forged], "me", "E", "K"), Decisions::default(), "another member's record is ignored");
-    let closed = Decisions { brought_in: true, working: Some(LibrarySide::Kept), closed: Some("head".into()), ..Decisions::default() };
+    assert_eq!(
+        decisions(std::slice::from_ref(&held), "me", "E", "another"),
+        Decisions::default()
+    );
+    assert_eq!(
+        decisions(std::slice::from_ref(&held), "me", "K", "E"),
+        Decisions::default()
+    );
+    let forged = DeviceRecord {
+        author: "someone".into(),
+        ..held
+    };
+    assert_eq!(
+        decisions(&[forged], "me", "E", "K"),
+        Decisions::default(),
+        "another member's record is ignored"
+    );
+    let closed = Decisions {
+        brought_in: true,
+        working: Some(LibrarySide::Kept),
+        closed: Some("head".into()),
+        ..Decisions::default()
+    };
     let write = pair_write("me", "E", "K", &closed);
-    let held = DeviceRecord { id: write.id, author: "me".into(), fields: write.fields };
-    assert_eq!(decisions(&[held], "me", "E", "K"), closed, "the published close's head is kept");
-    let n = nudge_write("me", &Nudge { count: 2, last_ms: Some(NOW) });
-    let n = DeviceRecord { id: n.id, author: "me".into(), fields: n.fields };
-    assert_eq!(nudge(&[n], "me"), Nudge { count: 2, last_ms: Some(NOW) });
+    let held = DeviceRecord {
+        id: write.id,
+        author: "me".into(),
+        fields: write.fields,
+    };
+    assert_eq!(
+        decisions(&[held], "me", "E", "K"),
+        closed,
+        "the published close's head is kept"
+    );
+    let n = nudge_write(
+        "me",
+        &Nudge {
+            count: 2,
+            last_ms: Some(NOW),
+        },
+    );
+    let n = DeviceRecord {
+        id: n.id,
+        author: "me".into(),
+        fields: n.fields,
+    };
+    assert_eq!(
+        nudge(&[n], "me"),
+        Nudge {
+            count: 2,
+            last_ms: Some(NOW)
+        }
+    );
 }
 
 #[test]
 fn the_device_decisions_kinds_are_in_the_catalog() {
     let ns = colophon_core::catalog::namespace("library.devices").expect("declared");
-    let names: Vec<String> = ns.kinds().iter().map(|k| k["name"].as_str().unwrap_or_default().to_owned()).collect();
+    let names: Vec<String> = ns
+        .kinds()
+        .iter()
+        .map(|k| k["name"].as_str().unwrap_or_default().to_owned())
+        .collect();
     assert_eq!(names, vec!["nudge".to_owned(), "pair".to_owned()]);
     assert!(colophon_core::catalog::default_namespaces().any(|n| n.namespace == "library.devices"));
 }
@@ -514,12 +572,27 @@ fn a_waiting_device_keeps_its_code_up_when_the_home_is_away() {
     let mut m = Device::default();
     launch(&mut m, facts(None, Some(note("L", true))));
     let s = m.step(DeviceEvent::WaitingForApproval, NOW);
-    assert_eq!(s.state, DeviceState::WaitingForDevice { cannot_reach_home: false });
+    assert_eq!(
+        s.state,
+        DeviceState::WaitingForDevice {
+            cannot_reach_home: false
+        }
+    );
     let s = m.step(DeviceEvent::Wake, NOW);
     assert_eq!(s.effects, vec![Effect::GatherFacts]);
     launch(&mut m, facts(None, Some(note("L", true))));
-    let s = m.step(DeviceEvent::Failed { fault: Fault::Offline }, NOW);
-    assert_eq!(s.state, DeviceState::WaitingForDevice { cannot_reach_home: true });
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::Offline,
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.state,
+        DeviceState::WaitingForDevice {
+            cannot_reach_home: true
+        }
+    );
     assert!(matches!(s.effects[0], Effect::Wake { .. }));
 }
 
@@ -527,23 +600,45 @@ fn a_waiting_device_keeps_its_code_up_when_the_home_is_away() {
 fn a_new_library_declares_the_catalog_and_a_passkey_open_welcomes_back() {
     let mut m = Device::default();
     launch(&mut m, facts(None, None));
-    m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NoPasskey }, NOW);
-    let s = m.step(DeviceEvent::Created { library: "L".into() }, NOW);
+    m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NoPasskey,
+        },
+        NOW,
+    );
+    let s = m.step(
+        DeviceEvent::Created {
+            library: "L".into(),
+        },
+        NOW,
+    );
     assert!(s.effects.contains(&Effect::DeclareCatalog));
 
     let mut m = Device::default();
     launch(&mut m, facts(None, None));
-    m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::Opened }, NOW);
+    m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::Opened,
+        },
+        NOW,
+    );
     let mut found = opened("L");
     found.member = None;
     let s = m.step(DeviceEvent::Opened { opened: found }, NOW);
-    assert_eq!(s.state, DeviceState::Open { library: "L".into(), arrival: Arrival::WelcomedBack });
+    assert_eq!(
+        s.state,
+        DeviceState::Open {
+            library: "L".into(),
+            arrival: Arrival::WelcomedBack
+        }
+    );
 }
 
 #[test]
 fn removal_with_no_known_time_survives_json() {
     let r = Some(Removal { since_ms: None });
-    let back: Option<Removal> = serde_json::from_value(serde_json::to_value(r).expect("json")).expect("json");
+    let back: Option<Removal> =
+        serde_json::from_value(serde_json::to_value(r).expect("json")).expect("json");
     assert_eq!(back, r, "removed with no date is still removed");
 }
 
@@ -553,7 +648,12 @@ fn an_unfinished_first_open_finishes_its_note() {
     let mut f = facts(Some("L"), None);
     f.unfinished_library = true;
     let s = launch(&mut m, f);
-    assert_eq!(s.effects, vec![Effect::FinishNote { library: "L".into() }]);
+    assert_eq!(
+        s.effects,
+        vec![Effect::FinishNote {
+            library: "L".into()
+        }]
+    );
 }
 
 fn in_library(library: &str, apps: &[&str]) -> AppsInLibrary {
@@ -571,21 +671,43 @@ fn another_apps_note_is_not_stale_and_this_app_needs_its_passkey() {
     f.other_apps.in_libraries = vec![in_library("lib-a", &["Taupe"])];
     let mut m = Device::default();
     let s = launch(&mut m, f);
-    assert!(!s.effects.contains(&Effect::DiscardStaleNote), "{:?}", s.effects);
+    assert!(
+        !s.effects.contains(&Effect::DiscardStaleNote),
+        "{:?}",
+        s.effects
+    );
     assert_eq!(s.effects, vec![Effect::TryQuietPasskey]);
     // No passkey here: the person decides, nothing is made behind their back.
-    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NoPasskey }, NOW);
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NoPasskey,
+        },
+        NOW,
+    );
     assert_eq!(
         s.state,
-        DeviceState::NeedsPasskey { library: "lib-a".into(), apps: vec!["Taupe".into()] }
+        DeviceState::NeedsPasskey {
+            library: "lib-a".into(),
+            apps: vec!["Taupe".into()]
+        }
     );
     assert!(s.effects.is_empty());
     assert_eq!(s.notice, None);
     // A cancelled sheet keeps the choice; a passkey for another library says so over it.
-    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::Cancelled }, NOW);
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::Cancelled,
+        },
+        NOW,
+    );
     assert!(matches!(s.state, DeviceState::NeedsPasskey { .. }));
     assert_eq!(s.notice, None);
-    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::ForAnotherLibrary }, NOW);
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::ForAnotherLibrary,
+        },
+        NOW,
+    );
     assert!(matches!(s.state, DeviceState::NeedsPasskey { .. }));
     assert_eq!(s.notice, Some(Reason::PasskeyForAnotherLibrary));
     // A separate library is the person's choice.
@@ -596,19 +718,42 @@ fn another_apps_note_is_not_stale_and_this_app_needs_its_passkey() {
 #[test]
 fn different_libraries_are_a_choice_that_leads_to_a_passkey() {
     let mut f = facts(None, None);
-    f.other_apps.in_libraries = vec![in_library("lib-a", &["Taupe"]), in_library("lib-b", &["Tawny"])];
+    f.other_apps.in_libraries = vec![
+        in_library("lib-a", &["Taupe"]),
+        in_library("lib-b", &["Tawny"]),
+    ];
     let mut m = Device::default();
     launch(&mut m, f);
-    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NoPasskey }, NOW);
-    let DeviceState::ChooseLibrary { choices } = &s.state else { panic!("{:?}", s.state) };
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NoPasskey,
+        },
+        NOW,
+    );
+    let DeviceState::ChooseLibrary { choices } = &s.state else {
+        panic!("{:?}", s.state)
+    };
     assert_eq!(choices.len(), 2);
-    let s = m.step(DeviceEvent::ChoseLibrary { library: "lib-b".into() }, NOW);
+    let s = m.step(
+        DeviceEvent::ChoseLibrary {
+            library: "lib-b".into(),
+        },
+        NOW,
+    );
     assert_eq!(
         s.state,
-        DeviceState::NeedsPasskey { library: "lib-b".into(), apps: vec!["Tawny".into()] }
+        DeviceState::NeedsPasskey {
+            library: "lib-b".into(),
+            apps: vec!["Tawny".into()]
+        }
     );
     // A library that wasn't offered changes nothing.
-    let s = m.step(DeviceEvent::ChoseLibrary { library: "lib-z".into() }, NOW);
+    let s = m.step(
+        DeviceEvent::ChoseLibrary {
+            library: "lib-z".into(),
+        },
+        NOW,
+    );
     assert!(matches!(s.state, DeviceState::NeedsPasskey { .. }));
 }
 
@@ -618,8 +763,18 @@ fn apps_not_answering_wait_and_look_again_on_return() {
     f.other_apps.not_answering = vec!["Fawn".into()];
     let mut m = Device::default();
     let s = launch(&mut m, f);
-    assert_eq!(s.state, DeviceState::AppsNotAnswering { apps: vec!["Fawn".into()] });
-    assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::Foreground }]);
+    assert_eq!(
+        s.state,
+        DeviceState::AppsNotAnswering {
+            apps: vec!["Fawn".into()]
+        }
+    );
+    assert_eq!(
+        s.effects,
+        vec![Effect::Wake {
+            trigger: Trigger::Foreground
+        }]
+    );
     let s = m.step(DeviceEvent::Foreground, NOW);
     assert_eq!(s.effects, vec![Effect::GatherFacts]);
     let s = m.step(DeviceEvent::StartSeparate, NOW);
@@ -630,7 +785,12 @@ fn apps_not_answering_wait_and_look_again_on_return() {
 fn with_no_other_apps_the_first_open_is_silent_on_every_platform() {
     let mut m = Device::default();
     launch(&mut m, facts(None, None));
-    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NoPasskey }, NOW);
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NoPasskey,
+        },
+        NOW,
+    );
     assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
     // Separate and choice events do nothing outside their states.
     let s = m.step(DeviceEvent::StartSeparate, NOW);
@@ -646,7 +806,12 @@ fn without_a_quiet_passkey_check_a_first_open_asks() {
     assert_eq!(s.state, DeviceState::FirstOpen);
     assert!(s.effects.is_empty(), "{:?}", s.effects);
     // A passkey the person chose that isn't a library's keeps the question, with its words.
-    let s = m.step(DeviceEvent::PasskeyDone { outcome: PasskeyOutcome::NotForLibrary }, NOW);
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NotForLibrary,
+        },
+        NOW,
+    );
     assert_eq!(s.state, DeviceState::FirstOpen);
     assert_eq!(s.notice, Some(Reason::PasskeyNotForLibrary));
     let s = m.step(DeviceEvent::StartSeparate, NOW);
@@ -663,14 +828,33 @@ fn without_a_quiet_passkey_check_a_first_open_asks() {
 #[test]
 fn a_full_home_is_one_refusal_on_every_platform() {
     for code in ["refused:historyQuota", "overQuota"] {
-        assert_eq!(HomeRefusal::from_code(code), Some(HomeRefusal::Full), "{code}");
+        assert_eq!(
+            HomeRefusal::from_code(code),
+            Some(HomeRefusal::Full),
+            "{code}"
+        );
     }
-    assert_eq!(HomeRefusal::from_code("refused:lapsed"), Some(HomeRefusal::AccessEnded));
-    assert_eq!(HomeRefusal::from_code("subscriptionLapsed"), Some(HomeRefusal::AccessEnded));
-    assert_eq!(HomeRefusal::from_code("refused:notSubscribed"), Some(HomeRefusal::NeedsAccess));
-    assert_eq!(HomeRefusal::from_code("noEntitlement"), Some(HomeRefusal::NeedsAccess));
+    assert_eq!(
+        HomeRefusal::from_code("refused:lapsed"),
+        Some(HomeRefusal::AccessEnded)
+    );
+    assert_eq!(
+        HomeRefusal::from_code("subscriptionLapsed"),
+        Some(HomeRefusal::AccessEnded)
+    );
+    assert_eq!(
+        HomeRefusal::from_code("refused:notSubscribed"),
+        Some(HomeRefusal::NeedsAccess)
+    );
+    assert_eq!(
+        HomeRefusal::from_code("noEntitlement"),
+        Some(HomeRefusal::NeedsAccess)
+    );
     assert_eq!(HomeRefusal::from_code("refused:conflict"), None);
     assert_eq!(home_refusal_json("refused:historyQuota"), "\"full\"");
-    let info = Reason::HomeRefusedChanges { refusal: HomeRefusal::Full }.info();
+    let info = Reason::HomeRefusedChanges {
+        refusal: HomeRefusal::Full,
+    }
+    .info();
     assert!(!info.quiet);
 }

@@ -650,7 +650,9 @@ impl Device {
                             | Reason::DeviceFull
                             | Reason::StorageUnavailable
                     ),
-                    DeviceState::WaitingForDevice { .. } | DeviceState::AppsNotAnswering { .. } => true,
+                    DeviceState::WaitingForDevice { .. } | DeviceState::AppsNotAnswering { .. } => {
+                        true
+                    }
                     _ => false,
                 };
                 if again {
@@ -729,8 +731,13 @@ impl Device {
                     // Never a second library behind the person's back while another app may hold one.
                     self.state = waiting.clone();
                     self.before = None;
-                    effects.push(Effect::Wake { trigger: Trigger::Foreground });
-                } else if !self.quiet_passkey_tried && !facts.test_library && facts.quiet_passkey_check {
+                    effects.push(Effect::Wake {
+                        trigger: Trigger::Foreground,
+                    });
+                } else if !self.quiet_passkey_tried
+                    && !facts.test_library
+                    && facts.quiet_passkey_check
+                {
                     self.quiet_passkey_tried = true;
                     self.state = DeviceState::SigningIn;
                     effects.push(Effect::TryQuietPasskey);
@@ -751,7 +758,10 @@ impl Device {
     fn passkey_done(&mut self, outcome: PasskeyOutcome, effects: &mut Vec<Effect>) {
         let with_home = self.facts.as_ref().is_some_and(|f| f.test_library);
         // A sheet closed or never offered needs no words over a screen that already asks.
-        let quiet_outcome = matches!(outcome, PasskeyOutcome::NoPasskey | PasskeyOutcome::Cancelled);
+        let quiet_outcome = matches!(
+            outcome,
+            PasskeyOutcome::NoPasskey | PasskeyOutcome::Cancelled
+        );
         let notice = match outcome {
             PasskeyOutcome::Opened => {
                 self.by_passkey = true;
@@ -899,12 +909,17 @@ impl Device {
             self.notice = Some(fault.reason(None));
             return;
         }
-        if fault.waits_for_network() && matches!(before, Some(DeviceState::WaitingForDevice { .. })) {
+        if fault.waits_for_network() && matches!(before, Some(DeviceState::WaitingForDevice { .. }))
+        {
             // Still waiting: the code stays on screen, its line says the home can't be reached.
             let at = now_ms + self.retry_delay_s * 1_000;
             self.retry_delay_s = (self.retry_delay_s * 2).min(LONGEST_RETRY_S);
-            effects.push(Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: at } });
-            self.state = DeviceState::WaitingForDevice { cannot_reach_home: true };
+            effects.push(Effect::Wake {
+                trigger: Trigger::AtOrNetwork { at_ms: at },
+            });
+            self.state = DeviceState::WaitingForDevice {
+                cannot_reach_home: true,
+            };
             return;
         }
         if fault.waits_for_network() {

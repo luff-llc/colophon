@@ -92,13 +92,13 @@ impl MemberRecord {
         let mut records = self.terms.records().unwrap_or_default().to_vec();
         for entry in entries {
             let namespace = entry.namespace.clone();
-            let previous = if let Some(prior) = records.iter_mut().find(|r| r.namespace == namespace)
-            {
-                Some(std::mem::replace(prior, entry))
-            } else {
-                records.push(entry);
-                None
-            };
+            let previous =
+                if let Some(prior) = records.iter_mut().find(|r| r.namespace == namespace) {
+                    Some(std::mem::replace(prior, entry))
+                } else {
+                    records.push(entry);
+                    None
+                };
             self.record_widens.push((seq, namespace, previous));
         }
         self.terms.replace_records(records);
@@ -112,12 +112,17 @@ impl MemberRecord {
         if seq < self.granted_seq {
             return None;
         }
-        if let Some((_, _, previous)) = self.record_widens.iter()
+        if let Some((_, _, previous)) = self
+            .record_widens
+            .iter()
             .find(|(at, ns, _)| *at > seq && ns == namespace)
         {
             return previous.as_ref();
         }
-        self.terms.records()?.iter().find(|e| e.namespace == namespace)
+        self.terms
+            .records()?
+            .iter()
+            .find(|e| e.namespace == namespace)
     }
 
     /// A later end is for a member that has one: after what it has and after `issued`.
@@ -143,24 +148,30 @@ impl MemberRecord {
     ) -> Result<Vec<&'a str>> {
         use crate::v05::require;
         require(
-            self.revoked_seq.is_none() && self.provisional.is_none()
+            self.revoked_seq.is_none()
+                && self.provisional.is_none()
                 && self.expires_ms.is_none_or(|e| issued <= e),
             "widen: the member is not current",
         )?;
         let mut added = Vec::new();
         for entry in records {
-            require(namespaces.contains(&entry.namespace), "widen: undeclared namespace")?;
+            require(
+                namespaces.contains(&entry.namespace),
+                "widen: undeclared namespace",
+            )?;
             if let Some(prior) = self.record_entry_at(&entry.namespace, u64::MAX) {
                 let (covers, adds) = match (&prior.kinds, &entry.kinds) {
                     (None, None) => (true, false),
                     (None, Some(_)) => (false, false),
                     (Some(_), None) => (true, true),
-                    (Some(old), Some(new)) => (
-                        old.iter().all(|k| new.contains(k)),
-                        new.len() > old.len(),
-                    ),
+                    (Some(old), Some(new)) => {
+                        (old.iter().all(|k| new.contains(k)), new.len() > old.len())
+                    }
                 };
-                require(entry.access >= prior.access && covers, "widen: access would narrow")?;
+                require(
+                    entry.access >= prior.access && covers,
+                    "widen: access would narrow",
+                )?;
                 require(entry.access > prior.access || adds, "widen: no change")?;
             } else {
                 added.push(entry.namespace.as_str());
@@ -267,8 +278,12 @@ impl CombinedLibrary {
     pub(crate) const KIND: &str = "library.combined";
 
     pub(crate) fn check_address(address: &str) -> Result<()> {
-        let authority = address.strip_prefix("https://").unwrap_or_default()
-            .split('/').next().unwrap_or_default();
+        let authority = address
+            .strip_prefix("https://")
+            .unwrap_or_default()
+            .split('/')
+            .next()
+            .unwrap_or_default();
         crate::v05::require(
             !authority.is_empty()
                 && !authority.contains('@')
@@ -459,7 +474,10 @@ impl State {
         if !self.combined_frozen() || !self.combined_history_readers.contains(id) {
             return None;
         }
-        self.members.iter().rev().find(|m| m.request.member_id() == id)
+        self.members
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
             .filter(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
     }
 
@@ -472,7 +490,9 @@ impl State {
             })
             || !colophon_law::model::speaks(&self.world(), signers, &self.law_in_force().amend)
         {
-            return Err(bad_signature("the left library's amend rule must sign the successor"));
+            return Err(bad_signature(
+                "the left library's amend rule must sign the successor",
+            ));
         }
         Ok(())
     }
@@ -483,8 +503,12 @@ impl State {
         }
         self.test_copy_expiry()?;
         let homes = self.current_homes();
-        let [home] = homes.as_slice() else { return None };
-        let [endpoint] = home.request.endpoints.as_deref()? else { return None };
+        let [home] = homes.as_slice() else {
+            return None;
+        };
+        let [endpoint] = home.request.endpoints.as_deref()? else {
+            return None;
+        };
         Some(endpoint)
     }
 
@@ -496,7 +520,9 @@ impl State {
         }
         self.test_copy_expiry().is_some()
             && self.law_in_force().amend_delay == 0
-            && self.check_combined_signers(&[id.to_owned()], now_ms).is_ok()
+            && self
+                .check_combined_signers(&[id.to_owned()], now_ms)
+                .is_ok()
     }
 
     /// Check a member's wider record access (a `widen`, or the `access` of a change of law):
@@ -526,7 +552,10 @@ impl State {
                 "widen: shares must seal existing epochs of newly readable namespaces once, only to the member",
             )?;
         }
-        let expected: u64 = added.iter().map(|ns| self.epochs.get(*ns).copied().unwrap_or(0)).sum();
+        let expected: u64 = added
+            .iter()
+            .map(|ns| self.epochs.get(*ns).copied().unwrap_or(0))
+            .sum();
         crate::v05::require(
             !complete || seen.len() as u64 == expected,
             "widen: missing historical shares",
@@ -652,7 +681,9 @@ impl State {
     pub(crate) fn kinds_changed_between(&self, namespace: &str, after: u64, through: u64) -> bool {
         self.kind_history.get(namespace).is_some_and(|kinds| {
             kinds.values().any(|history| {
-                history.iter().any(|(seq, _)| after < *seq && *seq <= through)
+                history
+                    .iter()
+                    .any(|(seq, _)| after < *seq && *seq <= through)
             })
         })
     }
@@ -684,7 +715,10 @@ impl State {
             "namespace.add: no epoch may be introduced while the vault is retiring",
         )?;
         let declared = fields.array("namespaces")?;
-        require(!declared.is_empty(), "namespace.add: namespaces must not be empty")?;
+        require(
+            !declared.is_empty(),
+            "namespace.add: namespaces must not be empty",
+        )?;
         super::check_namespace_count(self.namespaces.len().saturating_add(declared.len()))?;
         let mut added: Vec<AddedNamespace> = Vec::new();
         for item in declared {
@@ -706,7 +740,10 @@ impl State {
             let kinds = if documents.is_empty() {
                 None
             } else {
-                Some(Arc::new(Kinds::parse_with_rules_format(documents, v2 || self.is_v1())?))
+                Some(Arc::new(Kinds::parse_with_rules_format(
+                    documents,
+                    v2 || self.is_v1(),
+                )?))
             };
             let mut grants = BTreeMap::new();
             if v2 {
@@ -745,7 +782,10 @@ impl State {
         }
         let mut unknown = crate::v05::Unknown::default();
         let epochs = parse_epochs(fields.array("epochs")?, "epochs", &mut unknown)?;
-        require(unknown.is_empty(), "namespace.add: unexpected field in epochs")?;
+        require(
+            unknown.is_empty(),
+            "namespace.add: unexpected field in epochs",
+        )?;
         fields.finish_closed()?;
         let vault = crate::v05::vault::VaultPublic::from_pair(&self.keyring.vault).id();
         require(
@@ -939,7 +979,11 @@ impl State {
     pub(super) fn primary_home(&self) -> Option<String> {
         // The home the law gives the ordering of changes (`home.main`), while it is current.
         if let Some(main) = colophon_law::modules::places::main_home(self.law_in_force()) {
-            if self.current_homes().iter().any(|m| m.request.member_id() == main) {
+            if self
+                .current_homes()
+                .iter()
+                .any(|m| m.request.member_id() == main)
+            {
                 return Some(main);
             }
         }
@@ -977,11 +1021,7 @@ impl State {
         at_ms: i64,
     ) -> std::result::Result<Principal<'_>, NotCurrent> {
         match claim {
-            Claim::Controller {
-                suspended_ok,
-                ..
-            }
-            | Claim::CallSigner { suspended_ok } => {
+            Claim::Controller { suspended_ok, .. } | Claim::CallSigner { suspended_ok } => {
                 let (id, c) = self
                     .signer_directory()
                     .get_key_value(id)
@@ -1223,11 +1263,7 @@ fn units(k: &Keyring, ids: &[String], role: &Role) -> BTreeSet<String> {
 // ---------------------------------------------------------------------------------------------
 // Genesis.
 
-pub(crate) fn genesis(
-    e: &Entry,
-    now_ms: i64,
-    prepared: &PreparedKeys,
-) -> Step<State> {
+pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<State> {
     if e.seq != 1 || e.kind != "genesis" {
         return Err(malformed("seq 1 must be a genesis").into());
     }
@@ -1296,9 +1332,11 @@ pub(crate) fn genesis(
     {
         return Err(bad_signature("genesis: control rule not met").into());
     }
-    if keyring.controllers.keys().any(|id| {
-        id != &e.by && !e.env.additions.iter().any(|a| &a.signer == id)
-    }) {
+    if keyring
+        .controllers
+        .keys()
+        .any(|id| id != &e.by && !e.env.additions.iter().any(|a| &a.signer == id))
+    {
         return Err(bad_signature("genesis: possession proof missing").into());
     }
     if e.issued > now_ms.saturating_add(60 * SEC) {
@@ -2823,8 +2861,7 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
         "keyring" => {
             let old = &s.keyring;
             let new = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 0)?;
-            new.controllers == old.controllers
-                && new.raw.get("policy") == old.raw.get("policy")
+            new.controllers == old.controllers && new.raw.get("policy") == old.raw.get("policy")
         }
         // A fork is settled by a transition that keeps one side of it, and by nothing else.
         "activate" | "vetoed" => {
@@ -2856,9 +2893,10 @@ fn resolves_only(transition: &[u8]) -> Result<bool> {
 }
 
 fn only_resolves(transition: &Value) -> bool {
-    transition.get("change").and_then(Value::as_object).is_some_and(|change| {
-        change.len() == 1 && change.contains_key("resolve")
-    })
+    transition
+        .get("change")
+        .and_then(Value::as_object)
+        .is_some_and(|change| change.len() == 1 && change.contains_key("resolve"))
 }
 
 /// Whether the entry is of a kind, or a form of one, that 1.0 libraries do not have.
@@ -2985,7 +3023,11 @@ fn finish_entry(previous: &State, n: &mut State, e: &Entry) -> Step<()> {
             .members
             .iter()
             .map(|m| m.request.member_id())
-            .filter(|id| previous.current_principal(id, Claim::Member, e.issued).is_ok())
+            .filter(|id| {
+                previous
+                    .current_principal(id, Claim::Member, e.issued)
+                    .is_ok()
+            })
             .collect();
     }
     record_entry(n, e);
@@ -3932,7 +3974,10 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             let (index, seen) = s.widened(e.issued, &w, true)?;
             let m = &s.members[index];
             s.check_extension("widen", &signers, e.issued, m, None, &w.records)?;
-            (ImmediateChange::Widen(index, w, seen), check_rate(s, e, false)?)
+            (
+                ImmediateChange::Widen(index, w, seen),
+                check_rate(s, e, false)?,
+            )
         }
         "revoke" => {
             super::prescan("revoke", v).check()?;
@@ -4075,7 +4120,10 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
     let mut n = s.clone();
     match e.kind.as_str() {
         CombinedLibrary::KIND => {
-            crate::v05::require(s.combined_into.is_none(), "the library already has a successor")?;
+            crate::v05::require(
+                s.combined_into.is_none(),
+                "the library already has a successor",
+            )?;
             let (_, mut fields) = AuthorityHeader::split(v.clone())?;
             let into = AccountId::parse(&fields.string("into")?)?;
             let address = fields.string("address")?;
@@ -4084,7 +4132,10 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
             fields.finish_closed()?;
             CombinedLibrary::check_address(&address)?;
             CombinedLibrary::check_label(label.as_deref())?;
-            crate::v05::require(&into != s.account(), "the successor must be another library")?;
+            crate::v05::require(
+                &into != s.account(),
+                "the successor must be another library",
+            )?;
             crate::v05::require(at_ms == e.issued, "the successor time must match issued")?;
             charge_rate(&mut n, e, true)?;
             n.combined_into = Some(CombinedLibrary {

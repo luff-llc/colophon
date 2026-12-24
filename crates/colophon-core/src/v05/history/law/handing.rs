@@ -6,8 +6,8 @@
 //! through, and is a member only while the law still carries that grant as it was.
 
 use super::{model_time, State};
-use crate::v05::history::MemberRecord;
 use crate::v05::encoding::Obj;
+use crate::v05::history::MemberRecord;
 use crate::v05::members::AccessChange;
 use crate::v05::terms::{Access, RecordsEntry, ServicesEntry, Terms, TermsKind};
 use crate::v05::{bad_signature, malformed, require, Result};
@@ -99,7 +99,10 @@ impl State {
                 && law.level_of(act) != Level::Amend
                 && speakers.speaks(signers, &g.holder)
         }) {
-            let via = Via { grant: g.id.clone(), since: g.since };
+            let via = Via {
+                grant: g.id.clone(),
+                since: g.since,
+            };
             if only.is_some_and(|had| had != &via) {
                 continue;
             }
@@ -160,7 +163,14 @@ impl State {
                 .rev()
                 .find(|m| m.request.member_id() == change.member)
                 .ok_or_else(|| malformed("the member does not exist"))?;
-            self.check_extension(act, signers, issued_ms, member, change.expires_ms, &change.records)?;
+            self.check_extension(
+                act,
+                signers,
+                issued_ms,
+                member,
+                change.expires_ms,
+                &change.records,
+            )?;
         }
         Ok(())
     }
@@ -213,8 +223,7 @@ impl State {
             .and_then(|m| m.via.as_ref())
             .is_none_or(|via| {
                 let law = self.law_in_force();
-                via.stands(law)
-                    && grant(law, &via.grant).is_some_and(|g| g.live(model_time(at_ms)))
+                via.stands(law) && grant(law, &via.grant).is_some_and(|g| g.live(model_time(at_ms)))
             })
     }
 

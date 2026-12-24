@@ -27,18 +27,28 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 // A single-child import uses the child's kind document at the parent's cited authority.
-fn projected_kind<'a>(auth: &'a RecordAuthority, ns: &str, op: &OperationView) -> Option<&'a crate::v05::kinds::Kind> {
+fn projected_kind<'a>(
+    auth: &'a RecordAuthority,
+    ns: &str,
+    op: &OperationView,
+) -> Option<&'a crate::v05::kinds::Kind> {
     let seq = op.authority.unwrap_or(0);
     let name = if op.kind == crate::imports::BATCH_KIND {
         let name = op.payload["children"].get(0)?.get("kind")?.as_str()?;
         let member = auth.member(&op.author)?;
         let scope = member.record_entry_at(ns, seq)?;
-        if scope.kinds.as_ref().is_some_and(|kinds| !kinds.iter().any(|k| k == name))
-            || member.terms.conditions().is_some() {
+        if scope
+            .kinds
+            .as_ref()
+            .is_some_and(|kinds| !kinds.iter().any(|k| k == name))
+            || member.terms.conditions().is_some()
+        {
             return None;
         }
         name
-    } else { &op.kind };
+    } else {
+        &op.kind
+    };
     auth.state().kind_at(ns, name, seq)
 }
 
@@ -304,7 +314,9 @@ pub(super) fn entry_digest(bytes: &[u8]) -> Option<String> {
         bounds::AUTHORITY_BODY,
         bounds::AUTHORITY_BODY.saturating_mul(2),
         false,
-    ).ok().map(|e| e.digest)
+    )
+    .ok()
+    .map(|e| e.digest)
 }
 
 pub(super) fn model_kind(k: &MemberKind) -> ModelKind {
@@ -439,7 +451,9 @@ impl Derived {
             judge_cached(&auth, &keys, inputs.records, &mut c, print)
         };
         let mut removals = Removals::default();
-        for record in &judgement.records { removals.add(record); }
+        for record in &judgement.records {
+            removals.add(record);
+        }
         let durable = crate::v05::live::DurableIndex::of(&judgement);
         let (live, live_idx) = {
             let mut c = cache
@@ -511,7 +525,9 @@ impl Derived {
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if kind == super::take_back::KIND || self.removals.covers(&self.auth, j) { return None; }
+        if kind == super::take_back::KIND || self.removals.covers(&self.auth, j) {
+            return None;
+        }
         if kind == "colophon.accept" || kind == "colophon.decline" {
             return None;
         }
@@ -729,7 +745,10 @@ impl Derived {
                 // The snapshot is taken, not copied: it is the state the replay goes on from,
                 // and the snapshots after it are gone with the operations they covered.
                 let snap = f.fold.checkpoints.pop().and_then(|s| {
-                    Some((s.restore(&ns, self.auth.kinds(&ns), self.auth.modules())?, s.position))
+                    Some((
+                        s.restore(&ns, self.auth.kinds(&ns), self.auth.modules())?,
+                        s.position,
+                    ))
                 });
                 let (state, from) = match snap {
                     Some(found) => found,
@@ -1153,7 +1172,13 @@ impl Derived {
                 }
             }
         }
-        let o = Arc::new(self.build_overlay(ns, self.head_items(ns), p, Self::token_of(&chain), None)?);
+        let o = Arc::new(self.build_overlay(
+            ns,
+            self.head_items(ns),
+            p,
+            Self::token_of(&chain),
+            None,
+        )?);
         self.overlays
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1188,7 +1213,9 @@ impl Derived {
             let orphaned = if op.kind == crate::imports::BATCH_KIND {
                 op.payload["children"].as_array().is_some_and(|children| {
                     children.iter().any(|child| {
-                        child["kind"].as_str().is_some_and(|kind| lost(kind, &child["payload"]))
+                        child["kind"]
+                            .as_str()
+                            .is_some_and(|kind| lost(kind, &child["payload"]))
                     })
                 })
             } else {
@@ -1219,7 +1246,12 @@ impl Derived {
             .iter()
             .rev()
             .find(|s| s.position <= p && base.fold.hashes.get(s.position) == Some(&s.digest));
-        let restored = snap.and_then(|s| Some((s.restore(ns, self.auth.kinds(ns), self.auth.modules())?, s.position)));
+        let restored = snap.and_then(|s| {
+            Some((
+                s.restore(ns, self.auth.kinds(ns), self.auth.modules())?,
+                s.position,
+            ))
+        });
         let (mut state, from) = match restored {
             Some(found) => found,
             None if p == base.keys.len() => (base.fold.state.clone(), p),
@@ -1592,7 +1624,10 @@ pub(super) fn fingerprint(d: &Derived) -> Result<Vec<(String, String)>> {
 /// What readers see of `ns` when the live heads are folded together with the durable records
 /// by one plain fold of the merged order from nothing: the reference the overlay must equal.
 /// Costs a full fold of the namespace.
-pub(super) fn reference_merged(d: &Derived, ns: &str) -> Result<Option<(u64, Box<serde_json::value::RawValue>, String)>> {
+pub(super) fn reference_merged(
+    d: &Derived,
+    ns: &str,
+) -> Result<Option<(u64, Box<serde_json::value::RawValue>, String)>> {
     let Some(base) = d.folded.get(ns) else {
         return Ok(None);
     };

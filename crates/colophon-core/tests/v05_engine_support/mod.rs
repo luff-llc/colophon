@@ -435,7 +435,10 @@ pub fn paired(f: &Fixture, req: &AccessRequest) -> colophon_core::v05::pairing::
     paired_on(&f.account, req)
 }
 /// The same, on `a`'s account at `a`'s time.
-pub fn paired_on(a: &Account, req: &AccessRequest) -> colophon_core::v05::pairing::ConfirmedPairing {
+pub fn paired_on(
+    a: &Account,
+    req: &AccessRequest,
+) -> colophon_core::v05::pairing::ConfirmedPairing {
     colophon_core::v05::pairing::scanned_request(
         a.id(),
         &req.raw,
@@ -1229,7 +1232,11 @@ pub fn appoint_home(f: &mut Fixture) -> String {
         );
         let action = f
             .account
-            .begin_transition(&change, &[f.d.clone(), f.k.clone()], TransitionRule::Control)
+            .begin_transition(
+                &change,
+                &[f.d.clone(), f.k.clone()],
+                TransitionRule::Control,
+            )
             .unwrap();
         run(&mut f.account, &f.host, action);
         assert_eq!(f.account.record_due().unwrap().len(), 1);

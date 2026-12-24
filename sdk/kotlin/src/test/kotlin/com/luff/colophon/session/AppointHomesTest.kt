@@ -134,10 +134,11 @@ class AppointHomesTest {
                 val account = assertNotNull(first.session.libraryId)
                 val home = appointable(relay)
                 val passkey = TestPasskey()
+                val before = changes(first.medium)
                 first.session.worker.appointStopForTests = step
                 assertFailsWith<SessionWorker.AppointStopped> { first.session.appointHomes(listOf(home), AdditionalController(passkey, "Passkey", passkeyRoles)) }
                 first.session.stopSync()
-                assertEquals(1, changes(first.medium), "$step: one change signed before the stop")
+                assertEquals(before + 1, changes(first.medium), "$step: one change signed before the stop")
                 assertEquals(1, passkey.assertCount, "$step")
 
                 // A relaunch: a new session over the same store, private directory and device secrets.
@@ -148,7 +149,7 @@ class AppointHomesTest {
                 again.session.stopSync()
                 assertEquals(HomesAppointment.Done, outcome, "$step")
                 assertEquals(if (step == SessionWorker.AppointStep.SLOTTED) 1 else 2, passkey.assertCount, "$step")
-                assertEquals(1, changes(first.medium), "$step: nothing was appointed or added twice")
+                assertEquals(before + 1, changes(first.medium), "$step: nothing was appointed or added twice")
                 assertEquals(1, again.session.homes.size, "$step")
                 val passkeyId = KeyCustody.keyId(passkey)
                 val keyring = controllerEngine(first.medium, passkeyId, account)
@@ -223,8 +224,9 @@ class AppointHomesTest {
             first.session.create()
             assertEquals(SessionPhase.Ready, first.session.phase, first.describe())
             val wrong = HomeConfiguration("${relay.base}/", request = { elsewhere.memberRequest(it) }, transport = relay.transport())
+            val before = changes(first.medium)
             assertFailsWith<SessionError.InvalidCommand> { first.session.appointHomes(listOf(wrong)) }
-            assertEquals(0, changes(first.medium))
+            assertEquals(before, changes(first.medium))
             var started = false
             val rotating = HomeConfiguration("${relay.base}/", request = { account ->
                 if (!started) { relay.start(account); started = true; relay.memberRequest(account) } else impostor.memberRequest(account)
@@ -237,7 +239,7 @@ class AppointHomesTest {
             val outcome = again.session.appointHomes(listOf(rotating))
             again.session.stopSync()
             assertEquals(HomesAppointment.Done, outcome)
-            assertEquals(1, changes(first.medium), "not appointed twice")
+            assertEquals(before + 1, changes(first.medium), "not appointed twice")
             assertEquals(listOf(relay.id), again.session.homes.map { it.id }, "the home first appointed, not the impostor")
             again.session.shutdown()
         } finally {
@@ -260,7 +262,6 @@ class AppointHomesTest {
                 first.session.appointHomes(listOf(appointable(relay)), AdditionalController(key, "Key", passkeyRoles))
             }
             assertEquals(before, first.medium.snapshot().size, "nothing signed")
-            assertEquals(0, changes(first.medium))
             assertTrue(first.session.homes.isEmpty())
         } finally {
             devices.forEach { it.close() }
