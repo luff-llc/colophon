@@ -143,7 +143,7 @@ impl<S: RecordSource> Engine<S> {
                         "Blob manifest is missing".into(),
                     )));
                 }
-                let m: BlobManifest = serde_json::from_value(value["manifest"].clone())
+                let m: BlobManifest = crate::v05::encoding::from_signed(&value["manifest"])
                     .map_err(|e| malformed(e.to_string()))?;
                 m.validate().map_err(|e| malformed(e.to_string()))?;
                 Ok(Outcome::success(m))

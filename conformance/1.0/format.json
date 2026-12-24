@@ -107,7 +107,8 @@
           "links",
           "removed",
           "retained",
-          "proofs"
+          "proofs",
+          "rules"
         ]
       },
       "propose": {
@@ -125,7 +126,8 @@
           "links",
           "removed",
           "retained",
-          "proofs"
+          "proofs",
+          "rules"
         ]
       },
       "proposeRecovery": {
@@ -143,7 +145,8 @@
           "links",
           "removed",
           "retained",
-          "proofs"
+          "proofs",
+          "rules"
         ]
       },
       "admit": {
@@ -317,6 +320,7 @@
     "foundingNonce": 128,
     "retainedHeads": 16,
     "largestInteger": 9007199254740991,
+    "nesting": 64,
     "namespaces": 64,
     "foundingKeys": 64,
     "slots": 256
@@ -382,6 +386,65 @@
     ],
     "check": "colophon/epoch-check/1",
     "info": "colophon/epoch/3"
+  },
+  "kind": {
+    "language": 1,
+    "required": [
+      "name",
+      "version",
+      "merge",
+      "fields",
+      "required",
+      "maxBytes"
+    ],
+    "optional": [
+      "language",
+      "rules"
+    ],
+    "merge": [
+      "replace",
+      "fields",
+      "append"
+    ],
+    "types": [
+      "string",
+      "integer",
+      "boolean",
+      "bytes",
+      "timestamp",
+      "id",
+      "ref",
+      "list",
+      "json"
+    ],
+    "most": 64,
+    "largest": 16384,
+    "largestPayload": 262144
+  },
+  "rule": {
+    "required": [
+      "format",
+      "engine"
+    ],
+    "format": "colophon/rule/1",
+    "engines": {
+      "cedar/4": [
+        "format",
+        "engine",
+        "source"
+      ]
+    },
+    "documentBytes": 65536,
+    "asked": {
+      "amend": "law.amend",
+      "recovery": "law.recover",
+      "veto": "law.veto"
+    },
+    "answers": [
+      "yes",
+      "no",
+      "cannot tell"
+    ]
   },
   "requestCheck": {
     "label": "colophon/request-check/1",

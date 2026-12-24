@@ -682,7 +682,7 @@ impl Account {
         if !stale.is_empty() && may("rekey") {
             return self.begin_rekey(&stale, signers, seed).map(Some);
         }
-        if !may(st.renew_act(false, signers, self.issue_ms())) {
+        if !st.renew_act(false, signers, self.issue_ms()).is_ok_and(may) {
             return Ok(None);
         }
         // Only a device that opened every epoch a member lacks can pass them on.

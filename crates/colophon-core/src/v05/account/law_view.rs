@@ -5,7 +5,7 @@ use colophon_law::file::law_json;
 use colophon_law::show::{mermaid, validator_text, Names};
 use colophon_law::{law_keys, preview_all, warnings, Grant, Law, Level, Validator, Warning, World};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A view of the law: data for an app and the same thing in words for a person.
 #[derive(Clone, Debug, PartialEq)]
@@ -400,21 +400,42 @@ fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &
         .collect();
     keys.sort();
     keys.dedup();
+    // Asked twice, as an entry is: by the key alone, and with every installed rule saying yes.
+    let rules: Vec<String> = [before, after]
+        .iter()
+        .flat_map(|world| world.rules())
+        .map(|rule| rule.voice().to_owned())
+        .collect();
     let mut changes = Vec::new();
     let mut text = String::new();
     for k in &keys {
-        for (account, allowed, refused) in
-            preview_all(before, after, std::slice::from_ref(k), &acts)
-        {
-            text.push_str(&format!("{} in {}:", n.key(k), n.account(&account)));
+        let alone = preview_all(before, after, std::slice::from_ref(k), &acts);
+        let with_rules = [std::slice::from_ref(k), &rules].concat();
+        let helped = preview_all(before, after, &with_rules, &acts);
+        let of = |found: &[(String, Vec<String>, Vec<String>)], account: &str| {
+            let one = found.iter().find(|(a, ..)| a == account);
+            one.map_or_else(Default::default, |(_, may, no)| (may.clone(), no.clone()))
+        };
+        let accounts: BTreeSet<&String> = alone.iter().chain(&helped).map(|(a, ..)| a).collect();
+        for account in accounts {
+            let (allowed, lost): (Vec<String>, Vec<String>) = of(&alone, account);
+            let (might, refused): (Vec<String>, Vec<String>) = of(&helped, account);
+            let gained = might.into_iter().filter(|act| !allowed.contains(act));
+            let narrowed = lost.into_iter().filter(|act| !refused.contains(act));
+            let on_rule: Vec<String> = gained.chain(narrowed).collect();
+            text.push_str(&format!("{} in {}:", n.key(k), n.account(account)));
             if !allowed.is_empty() {
                 text.push_str(&format!(" newly may {}.", allowed.join(", ")));
+            }
+            if !on_rule.is_empty() {
+                let acts = on_rule.join(", ");
+                text.push_str(&format!(" may {acts} only when an installed rule says yes."));
             }
             if !refused.is_empty() {
                 text.push_str(&format!(" may no longer {}.", refused.join(", ")));
             }
             text.push('\n');
-            changes.push(json!({"key": k, "label": n.key(k), "account": account, "allowed": allowed, "refused": refused}));
+            changes.push(json!({"key": k, "label": n.key(k), "account": account, "allowed": allowed, "onRule": on_rule, "refused": refused}));
         }
     }
     // Who may do what today is not all a change can do: every rule that differs is named, so
@@ -442,6 +463,7 @@ fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -526,5 +548,42 @@ mod tests {
         same.revision += 1;
         assert_eq!(rules_changed(Some(&law), &same, &names), Vec::<String>::new());
         assert!(rules_changed(None, &law, &names).len() > 8, "every rule of a new account is said");
+    }
+
+    fn world(holder: &Value) -> World {
+        let owner = json!({"key": "owner"});
+        let law = json!({
+            "version": 1, "revision": 0, "defaultLevel": "use",
+            "use": owner, "sensitive": owner, "amend": owner, "levels": {},
+            "amendDelay": 0, "veto": "nobody", "recovery": "nobody", "recoveryDelay": 0,
+            "grants": [{"id": "desk", "holder": holder, "acts": ["notes.write"], "passOn": false, "reach": "use", "since": 0}],
+        });
+        let law = colophon_law::file::parse_law(&law).unwrap();
+        World { accounts: BTreeMap::from([("library".to_owned(), law)]) }
+    }
+
+    #[test]
+    fn a_preview_tells_what_depends_on_an_installed_rule() {
+        let names = Labels { keys: BTreeMap::new(), me: "library".into() };
+        let ruled = json!({"atLeast": 2, "of": [{"key": "agent"}, {"rule": "ab".repeat(32), "with": {}}]});
+        let holders = [json!("nobody"), ruled, json!({"key": "agent"})].map(|h| world(&h));
+        // From one holder to another: what the agent may at once, by a rule, and no longer.
+        for (from, to, expect) in [
+            (0, 1, [0, 1, 0]),
+            (1, 2, [1, 0, 0]),
+            (2, 1, [0, 1, 0]),
+            (1, 0, [0, 0, 1]),
+            (0, 2, [1, 0, 0]),
+            (2, 0, [0, 0, 1]),
+        ] {
+            let (before, after) = (&holders[from], &holders[to]);
+            let (law, draft) = (&before.accounts["library"], &after.accounts["library"]);
+            let view = preview(before, after, law, draft, "library", &names);
+            let changes = view.value["changes"].as_array().unwrap();
+            assert_eq!(changes.len(), 1, "{from} to {to}: {changes:?}");
+            assert_eq!(changes[0]["key"], "agent");
+            let found = ["allowed", "onRule", "refused"].map(|k| changes[0][k].as_array().unwrap().len());
+            assert_eq!(found, expect, "{from} to {to}: {}", view.text);
+        }
     }
 }

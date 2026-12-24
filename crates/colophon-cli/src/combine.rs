@@ -153,9 +153,7 @@ pub(crate) fn reviewed(
     result: &mut Value,
     expected: Option<&str>,
 ) -> CliResult<bool> {
-    let bytes = serde_json::to_vec(&(operation, subject, &*result))
-        .map_err(|e| CliError::local(e.to_string()))?;
-    let review = digest(&bytes);
+    let review = digest(colophon_law::file::canonical(&json!([operation, subject, &*result])).as_bytes());
     if expected.is_some_and(|token| token != review) {
         return Err(CliError::refused(
             "conflict",

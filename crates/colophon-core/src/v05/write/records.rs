@@ -1362,7 +1362,7 @@ pub(crate) fn prepare_operation_fast_claimed(
         Admission::Refused(r) => return Err(Failure::Refused(r)),
         Admission::Held(w) => return Err(Failure::Unavailable(format!("held: {w}"))),
         Admission::NewerFormat => {
-            return Err(Failure::NewerFormat("unknown condition operator".into()))
+            return Err(Failure::NewerFormat("a condition or a kind this version does not know".into()))
         }
     }
     match entry.map(|e| admit_opened(&plain, e, &member.terms)) {

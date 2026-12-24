@@ -7,16 +7,19 @@
 // guessed at.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
-  LEVELS, Refused, accountsOf, byCodePoint, canonical, closed, closed as closedTo, install, isObject, isShallow, keysOf, levelOf, need, own, permits, readLaw,
+  LEVELS, Refused, accountsOf, byCodePoint, canChange, canonical, closed, closed as closedTo, install, isObject, keysOf, levelOf, need, own, permits, readLaw,
+  rulesIn, rulesOf, settle, voiceOf, isPlain, isShallow,
   readStatement, same, seenHolds, speaks, spokenFor, visible, RULES,
 } from "./law.mjs";
 import { isNamed, isNamespace, readEpoch } from "./epochs.mjs";
 import { ACCESS, HOST, RP, covered, date, isAudience, readTerms, rising } from "./terms.mjs";
+import { readDeclaration } from "./kinds.mjs";
 
 const ROLES = ["approve", "control", "recover", "sign"];
 
 export class NotRead extends Error {}
 class Held extends Error {}
+/** The history goes no further here: a later version may read the entry. */
 class Stopped extends Error {}
 /** The kinds of entry of this version, and those that only libraries founded before it have. */
 export const KINDS = ["activate", "endSessions", "final", "genesis", "keyring", "kind.update", "law", "library.combined",
@@ -195,7 +198,7 @@ function readEnvelope(env) {
   return { raw, body, digest: sha(raw), text: canonical(env), id: sha(canonical(env)), votes, additions: items(env.additions) };
 }
 
-const HEADER = ["protocol", "seq", "previous", "issued", "by", "kind"];
+export const HEADER = ["protocol", "seq", "previous", "issued", "by", "kind"];
 
 function readEntry(env) {
   const e = readEnvelope(env);
@@ -318,7 +321,8 @@ function genesis(e, now) {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
     links: new Map(), points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
-    vault: keyId(bytes(ring.vault.signing)), opens: ring.slots.flatMap((slot) => slot?.controllers ?? []), retiring: false, putOut: new Map(), epochs: {}, sent: [], adopted: false,
+    vault: keyId(bytes(ring.vault.signing)), opens: ring.slots.flatMap((slot) => slot?.controllers ?? []), retiring: false,
+    putOut: new Map(), newerKinds: {}, epochs: {}, sent: [], adopted: false,
     rate: ring.policy.rate, day: [],
   };
 }
@@ -412,8 +416,8 @@ function recordedAt(s, home, entry, branch, evidence) {
 
 const VOTE = ["keys", "evidence", "statement"];
 const CHANGE = ["law", ...VOTE];
-const CARRIED = ["accounts", "founded", "members", "access", "links", "removed", "retained", "proofs"];
-const OPERATIONS = {
+const CARRIED = ["accounts", "founded", "members", "access", "links", "removed", "retained", "proofs", "rules"];
+export const OPERATIONS = {
   amend: [CHANGE, CARRIED], propose: [CHANGE, CARRIED], proposeRecovery: [CHANGE, CARRIED],
   admit: [VOTE, ["members", "access"]], cancel: [VOTE, ["proofs"]], act: [VOTE, []],
   end: [[...VOTE, "removed"], []], leave: [VOTE, ["removed", "retained"]], enact: [["proposal"], []],
@@ -493,6 +497,7 @@ function readOwned(s, accounts, founded, libraries) {
     need(id !== s.library && !Object.hasOwn(libraries, id), "another library's ID");
     need(same(law.amend, { account: s.library, level: "amend" }) && law.recovery === "nobody", "amended elsewhere");
     const isNew = !Object.hasOwn(s.owned, id);
+    need(isNew || canChange(s.owned[id]), "an owned law at its last revision");
     need(isNew === Boolean(founded && Object.hasOwn(founded, id)), "exactly the founded accounts have a nonce");
     if (isNew) {
       const from = canonical({ domain: "colophon-law/account/v1", law: file, nonce: founded[id] });
@@ -541,8 +546,8 @@ function makeEpochs(s, e, world) {
   // The name comes first: it is what tells an epoch of this version.
   if (Array.isArray(b.epochs)) need(b.epochs.every(isNamed), "a new epoch names its key");
   const signers = signersOf(s, e);
-  const may = (act) => permits(world, signers, s.library, act, seconds(e.issued));
-  need(may(b.kind), "not permitted", "badSignature");
+  const may = (act) => permitted(s, world, signers, s.library, act, e.issued);
+  decided(may(b.kind), "not permitted");
   need(!s.retiring, "no epoch until the library has a new vault");
   // Whoever makes a key knows it, so reading must not take two of them.
   need(signers.some((id) => readsAlone(s, world, id, e.issued) || speaks(world, [id], s.law.amend)),
@@ -552,13 +557,14 @@ function makeEpochs(s, e, world) {
   need(Array.isArray(b.epochs) && b.epochs.length > 0, "epochs");
   const names = b.epochs.map((x) => x.namespace);
   need(new Set(names).size === names.length, "one epoch of a namespace");
+  const newerKinds = { ...s.newerKinds };
   if (adds) {
     need(Array.isArray(b.namespaces), "namespaces");
     need(Object.keys(s.epochs).length + b.namespaces.length <= 64, "too many namespaces");
     b.namespaces.forEach((n) => {
-      closed(n, ["namespace", "kinds"]);
-      if (!same(n.kinds, [])) throw new NotRead("kinds");
-      need(isNamespace(n.namespace) && !n.namespace.startsWith("colophon."), "namespace");
+      const { newer, rules } = readDeclaration(n);
+      if (rules) throw new NotRead("a kind's rules");
+      if (newer.length > 0) newerKinds[n.namespace] = newer;
       need(!Object.hasOwn(s.epochs, n.namespace), "a namespace that is there");
     });
     need(same(names, b.namespaces.map((n) => n.namespace)) && same(names, [...names].sort()), "in rising order");
@@ -574,7 +580,7 @@ function makeEpochs(s, e, world) {
     epochs = { ...epochs, [made.namespace]: [...before, made.check] };
     sent.push(...seals);
   }
-  return { ...s, epochs, sent };
+  return { ...s, epochs, newerKinds, sent };
 }
 
 /** Does the law let a member read a namespace its terms list? Its own grant may hold it to less, and
@@ -591,9 +597,11 @@ function renew(s, e, world) {
   if (!s.adopted) throw new NotRead(`${e.body.kind} before the first law entry`);
   const { body: b } = e;
   const signers = signersOf(s, e);
-  const may = (act) => permits(world, signers, s.library, act, seconds(e.issued));
+  const may = (act) => permitted(s, world, signers, s.library, act, e.issued);
   if (Object.hasOwn(b, "expires")) throw new NotRead("a later end");
-  need(may("renew") || may("rekey"), "not permitted", "badSignature");
+  const renews = may("renew");
+  if (renews === "unknown") throw new Stopped("it turns on a rule this reader cannot run");
+  if (renews === "no") decided(may("rekey"), "not permitted");
   closed(b, [...HEADER, "member", "shares"]);
   const m = s.members.get(b.member);
   need(m && !m.home && memberGranted(s, world, m.id, e.issued) && (m.ends === undefined || e.issued <= m.ends),
@@ -640,12 +648,13 @@ function readMembers(s, items, admits, issued) {
   if (items === undefined) return [];
   need(Array.isArray(items) && items.length > 0, "an empty members is left out");
   const admitted = items.map((item) => {
-    need(isObject(item) && ["request", "terms", "shares"].every((f) => Object.hasOwn(item, f)), "a member");
+    need(isObject(item) && Object.hasOwn(item, "request"), "a member");
     const r = readSigned(embedded(item.request));
     const b = r.body;
     const { points, terms: asked, known } = readAsked(b);
     need(signed(points[0], r.raw, r.signature, "ieee-p1363"), "request", "badSignature");
     need(b.account === s.library, "a request to another library");
+    need(Object.hasOwn(item, "terms") && Object.hasOwn(item, "shares"), "a member");
     const terms = readTerms(item.terms);
     const id = keyId(points[0]);
     const { records: reads, ends } = terms;
@@ -732,6 +741,29 @@ function checkLink(s, { raw, body, signature, assertion }, at) {
   checkSignature(s.keys.get(body.by), raw, signature, assertion);
 }
 
+/** The same whichever way the rules this reader cannot run would answer, or nobody can tell. */
+function handed(s, world, signers, act, terms, issued) {
+  const rules = [...new Map(rulesIn(lawOf(s)).map((r) => [voiceOf(r), r])).values()];
+  const under = (list) => {
+    try {
+      return { via: handedUnder(s, world, [...signers, ...list.map(voiceOf)], act, terms, issued) };
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      return { error };
+    }
+  };
+  const alike = (a, b) => canonical(a.error ? null : [a.via ?? null]) === canonical(b.error ? null : [b.via ?? null]);
+  let found = under([]);
+  if (!alike(found, under(rules))) {
+    const said = rules.map((r) => [r, says(s, r, act, s.library, issued)]);
+    found = under(said.filter(([, a]) => a === "yes").map(([r]) => r));
+    need(alike(found, under(said.filter(([, a]) => a !== "no").map(([r]) => r))),
+      "it turns on a rule this reader cannot run", "newerFormat");
+  }
+  if (found.error) throw found.error;
+  return found.via;
+}
+
 /**
  * The grant that signers without a standing of their own let this member in under: it lists the
  * act, may be passed on, covers all the access given, and does not end before it. */
@@ -758,6 +790,67 @@ function handedUnder(s, world, signers, act, terms, issued) {
   need(g, "no grant of theirs allows this", "badSignature");
   return { grant: g.id, since: g.since };
 }
+
+// ---- installed rules ---------------------------------------------------------------------------
+
+/** A rule's document, by what every place can check: its size, and that it says what it is. */
+export const RULE = {
+  required: ["format", "engine"], format: "colophon/rule/1",
+  engines: { "cedar/4": ["format", "engine", "source"] }, documentBytes: 65_536,
+  /** What a rule in the law's own rules is asked about a change of law. */
+  asked: { amend: "law.amend", recovery: "law.recover", veto: "law.veto" }, answers: ["yes", "no", "cannot tell"],
+};
+
+function readRule(document, digest) {
+  need(document !== null && typeof document === "object" && !Array.isArray(document), "a rule's document");
+  need(typeof document.format === "string" && typeof document.engine === "string", "its format and engine");
+  need(isPlain(document), "plain JSON, its numbers whole, and not nested too deep");
+  need(Buffer.byteLength(canonical(document)) <= RULE.documentBytes, "too long");
+  need(sha(canonical(document)) === digest, "a rule under another digest");
+  return document;
+}
+
+/** The rules an entry brings: only what its laws name, and all of it that was not carried before. */
+function carriedRules(s, given, laws) {
+  const named = new Set(laws.flatMap(rulesIn).map((r) => r.rule));
+  const carried = {};
+  if (given !== undefined) {
+    need(given !== null && typeof given === "object" && !Array.isArray(given) && Object.keys(given).length > 0, "rules");
+    for (const [digest, document] of Object.entries(given)) {
+      carried[digest] = readRule(document, digest);
+      need(named.has(digest), "a rule no law here names");
+    }
+  }
+  const rules = { ...s.rules, ...carried };
+  need([...named].every((digest) => Object.hasOwn(rules, digest)), "a rule without its document");
+  return rules;
+}
+
+/** One rule's answer. This reader has no engine: a case lists what the engine it names says. */
+function says(s, { rule, with: settings }, act, account, at) {
+  const document = s.rules[rule];
+  const fields = document?.format === RULE.format && own(RULE.engines, document.engine);
+  if (!fields || typeof document.source !== "string" || !same(Object.keys(document).sort(), [...fields].sort()))
+    return "unknown";
+  const asked = { rule, with: settings, act, account, at: seconds(at) };
+  const found = s.engine.find(({ says: _, ...q }) => same({ account: s.library, ...q }, asked));
+  if (!found) throw new NotRead("what a rule says, where the case does not list it");
+  return found.says;
+}
+
+/** "yes", "no" or "unknown": `holds`, given the voices of the rules that say yes to this act. */
+export const answer = (s, world, act, account, at, holds) => settle(
+  [...new Map(Object.values(world).flatMap(rulesIn).map((r) => [voiceOf(r), r])).values()],
+  (r) => says(s, r, act, account, at), holds);
+const decided = (said, why) => {
+  if (said === "unknown") throw new Stopped("it turns on a rule this reader cannot run");
+  need(said === "yes", why, "badSignature");
+};
+const permitted = (s, world, keys, account, act, at) =>
+  answer(s, world, act, account, at, (rules) => permits(world, [...keys, ...rules], account, act, seconds(at)));
+/** Do they speak for the law's `amend`, `recovery` or `veto`? */
+const opens = (s, world, seen, keys, door, at) =>
+  answer(s, seen, RULE.asked[door], s.library, at, (rules) => speaks(seen, [...keys, ...rules], s.law[door]));
 
 function applyLaw(s, e, evidence, now) {
   let operation = readOperation(e);
@@ -793,7 +886,14 @@ function applyLaw(s, e, evidence, now) {
   const signers = votes(source, keys);
   newKeys(s, brought, b);
   const owned = readOwned(s, b.accounts, b.founded, evidence.libraries);
-  const admitted = readMembers({ ...s, points }, b.members, operation === "admit", source.issued);
+  let admitted;
+  let unread; // from a newer format, if its signers may do this at all
+  try {
+    admitted = readMembers({ ...s, points }, b.members, operation === "admit", source.issued);
+  } catch (error) {
+    if (error.code !== "newerFormat") throw error;
+    unread = error;
+  }
   const removed = readRemoved(b.removed);
   const seen = visible(world, statement.seen);
 
@@ -802,20 +902,25 @@ function applyLaw(s, e, evidence, now) {
     need(b.keys.length === 0, "an act brings no keys");
     const at = recordedAt(s, homeOf(s, evidence.libraries), e, [...s.branch, e.digest], evidence);
     if (at > now) throw new Held("recorded later than this clock");
-    need(seenHolds(world, statement.seen, everyday) && permits(seen, signers, s.library, statement.act, seconds(at)),
-      "not permitted", "badSignature");
+    need(seenHolds(world, statement.seen, everyday), "seen", "badSignature");
+    decided(permitted(s, seen, signers, s.library, statement.act, at), "not permitted");
     return s;
   }
   if (operation === "admit") {
     need(b.keys.length === 0, "letting a member in brings no keys");
-    need(statement.act === "member.add" && admitted.length > 0, "the act that lets members in");
+    if (unread) {
+      decided(permitted(s, seen, signers, s.library, statement.act, e.issued), "not permitted");
+      throw unread;
+    }
+    need(statement.act === "member.add", "the act that lets members in");
+    decided(permitted(s, seen, signers, s.library, statement.act, e.issued), "not permitted");
+    need(admitted.length > 0, "whom it lets in");
     need(admitted.every((m) => !m.home), "a home comes in by a change of law");
-    need(permits(seen, signers, s.library, statement.act, seconds(e.issued)), "not permitted", "badSignature");
     const waiting = new Set([...s.proposals.values()].flatMap((p) => p.points));
     need(admitted.every((m) => m.points.every((p) => !waiting.has(p.toString("hex")))), "a key a waiting change brings");
     const members = new Map(s.members);
     for (const m of admitted) {
-      const via = handedUnder(s, seen, signers, statement.act, m.item.terms, e.issued);
+      const via = handed(s, seen, signers, statement.act, m.item.terms, e.issued);
       m.points.forEach((p) => take(points, p));
       members.set(m.id, { ...m, via, seq: e.body.seq });
     }
@@ -832,7 +937,7 @@ function applyLaw(s, e, evidence, now) {
   }
   if (operation === "end") {
     need(b.keys.length === 0, "ending a member brings no keys");
-    need(permits(seen, signers, s.library, statement.act, seconds(e.issued)), "not permitted", "badSignature");
+    decided(permitted(s, seen, signers, s.library, statement.act, e.issued), "not permitted");
     need(statement.act === "member.remove", "the act that ends members");
     for (const id of removed) {
       need(s.members.has(id), "a member that is not in");
@@ -843,7 +948,8 @@ function applyLaw(s, e, evidence, now) {
   }
   if (operation === "cancel") {
     need(statement.act === "cancel", "a cancellation");
-    need(speaks(seen, signers, s.law.amend) || speaks(seen, signers, s.law.veto), "may not cancel", "badSignature");
+    const said = ["amend", "veto"].map((door) => opens(s, world, seen, signers, door, e.issued));
+    decided(["yes", "unknown"].find((a) => said.includes(a)) ?? "no", "may not cancel");
     return { ...s, law: { ...s.law, revision: s.law.revision + 1 }, proposals: new Map() };
   }
 
@@ -856,8 +962,9 @@ function applyLaw(s, e, evidence, now) {
     later = error;
   }
   need(statement.amend === sha(canonical(b.law)), "the statement names another law");
-  need(speaks(seen, signers, recovery ? s.law.recovery : s.law.amend), "may not change the law", "badSignature");
-  if (later) throw later;
+  decided(opens(s, world, seen, signers, recovery ? "recovery" : "amend", e.issued), "may not change the law");
+  if (later ?? unread) throw later ?? unread;
+  s = { ...s, rules: carriedRules(s, b.rules, [b.law, ...Object.values(owned)]) };
   const links = readLinks(s, b.links);
   const carried = { keys, brought, points, owned, admitted, removed, links, signed: source.body.seq, entry: e };
   if (operation !== "amend" && !enact) {
@@ -907,7 +1014,11 @@ function applyTogether(s, e, statement, world, evidence, now) {
     allHere();
     allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, true), "domain or seen");
     const g = own(seen, target)?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
-    allowed(g && speaks(seen, signers, g.holder), "not its holder");
+    // As if every rule said yes, so none can keep anyone in; and rules alone leave nothing,
+    // even where they would hold it through an account the statement leaves out.
+    const rules = Object.values(world).flatMap(rulesIn).map(voiceOf);
+    allowed(g && speaks(seen, [...signers, ...rules], g.holder) &&
+      (speaks(seen, signers, g.holder) || !speaks(world, rules, g.holder)), "not its holder");
     const next = endGrants(s, [endedIn(target)(g)], removed, e.body.seq);
     // Who goes with its last grant is out, as whoever it ended with it.
     const holds = (id) => next.members.has(id) || ruling(s.law).includes(id) || grantsOf(next).some(([, h]) =>
@@ -925,8 +1036,9 @@ function applyTogether(s, e, statement, world, evidence, now) {
   allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, everyday), "domain or seen");
   allowed(parts.length > 0 && parts.every((p, i) => i === 0 || byCodePoint(parts[i - 1].target, p.target) < 0),
     "each account once, in rising order");
-  allowed(parts.every((p) => own(seen, p.target) && levelOf(own(seen, p.target), p.act) !== "amend" &&
-    permits(seen, signers, p.target, p.act, seconds(at))), "a part is not permitted");
+  const said = parts.map((p) => (own(seen, p.target) && levelOf(own(seen, p.target), p.act) !== "amend"
+    ? permitted(s, seen, signers, p.target, p.act, at) : "no"));
+  decided(["no", "unknown"].find((a) => said.includes(a)) ?? "yes", "a part is not permitted");
   return s;
 }
 
@@ -943,7 +1055,8 @@ function speakersOf(s, rule) {
   const laws = { ...s.owned, [s.library]: s.law };
   while (pending.length > 0) {
     const next = pending.pop();
-    if (speaks({}, [], next)) return undefined;
+    // A rule is taken to say yes: it keeps nobody else out at every hour.
+    if (speaks({}, rulesOf(next).map(voiceOf), next)) return undefined;
     keysOf(next).forEach((id) => keys.add(id));
     for (const { account, level } of spokenFor(next)) {
       const law = own(laws, account);
@@ -1102,7 +1215,7 @@ function apply(s, e, evidence, now) {
   else {
     // A later version may read it, if its signers may make it: then this reader goes no further.
     const signers = signersOf(s, e);
-    need(permits(worldOf(s, evidence.libraries), signers, s.library, e.body.kind, seconds(e.issued)), "not permitted", "badSignature");
+    decided(permitted(s, worldOf(s, evidence.libraries), signers, s.library, e.body.kind, e.issued), "not permitted");
     if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
     throw new Stopped(`entry kind ${e.body.kind}`);
   }
@@ -1161,7 +1274,7 @@ function chosen(valid, heads) {
 }
 
 /** Read a history: its branch, the law entries set aside, and the state at its end. */
-export function verify({ entries, receipts = [], heads = [], libraries = {}, now }) {
+export function verify({ entries, receipts = [], heads = [], libraries = {}, engine = [], now }) {
   const clock = date(now);
   const laws = {};
   for (const [id, theirs] of Object.entries(libraries)) {
@@ -1195,7 +1308,7 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, now
   first.forEach((e, i) => {
     if (state) return;
     try {
-      state = genesis(e, clock);
+      state = { ...genesis(e, clock), rules: {}, engine };
     } catch (error) {
       if (!(error instanceof Refused) || i === first.length - 1) throw error;
       aside(e.id, error);
@@ -1213,11 +1326,17 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, now
           valid.push([e, apply(before, e, evidence, clock)]);
           break;
         } catch (error) {
-          // Nobody signs an enactment, so one that is not due yet stops nothing.
-          if (error instanceof Held && isEnactment(e)) aside(e.id, new Refused("malformed", error.message));
+          // Nobody signs an enactment, so one that is not due yet stops nothing, nor does one this
+          // version cannot read: what a true one turns on was read with its proposal.
+          if ((error instanceof Held || error instanceof Stopped) && isEnactment(e))
+            aside(e.id, new Refused(error instanceof Held ? "malformed" : "newerFormat", error.message));
           else if (error instanceof Held) held = true;
-          else if (error instanceof Stopped) stopped = true;
-          else if (error instanceof Refused) aside(e.id, error);
+          // The history stops at an entry its signers may make, in a newer format: past a law it
+          // cannot read, the law here would not be the law. Dated ahead, it waits like any other.
+          else if (error instanceof Stopped || (e.body.kind === "law" && !isEnactment(e) && error.code === "newerFormat")) {
+            if (e.issued > clock + LEAD) held = true;
+            else stopped = true;
+          } else if (error instanceof Refused) aside(e.id, error);
           else throw error;
         }
       }

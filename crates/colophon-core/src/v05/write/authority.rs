@@ -291,7 +291,7 @@ fn immediate_rule(
         | Kind::LinkMember { .. } => {
             let act = match kind {
                 Kind::Renew { expires, .. } => {
-                    state.renew_act(expires.is_some(), signers, issued_ms)
+                    state.renew_act(expires.is_some(), signers, issued_ms)?
                 }
                 kind => kind.name(),
             };
@@ -523,6 +523,10 @@ pub fn prepare_signed(
         crate::v05::members::AuthorityHeader::split(crate::v05::encoding::strict_parse(&body)?)
             .map(|(_, fields)| fields)
     };
+    require(
+        !crate::v05::kinds::declares_newer(&crate::v05::encoding::strict_parse(&body)?),
+        "the kind is written in a later language than this version writes",
+    )?;
     match &kind {
         Kind::AddNamespaces { .. } | Kind::AddNamespacesV2 { .. } => {
             state.check_namespace_add(
@@ -2470,7 +2474,7 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
             let known = member(id)?;
             // As in the fold: shares alone need nobody to have let the member in.
             if !state.is_v1() || ends.is_some() {
-                let act = state.renew_act(ends.is_some(), signers, issued_ms);
+                let act = state.renew_act(ends.is_some(), signers, issued_ms)?;
                 state.check_extension(act, signers, issued_ms, known, ends, &[], None)?;
             }
         }

@@ -6,6 +6,8 @@ mod ending;
 mod epochs;
 mod founding;
 mod going;
+mod kinds;
+mod rules;
 pub mod limits;
 
 use crate::kit::*;
@@ -198,8 +200,12 @@ struct Case {
     answers: Vec<Value>,
     /// Each epoch, and the entry's own name for its key.
     epochs: BTreeMap<String, Vec<String>>,
+    /// The kinds this reader can't read, by namespace.
+    newer_kinds: BTreeMap<String, Vec<String>>,
     /// Who can open which epoch with what it was sent.
     readers: Vec<Value>,
+    /// What the engine says to each question a reader has to ask it.
+    engine: Vec<Value>,
 }
 
 impl Case {
@@ -229,7 +235,9 @@ impl Case {
             ended: vec![],
             answers: vec![],
             epochs: BTreeMap::new(),
+            newer_kinds: BTreeMap::new(),
             readers: vec![],
+            engine: vec![],
         }
     }
     fn id(&self) -> String {
@@ -486,6 +494,9 @@ impl Case {
             case["expect"]["epochs"] = json!(self.epochs);
             case["expect"]["readers"] = json!(self.readers);
         }
+        if !self.newer_kinds.is_empty() {
+            case["expect"]["newerKinds"] = json!(self.newer_kinds);
+        }
         self.ended.sort();
         if !self.ended.is_empty() {
             case["expect"]["ended"] = self
@@ -494,7 +505,7 @@ impl Case {
                 .map(|(account, grant, since)| json!({"account": account, "grant": grant, "since": since}))
                 .collect();
         }
-        for (field, list) in [("receipts", &self.receipts), ("heads", &self.heads)] {
+        for (field, list) in [("receipts", &self.receipts), ("heads", &self.heads), ("engine", &self.engine)] {
             if !list.is_empty() {
                 case[field] = json!(list);
             }
@@ -542,6 +553,8 @@ pub fn build(format: &Value) -> Out {
     epochs::cases(&mut out);
     founding::cases(&mut out);
     going::cases(&mut out);
+    kinds::cases(&mut out);
+    rules::cases(&mut out);
     limits::cases(&mut out);
     members(&mut out);
     approvers(&mut out);
@@ -745,25 +758,32 @@ fn laws(out: &mut Out) {
         json!({"grants": [g, g]}),
         json!({"grants": [with(&g, json!({"note": "more"}))]}),
         json!({"grants": [{"id": "reader", "holder": key(&b), "acts": ["read"]}]}),
+        // An act can always be given a level, and a level's name stands before a colon.
+        json!({"grants": [with(&g, json!({"acts": ["read \"all\""]}))]}),
     ] {
         bad.push(with(&good, change));
     }
+    // A body is 64 objects and lists deep and no deeper, itself counted, whatever version of the
+    // language its law is in. Each count of a list is two of them, and so are the body and the law.
+    let deep = |inner: Value| {
+        let rule = (0..31).fold(inner, |inner, _| at_least(1, &[inner, json!("nobody")]));
+        with(&good, json!({"use": rule}))
+    };
+    bad.extend([deep(key(&a)), with(&good, json!({"version": 2, "later": deep(json!("nobody"))["use"], "more": deep(key(&a))["use"]}))]);
     for l in bad {
         c.refuse(c.sign(&c.change("amend", &l, sg![a], 60)), "malformed");
     }
+    c.amend(&deep(json!("nobody")), sg![a], 90);
     c.amend(&good, sg![a], 120);
     c.write(out, "law-file");
 
     let mut c = Case::new(
         "A law in a later version of the language",
-        "A later version is newerFormat only when the signers could have made the change; the law in force stays, and the history goes on.",
+        "A later version is newerFormat only when the signers could have made the change; the history stops there, for past it the law this reader has is not the law.",
         &a,
     );
     let later = with(&law(key(&a)), json!({"version": 2, "somethingNew": true}));
-    c.refuse(
-        c.sign(&c.change("amend", &later, sg![a], 60)),
-        "newerFormat",
-    );
+    c.stops = Some((c.sign(&c.change("amend", &later, sg![a], 60)), "newerFormat"));
     let mut e = c.change("amend", &later, sg![a], 60);
     e.statement = c.statement(json!({"amend": law_digest(&law(key(&a)))}));
     c.refuse(c.sign(&e), "malformed");
@@ -1789,6 +1809,25 @@ fn owned_accounts(out: &mut Out) {
     gone.amend(&law(key(&a)), sg![a], 180);
     gone.answer(sg![next_key], "notes.write", 180, false);
     gone.write(out, "owned-account-removed");
+
+    let mut c = Case::new(
+        "An app whose law has no revision left",
+        "A revision is a whole number up to 2^53 - 1. A law that has the last one stays as it is, for the next would be a law no file holds; the library can still let the account go.",
+        &a,
+    );
+    let last = with(&founding, json!({"revision": 9_007_199_254_740_991_u64}));
+    let id = account_of(&last, "notes");
+    let named = with(
+        &law(key(&a)),
+        json!({"grants": [grant("app:notes", account(&id, "use"), &["notes.write"])]}),
+    );
+    let env = carry(&c, &named, json!({id.clone(): last}), json!({id.clone(): "notes"}), 60);
+    c.installed(env, &named);
+    c.owned.insert(id.clone(), last);
+    let same = c.law.clone();
+    c.refuse(carry(&c, &same, json!({id.clone(): replaced}), json!(null), 120), "malformed");
+    c.answer(sg![app_key], "notes.write", 120, true);
+    c.write(out, "owned-account-last-revision");
 }
 
 /// A library with a home, an app it owns, and a helper in the app's own law. The app may write
@@ -1865,6 +1904,8 @@ fn joint_acts(out: &mut Out) {
         (backwards("parts"), "badSignature"),
         (backwards("seen"), "badSignature"),
         (twice, "badSignature"),
+        // No law can name an act that needs an escape, so nobody states one.
+        (c.together(&[(&me, "say \"yes\""), (&app, "share")], &seen, sg![a], 0).statement, "malformed"),
         (with(&good, json!({"seen": seen_list(&seen[..1])})), "badSignature"),
         (with(&good, json!({"domain": "colophon-law/v2"})), "badSignature"),
         (with(&good, json!({"target": me})), "malformed"),
@@ -2091,16 +2132,18 @@ fn members(out: &mut Out) {
         carry(&c, &l, "members", json!([good, good]), 60),
         "malformed",
     );
-    c.refuse(
-        carry(
-            &c,
-            &l,
-            "members",
-            json!([with(&good, json!({"note": "more"}))]),
-            60,
-        ),
-        "newerFormat",
+    let mut later = Case::new(
+        "A member written in a later version",
+        "A field of a member this reader does not know is newerFormat, and the history stops there, only when the signers could have let a member in.",
+        &a,
     );
+    let more = json!([with(&good, json!({"note": "more"}))]);
+    later.stops = Some((carry(&later, &l, "members", more.clone(), 60), "newerFormat"));
+    let mut e = later.change("amend", &l, sg![B], 60);
+    e.keys = vec![descriptor(&*B, "Other")];
+    e.fields["members"] = more;
+    later.refuse(later.sign(&e), "badSignature");
+    later.write(out, "member-later-version");
     c.refuse(
         carry(
             &c,

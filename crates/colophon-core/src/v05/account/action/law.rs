@@ -16,7 +16,8 @@ use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
 use colophon_law::modules::{grants, named, places};
 use colophon_law::signed::Signable;
-use colophon_law::{model, Law};
+use colophon_law::rules::Answer;
+use colophon_law::Law;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -121,6 +122,14 @@ pub struct UnprovenKey {
 }
 
 impl LawEvidence {
+    /// The change with the documents of the rules its laws name, for those the library does not
+    /// have yet. One the laws do not name is left out.
+    #[must_use]
+    pub fn with_rules(mut self, documents: impl IntoIterator<Item = Value>) -> Self {
+        self.carried.rules.extend(documents);
+        self
+    }
+
     /// Confirm the exact permissions shown to the owner before the final exchange.
     /// A host that never requested this approval cannot silently close a writing interval.
     pub fn approve_final_sync(mut self, approved: &[Value]) -> Result<Self> {
@@ -623,7 +632,7 @@ impl Account {
         // An owner who decides with others starts the change, and they complete it.
         let shares = !st.permits_at(signers, act, self.now_ms)
             && amend.keys().iter().any(|key| signers.contains(key));
-        if shares || model::speaks(&st.world(), signers, amend) {
+        if shares || st.speaks_at(signers, authority::LAW_AMEND, self.now_ms) == Answer::Yes {
             return self.begin_act(act, args, Vec::new(), signers, seed);
         }
         let (_, carried) = self.act_members(act, args, seed, &mut self.unchanged())?;
@@ -644,7 +653,7 @@ impl Account {
     /// decide together each may. All this device holds of its writing is kept.
     pub fn begin_end_member(&self, member: &str, signers: &[String]) -> Result<LawEvidence> {
         require(
-            self.keys_may(authority::MEMBER_REMOVE, signers),
+            self.keys_may(authority::MEMBER_REMOVE, signers)?,
             "these keys may not end a member alone",
         )?;
         let (removed, copies) = self.kept_of(&self.d.auth.state().ended_with(member)?)?;

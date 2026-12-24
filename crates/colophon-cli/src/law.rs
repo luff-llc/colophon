@@ -180,8 +180,9 @@ impl Session {
                 stores.extend(self.stage_action(share)?);
             }
         }
-        // A removal does not wait for new keys: an owner that may make them does at its next sync.
-        if !ends.is_empty() && self.engine.account().keys_may("rekey", signers) {
+        // A removal does not wait for new keys: an owner that may make them does at its next sync, and
+        // so does one an installed rule cannot answer for now.
+        if !ends.is_empty() && self.engine.account().keys_may("rekey", signers).unwrap_or(false) {
             rekeyed = true;
             let rekey = self
                 .engine

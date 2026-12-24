@@ -164,7 +164,8 @@ pub struct Persisted {
 /// 22: a member keeps every share it was given, and an epoch names its key.
 /// 23: who was ended without a change of law, until the next one.
 /// 24: writing whose time limit ran out before a change of law keeps what was written in time.
-const CHECKPOINT_VERSION: u32 = 24;
+/// 25: the documents of the rules a law names, and records held by one.
+const CHECKPOINT_VERSION: u32 = 25;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()
@@ -1190,12 +1191,15 @@ impl Folder<'_> {
                         }
                         Err(state::Outcome::Fail(f))
                             if frozen
-                                || e.is_law()
+                                // A law entry its signers may make, in a newer format, stops
+                                // this reader: past it the law here would not be the law. Nobody
+                                // signs an enactment: what it turns on was read with its proposal.
+                                || (e.is_law() && (e.is_enactment() || !matches!(f, Failure::NewerFormat(_))))
                                 || e.kind == CombinedLibrary::KIND
                                 || st.as_ref().is_some_and(|s| {
                                     s.is_v1()
-                                        && !(matches!(f, Failure::NewerFormat(_))
-                                            && state::permits_unknown_kind(s, e))
+                                        && !e.is_law()
+                                        && !(matches!(f, Failure::NewerFormat(_)) && state::needs_a_newer_reader(s, e))
                                 })
                                 || st.as_ref().is_some_and(|s| {
                                     s.protocol() != e.protocol() || state::retired_in_v1(s, e)

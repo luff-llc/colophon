@@ -279,6 +279,7 @@ pub(super) fn query_specs(module: &dyn domain::DomainModule) -> Vec<Spec> {
 pub(super) fn kind_operation_specs(kinds: &crate::v05::kinds::Kinds) -> Vec<Spec> {
     kinds
         .iter()
+        .filter(|k| k.readable())
         .map(|k| Spec {
             name: k.name.clone(),
             description: format!(

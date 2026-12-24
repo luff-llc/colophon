@@ -15,6 +15,7 @@ use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::modules::grants::{parse_record_act, record_act, RecordAct};
 use colophon_law::signed::Signable;
+use colophon_law::rules::Answer;
 use colophon_law::{evidence, file, model, Grant, Law, Level, Link, Validator, World};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -23,7 +24,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod handing;
 mod leaving;
+mod ruling;
 mod writing;
+
+pub(crate) use ruling::{may_give_up, LAW_AMEND, LAW_RECOVER, LAW_VETO};
+use ruling::{decided, permitted, Rules};
 pub(crate) use writing::Retained;
 pub use writing::MAX_RETAINED_HEADS;
 
@@ -215,6 +220,9 @@ pub struct Carried {
     /// By key id, the proof of each key in `keys` that does not itself sign the entry
     /// ([`key_statement`]).
     pub proofs: BTreeMap<String, Value>,
+    /// Documents of the rules the laws here name. The entry carries those the library does not
+    /// have yet.
+    pub rules: Vec<Value>,
 }
 
 /// [`signed_body`] for a change that also founds or replaces the laws of accounts this
@@ -268,6 +276,12 @@ pub fn signed_body_with(
     }
     if !carried.proofs.is_empty() {
         fields["proofs"] = json!(carried.proofs);
+    }
+    if let Change::Amend(law) | Change::Propose(law) | Change::ProposeRecovery(law) = change {
+        let laws = std::iter::once(law).chain(carried.accounts.values());
+        if let Some(rules) = state.rules_to_carry(&carried.rules, laws)? {
+            fields["rules"] = rules;
+        }
     }
     fields["keys"] = json!(keys);
     fields["evidence"] = json!(proofs);
@@ -494,12 +508,15 @@ pub(super) struct Constitution {
     /// Whoever went out without a change of law since the last one, and the entry that did it.
     #[serde(default)]
     put_out: BTreeMap<String, u64>,
+    /// Every rule the history carried, for good: what was judged by one is judged again.
+    #[serde(default)]
+    rules: Rules,
 }
 
 const VOTE: &[&str] = &["keys", "evidence", "statement"];
 const CHANGE: &[&str] = &["law", "keys", "evidence", "statement"];
 const CARRIED: &[&str] =
-    &["accounts", "founded", "members", "access", "links", "removed", "retained", "proofs"];
+    &["accounts", "founded", "members", "access", "links", "removed", "retained", "proofs", "rules"];
 /// The operations of a law entry: the fields each has beside the header, and those it may have.
 pub const OPERATIONS: &[(&str, &[&str], &[&str])] = &[
     ("amend", CHANGE, CARRIED),
@@ -552,6 +569,7 @@ impl Constitution {
             owned: BTreeMap::new(),
             left: Vec::new(),
             put_out: BTreeMap::new(),
+            rules: Rules::default(),
         }
     }
 }
@@ -574,9 +592,10 @@ fn member_grant(m: &MemberRecord) -> Grant {
 /// Laws of other libraries verified locally. Only complete, current histories can enter
 /// this snapshot. The target's own law always comes from its state before the candidate.
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
-#[serde(transparent)]
 pub(super) struct LibrarySnapshot {
     accounts: BTreeMap<String, LawFile>,
+    /// The rules those laws name.
+    rules: Rules,
 }
 
 /// A snapshot populated only by verifying library histories.
@@ -590,6 +609,7 @@ impl VerifiedLibraries {
         let objects = super::merged_objects(objects, previous);
         let mut initial = previous.without_checkpoint();
         initial.libraries.accounts.extend(self.0.accounts.clone());
+        initial.libraries.rules.extend(&self.0.rules);
         let v = super::verify_history(&objects, &initial, now_ms);
         require(
             v.stop.is_none() && !v.rollback && previous.stop_floor().is_none(),
@@ -609,6 +629,7 @@ impl VerifiedLibraries {
         self.0
             .accounts
             .insert(id.into(), LawFile(s.standing_law().into_owned()));
+        self.0.rules.extend(&s.constitution.rules);
         Ok(())
     }
 }
@@ -695,13 +716,7 @@ impl State {
 
     /// Permission at the caller's clock, including a law grant's expiry.
     pub fn permits_at(&self, keys: &[String], act: &str, at_ms: i64) -> bool {
-        model::permits_at(
-            &self.world(),
-            model_time(at_ms),
-            keys,
-            self.account().as_str(),
-            act,
-        )
+        self.answer_at(keys, act, at_ms) == Answer::Yes
     }
 
     /// Permission delegated through the named grant at the caller's clock.
@@ -786,7 +801,7 @@ impl State {
     pub(crate) fn controller_may_read(&self, id: &str, at_ms: i64) -> bool {
         let keys = [id.to_owned()];
         self.signer_directory().contains_key(id)
-            && (self.permits_at(&keys, "read", at_ms)
+            && (self.permits_by_keys(&keys, "read", at_ms)
                 || (self.adopted()
                     && model::speaks(&self.world(), &keys, &self.law_in_force().amend)))
     }
@@ -810,7 +825,7 @@ impl State {
                             // An owner who decides with others still syncs alone.
                             // What it may read there is still the law's to say.
                             || (self.controller_in_law(&id)
-                                && self.permits_at(std::slice::from_ref(&id), "read", at_ms))))
+                                && self.permits_by_keys(std::slice::from_ref(&id), "read", at_ms))))
                     // A recovery key reads the history and hands in its change of law, and
                     // nothing more: the records stay closed to it.
                     || ([HISTORY_READ, HOME_WRITE].contains(&purpose) && self.recovery_key(&id)))
@@ -865,9 +880,11 @@ impl State {
             .collect();
         candidates
             .filter(|id| {
-                let keys = std::slice::from_ref(*id);
-                let speakers = colophon_law::exact::Speakers::compute(&world, keys);
-                validators.iter().any(|v| speakers.speaks(keys, v))
+                // With every rule saying yes: a key counts if it may call at some hour.
+                let mut keys = ruling::willing(world.rules());
+                keys.push((*id).clone());
+                let speakers = colophon_law::exact::Speakers::compute(&world, &keys);
+                validators.iter().any(|v| speakers.speaks(&keys, v))
             })
             .collect()
     }
@@ -965,6 +982,31 @@ impl State {
         need: Access,
         at_ms: i64,
     ) -> bool {
+        self.law_answers_records_at(id, namespace, need, at_ms) == Answer::Yes
+    }
+
+    /// The same, as far as this version can tell. No rule has a say in reading.
+    pub(crate) fn law_answers_records_at(
+        &self,
+        id: &str,
+        namespace: &str,
+        need: Access,
+        at_ms: i64,
+    ) -> Answer {
+        self.records_answer(id, namespace, need, |keys, act| match need {
+            Access::Read if self.permits_by_keys(keys, act, at_ms) => Answer::Yes,
+            Access::Read => Answer::No,
+            _ => self.answer_at(keys, act, at_ms),
+        })
+    }
+
+    fn records_answer(
+        &self,
+        id: &str,
+        namespace: &str,
+        need: Access,
+        judge: impl Fn(&[String], &str) -> Answer,
+    ) -> Answer {
         let act = match need {
             Access::Read => RecordAct::Read,
             Access::Propose => RecordAct::Propose,
@@ -976,13 +1018,22 @@ impl State {
             if colophon_law::modules::grants::limited(g)
                 && !g.acts.contains(&record_act(namespace, act))
             {
-                return false;
+                return Answer::No;
             }
         }
         if !self.runs_owned(id) {
-            return true;
+            return Answer::Yes;
         }
-        self.permits_at(&[id.to_owned()], &record_act(namespace, act), at_ms)
+        judge(&[id.to_owned()], &record_act(namespace, act))
+    }
+
+    /// Whether member `id` could write there at some hour, whatever a rule says now.
+    fn could_write(&self, id: &str, namespace: &str, need: Access, at_ms: i64) -> bool {
+        let some_hour = |keys: &[String], act: &str| match self.permits_at_some_hour(keys, act, at_ms) {
+            true => Answer::Yes,
+            false => Answer::No,
+        };
+        self.records_answer(id, namespace, need, some_hour) == Answer::Yes
     }
 
     /// Whether `id` is a key of an account this library founded (an app's or a machine's).
@@ -1110,7 +1161,7 @@ impl State {
                         && next.controller_provisional(id).is_none()
                 }) && ids.iter().any(|id| {
                     next.controller_in_law(id)
-                        && next.permits_at(std::slice::from_ref(id), "vault", at_ms)
+                        && next.permits_by_keys(std::slice::from_ref(id), "vault", at_ms)
                 })
             }),
             "add another owner with a vault slot who can rotate the vault before removing this key",
@@ -1242,7 +1293,7 @@ impl State {
                 return Err(bad_signature("ineligible signers for the entry's rule"));
             }
         }
-        if !self.permits_at(keys, act, at_ms) {
+        if !self.decides_at(keys, act, at_ms)? {
             // More than one voice decides here: say so, for an owner who is one of them.
             if self.adopted() && keys.iter().any(|id| self.controller_in_law(id)) {
                 return Err(bad_signature("the entry's rule is not met: other owners must sign this too"));
@@ -1254,15 +1305,15 @@ impl State {
 
     /// The act a `renew` is judged as. One that gives no more time only seals what the law
     /// already lets the member read, so whoever may start a new key there may do it.
-    pub(crate) fn renew_act(&self, gives_time: bool, keys: &[String], at_ms: i64) -> &'static str {
+    pub(crate) fn renew_act(&self, gives_time: bool, keys: &[String], at_ms: i64) -> Result<&'static str> {
         if !gives_time
             && self.adopted()
-            && !self.permits_at(keys, "renew", at_ms)
-            && self.permits_at(keys, "rekey", at_ms)
+            && !self.decides_at(keys, "renew", at_ms)?
+            && self.decides_at(keys, "rekey", at_ms)?
         {
-            "rekey"
+            Ok("rekey")
         } else {
-            "renew"
+            Ok("renew")
         }
     }
 
@@ -1681,7 +1732,11 @@ impl State {
         let shares = shares_in(&members) || shares_in(&given);
         // Against the keys the change itself brings too: it may wait, and could never take effect.
         let points = next.as_ref().map_or(&self.points, |next| &next.points);
-        let admitted = self.admitted_members(members, entry, points, law.is_some(), admits)?;
+        // A member from a newer format is that only if the signers may let members in at all.
+        let (admitted, unread) = match self.admitted_members(members, entry, points, law.is_some(), admits) {
+            Err(newer @ Failure::NewerFormat(_)) => (Vec::new(), Some(newer)),
+            read => (read?, None),
+        };
         let removed = removed_members(fields.opt_value("removed")?, law.is_some() || ends)?;
         let retained = fields.opt_value("retained")?;
         require(
@@ -1689,6 +1744,7 @@ impl State {
             "only a change of law retains writing",
         )?;
         let access = access_changes(given, law.is_some() || admits)?;
+        let rules = if law.is_some() { fields.opt_value("rules")? } else { None };
         let links = match fields.opt_value("links")? {
             None => Vec::new(),
             Some(Value::Array(proofs)) if law.is_some() && !proofs.is_empty() => proofs,
@@ -1696,6 +1752,7 @@ impl State {
                 return Err(malformed("only a change of law links members, one proof each").into())
             }
         };
+        let brought;
         fields.finish_closed()?;
         if admits {
             require(
@@ -1706,17 +1763,10 @@ impl State {
                 matches!(&statement.what, model::What::Act(act) if ["member.add", "member.access"].contains(&act.as_str())),
                 "expected the act that lets members in",
             )?;
-            require(
-                model::permits_statement(
-                    &world,
-                    model_time(entry.issued),
-                    evidence::DOMAIN,
-                    &signed,
-                    &statement,
-                ),
-                "the signers may not let members in",
-            )
-            .map_err(|refused| bad_signature(refused.detail()))?;
+            permitted(self.answer_statement(&signed, &statement, entry.issued), "the signers may not let members in")?;
+            if let Some(newer) = unread {
+                return Err(newer.into());
+            }
             return Ok(self.admit(entry, &statement, &keys, admitted, access)?);
         }
         if ends {
@@ -1724,17 +1774,7 @@ impl State {
                 directory.len() == self.signer_directory().len(),
                 "ending a member adds no keys",
             )?;
-            require(
-                model::permits_statement(
-                    &world,
-                    model_time(entry.issued),
-                    evidence::DOMAIN,
-                    &signed,
-                    &statement,
-                ),
-                "the signers may not end members",
-            )
-            .map_err(|refused| bad_signature(refused.detail()))?;
+            permitted(self.answer_statement(&signed, &statement, entry.issued), "the signers may not end members")?;
             return Ok(self.end_members(entry, &statement, &removed)?);
         }
         if act {
@@ -1752,17 +1792,11 @@ impl State {
                 "an act cannot add keys",
             )?;
             let received = self.act_time(entry, pending, heads, now_ms)?;
-            if keys.iter().any(|id| self.suspended(id, received))
-                || !model::permits_statement(
-                    &world,
-                    model_time(received),
-                    evidence::DOMAIN,
-                    &signed,
-                    &statement,
-                )
-            {
-                return Err(bad_signature("the recorded act is not permitted").into());
+            let refusal = "the recorded act is not permitted";
+            if keys.iter().any(|id| self.suspended(id, received)) {
+                return Err(bad_signature(refusal).into());
             }
+            permitted(self.answer_statement(&signed, &statement, received), refusal)?;
             return Ok(self.clone());
         }
         let law = match law {
@@ -1798,7 +1832,8 @@ impl State {
                     }
                     file::Reading::Malformed(detail) => return Err(malformed(detail).into()),
                 };
-                if !model::speaks(&visible, &keys, validator) {
+                let door = if recovery { ruling::LAW_RECOVER } else { ruling::LAW_AMEND };
+                if !decided(self.speaks_in(&visible, &keys, door, entry.issued))? {
                     let detail = if recovery {
                         "the signers cannot speak for recovery".to_owned()
                     } else {
@@ -1811,6 +1846,10 @@ impl State {
                         "law language version {version} requires an update"
                     ))
                 })?;
+                if let Some(newer) = unread {
+                    return Err(newer.into());
+                }
+                brought = self.carried_rules(rules.as_ref(), std::iter::once(&*law).chain(founded.values()))?;
                 if proposal.needs_law_recording() && !enact {
                     let preview = self.preview_law(&law, &founded);
                     self.check_writing(&preview, proposal.issued, entry.seq, entry.seq, retained)?;
@@ -1833,6 +1872,7 @@ impl State {
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut next = self.clone();
                     next.prepared = prepared;
+                    next.constitution.rules.extend(&brought);
                     let id = &proposal.env.digest;
                     next.constitution
                         .proposals
@@ -1883,20 +1923,16 @@ impl State {
                     statement.what == model::What::Act("cancel".into()),
                     "expected a cancellation statement",
                 )?;
-                let mut installed = model::cancel(&world.restrict(&statement.seen), &keys, target)
-                    .ok_or_else(|| {
-                        bad_signature("cancellation requires the amend or veto validator")
-                    })?;
-                let law = installed
-                    .accounts
-                    .remove(target)
-                    .ok_or_else(|| malformed("missing installed law"))?;
+                permitted(
+                    self.cancels_in(&world.restrict(&statement.seen), &keys, entry.issued),
+                    "cancellation requires the amend or veto validator",
+                )?;
                 // Cancellation changes only the revision. Descriptors used to verify
                 // the veto signature are not installed.
                 let mut cancelled = self.clone();
                 cancelled.prepared = prepared;
                 // The law as written, with the grants that ended still in it.
-                cancelled.constitution.law.0.revision = law.revision;
+                cancelled.constitution.law.0.revision += 1;
                 cancelled.constitution.proposals.clear();
                 cancelled.constitution.proposal_homes.clear();
                 return Ok(cancelled);
@@ -1954,6 +1990,8 @@ impl State {
             next.keyring = super::keyring::Keyring::parse_kept(raw, 0, false)
                 .map_err(|e| malformed(format!("the keys break the keyring: {}", e.detail())))?;
         }
+        let mut kept = std::mem::take(&mut next.constitution.rules);
+        kept.extend(&brought);
         next.constitution = Constitution {
             law: LawFile(law),
             proposals: BTreeMap::new(),
@@ -1963,6 +2001,7 @@ impl State {
             left: std::mem::take(&mut next.constitution.left),
             // A change signed from here on knows who is out.
             put_out: BTreeMap::new(),
+            rules: kept,
         };
         let ended = next.install_owned(&founded);
         next.keep_ended(self, proposal.seq);
@@ -2530,6 +2569,10 @@ impl State {
                 law.amend == Validator::Account(target.to_owned(), Level::Amend)
                     && law.recovery == Validator::Nobody,
                 "an owned account is amended only by its library",
+            )?;
+            require(
+                self.constitution.owned.get(&id).is_none_or(|law| law.0.can_change()),
+                "an owned law at its last revision",
             )?;
             if self.is_v1() {
                 let new = !self.constitution.owned.contains_key(&id);

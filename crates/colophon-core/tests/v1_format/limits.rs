@@ -125,7 +125,9 @@ pub fn founding(format: &Value) -> Vec<u8> {
     let rates = format["founding"]["rate"].as_object().unwrap().iter().flat_map(|(who, limits)| {
         limits.as_object().unwrap().iter().map(move |(f, r)| (format!("/rate/{who}/{f}"), r))
     });
-    for (field, range) in ranges.chain(rates) {
+    // Sorted here, so that the file is the same however serde_json was built.
+    let every: std::collections::BTreeMap<_, _> = ranges.chain(rates).collect();
+    for (field, range) in every {
         let [least, most] = [0, 1].map(|i| range[i].as_u64().unwrap());
         let at = format!("/keyring/policy{field}");
         add(&format!("{field} at its least"), &edit(&at, json!(least)), &*A, "ok");

@@ -14,6 +14,7 @@ use crate::v05::signature::{
 };
 use crate::v05::terms::{valid_namespace, Access, RecordsEntry, Terms};
 use crate::v05::{bad_signature, malformed, Failure, Result};
+use colophon_law::rules::Answer;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -494,7 +495,7 @@ impl State {
                     || self.controller_provisional(id).is_some()
                     || self.suspended(id, issued)
             })
-            || !colophon_law::model::speaks(&self.world(), signers, &self.law_in_force().amend)
+            || !self.may_combine(signers, issued)?
         {
             return Err(bad_signature(
                 "the left library's amend rule must sign the successor",
@@ -2805,10 +2806,11 @@ const KINDS: [&str; 18] = [
     "namespace.add.v2", "kind.update", "member.link", "keyring", "vault", "activate", "vetoed", "final", "suspend",
 ];
 
-/// Whether an entry is of a kind this version does not have, and by signers the law lets make it,
-/// so that a later version may have read it. In a 1.0 library nothing else asks for a newer one:
-/// the marker says which fields the known kinds have.
-pub(super) fn permits_unknown_kind(s: &State, e: &Entry) -> bool {
+/// Whether a later version may read an entry this one cannot: it is of a kind this version does
+/// not have, and by signers the law may let make it, or whether they may turns on a rule this
+/// version cannot run. In a 1.0 library nothing else asks for a newer one: the marker says which
+/// fields the known kinds have.
+pub(super) fn needs_a_newer_reader(s: &State, e: &Entry) -> bool {
     let signed = |sig: &SigItem| {
         s.signer_directory().get(&sig.signer).is_some_and(|c| {
             let rule = s.immediate_signature_rule(&e.kind);
@@ -2817,11 +2819,14 @@ pub(super) fn permits_unknown_kind(s: &State, e: &Entry) -> bool {
                 .is_ok_and(|checked| checked == Checked::Verified)
         })
     };
-    !KINDS.contains(&e.kind.as_str())
-        && e.kind != CombinedLibrary::KIND
+    let known = KINDS.contains(&e.kind.as_str());
+    // More shares for a member are sent by whoever may do either.
+    let acts: &[&str] = if e.kind == "renew" { &["renew", "rekey"] } else { &[&e.kind] };
+    let answers = || acts.iter().map(|act| s.answer_at(&e.env.signer_ids(), act, e.issued));
+    e.kind != CombinedLibrary::KIND
         && e.env.primary.is_some()
         && e.env.primary.iter().chain(&e.env.cosignatures).all(signed)
-        && s.permits_at(&e.env.signer_ids(), &e.kind, e.issued)
+        && answers().any(|answer| answer == Answer::Unknown || (!known && answer == Answer::Yes))
 }
 
 /// Whether a rejected body has an authenticated current signer. Used only to
@@ -2953,7 +2958,9 @@ pub(super) fn retired_in_v1(s: &State, e: &Entry) -> bool {
 fn check_issued<T>(s: &State, e: &Entry, result: Step<T>, now_ms: i64) -> Step<T> {
     let stands = match &result {
         Ok(_) => true,
-        Err(Outcome::Fail(Failure::NewerFormat(_))) => !s.is_v1() || permits_unknown_kind(s, e),
+        Err(Outcome::Fail(Failure::NewerFormat(_))) => {
+            !s.is_v1() || e.is_law() || needs_a_newer_reader(s, e)
+        }
         Err(_) => false,
     };
     if stands && e.issued > now_ms.saturating_add(60 * SEC) {
@@ -2977,9 +2984,10 @@ pub(crate) fn apply(
                 e.seq != 2 || s.namespaces.is_empty(),
                 "seq 2 must introduce epochs",
             )?;
-            let mut n = s.apply_law(e, pending, heads, now_ms)?;
-            charge_rate(&mut n, e, true)?;
-            Ok(n)
+            s.apply_law(e, pending, heads, now_ms).and_then(|mut n| {
+                charge_rate(&mut n, e, true)?;
+                Ok(n)
+            })
         }
         "activate" => activate(s, e, now_ms),
         "vetoed" => vetoed(s, e),
@@ -3634,7 +3642,7 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
         },
         suspended_ok: false,
     };
-    let ok = (!s.adopted() || s.permits_at(std::slice::from_ref(&e.by), "vault", e.issued))
+    let ok = (!s.adopted() || s.decides_at(std::slice::from_ref(&e.by), "vault", e.issued)?)
         && s.current_principal(&e.by, claim, e.issued).is_ok()
         // In a 1.0 library the law alone says who may, however late the key came.
         && s.retiring
@@ -3955,7 +3963,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
         s.check_combined_signers(&signers, e.issued)?;
     } else if e.kind != "keyring" || s.adopted() {
         let act = match e.kind.as_str() {
-            "renew" => s.renew_act(v.get("expires").is_some(), &signers, e.issued),
+            "renew" => s.renew_act(v.get("expires").is_some(), &signers, e.issued)?,
             kind => kind,
         };
         s.check_immediate_votes(act, &signers, e.issued)?;
@@ -4032,10 +4040,10 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
-            let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued);
+            let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued)?;
             // Shares are sealed by who has the key, to who may read with it.
             if act == "rekey" || (s.is_v1() && r.expires_ms.is_none()) {
-                let alone = |id: &String| s.permits_at(std::slice::from_ref(id), "read", e.issued);
+                let alone = |id: &String| s.permits_by_keys(std::slice::from_ref(id), "read", e.issued);
                 if s.is_v1() && !signers.iter().any(alone) {
                     return Err(bad_signature(
                         "renew: an owner alone seals only what both may read",
@@ -4043,7 +4051,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     .into());
                 }
                 crate::v05::require(
-                    s.permits_at(&signers, "read", e.issued)
+                    s.permits_by_keys(&signers, "read", e.issued)
                         && r.shares.iter().all(|share| {
                             s.law_allows_records_at(
                                 &r.member,

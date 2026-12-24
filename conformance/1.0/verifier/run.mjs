@@ -2,9 +2,10 @@
 //   node conformance/1.0/verifier/run.mjs
 //   node conformance/1.0/verifier/run.mjs FILE    # cases another program made, one on each line
 import { EPOCH, openEpoch } from "./epochs.mjs";
+import { KIND } from "./kinds.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { KINDS, NotRead, memberGranted, readBatch, readWritten, sha, verify, POLICY, RATE, founds } from "./history.mjs";
+import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RULE, sha, verify, POLICY, RATE, founds } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -40,6 +41,55 @@ for (const line of readFileSync(at(`${model}vectors.jsonl`), "utf8").split("\n")
 if (judged === 0) wrong.push("no law vector was judged");
 console.log(`law: ${judged} reference answers judged; ${passed} of kinds this reader does not answer`);
 
+// ---- what installed rules change ---------------------------------------------------------------
+const ruled = Object.fromEntries(Object.entries(json(`${model}rules-worlds.json`).worlds)
+  .map(([name, w]) => [name, Object.fromEntries(Object.entries(w).map(([id, l]) => [id, law.readLaw(l)]))]));
+const settled = (v, w, holds) => {
+  const said = new Map();
+  // One answered twice is unknown, and so is everything at a time no file can hold.
+  for (const s of v.says) said.set(law.voiceOf(s), said.has(law.voiceOf(s)) ? "unknown" : s.says);
+  if (v.now !== undefined && !Number.isSafeInteger(v.now)) return "unknown";
+  return law.settle(Object.values(w).flatMap(law.rulesIn), (r) => said.get(law.voiceOf(r)) ?? "unknown",
+    (rules) => holds([...v.keys.filter(law.isKey), ...rules]));
+};
+const ruledAnswers = {
+  ruled: (v, w) => settled(v, w, (keys) => law.permits(w, keys, v.target, v.act, v.now)),
+  ruledAmend: (v, w) => settled(v, w, (keys) => !!w[v.target] && law.speaks(w, keys, w[v.target].amend)),
+};
+/** The names in a JSON text, and those left once it is parsed: a name given twice is there once. */
+const written = (text) => text.match(/"(?:[^"\\]|\\.)*"(\s*:)?/g)?.filter((s) => s.endsWith(":")).length ?? 0;
+const kept = (v) => (v === null || typeof v !== "object" ? 0
+  : Object.values(v).reduce((n, x) => n + kept(x), Array.isArray(v) ? 0 : Object.keys(v).length));
+const reading = (text) => {
+  try {
+    // No name is written with an escape, even one that needs none.
+    if (text.match(/"(?:[^"\\]|\\.)*"\s*:/g)?.some((s) => s.includes("\\"))) return "malformed";
+    if (written(text) !== kept(JSON.parse(text))) return "malformed";
+    law.readLaw(JSON.parse(text));
+    return "law";
+  } catch (error) {
+    if (error instanceof law.Refused && error.code === "newerFormat") return "update";
+    if (error instanceof law.Refused || error instanceof SyntaxError) return "malformed";
+    throw error;
+  }
+};
+let asked = 0;
+let [drawn, read] = [undefined, 0]; // the laws the lines after them are about, and the texts read
+for (const file of ["rules.jsonl", "attack.jsonl"])
+  for (const line of readFileSync(at(`${model}${file}`), "utf8").split("\n")) {
+    const v = line && JSON.parse(line);
+    if (v?.kind === "laws") drawn = Object.fromEntries(Object.entries(v.laws).map(([id, l]) => [id, law.readLaw(l)]));
+    if (v?.kind === "lawread") {
+      read += 1;
+      expectSame(line.slice(0, 200), reading(v.text), v.expect);
+    }
+    if (!ruledAnswers[v?.kind]) continue;
+    asked += 1;
+    expectSame(line.slice(0, 200), ruledAnswers[v.kind](v, v.world ? ruled[v.world] : drawn), v.expect);
+  }
+if (asked === 0) wrong.push("no answer about a rule was judged");
+console.log(`rules: ${asked} reference answers judged, ${read} texts of laws read`);
+
 // ---- the signed cases -------------------------------------------------------------------------
 /** What this reader answers to a case, compared with what the case says. */
 function judge(file, c, unread) {
@@ -59,11 +109,13 @@ function judge(file, c, unread) {
       lawDigest: sha(law.canonical(s.law)),
       waiting: [...s.proposals.keys()].sort(),
       owned: s.owned,
+      newerKinds: Object.keys(s.newerKinds).length > 0 ? s.newerKinds : undefined,
       epochs: Object.keys(s.epochs).length > 0 ? s.epochs : undefined,
       readers: c.expect.readers?.map((q) => ({ ...q, opens: openEpoch(s, q) !== undefined })),
       members: [...s.members.keys()].filter((id) => memberGranted(s, v.world, id, s.issued)).sort(),
       answers: c.expect.answers.map((q) => ({
-        ...q, allowed: law.permits(v.world, q.keys, s.library, q.act, Math.floor(Date.parse(q.at) / 1000)),
+        ...q, allowed: { yes: true, no: false, unknown: "cannot tell" }[answer(s, v.world, q.act, s.library, Date.parse(q.at),
+          (rules) => law.permits(v.world, [...q.keys, ...rules], s.library, q.act, Math.floor(Date.parse(q.at) / 1000)))],
       })),
     };
   } catch (error) {
@@ -112,6 +164,13 @@ for (const file of cases) {
 }
 const shapes = Object.fromEntries(Object.entries(json("../format.json").statement.shapes));
 expectSame("the statement shapes listed", law.STATEMENTS, shapes);
+const { header, operations } = json("../format.json").lawEntry;
+expectSame("the fields every law entry has", [...HEADER, "revision", "operation"], header);
+for (const [name, { required, optional }] of Object.entries(operations))
+  expectSame(`the fields of ${name} listed`, OPERATIONS[name]?.map((l) => [...l].sort()), [required, optional].map((l) => [...l].sort()));
+expectSame("the operations listed", Object.keys(OPERATIONS).sort(), Object.keys(operations).sort());
+expectSame("what is said of rules", RULE, json("../format.json").rule);
+expectSame("the fields of a kind listed", KIND, json("../format.json").kind);
 expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch);
 expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");

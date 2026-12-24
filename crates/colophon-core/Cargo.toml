@@ -6,8 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["parallel"]
+default = ["parallel", "rules"]
 parallel = []
+# Run the rules an account installs. A home without it keeps out what turns on one, and an app
+# without it stops there, so everything shipped has it.
+rules = ["colophon-law/cedar"]
 # Per-thread counts of history verifications and recording-entry builds, for tests that bound
 # work by counting (v05::history::work). Off in every shipped build.
 work-counters = []
@@ -32,7 +35,7 @@ unicode-normalization = "=0.1.26"
 
 [dev-dependencies]
 # The history differential tests use fixtures wired to the normal library's module registry.
-colophon-core = { path = ".", default-features = false, features = ["v5-writers"] }
+colophon-core = { path = ".", default-features = false, features = ["rules", "v5-writers"] }
 colophon-books = { path = "../colophon-books", default-features = false }
 colophon-listening = { path = "../colophon-listening", default-features = false }
 colophon-notes = { path = "../colophon-notes", default-features = false }

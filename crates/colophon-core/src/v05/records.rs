@@ -47,6 +47,7 @@ use super::signature::RawEnvelope;
 use super::terms::{valid_namespace, Access};
 use super::vault::{EcdhOutput, SealedBox, VaultPublic, VaultSeed};
 use super::{bad_signature, malformed, require, Failure, Reason, Result, Unknown};
+use colophon_law::rules::Answer;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -862,7 +863,7 @@ impl RecordAuthority {
                         continue;
                     };
                     for (rid, sb) in seals {
-                        if let Ok(sb) = serde_json::from_value::<SealedBox>(sb.clone()) {
+                        if let Ok(sb) = super::encoding::from_signed::<SealedBox>(sb) {
                             // Every one is kept: a later share repairs a bad one, and
                             // never takes the place of a good one.
                             let held = recipients.entry(rid.clone()).or_default();
@@ -1006,6 +1007,21 @@ impl RecordAuthority {
         };
         (changed_kinds && document(acked) != document(header.authority))
             || (restricted && admit_opened(&plaintext, grant, &member.terms) != Admission::Admitted)
+    }
+    /// Whether an opened record, or one an import batch carries, is of a kind whose document at
+    /// the authority it cites is written in a later language than this reader knows.
+    pub(crate) fn of_newer_kind(&self, namespace: &str, cited: u64, plaintext: &Value) -> bool {
+        let newer = |record: &Value| {
+            record["kind"]
+                .as_str()
+                .and_then(|kind| self.state.kind_at(namespace, kind, cited))
+                .is_some_and(|kind| !kind.readable())
+        };
+        newer(plaintext)
+            || (plaintext["kind"] == crate::imports::BATCH_KIND
+                && plaintext["payload"]["children"]
+                    .as_array()
+                    .is_some_and(|children| children.iter().any(newer)))
     }
     /// Whether the verified prefix is writable. Unauthenticated suffix diagnostics do not
     /// block a write. A held entry is `unavailable` and a fork is `refused:fork`.
@@ -1862,15 +1878,22 @@ fn judge_candidate(
     // For a continuing member the law checked at the cited interval applies. What a change
     // of law said is kept stays, also where that change left its grant and made it hold
     // nothing: with another holder, out of its reach, or at the level only owners have.
-    if interval == Some(Retained::Lost)
-        || (member.revoked_seq.is_none()
-            && interval.is_none()
-            && !(auth.state().member_granted_at(&hd.author, false, hd.created.1)
-                && auth
-                    .state()
-                    .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1)))
-    {
-        j.outcome = Outcome::Refused("notGranted");
+    let state = auth.state();
+    let allowed = if interval == Some(Retained::Lost) {
+        Answer::No
+    } else if member.revoked_seq.is_some() || interval.is_some() {
+        Answer::Yes
+    } else if state.member_granted_at(&hd.author, false, hd.created.1) {
+        state.law_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
+    } else {
+        Answer::No
+    };
+    if allowed != Answer::Yes {
+        // A record that turns on a rule this version cannot run is held alone.
+        j.outcome = match allowed {
+            Answer::Unknown => Outcome::NewerFormat,
+            _ => Outcome::Refused("notGranted"),
+        };
         return j;
     }
     let entry = member.record_entry_at(&hd.namespace, hd.authority);
@@ -1997,6 +2020,14 @@ fn judge_candidate(
                             let scope = match entry {
                                 Some(e) => admit_opened(&pt, e, &member.terms),
                                 None => Admission::Refused(Reason::NotGranted),
+                            };
+                            let scope = match scope {
+                                Admission::Admitted
+                                    if auth.of_newer_kind(&hd.namespace, hd.authority, &pt) =>
+                                {
+                                    Admission::NewerFormat
+                                }
+                                scope => scope,
                             };
                             match scope {
                                 Admission::Refused(r) => {
@@ -3278,7 +3309,7 @@ impl Outcome {
                     .map_or_else(|| malformed(*r), |x| Failure::Refused(*x)),
             ),
             Self::Held(w) => Some(Failure::Unavailable(format!("held: {w}"))),
-            Self::NewerFormat => Some(Failure::NewerFormat("unknown condition operator".into())),
+            Self::NewerFormat => Some(Failure::NewerFormat("a condition or a kind this version does not know".into())),
             Self::Invalid(c) => Some(malformed(c.clone())),
         }
     }

@@ -4633,15 +4633,26 @@ fn kinds_v2_read(account: &Account) -> Value {
 }
 
 fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRecord {
+    let objects = f.account.objects().clone();
+    kinds_v2_sign_kind(f, &objects, member, "task", payload)
+}
+
+fn kinds_v2_sign_kind(
+    f: &mut Fixture,
+    objects: &Objects,
+    member: &str,
+    kind: &str,
+    payload: Value,
+) -> HeldRecord {
     let now = f.account.now_ms();
-    let auth = RecordAuthority::from_objects(f.account.objects(), now).unwrap();
+    let auth = RecordAuthority::from_objects(objects, now).unwrap();
     let request = auth.epoch_seal_request("work", 1, member).unwrap();
     let dh = f.host.ids[member].agree(&request.enc).unwrap();
     let mut keys = EpochKeys::new();
     keys.insert(auth.open_epoch("work", 1, member, &dh).unwrap())
         .unwrap();
     let prepared = prepare_operation(
-        f.account.objects(),
+        objects,
         f.account.records(),
         &keys,
         now,
@@ -4649,7 +4660,7 @@ fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRe
             namespace: "work",
             author: member,
             level: Level::Write,
-            kind: "task",
+            kind,
             payload,
             clock: None,
         },
@@ -4909,6 +4920,82 @@ fn kind_update_adds_a_kind_the_namespace_does_not_declare_yet() {
         json!({"outcome": "pass"}),
         "{read}"
     );
+}
+
+#[test]
+fn a_kind_in_a_later_language_holds_only_its_own_records() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    kinds_v2_declare(&mut f, vec![]);
+    let member = f.host.identity(32);
+    let terms = ns_terms("work", "write");
+    admit(&mut f, &member, "Writer", "device", terms.clone(), terms);
+    let home_id = appoint_home(&mut f);
+    let home =
+        colophon_core::v05::history::home::HomeState::new(home_id, f.account.objects(), vec![], T0)
+            .unwrap();
+    let later = json!({"name": "tally", "version": 1, "language": 2, "merge": "counter"});
+    // This version writes no such document, and a home that can't judge it doesn't record it.
+    assert!(matches!(
+        f.account.begin_update_kind("work", later.clone(), &[f.d.clone()]),
+        Err(Failure::Malformed(_))
+    ));
+    let plain = json!({"name": "tally", "version": 1, "merge": "append", "maxBytes": 200,
+                       "required": ["n"], "fields": {"n": {"type": "integer"}}});
+    let update = f.account.begin_update_kind("work", plain, &[f.d.clone()]).unwrap();
+    let mut body: Value = serde_json::from_slice(update.steps()[0].body()).unwrap();
+    let sign = |f: &Fixture, body: &Value| {
+        let bytes = canonical(body).unwrap();
+        let signature = f.host.ids[&f.d].sign(&bytes);
+        canonical(&json!({"body": b64(&bytes), "signature": b64(&signature)})).unwrap()
+    };
+    // A later version, which can read the kind, writes a record of it.
+    let mut readable = f.account.objects().clone();
+    readable.entries.push(sign(&f, &body));
+    let tally = kinds_v2_sign_kind(&mut f, &readable, &member, "tally", json!({"n": 1}));
+    body["document"] = later;
+    let entry = sign(&f, &body);
+    let refused = colophon_core::v05::history::home::admit(
+        &home,
+        &entry,
+        &colophon_core::v05::write::format_date(T0),
+    );
+    assert!(
+        matches!(
+            refused.result,
+            Err(colophon_core::v05::history::home::Refusal::UnreadableEntry { .. })
+        ),
+        "{:?}",
+        refused.result
+    );
+    // A reader takes the entry and passes over that kind alone.
+    let now = f.account.now_ms();
+    f.account
+        .merge(
+            Incoming {
+                objects: Objects { entries: vec![entry], ..Default::default() },
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(f.account.declared_namespaces()[1]["kinds"][0]["name"], "tally");
+    kinds_v2_merge(&mut f, tally);
+    let task = kinds_v2_sign_anyway(&mut f, &member, json!({"id": "x", "status": "open"}));
+    kinds_v2_merge(&mut f, task);
+    let view = match f.account.view("work").unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    let held: Vec<_> = view.held.iter().map(|r| r.reason.as_str()).collect();
+    assert_eq!((held, view.refused.len()), (vec!["newerFormat"], 0));
+    let read = kinds_v2_read(&f.account);
+    assert_eq!(read["records"]["task"][0]["id"], "x", "{read}");
+    assert_eq!(read["invalid"], 0, "{read}");
+    let session = member_session(&f, &member);
+    assert!(session
+        .begin_write("work", "tally", json!({"n": 1}), Level::Write, f.host.fresh())
+        .is_err());
 }
 
 #[test]
