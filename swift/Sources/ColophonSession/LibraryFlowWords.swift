@@ -166,7 +166,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         let library = waiting.keptLibraryLabel ?? "your library"
         if let declined = waiting.declined {
             return ("Not let in \(Self.onDay(declined, now: now))",
-                    ["A device that has \(library) chose Don’t Allow. If that was a mistake, ask again and allow the new request there. Or start over"
+                    ["A device that has \(library) didn’t let \(thisDevice) in. If that was a mistake, ask again and allow the new request there. Or start over"
                      + (waiting.putsBackLibrary ? " with the library \(thisDevice) had before." : " with a new library on \(thisDevice).")])
         }
         if waiting.hasEnded {
@@ -183,6 +183,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if waiting.approvers.isEmpty {
             lines.append("If you made \(library) with the colophon command on a computer, copy the request and run colophon approve with it there.")
         }
+        if let check = waiting.check {
+            lines.append("\(capitalThisDevice) is \(check). If your other device shows anything else, don’t allow it there.")
+        }
         if let ends = waiting.ends { lines.append("This request ends \(Self.when(ends, now: now)).") }
         return ("Bring your library here", lines)
     }
@@ -197,6 +200,12 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     /// The waiting line while the library's home can't be reached.
     public var waitingOffline: String { "Not online. \(capitalThisDevice) keeps asking when it’s back." }
+    /// The person who lets a device in compares what both devices show (`DeviceAsking.check`, `WaitingForDevice.check`).
+    public enum Check {
+        public static let title = "Do both devices show this?"
+        public static let match = "They Match"
+        public static let differ = "They Don’t Match"
+    }
     public enum Waiting {
         public static let stopAsking = "Stop Asking"
         public static let askAgain = "Ask Again"
@@ -368,6 +377,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
             }
         case .joinStopped(let restored):
             return restored ? "Stopped asking. Your library on \(thisDevice) is back as it was." : "Stopped asking. \(appName) started a new library on \(thisDevice)."
+        case .checkNotCompared(let name):
+            return "Not let in yet. First check that “\(name)” shows the same as \(thisDevice)."
+        case .checkTooLate(let name):
+            return "“\(name)” wasn’t let in: more than 10 minutes passed. Choose Let a Device In and start again."
+        case .checkDiffered(let name, let kind):
+            return "“\(name)” wasn’t let in: the two devices didn’t show the same. Don’t let it in if it asks again this way. Scan the code on the other device with this camera instead. If it showed nothing to compare, "
+                + (kind == .agent ? "update the colophon command there and ask again." : "update it and ask again.")
         case .letInNotSent(let name):
             return "Allowed. \(name) gets its access once \(thisDevice) is online and syncs."
         case .letInWithLess(let name, let sent):
@@ -740,6 +756,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
             lines.append("It asks for nothing in your library.")
         }
         if let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
+        if asking.comparesCheck, let check = asking.check {
+            lines.append("“\(asking.name)” must show \(check). Look at it there, and let it in only if it shows the same.")
+            if asking.kind != .device {
+                lines.append(asking.kind == .agent ? "If it shows nothing to compare, update the colophon command where it runs, then ask again."
+                                                   : "If it shows nothing to compare, update it, then ask again.")
+            }
+        }
         return ("Let “\(asking.name)” in?", lines)
     }
     private static func service(_ terms: ServiceTerms) -> String {
@@ -758,6 +781,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .keyRequest: LetIn.keyRequest
         case .ended(let at): "That request ended \(Self.when(at, now: now)). On the other device, choose Ask Again for a new code."
         case .codeNotFound: "No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes."
+        case .comparingAnother: "Another request is being checked on this device. Finish that one first, or try again in 10 minutes."
+        case .tooManyTries: "Too many requests were read here and not confirmed. Try again in an hour."
         case .cannotReachHome: "Couldn’t reach your library’s home to look up that code. Check that you’re online, then try again."
         }
     }

@@ -153,7 +153,8 @@ device starts (`existing_receive_commitment`, `existing_scan_qr`, `scan_request`
   generation recorded beside it as `floor` (0 when none). Missing bytes with a floor, an edited or foreign
   ledger, another device key, or a generation below the floor open as a spent budget.
   `PairingFailureLimiter.fresh()` is an in-memory ledger (tests; a device's own request). `is_live(now_ms)`
-  and `may_start(now_ms)` answer without changing anything.
+  and `may_start(now_ms)` answer without changing anything. `end_live(now_ms)` ends the live ceremony, still counted: only
+  for a host that knows nobody holds it any more, such as an app that was closed during one.
 - **Every instance over one store.** One limiter object coordinates only itself. The session layers take a lock that
   every instance sharing the private store takes (Swift: `flock` on `pairing-ledger.lock`; Kotlin: `FileChannel.lock` on
   it, behind a JVM-wide monitor; JavaScript: a Web Lock, or a process-wide lock where the platform has none), reload the

@@ -254,6 +254,7 @@ NowPlayingCore.state_json
 NowPlayingCore.stream
 NowPlayingCore.tick
 NowPlayingCore.update
+PairingFailureLimiter.end_live
 PairingFailureLimiter.fresh
 PairingFailureLimiter.generation
 PairingFailureLimiter.is_live

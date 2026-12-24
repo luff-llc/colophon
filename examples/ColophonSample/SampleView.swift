@@ -58,6 +58,10 @@ struct SampleView: View {
                 VStack {
                     Text(words.waiting(request).title).font(.headline)
                     Text("Send this device’s request to the library owner. Check again after they approve it.")
+                    if let check = request.check {
+                        Text(check).font(.title3.monospaced()).textSelection(.enabled)
+                        Text("If the owner’s device shows a check for this request, it must be this one.")
+                    }
                     ShareLink("Share Request", item: request.code)
                     ScrollView { Text(request.code).font(.caption.monospaced()).textSelection(.enabled) }
                     Button("Check Again") { Task { await flow.checkAgain() } }

@@ -348,11 +348,12 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     public var namespaces: [String] { records.map(\.namespace) }
     /// The access it asks for: read, plus write when any record entry asks for it.
     public var access: [AccessKind] { writeNamespaces.isEmpty ? [.read] : [.read, .write] }
-    var writeNamespaces: [String] { records.filter { $0.access == "write" }.map(\.namespace) }
+    /// The namespaces it asks to change.
+    public var writeNamespaces: [String] { records.filter { $0.access == "write" }.map(\.namespace) }
     /// The namespaces it asks to suggest changes to (`propose` access, spec §11.6): its changes wait for a person.
-    var proposeNamespaces: [String] { records.filter { $0.access == "propose" }.map(\.namespace) }
+    public var proposeNamespaces: [String] { records.filter { $0.access == "propose" }.map(\.namespace) }
     /// The end the request itself asks for (`terms.expires`), if any.
-    var requestedEnd: Date? {
+    public var requestedEnd: Date? {
         guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
               let text = object["expires"] as? String else { return nil }
         return try? Date(text, strategy: .iso8601)
@@ -396,6 +397,17 @@ public struct ApprovalStart: @unchecked Sendable {
 public struct ScannedRequest: @unchecked Sendable {
     public let request: AccessRequest
     public let pairing: AccountPairing
+}
+
+/// A request that came another way than this device's camera: through a home, a message or the clipboard
+/// (`ColophonSession.relayedRequest(_:)`). Its pairing approves nothing until the person has compared `check` with what
+/// the asking device shows of its own request (`accountRequestCheck(request:)`) and `ColophonSession.confirmPairing(_:)`
+/// ran; when they differ, `ColophonSession.rejectPairing(_:)`. Nothing is stored for it.
+public struct RelayedRequest: @unchecked Sendable {
+    public let request: AccessRequest
+    public let pairing: AccountPairing
+    /// Twelve characters in three groups, such as `K7QF 9M2T XC4D`.
+    public let check: String
 }
 
 /// A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect

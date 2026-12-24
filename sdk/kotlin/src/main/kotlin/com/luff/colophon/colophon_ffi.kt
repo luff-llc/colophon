@@ -1329,6 +1329,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountpairing_stage(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_end_live(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_generation(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_is_live(
@@ -2052,6 +2054,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_constructor_pairingfailurelimiter_open(`sealed`: RustBuffer.ByValue,`deviceKey`: RustBuffer.ByValue,`account`: RustBuffer.ByValue,`floor`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_pairingfailurelimiter_end_live(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_pairingfailurelimiter_generation(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_pairingfailurelimiter_is_live(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -3233,6 +3237,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountpairing_stage() and 0xFFFF) != 51135) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_end_live() and 0xFFFF) != 49290) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_generation() and 0xFFFF) != 25863) {
@@ -12809,6 +12816,12 @@ public object FfiConverterTypeNowPlayingCore: FfiConverter<NowPlayingCore, Long>
 public interface PairingFailureLimiterInterface {
     
     /**
+     * End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+     * it was closed). It stays counted, like any session that ended without a confirmation.
+     */
+    fun `endLive`(`nowMs`: kotlin.Long)
+    
+    /**
      * The ledger's generation, raised by every change: record it beside the sealed ledger.
      */
     fun `generation`(): kotlin.ULong
@@ -12938,6 +12951,24 @@ open class PairingFailureLimiter: Disposable, AutoCloseable, PairingFailureLimit
             UniffiLib.uniffi_colophon_ffi_fn_clone_pairingfailurelimiter(handle, status)
         }
     }
+
+    
+    /**
+     * End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+     * it was closed). It stays counted, like any session that ended without a confirmation.
+     */
+    @Throws(AccountException::class)override fun `endLive`(`nowMs`: kotlin.Long)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_pairingfailurelimiter_end_live(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    
+    
 
     
     /**

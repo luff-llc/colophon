@@ -252,7 +252,11 @@ import os
     /// (`library.devices`). A choice the libraries can't keep yet (the namespace isn't declared, or the device wasn't
     /// let in with it) also waits in a file on this device (`unkeptFile`) until one can.
     @ObservationIgnored private var heldDecisions: [String: PairDecisions] = [:]
-    var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
+    var pendingApproval: (asking: DeviceAsking, request: AccessRequest, pairing: AccountPairing, context: UUID)?
+    /// When the request under review was read.
+    var reviewStarted = Date.distantPast
+    /// The review the person last ended with They Don't Match or Don't Allow.
+    var turnedAway: UUID?
     public internal(set) var waitingRequests: [LibraryJoinRequest] = []
     public internal(set) var anotherDevice: AnotherDeviceCode?
     public internal(set) var awaitingCodeFrom: String?
@@ -1395,6 +1399,7 @@ import os
                 // Catch-up right before the switch: the app stops writing to its earlier library, and whatever it
                 // wrote during the copy comes in too. Copying is by operation, so only new ones are added.
                 let earlier = session?.libraryID == pair.source ? session : nil
+                if let earlier { await dropApproval(in: earlier) }
                 await earlier?.lock()
                 do {
                     await source.refresh()
@@ -1986,6 +1991,7 @@ import os
             address = listedAddress
         }
         if let previous = session, previous !== candidate {
+            await dropApproval(in: previous)
             previous.stopSync()
             await previous.lock()
         }
@@ -2319,6 +2325,7 @@ import os
         } catch { app = previous; throw error }
         // The library the app worked on until now stops here: one working library per app per device.
         if let earlier, earlier !== session {
+            await dropApproval(in: earlier)
             earlier.stopSync()
             await earlier.lock()
         }
@@ -3694,6 +3701,7 @@ import os
         if let replacing, let old = replacing.libraryID {
             // Everything that could be refused has been checked: only now does the device's own library step aside.
             guard replacing === session, replacing.homes.isEmpty else { throw SessionError.destinationChanged }
+            await dropApproval(in: replacing)
             await replacing.lock()
             let keychain = app.keychain
             do {
@@ -3799,6 +3807,7 @@ import os
             // A saved note from an earlier address join that failed without a put-back would otherwise promise one here.
             note.joiningInsteadOf = nil
             try app.keychain.selectSuccessor(note, replacing: from)
+            await dropApproval(in: source)
             await source.lock()
             app = kept
             session = nil
@@ -3817,7 +3826,8 @@ import os
     public internal(set) var letInProblem: LetInProblem?
 
     /// Devices asking to open this library right now (an iPad after the records moved here): the key's device shows
-    /// the prompt without being asked. Each `code` goes to `read(code:)`, then `allow` or `refuse`.
+    /// the prompt without being asked. Once the person answers it, its `code` goes to `read(code:from:)` with `.relayed`:
+    /// never by itself, as each one read counts toward five an hour.
     public var devicesAsking: [LibraryDeviceRequest] {
         guard allowsDeviceLibraryActions, let session, canChangeKeys else { return [] }
         return session.requests.filter { $0.kind == .device }.map {
@@ -3930,6 +3940,7 @@ import os
                     throw SessionError.destinationChanged
                 }
             }
+            if let leaving { await dropApproval(in: leaving) }
             let push = await leaving?.forgetPush()
             await leaving?.lock()
             // A library this device selected but never received holds nothing to keep aside.

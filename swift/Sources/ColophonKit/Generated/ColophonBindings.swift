@@ -6729,6 +6729,12 @@ public func FfiConverterTypeNowPlayingCore_lower(_ value: NowPlayingCore) -> UIn
 public protocol PairingFailureLimiterProtocol: AnyObject, Sendable {
     
     /**
+     * End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+     * it was closed). It stays counted, like any session that ended without a confirmation.
+     */
+    func endLive(nowMs: Int64) throws 
+    
+    /**
      * The ledger's generation, raised by every change: record it beside the sealed ledger.
      */
     func generation() throws  -> UInt64
@@ -6836,6 +6842,19 @@ public static func `open`(sealed: Data, deviceKey: Data, account: String, floor:
 }
     
 
+    
+    /**
+     * End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+     * it was closed). It stays counted, like any session that ended without a confirmation.
+     */
+open func endLive(nowMs: Int64)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_pairingfailurelimiter_end_live(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+}
+}
     
     /**
      * The ledger's generation, raised by every change: record it beside the sealed ledger.
@@ -24078,6 +24097,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountpairing_stage() != 51135) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_end_live() != 49290) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_generation() != 25863) {

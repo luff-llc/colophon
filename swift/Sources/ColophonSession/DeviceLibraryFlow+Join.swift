@@ -190,6 +190,7 @@ extension DeviceLibraryFlow {
             else { throw SessionError.destinationChanged }
             guard let records = try await LibraryRecords.inspect(ownApp.records, now: settings.now()).account
             else { throw SessionError.destinationChanged }
+            await dropApproval(in: session)
             await session.lock()
             do { try app.keychain.deselect(selected) } catch { await session.unlock(); throw error }
             self.session = nil
@@ -300,6 +301,7 @@ extension DeviceLibraryFlow {
         var waiting = WaitingForDevice(code: SessionWorker.base64url(request.request), link: nil, approvers: [], canUsePasskey: false)
         waiting.keptLibraryLabel = keptLabel
         waiting.ends = requestEnd(request.request)
+        waiting.check = try? accountRequestCheck(request: request.request)
         return waiting
     }
 

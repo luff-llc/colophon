@@ -382,7 +382,7 @@ import Observation
     /// Approves a member's request with the owner controller (a passkey owner is asked to confirm), spending
     /// `pairing`: confirmed on this device for exactly this request's key (spec §9.1), by the six-digit code
     /// (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the person saw the same digits on both
-    /// devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent whatever the answer.
+    /// devices), by `scanRequest`, or by `relayedRequest` and `confirmPairing`. Any other pairing is refused; a pairing is spent whatever the answer.
     /// This overload omits services. In `grant`, a field left nil inherits the request; a field given must narrow it: an expiry later than a requested
     /// one or a write budget larger than a requested one is `SessionError.invalidCommand`, and the pairing is not spent.
     public func approve(_ request: AccessRequest, pairing: AccountPairing, grant: RecordGrantOptions? = nil) async throws {
@@ -506,6 +506,15 @@ import Observation
     public func scanRequest(_ data: Data) async throws -> ScannedRequest {
         await restore(); return try await worker.scanRequest(data)
     }
+    /// The approving device got a request some other way than its camera: a home's list or meeting place, a link, a
+    /// message, a paste. The person compares the result's `check` with the one the asking device shows; the same:
+    /// `confirmPairing(_:)`, then `approve`; different: `rejectPairing(_:)`. It is this device's one live ceremony until
+    /// then, and counts toward five an hour until it is confirmed (§7.3).
+    public func relayedRequest(_ data: Data) async throws -> RelayedRequest {
+        await restore(); return try await worker.relayedRequest(data)
+    }
+    /// The person saw the same code on both devices: `pairing` can now approve the request it was made for.
+    public func confirmPairing(_ pairing: AccountPairing) async throws { try await worker.confirmPairing(pairing) }
     /// Suggests `command` in a namespace this member may propose in (`SessionConfiguration.proposeNamespaces`): nothing
     /// changes until a person with write access accepts it (`suggestions(in:)`, `resolve`). Refused like `perform` before
     /// it signs (`destinationChanged`, `notReady`, `staleRevision`, `invalidCommand` for a namespace it may not propose in).

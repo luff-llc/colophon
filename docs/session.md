@@ -150,9 +150,15 @@ that holds its own verified revocation is `denied`, as before.
   yet is `waitingForApproval` (it carries no code); its engine is loaded without keys so the exchange can bring the approval in.
 * **A device that asks for access** publishes its signed request (`requests/<id>.json` in the library folder) and shows it
   as a QR code (`exportRequest()`, the canonical request envelope). Approving it spends a **confirmed pairing** for exactly its
-  key (spec §7.3, §9.1); no code is derived from a key ID and a listed request cannot be approved by itself. Two ways:
+  key (spec §7.3, §9.1); no code is derived from a key ID and a listed request cannot be approved by itself. Three ways:
   * **Scan:** the owner device's camera reads the request from the joining device's screen; `scanRequest(_:)` returns the
     request and its confirmed pairing (nothing is stored), and `approve(_:pairing:grant:)` spends it.
+  * **Compare:** the request came another way than the camera: from the home, a link, a message or a paste.
+    `relayedRequest(_:)` returns it with a pairing that approves nothing yet and its check, such as `K7QF 9M2T XC4D`. The
+    joining device shows `accountRequestCheck(request:)` of the request it sent (`WaitingForDevice.check`). The same on
+    both: `confirmPairing(_:)`, then `approve`. Different: `rejectPairing(_:)`. The library flow does this with
+    `read(code:from:)`, `confirmCheck(of:)` and `checkDoesNotMatch(of:)`; pass `.camera` only for the camera reading the
+    other screen.
   * **Six-digit code:** the joining device calls `beginJoinPairing()` and sends `commitment()` (with its request); the owner
     device's person starts the ceremony with `beginApproval(commitment:)` and sends back its `nonce`; the joining device's
     `receiveNonce(na:)` gives the reveal; `approvalCode(pairing:e:nb:)` gives the owner's digits; both screens show the same
@@ -165,6 +171,8 @@ that holds its own verified revocation is `denied`, as before.
     generation in `pairing-ledger.generation`) and persists it before the nonce exists: if it cannot, no nonce is produced. A
     missing, edited or older ledger opens as a spent budget. Every session and process over the same private container takes one lock
     (`flock` on `pairing-ledger.lock`) and reloads the ledger under it, so two instances never hold two live ceremonies.
+    A ceremony that an app was closed in ends when that app next starts one (`pairing-ledger.run` names the run that started
+    it); it stays counted. One that an extension started ends after its ten minutes.
     A clock outside 1970 to 9999 starts nothing (`pairing:clock`); a forward clock mistake clears an hour after the
     clock is corrected. **Residual limit:** a host or backup that restores the whole
     private container (the ledger and its recorded generation together) restores the budget; the device key in the Keychain
@@ -264,7 +272,7 @@ A session may ask for **services** (spec §10.1) beside or instead of namespaces
 purposes:)]` in `SessionConfiguration`. Its member request then carries them (`records` too when `namespaces` is not
 empty; a rig that only signs calls passes `namespaces: []`).
 
-In `LibraryFlow`, `read(code:)` lists them as `DeviceAsking.services`, and `allow(_:)` gives only the ones the screen puts in
+In `LibraryFlow`, `read(code:from:)` lists them as `DeviceAsking.services`, and `allow(_:)` gives only the ones the screen puts in
 `allowedServices`: those it showed the person, with the purposes it showed. It starts empty, so a screen that shows no services
 gives none. Naming one the request doesn't hold is refused. `LibraryFlowWords.letIn(_:)` says which services the request gets and
 which it doesn't, so set `allowedServices` before asking for those words. A notice says when a request got less than it asked for

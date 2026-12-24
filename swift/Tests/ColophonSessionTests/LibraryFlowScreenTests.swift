@@ -123,7 +123,8 @@ import Testing
         await flow.askAnotherDevice()
         guard case .waiting(let waiting) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
         #expect(waiting.approvers == ["Sam’s iPad"] && waiting.link != nil)
-        #expect(words.waiting(waiting).lines == ["Open Tawny on Sam’s iPad, choose Let a Device In in Library, and point it at this code."])
+        #expect(words.waiting(waiting).lines == ["Open Tawny on Sam’s iPad, choose Let a Device In in Library, and point it at this code.",
+                                                 "This iPhone is K7QF 9M2T XC4D. If your other device shows anything else, don’t allow it there."])
         await flow.checkAgain()
         #expect(screen(flow) == .waiting(waiting), "still waiting until the other device allows")
         flow.approveFromOtherDevice()
@@ -149,10 +150,15 @@ import Testing
         #expect(only.isLastOwner)
         await flow.removeKey(only.id)
         #expect(flow.keys.count == 1 && flow.notice?.kind == .couldNotFinish)
-        #expect(await flow.read(code: "something else") == nil)
-        let asking = try #require(await flow.read(code: "https://id.example/join#preview-request-1"))
-        #expect(words.letIn(asking).title == "Let “Sam’s iPad” in?")
-        #expect(words.letIn(asking).lines == ["It calls itself “Sam’s iPad”.", "It will read books and notes.", "It will change books."])
+        #expect(await flow.read(code: "something else", from: .camera) == nil)
+        let read = try #require(await flow.read(code: "https://id.example/join#preview-request-1", from: .relayed))
+        #expect(words.letIn(read).title == "Let “Sam’s iPad” in?")
+        #expect(words.letIn(read).lines == ["It calls itself “Sam’s iPad”.", "It will read books and notes.", "It will change books.",
+                                            "“Sam’s iPad” must show K7QF 9M2T XC4D. Look at it there, and let it in only if it shows the same."])
+        await flow.allow(read)
+        #expect(!flow.devices.contains { $0.name == "Sam’s iPad" } && flow.notice?.kind == .checkNotCompared(name: "Sam’s iPad"))
+        let asking = try #require(await flow.confirmCheck(of: read))
+        #expect(words.letIn(asking).lines.last == "It will change books.")
         await flow.allow(asking)
         #expect(flow.devices.contains { $0.name == "Sam’s iPad" && !$0.isThisDevice })
     }
@@ -187,11 +193,14 @@ import Testing
         access.services = nil
         var device = LibraryDevice(id: "d", name: "Mac", isThisDevice: false, added: Date(), lastSeen: Date())
         device.services = nil
-        let waiting = WaitingForDevice(code: "c", link: nil, approvers: ["iPad"], canUsePasskey: true)
-        var asking = DeviceAsking(id: "x", name: "iPad", reads: ["books"], changes: [],
+        var waiting = WaitingForDevice(code: "c", link: nil, approvers: ["iPad"], canUsePasskey: true)
+        waiting.check = PreviewLibraryFlow.sampleCheck
+        var asking = DeviceAsking(id: "x", name: "iPad", kind: .agent, reads: ["books"], changes: [],
                                   services: [ServiceTerms(audience: "urn:a", purposes: ["x", "y"])])
         asking.allowedServices = [ServiceTerms(audience: "urn:a", purposes: ["x"])]
         asking.asksForMore = true
+        asking.check = PreviewLibraryFlow.sampleCheck
+        asking.comparesCheck = true
         var sentences = words.arrivalLines(otherApps: ["Sepia"]) + words.arrivalLines(otherApps: []) + words.arrivalLines(otherApps: ["A", "B"])
         sentences += [words.welcomeBack(itemsOnTheirWay: 2).title, words.welcomeBack(itemsOnTheirWay: 2).line, words.nudgeTitle, words.nudgeLine,
                       words.noPasskeyHere, words.codeLabel, words.waitingFor([]), words.waitingFor(["iPad"]), words.stopped, words.homeNone,
@@ -202,6 +211,7 @@ import Testing
         }
         sentences += [words.removed(RemovedDevice(since: Date(), canStillRead: true)).title] + words.removed(RemovedDevice(since: nil, canStillRead: false)).lines
         sentences += [words.unreachable.title] + words.unreachable.lines + [words.waiting(waiting).title] + words.waiting(waiting).lines
+        sentences += [LetInProblem.comparingAnother, .tooManyTries].map { words.letInProblem($0) }
         sentences += words.accessLines(access) + [words.letIn(asking).title] + words.letIn(asking).lines
         sentences += words.howItWorks.flatMap { [$0.title, $0.line] }
         sentences += [words.setAsideConfirmation(unsent: 2).title, words.setAsideConfirmation(unsent: 2).message,
@@ -215,6 +225,7 @@ import Testing
                                          .homeFull, .notALibraryAddress,
                                          .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
                                          .joinStopped(restored: true), .joinStopped(restored: false),
+                                         .checkNotCompared(name: "iPad"), .checkTooLate(name: "iPad"), .checkDiffered(name: "iPad", kind: .device), .checkDiffered(name: "Sepia", kind: .agent),
                                          .letInNotSent(name: "iPad"), .letInWithLess(name: "iPad", sent: false), .noServiceAllowed(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),

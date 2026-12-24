@@ -263,7 +263,8 @@ actor SessionWorker {
                 guard let a = asked.first(where: { $0.audience == g.audience }), purposesCover(a.purposes, g.purposes),
                       Set(g.purposes).count == g.purposes.count else { throw SessionError.invalidCommand }
             }
-            if granted.isEmpty { terms.removeValue(forKey: "services") } else { terms["services"] = servicesValue(granted) }
+            // `depth` lets the member start sessions for its services: it goes with them.
+            if granted.isEmpty { terms["services"] = nil; terms["depth"] = nil } else { terms["services"] = servicesValue(granted) }
         }
         if let expires = grant.expires {
             if let held = terms["expires"] as? String, expires > held { throw SessionError.invalidCommand }
@@ -1351,6 +1352,28 @@ actor SessionWorker {
     private var ledgerURL: URL { configuration.privateContainer.appendingPathComponent("pairing-ledger.bin") }
     private var ledgerFloorURL: URL { configuration.privateContainer.appendingPathComponent("pairing-ledger.generation") }
     private var ledgerLockURL: URL { configuration.privateContainer.appendingPathComponent("pairing-ledger.lock") }
+    private var ceremonyRunURL: URL { configuration.privateContainer.appendingPathComponent("pairing-ledger.run") }
+
+    /// The run of a program that started the live ceremony, kept beside the ledger. An app runs once at a time, so a
+    /// ceremony of an earlier run of the same app is one nobody can finish any more. An extension can run several times at
+    /// once, so it never takes a ceremony for left behind. (Nor is a Mac app opened twice on purpose told apart.)
+    struct ProgramRun: Codable, Equatable {
+        var program: String
+        var run = UUID()
+        var isApp: Bool
+        static let current = ProgramRun(program: Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName,
+                                        isApp: Bundle.main.bundleURL.pathExtension == "app")
+    }
+    private var programRun = ProgramRun.current
+    func setProgramRunForTests(_ run: ProgramRun) { programRun = run }
+
+    /// Ends a live ceremony that an earlier run of this app started (the lock is held). It stays counted.
+    private func endCeremonyLeftBehind(_ limiter: PairingFailureLimiter) throws {
+        guard programRun.isApp, try limiter.isLive(nowMs: nowMs), let bytes = try? AtomicFile.read(ceremonyRunURL, maximumBytes: 4096),
+              let started = try? JSONDecoder().decode(ProgramRun.self, from: bytes),
+              started.isApp, started.program == programRun.program, started.run != programRun.run else { return }
+        try limiter.endLive(nowMs: nowMs)
+    }
     private func storedGeneration() -> UInt64 {
         (try? AtomicFile.read(ledgerFloorURL, maximumBytes: 64)).flatMap { UInt64(String(decoding: $0, as: UTF8.self)) } ?? 0
     }
@@ -1393,8 +1416,12 @@ actor SessionWorker {
         if let held = ledger, held.account == account, held.base == storedGeneration() { limiter = held.limiter }
         else { limiter = try loadLedger(account) }
         let before = ledger?.base ?? 0
+        try endCeremonyLeftBehind(limiter)
+        let wasLive = try limiter.isLive(nowMs: nowMs)
         do {
             let out = try body(limiter)
+            // Before the ledger says that a ceremony is live.
+            if !wasLive, try limiter.isLive(nowMs: nowMs) { try AtomicFile.write(JSONEncoder().encode(programRun), to: ceremonyRunURL) }
             if try limiter.generation() != before { try keepLedger(account, limiter) }
             return out
         } catch {
@@ -1468,6 +1495,24 @@ actor SessionWorker {
             let at = nowMs
             let pairing = try withLedger(account) { try AccountPairing.scanRequest(account: account, request: data, limiter: $0, nowMs: at) }
             return ScannedRequest(request: Self.accessRequest(try accountRequestInfo(raw: data)), pairing: pairing)
+        }
+    }
+    /// The approving device got a request that something else carried (§9.1). Nothing is stored about it; the result's
+    /// pairing approves it once, after the person compared the check and `confirmPairing` ran.
+    func relayedRequest(_ data: Data) async throws -> RelayedRequest {
+        try await gated {
+            if engine == nil { _ = try await reconcile() }
+            guard let account = accountID else { throw SessionError.notReady }
+            let at = nowMs
+            let pairing = try withLedger(account) { try AccountPairing.relayedRequest(account: account, request: data, limiter: $0, nowMs: at) }
+            return RelayedRequest(request: Self.accessRequest(try accountRequestInfo(raw: data)), pairing: pairing, check: try pairing.digits())
+        }
+    }
+    /// The person said both devices show the same: the pairing is confirmed and its reservation goes back.
+    func confirmPairing(_ pairing: AccountPairing) async throws {
+        try await gated {
+            guard let account = accountID else { throw SessionError.notReady }
+            try withLedger(account) { _ in try pairing.confirm() }
         }
     }
     /// Keeps a change the app made to the ledger directly (a confirmed pairing gives its reservation back); a lost write

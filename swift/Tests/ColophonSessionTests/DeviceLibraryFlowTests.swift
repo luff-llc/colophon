@@ -175,6 +175,17 @@ import ColophonHosts
         #expect(flow.session?.libraryID == id, "Keep Separate: \(flow.state), \(flow.lastFailure ?? "-")")
         #expect(flow.journey?.step == .separate)
 
+        // Going to the other library gives up a comparison under way: back here, it keeps no other request waiting.
+        let asks = fixture.app("Asks", items: MemoryKeychainItems())
+        let request = SessionWorker.base64url(try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: id,
+                                                                        nowMs: Int64(Date().timeIntervalSince1970 * 1000)))
+        _ = try #require(await flow.read(code: request, from: .relayed), "\(String(describing: flow.letInProblem))")
+        await flow.keepSeparate(using: .kept)
+        #expect(flow.session?.libraryID == pair.kept && flow.pendingApproval == nil)
+        await flow.keepSeparate(using: .earlier)
+        let scanned = try #require(await flow.read(code: request, from: .camera), "\(String(describing: flow.letInProblem))")
+        await flow.refuse(scanned)
+
         await flow.continueWithoutCombining()
         #expect(try reader.keychain.account()?.account == pair.kept)
         #expect(flow.notice == nil, "Not Now failed: \(flow.lastFailure ?? "no failure recorded")")
@@ -1893,10 +1904,10 @@ import ColophonHosts
         let raw = try await OwnRequest.make(newcomer.configuration(home: nil), keys: newcomer.keychain.keys,
                                             account: account, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
         let code = try #require(String(data: raw, encoding: .utf8))
-        let refused = try #require(await flow.read(code: code))
+        let refused = try #require(await flow.read(code: code, from: .camera))
         await flow.refuse(refused)
         #expect(!flow.devices.contains { $0.id == refused.id })
-        let asking = try #require(await flow.read(code: code))
+        let asking = try #require(await flow.read(code: code, from: .camera))
         await flow.allow(asking)
         #expect(flow.devices.contains { $0.id == asking.id && !$0.isThisDevice })
         await session.lock()
@@ -1904,7 +1915,7 @@ import ColophonHosts
 
     /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
     /// signed request), with an end it chooses, and the agent then shows under Access with that end.
-    /// A request signed by a new key, asking for `terms`, as the line `read(code:)` takes.
+    /// A request signed by a new key, asking for `terms`, as the line `read(code:from:)` takes.
     private func requestLine(_ fixture: Fixture, account: String, label: String, kind: AccountMemberKind, terms: [String: Any]) async throws -> String {
         let requester = fixture.app(label, items: MemoryKeychainItems()).keychain.keys
         let keys = try await requester.publicKeys()
@@ -1945,7 +1956,7 @@ import ColophonHosts
             "records": [["namespace": "reading.saved", "access": "read"]],
             "services": [["audience": "https://service.test", "purposes": ["photos.read"]]], "depth": 2,
         ])
-        let asking = try #require(await flow.read(code: line))
+        let asking = try #require(await flow.read(code: line, from: .camera))
         await flow.allow(asking)
         await session.refresh()
         let entry = try #require(flow.access.first { $0.id == asking.id })
@@ -1972,7 +1983,7 @@ import ColophonHosts
                                     "services": SessionWorker.servicesValue([photos, mail])]
         let line = try await requestLine(fixture, account: try #require(session.libraryID), label: "Helper", kind: .agent, terms: terms)
         let words = LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone")
-        var asking = try #require(await flow.read(code: line))
+        var asking = try #require(await flow.read(code: line, from: .camera))
         #expect(Set(asking.services) == [photos, mail] && asking.allowedServices.isEmpty && !asking.asksForMore)
         #expect(words.letIn(asking).lines.contains("It asks to sign for https://mail.test — all purposes. It won’t get that."))
         #expect(!words.letIn(asking).lines.contains { $0.hasPrefix("It can sign") })
@@ -2024,7 +2035,11 @@ import ColophonHosts
         #expect(words.joinRequest(waiting, now: now).lines.prefix(2) == [
             "Asks to sign for https://service.test — all purposes.", "Asks for more than can be given here.",
         ])
-        var asking = try #require(await flow.read(code: waiting.code))
+        var asking = try #require(await flow.read(code: waiting.code, from: .relayed))
+        asking.allowedServices = asking.services
+        asking = try #require(await flow.confirmCheck(of: asking))
+        #expect(asking.allowedServices == asking.services && !asking.services.isEmpty, "what the screen allows stays through the comparison")
+        asking.allowedServices = []
         await flow.allow(asking)
         #expect(flow.notice?.kind == .noServiceAllowed(name: "Frame"))
         await session.refresh()
@@ -2153,7 +2168,7 @@ import ColophonHosts
         await joiner.start()
         await joiner.useLibrary(address: address)
         guard case .waiting(let waiting) = joiner.state else { Issue.record("expected to wait, got \(joiner.state)"); return }
-        let asking = try #require(await owner.read(code: waiting.code))
+        let asking = try #require(await owner.read(code: waiting.code, from: .camera))
         await owner.allow(asking)
         await joiner.checkAgain()
         defer { joiner.session?.stopSync(); owner.session?.stopSync() }
@@ -2207,7 +2222,7 @@ import ColophonHosts
             return
         }
 
-        let asking = try #require(await owner.read(code: waiting.code))
+        let asking = try #require(await owner.read(code: waiting.code, from: .camera))
         #expect(asking.kind == .device)
         await owner.allow(asking)
         #expect(owner.notice == nil)
@@ -2254,7 +2269,7 @@ import ColophonHosts
 
         await joiner.useLibrary(address: address)
         guard case .waiting(let waiting) = joiner.state else { Issue.record("expected to wait, got \(joiner.state)"); return }
-        let asking = try #require(await owner.read(code: waiting.code))
+        let asking = try #require(await owner.read(code: waiting.code, from: .camera))
         await owner.allow(asking)
         await joiner.checkAgain()
         guard case .otherLibrary = joiner.state else { Issue.record("expected Found, got \(joiner.state)"); return }
@@ -2339,7 +2354,7 @@ import ColophonHosts
             let signed = try AccountRequest.prepare(spec: spec)
             let sig = try await requester.sign(body: try signed.step().body)
             let bytes = try signed.finish(signature: Signature(signature: sig, authenticatorData: nil, clientData: nil)).raw
-            let result = await flow.read(code: SessionWorker.base64url(bytes))
+            let result = await flow.read(code: SessionWorker.base64url(bytes), from: .camera)
             return try #require(result)
         }
         let narrow = try await ask(["addBook"])
@@ -2398,7 +2413,12 @@ import ColophonHosts
         let line = SessionWorker.base64url(raw)
         #expect(DeviceLibraryFlow.requestEnvelope("  \(line)\n") == raw)
         #expect(DeviceLibraryFlow.requestEnvelope("not a request") == nil)
-        var asking = try #require(await flow.read(code: line))
+        let pasted = try #require(await flow.read(code: line, from: .relayed))
+        #expect(pasted.check == (try accountRequestCheck(request: raw)) && pasted.comparesCheck)
+        #expect(words.letIn(pasted).lines.contains { $0.contains("update the colophon command") })
+        await flow.allow(pasted)
+        #expect(flow.notice?.kind == .checkNotCompared(name: "Claude Code"))
+        var asking = try #require(await flow.confirmCheck(of: pasted))
         #expect(asking.kind == .agent)
         #expect(asking.changes == ["reading.saved"])
         #expect(asking.suggests == ["notes"])
@@ -2497,7 +2517,7 @@ import ColophonHosts
             keys: SoftwareKeys(), ownerController: NoOwnerHere(), deviceSecrets: MemoryDeviceSecrets()))
         await player.restore()
         let code = SessionWorker.base64url(try await player.exportRequest())
-        let request = try #require(await flow.read(code: code))
+        let request = try #require(await flow.read(code: code, from: .camera))
         #expect(request.kind == .app)
         #expect(Set(request.reads) == [podcasts, "library"])
         #expect(request.changes == [podcasts])
@@ -2567,7 +2587,7 @@ import ColophonHosts
             keys: SoftwareKeys(), ownerController: NoOwnerHere(), deviceSecrets: MemoryDeviceSecrets()))
         await helper.restore()
         let helperCode = SessionWorker.base64url(try await helper.exportRequest())
-        let helperRequest = try #require(await flow.read(code: helperCode))
+        let helperRequest = try #require(await flow.read(code: helperCode, from: .camera))
         #expect(helperRequest.suggests == [books])
         #expect(helperRequest.changes.isEmpty)
         await flow.allow(helperRequest)
@@ -4009,7 +4029,7 @@ import ColophonHosts
         tablet.deviceLabel = "iPad"
         guard case .waiting(let other) = try await ColophonDevice.join(tablet, account: account, home: place, homeLabel: "Home")
         else { Issue.record("Expected the tablet to ask to join"); return }
-        let asking = await flow.read(code: SessionWorker.base64url(other.request))
+        let asking = await flow.read(code: SessionWorker.base64url(other.request), from: .camera)
         let read = try #require(asking, "problem \(String(describing: flow.letInProblem))")
         await flow.allow(read)
         guard case .waitsForKeyChange(let due)? = flow.notice?.kind else {

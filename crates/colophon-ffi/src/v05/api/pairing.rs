@@ -132,6 +132,17 @@ impl PairingFailureLimiter {
     pub fn is_live(&self, now_ms: i64) -> Result<bool, AccountError> {
         guard(|| Ok(self.l.lock()?.is_live(now_ms)))
     }
+    /// End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+    /// it was closed). It stays counted, like any session that ended without a confirmation.
+    pub fn end_live(&self, now_ms: i64) -> Result<(), AccountError> {
+        guard(|| {
+            let mut ledger = self.l.lock()?;
+            if ledger.is_live(now_ms) {
+                ledger.record_failure(now_ms);
+            }
+            Ok(())
+        })
+    }
 }
 #[cfg(feature = "native05")]
 #[uniffi::export]
