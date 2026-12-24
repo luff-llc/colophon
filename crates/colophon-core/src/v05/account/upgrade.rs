@@ -276,7 +276,29 @@ struct Same {
     clocks: HashSet<(u64, u64)>,
 }
 
+/// A sort key that starts with an operation's clock, as twenty digits and a NUL: the clock and the rest.
+fn clocked(text: &str) -> Option<(u64, &str)> {
+    let (clock, rest) = text.split_once('\0')?;
+    (clock.len() == 20).then(|| clock.parse().ok()).flatten().map(|clock| (clock, rest))
+}
+
+/// The clock of a shelf entry, `[sort key, item]`.
+fn entry_clock(entry: &Value) -> Option<u64> {
+    clocked(entry.get(0)?.as_str()?).map(|(clock, _)| clock)
+}
+
 impl Same {
+    fn same_clock(&self, old: u64, new: u64) -> bool {
+        old == new || self.clocks.contains(&(old, new))
+    }
+
+    fn same_text(&self, old: &str, new: &str) -> bool {
+        match (clocked(old), clocked(new)) {
+            (Some((a, old)), Some((b, new))) => self.same_clock(a, b) && old == self.old_text(new),
+            _ => old == new || old == self.old_text(new),
+        }
+    }
+
     /// `text` with every new ID in it, alone or inside a composite key, replaced by the old one.
     fn old_text(&self, text: &str) -> String {
         if let Some(old) = self.ids.get(text) {
@@ -305,8 +327,10 @@ impl Same {
     fn sort_key(&self, value: &Value, translate: bool) -> String {
         match value {
             Value::Number(_) => "#".into(),
-            Value::String(s) if translate => self.old_text(s),
-            Value::String(s) => s.clone(),
+            Value::String(s) => {
+                let s = clocked(s).map_or(s.as_str(), |(_, rest)| rest);
+                if translate { self.old_text(s) } else { s.to_owned() }
+            }
             Value::Array(rows) => {
                 let mut keys: Vec<_> = rows.iter().map(|v| self.sort_key(v, translate)).collect();
                 keys.sort();
@@ -340,12 +364,12 @@ impl Same {
         };
         match (old, new) {
             (Value::String(a), Value::String(b)) => {
-                if a != b && *a != self.old_text(b) {
+                if !self.same_text(a, b) {
                     differs(out, path, "changed");
                 }
             }
             (Value::Number(a), Value::Number(b)) => {
-                let clocks = a.as_u64().zip(b.as_u64()).is_some_and(|pair| self.clocks.contains(&pair));
+                let clocks = a.as_u64().zip(b.as_u64()).is_some_and(|(a, b)| self.same_clock(a, b));
                 if a != b && !clocks {
                     differs(out, path, "changed");
                 }
@@ -380,10 +404,17 @@ impl Same {
                     rows.sort_by(|x, y| x.0.cmp(&y.0));
                     rows
                 };
+                let mut clocks = Vec::new();
                 for (i, (x, y)) in sorted(a, false).iter().zip(&sorted(b, true)).enumerate() {
                     path.push(i.to_string());
                     self.compare(&x.1, &y.1, path, out);
                     path.pop();
+                    clocks.extend(entry_clock(&x.1).zip(entry_clock(&y.1)));
+                }
+                // New clocks are fine, another order of what was written one after the other is not.
+                clocks.sort_unstable();
+                if clocks.windows(2).any(|w| w[0].0 < w[1].0 && w[0].1 > w[1].1) {
+                    differs(out, path, "in another order");
                 }
             }
             (a, b) if a == b => {}
@@ -396,25 +427,31 @@ impl Same {
 mod tests {
     use super::*;
 
-    /// Items one publication added share a clock, so operation IDs order and number them.
+    /// The saved shelf after a move: IDs and clocks are new, and IDs order what shares a clock.
     #[test]
-    fn a_shelf_numbered_in_another_order_is_the_same_until_an_item_moves() {
-        let (a, b) = ("a".repeat(64), "b".repeat(64));
-        let shelf = |first: &str, second: &str, tagged: &str| {
-            let mut keys = [json!([format!("7\0me\0{first}"), "one"]), json!([format!("7\0me\0{second}"), "two"])];
+    fn a_shelf_under_new_ids_and_clocks_is_the_same_until_an_item_changes_place() {
+        let id = |c: &str| c.repeat(64);
+        // Each item: the clock and ID of the operation that added it. The first two share a clock.
+        let shelf = |items: [(u64, String); 3], tagged: &str| {
+            let mut keys: Vec<_> = items.iter().zip(["one", "two", "three"])
+                .map(|((clock, id), item)| json!([format!("{clock:020}\0me\0{id}"), item]))
+                .collect();
             keys.sort_by_key(Value::to_string);
             let at = |item: &str| keys.iter().position(|k| k[1] == item).expect("a listed item");
             let mut projection = json!({"Module": {"state": {"shelf": {"item_order": [
-                keys, [[0, 1], [at(tagged)]], {"all": {"added": 0}, "tag": {"added": 1}},
+                keys, [[0, 1, 2], [at(tagged)]], {"all": {"added": 0}, "tag": {"added": 1}},
             ]}}}});
             comparable(&mut projection);
             projection
         };
         let mut same = Same::default();
-        same.ids.insert(b.clone(), a.clone());
-        same.ids.insert(a.clone(), b.clone());
-        let old = shelf(&a, &b, "one");
-        assert!(same.equal(&old, &shelf(&b, &a, "one")));
-        assert!(!same.equal(&old, &shelf(&b, &a, "two")));
+        same.ids.extend([(id("b"), id("a")), (id("a"), id("b")), (id("d"), id("c"))]);
+        same.clocks.extend([(7, 20), (9, 21), (9, 5)]);
+        let old = shelf([(7, id("a")), (7, id("b")), (9, id("c"))], "one");
+        let new = |third: u64, tagged: &str| shelf([(20, id("b")), (20, id("a")), (third, id("d"))], tagged);
+        assert!(same.equal(&old, &new(21, "one")));
+        assert!(!same.equal(&old, &new(21, "two")), "another item in the bucket");
+        assert!(!same.equal(&old, &new(22, "one")), "a clock of no moved operation");
+        assert!(!same.equal(&old, &new(5, "one")), "an item before those it followed");
     }
 }
