@@ -182,8 +182,9 @@ If the change was saved locally but publication is unconfirmed, run
 ## Let an agent follow along
 
 An agent you talk to all day can know what you are doing in your apps without being told: which
-episode plays and where it is, what was just said in it, your latest notes, and what else changed
-in the parts you let it read. Ask it "what did they just say?" while you listen.
+episode plays and where it is, what was just said in it, the article, book or note you have open,
+your latest notes, and what else changed in the parts you let it read. Ask it "what did
+they just say?" while you listen.
 
 1. On the agent's computer, make a key of its own for this. It can only read, and only the parts
    named here:
@@ -193,19 +194,23 @@ in the parts you let it read. Ask it "what did they just say?" while you listen.
      --read listening.podcasts --account <library id> --home <home>
    ```
 
-   Approve the line it prints as for any agent ([An agent on another machine](#an-agent-on-another-machine)).
-   Approving it turns following on. Removing the key in Settings > Library > Access, or with
-   `colophon revoke`, turns it off, and what was kept is emptied.
-2. Keep `colophon --dir ~/.colophon-follow follow` running. It holds one live connection to the
+   Name more parts with commas (`reading.saved`, `reading.books`, `notes`), any your library has, to
+   follow those too. Approve the line it prints as for any agent
+   ([An agent on another machine](#an-agent-on-another-machine)). Removing the key in Settings > Library > Access, or with
+   `colophon revoke`, ends it, and what was kept is emptied.
+2. In an app on each device, turn on Settings > Library > Access > Let Agents Follow Along. It is
+   off until you do, and covers every app that shares the library on that device. Without it, the
+   agent knows only what the apps save.
+3. Keep `colophon --dir ~/.colophon-follow follow` running. It holds one live connection to the
    home, so changes arrive as they happen, and writes what is going on to a file in that folder
    that only you can read. It holds the key's lock, so give your other commands another key.
-3. Have the agent read `colophon --dir ~/.colophon-follow now --context` before each message. It
+4. Have the agent read `colophon --dir ~/.colophon-follow now --context` before each message. It
    needs no network and prints nothing when nothing is going on, so a quiet day costs nothing.
 
-**OpenClaw.** The plugin in [`examples/openclaw-follow`](../examples/openclaw-follow) does steps 2
-and 3.
+**OpenClaw.** The plugin in [`examples/openclaw-follow`](../examples/openclaw-follow) does steps 3
+and 4.
 
-**Claude Code.** Add a hook to `~/.claude/settings.json`; step 2 runs on its own:
+**Claude Code.** Add a hook to `~/.claude/settings.json`; step 3 runs on its own:
 
 ```json
 {
@@ -220,8 +225,10 @@ and 3.
 What the agent is told goes to the model it runs on, like everything else in your chat with it.
 
 How soon a play or a pause shows depends on the app that plays. One that publishes what plays
-(`NowPlayingPublisher` in ColophonListeningKit) is heard at once. For any other, `follow` shows the
-place it last saved and says that whether it still plays isn't known.
+(`NowPlayingPublisher` in ColophonListeningKit) or what is open (`OpenItemPublisher` in
+ColophonHosts) is heard at once. For any other, `follow` shows the place it last saved and says
+that whether it still plays isn't known. A home without live connections is looked at every two
+minutes instead, and tells only what was saved.
 
 `now` alone prints the same for a person, and `--json now` for a program. When `follow` isn't
 running, `now` exits 3 (`notFollowing`), and `now --context` says in one line that the view is off

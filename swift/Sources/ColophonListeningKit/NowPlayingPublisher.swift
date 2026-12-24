@@ -7,7 +7,7 @@ import Foundation
 ///
 /// The app makes one, beside its `Library`, and calls `update(_:)` whenever its player starts, pauses, seeks, changes
 /// speed or changes episode; extra calls are free. The cell is joined at the first play, so a device that only browses
-/// never does.
+/// never does. Nothing is said until the person turns following on (`LibraryFlow.followAlong`).
 ///
 /// A device that plays keeps the role: another one that starts meanwhile plays too, and is published once this one
 /// pauses and it reports again. Handing playback over (Continue Here) is `NowPlayingSession.requestPlayback()`'s, for an
@@ -31,7 +31,7 @@ import Foundation
     /// folder of this app's own, not one other apps share.
     public init(library: Library, label: String, folder: URL) {
         self.label = label; self.folder = folder
-        library.onHomeStream { [weak self] session, stream in self?.follow(session, stream) }
+        library.onFollowAlong { [weak self] session, stream in self?.follow(session, stream) }
     }
     /// For tests: a session and its stream, without a `Library`.
     init(label: String, folder: URL) { self.label = label; self.folder = folder }
