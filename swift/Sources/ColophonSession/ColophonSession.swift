@@ -1048,6 +1048,33 @@ import Observation
         }
     }
 
+    /// Whether the exchange was already paused when the hold began; nil when writes aren't held.
+    private var pausedBeforeHold: Bool?
+    /// Writes wait for now (`holdWrites`). Observed, so the outbox tries again when the hold ends.
+    package var holdsWrites: Bool { pausedBeforeHold != nil }
+
+    /// Keeps this library readable and on screen while nothing changes it: its last records are being copied into the
+    /// library the app opens next. A write under way lands first; later ones are refused as not ready, which the outbox
+    /// waits out, and no exchange brings anything in. Ended by `releaseWrites()`.
+    func holdWrites() async throws {
+        guard pausedBeforeHold == nil else { return }
+        pausedBeforeHold = syncPaused
+        stopSync()
+        syncChain?.cancel()
+        await drainSync()
+        do { try await worker.holdWrites() } catch { await releaseWrites(); throw error }
+    }
+
+    func releaseWrites() async {
+        guard let paused = pausedBeforeHold else { return }
+        await worker.releaseWrites()
+        pausedBeforeHold = nil
+        guard !paused else { return }
+        // Also when the app was locked meanwhile: its unlock starts the exchange again.
+        syncPaused = false
+        startSync()
+    }
+
     private func canPublish(_ lease: UUID, _ generation: UInt64) -> Bool {
         lease == context && generation == lockGeneration && !suspended
     }
@@ -1083,7 +1110,7 @@ import Observation
 
     /// Runs one exchange pass with every home now and refreshes when something arrived. Returns false when it failed.
     @discardableResult public func syncNow() async -> Bool {
-        guard homesConfigured, !suspended else { return false }
+        guard homesConfigured, !suspended, pausedBeforeHold == nil else { return false }
         // Passes never overlap: a caller waits for the pass in flight, then runs its own.
         let previous = syncChain
         let task = Task { [weak self] () -> Bool in

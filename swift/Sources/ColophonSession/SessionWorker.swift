@@ -499,6 +499,13 @@ actor SessionWorker {
     }
     func unlock() async throws -> SessionSnapshot { try await gated { locked = false; return try await reconcile() } }
 
+    /// While true, every write is refused as not ready and reads answer as usual (`ColophonSession.holdWrites`).
+    private var writesHeld = false
+    /// Inside the gate: a write under way finishes first, so nothing lands after this returns.
+    func holdWrites() async throws { try await gated { writesHeld = true } }
+    /// Outside the gate, which refuses a cancelled task: a hold always ends.
+    func releaseWrites() { writesHeld = false }
+
     private func listed(_ entries: [MediumEntry]) -> [ListedPath] { entries.map { ListedPath(path: $0.path, version: $0.version) } }
 
     private func reconcile(listing given: [MediumEntry]? = nil) async throws -> SessionSnapshot {
@@ -2985,6 +2992,7 @@ actor SessionWorker {
     /// refusal builds the full snapshot it carries.
     private func writable(observed: UInt64, namespaces: [String: UInt64]? = nil, touched: Set<String> = []) async throws -> (ColophonEngine, KeyCustody) {
         guard !combining else { throw SessionError.destinationChanged }
+        guard !writesHeld else { throw SessionError.notReady }
         // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
         if let settled = try await reconcileEngine() {
             if settled.phase.isStopped { throw await stoppedWriteError() }
