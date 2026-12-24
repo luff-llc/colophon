@@ -1002,6 +1002,21 @@ impl RecordAuthority {
         (changed_kinds && document(acked) != document(header.authority))
             || (restricted && admit_opened(&plaintext, grant, &member.terms) != Admission::Admitted)
     }
+    /// Whether an opened record, or one an import batch carries, is of a kind whose document at
+    /// the authority it cites is written in a later language than this reader knows.
+    pub(crate) fn of_newer_kind(&self, namespace: &str, cited: u64, plaintext: &Value) -> bool {
+        let newer = |record: &Value| {
+            record["kind"]
+                .as_str()
+                .and_then(|kind| self.state.kind_at(namespace, kind, cited))
+                .is_some_and(|kind| !kind.readable())
+        };
+        newer(plaintext)
+            || (plaintext["kind"] == crate::imports::BATCH_KIND
+                && plaintext["payload"]["children"]
+                    .as_array()
+                    .is_some_and(|children| children.iter().any(newer)))
+    }
     /// Whether the verified prefix is writable. Unauthenticated suffix diagnostics do not
     /// block a write. A held entry is `unavailable` and a fork is `refused:fork`.
     pub fn require_clean(&self) -> Result<()> {
@@ -1988,6 +2003,14 @@ fn judge_candidate(
                             let scope = match entry {
                                 Some(e) => admit_opened(&pt, e, &member.terms),
                                 None => Admission::Refused(Reason::NotGranted),
+                            };
+                            let scope = match scope {
+                                Admission::Admitted
+                                    if auth.of_newer_kind(&hd.namespace, hd.authority, &pt) =>
+                                {
+                                    Admission::NewerFormat
+                                }
+                                scope => scope,
                             };
                             match scope {
                                 Admission::Refused(r) => {
@@ -3250,7 +3273,7 @@ impl Outcome {
                     .map_or_else(|| malformed(*r), |x| Failure::Refused(*x)),
             ),
             Self::Held(w) => Some(Failure::Unavailable(format!("held: {w}"))),
-            Self::NewerFormat => Some(Failure::NewerFormat("unknown condition operator".into())),
+            Self::NewerFormat => Some(Failure::NewerFormat("a condition or a kind this version does not know".into())),
             Self::Invalid(c) => Some(malformed(c.clone())),
         }
     }

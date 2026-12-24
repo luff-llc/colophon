@@ -4,6 +4,7 @@
 //! is computed by [`install`] below, from the rule alone.
 mod ending;
 mod epochs;
+mod kinds;
 
 use crate::kit::*;
 use serde_json::{json, Map, Value};
@@ -187,6 +188,8 @@ struct Case {
     answers: Vec<Value>,
     /// Each epoch, and the entry's own name for its key.
     epochs: BTreeMap<String, Vec<String>>,
+    /// The kinds this reader can't read, by namespace.
+    newer_kinds: BTreeMap<String, Vec<String>>,
     /// Who can open which epoch with what it was sent.
     readers: Vec<Value>,
 }
@@ -223,6 +226,7 @@ impl Case {
             ended: vec![],
             answers: vec![],
             epochs: BTreeMap::new(),
+            newer_kinds: BTreeMap::new(),
             readers: vec![],
         }
     }
@@ -476,6 +480,9 @@ impl Case {
             case["expect"]["epochs"] = json!(self.epochs);
             case["expect"]["readers"] = json!(self.readers);
         }
+        if !self.newer_kinds.is_empty() {
+            case["expect"]["newerKinds"] = json!(self.newer_kinds);
+        }
         self.ended.sort();
         if !self.ended.is_empty() {
             case["expect"]["ended"] = self
@@ -530,6 +537,7 @@ pub fn build(format: &Value) -> Out {
     departures_while_waiting(&mut out);
     ending::cases(&mut out);
     epochs::cases(&mut out);
+    kinds::cases(&mut out);
     members(&mut out);
     approvers(&mut out);
     links(&mut out);

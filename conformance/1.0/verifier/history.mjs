@@ -11,6 +11,7 @@ import {
   readStatement, same, seenHolds, speaks, visible, RULES,
 } from "./law.mjs";
 import { isNamespace, readEpoch } from "./epochs.mjs";
+import { readDeclaration } from "./kinds.mjs";
 
 export class NotRead extends Error {}
 class Held extends Error {}
@@ -190,7 +191,7 @@ function genesis(e) {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
     links: new Map(), points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
-    vault: keyId(bytes(ring.vault.signing)), putOut: new Map(), epochs: {}, sent: [], adopted: false,
+    vault: keyId(bytes(ring.vault.signing)), putOut: new Map(), newerKinds: {}, epochs: {}, sent: [], adopted: false,
   };
 }
 
@@ -428,12 +429,13 @@ function makeEpochs(s, e, world) {
   need(Array.isArray(b.epochs) && b.epochs.length > 0, "epochs");
   const names = b.epochs.map((x) => x.namespace);
   need(new Set(names).size === names.length, "one epoch of a namespace");
+  const newerKinds = { ...s.newerKinds };
   if (adds) {
     need(Array.isArray(b.namespaces), "namespaces");
     b.namespaces.forEach((n) => {
-      closed(n, ["namespace", "kinds"]);
-      if (!same(n.kinds, [])) throw new NotRead("kinds");
-      need(isNamespace(n.namespace) && !n.namespace.startsWith("colophon."), "namespace");
+      const { newer, rules } = readDeclaration(n);
+      if (rules) throw new NotRead("a kind's rules");
+      if (newer.length > 0) newerKinds[n.namespace] = newer;
       need(!Object.hasOwn(s.epochs, n.namespace), "a namespace that is there");
     });
     need(same(names, b.namespaces.map((n) => n.namespace)) && same(names, [...names].sort()), "in rising order");
@@ -449,7 +451,7 @@ function makeEpochs(s, e, world) {
     epochs[made.namespace] = [...before, made.check];
     sent.push(...seals);
   }
-  return { ...s, epochs, sent };
+  return { ...s, epochs, newerKinds, sent };
 }
 
 /** `renew` without an end: more shares for a member. */

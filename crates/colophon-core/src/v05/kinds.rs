@@ -8,7 +8,9 @@
 //! executed.
 //!
 //! The format is closed: a field this reader does not know, an unknown type or an unknown merge
-//! rule is `malformed`.
+//! rule is `malformed`. A document written in a later `language` (absent means 1) is the way
+//! forward: this reader takes only its name, version and language, the namespace is declared all
+//! the same, and each record of that kind, and nothing else, is `newerFormat`.
 //!
 //! Merge rules:
 //!
@@ -198,6 +200,9 @@ fn valid_field_name(s: &str) -> bool {
     byte_len_in(s, 1, 64) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && s != "id"
 }
 
+/// The latest language of kind documents this reader knows.
+pub const LANGUAGE: u64 = 1;
+
 /// One kind document, parsed. Never stored in this form: see [`Kinds`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kind {
@@ -205,6 +210,9 @@ pub struct Kind {
     pub name: String,
     /// Version 1 is the original format. Versions starting at 2 use the v2 format.
     pub version: u64,
+    /// The language it is written in. Past [`LANGUAGE`] only `name`, `version` and `document`
+    /// are read, and no payload fits: see [`Kind::readable`].
+    pub language: u64,
     /// How operations combine.
     pub merge: Merge,
     /// Declared fields by name.
@@ -218,6 +226,11 @@ pub struct Kind {
     pub document: Value,
 }
 impl Kind {
+    /// Whether this reader knows what the document says.
+    pub fn readable(&self) -> bool {
+        self.language <= LANGUAGE
+    }
+
     pub(crate) fn can_retract(&self, payload: &Value, author: &str, controller: bool) -> bool {
         self.rules
             .can_retract(payload, self.merge, author, controller)
@@ -244,6 +257,25 @@ impl Kind {
             valid_kind(&name) && !name.starts_with("colophon."),
             "kind: invalid or reserved name",
         )?;
+        let language = if rules_format { o.opt_uint("language")? } else { None };
+        require(
+            language.is_none_or(|l| l > 1),
+            "kind: the first language is not written",
+        )?;
+        let language = language.unwrap_or(1);
+        if language > LANGUAGE {
+            return Ok(Self {
+                name,
+                version,
+                language,
+                merge: Merge::Append,
+                fields: BTreeMap::new(),
+                required: BTreeSet::new(),
+                max_bytes: 0,
+                rules: Rules::default(),
+                document,
+            });
+        }
         let merge = match o.string("merge")?.as_str() {
             "replace" => Merge::Replace,
             "fields" => Merge::Fields,
@@ -316,6 +348,7 @@ impl Kind {
         Ok(Self {
             name,
             version,
+            language,
             merge,
             fields,
             required,
@@ -326,7 +359,12 @@ impl Kind {
     }
 
     fn widens(&self, old: &Self) -> bool {
+        if !self.readable() {
+            // What a later language changes is for its readers to judge.
+            return self.version > old.version && self.language >= old.language;
+        }
         self.version > old.version
+            && self.language >= old.language
             && self.merge == old.merge
             && self.required == old.required
             && self.max_bytes >= old.max_bytes
@@ -345,6 +383,9 @@ impl Kind {
     /// required fields where one operation is the whole record (`replace`, `append`). Under
     /// `fields` an operation carries any one or more fields.
     pub fn check(&self, payload: &Value) -> std::result::Result<(), &'static str> {
+        if !self.readable() {
+            return Err("the kind is written in a later language than this version reads");
+        }
         let Some(map) = payload.as_object() else {
             return Err("the payload is not an object");
         };
@@ -377,6 +418,19 @@ impl Kind {
         }
         Ok(())
     }
+}
+
+/// Whether an entry (`namespace.add`, `kind.update`) carries a kind document in a later language
+/// than this reader knows.
+pub(crate) fn declares_newer(entry: &Value) -> bool {
+    let newer = |document: &Value| document["language"].as_u64().is_some_and(|l| l > LANGUAGE);
+    newer(&entry["document"])
+        || entry["namespaces"].as_array().is_some_and(|all| {
+            all.iter()
+                .filter_map(|n| n["kinds"].as_array())
+                .flatten()
+                .any(newer)
+        })
 }
 
 /// The kind documents of one namespace, sorted by name.

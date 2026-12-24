@@ -1842,6 +1842,10 @@ fn admit_entry(
     batch: &[Vec<u8>],
 ) -> AdmitResult<Vec<Notice>> {
     let entry = super::entry_from_envelope(env.clone(), incoming)?;
+    // A reader passes over a kind it can't read; a home records only what it can judge whole.
+    if crate::v05::kinds::declares_newer(&entry.env.value) {
+        return Err(unreadable_entry(&entry));
+    }
     let recording = matches!(entry.kind.as_str(), "activate" | "vetoed" | "final");
     // §13.1 Ordering: a non-primary home stores an immediate entry once a primary head covers
     // it. The head may name a later entry of the same upload (`later`), so those count as the

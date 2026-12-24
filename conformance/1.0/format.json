@@ -1,7 +1,9 @@
 {
   "format": "1.0",
   "state": "candidate",
-  "open": [],
+  "open": [
+    "rules: a law may name a rule by the hash of its document, which amend, propose and proposeRecovery carry in the field rules"
+  ],
   "markers": {
     "colophon-cli/key/1": "local",
     "colophon-cli/key/2": "local",
@@ -354,5 +356,39 @@
     ],
     "check": "colophon/epoch-check/1",
     "info": "colophon/epoch/3"
+  },
+  "kind": {
+    "language": 1,
+    "required": [
+      "name",
+      "version",
+      "merge",
+      "fields",
+      "required",
+      "maxBytes"
+    ],
+    "optional": [
+      "language",
+      "rules"
+    ],
+    "merge": [
+      "replace",
+      "fields",
+      "append"
+    ],
+    "types": [
+      "string",
+      "integer",
+      "boolean",
+      "bytes",
+      "timestamp",
+      "id",
+      "ref",
+      "list",
+      "json"
+    ],
+    "most": 64,
+    "largest": 16384,
+    "largestPayload": 262144
   }
 }

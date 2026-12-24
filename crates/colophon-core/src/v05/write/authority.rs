@@ -520,6 +520,10 @@ pub fn prepare_signed(
         crate::v05::members::AuthorityHeader::split(crate::v05::encoding::strict_parse(&body)?)
             .map(|(_, fields)| fields)
     };
+    require(
+        !crate::v05::kinds::declares_newer(&crate::v05::encoding::strict_parse(&body)?),
+        "the kind is written in a later language than this version writes",
+    )?;
     match &kind {
         Kind::AddNamespaces { .. } | Kind::AddNamespacesV2 { .. } => {
             state.check_namespace_add(

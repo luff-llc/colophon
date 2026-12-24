@@ -4,7 +4,7 @@ use super::*;
 use colophon_core::crypto::Entropy;
 use colophon_core::hpke::SealedKey;
 
-const NS: &str = "notes";
+pub(super) const NS: &str = "notes";
 const MAKES: &str = "An epoch is made by signers the law permits the entry's act, one of whom may read alone or change the law alone, even where such a change must wait: whoever makes a key knows it, so two who read only together make none. It names its key by check: SHA-256 in lowercase hex over colophon/epoch-check/1, the library ID, the namespace and the epoch's number, a newline after each, and then the 32 bytes of the key. A share made later has no check.";
 const SHARES: &str = "A renew without expires seals more epochs to a member, at most one share of each. Signers without the act renew may do it by rekey, when one of them may read alone and the member may read. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.";
 
@@ -15,7 +15,7 @@ fn seed(label: &str) -> [u8; 32] {
 fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
     seed(&format!("v1/epoch/{epoch}/{other}"))
 }
-fn check(c: &Case, epoch: u64) -> String {
+pub(super) fn check(c: &Case, epoch: u64) -> String {
     let mut over = format!("colophon/epoch-check/1\n{}\n{NS}\n{epoch}\n", c.id()).into_bytes();
     over.extend(epoch_key(epoch, false));
     sha(&over)
@@ -32,14 +32,14 @@ fn share(c: &Case, epoch: u64, other: bool) -> Value {
     json!({"namespace": NS, "epoch": epoch, "seals": {AGENT_K.id.clone(): seal}})
 }
 /// The epoch as the entry that makes it has it: sealed to the vault, and to nobody else.
-fn epoch(c: &Case, number: u64) -> Value {
+pub(super) fn epoch(c: &Case, number: u64) -> Value {
     let vault = &KEY_MATERIAL["vault"];
     let id = key_id(&unb64(vault["signing"].as_str().unwrap()));
     let seal = sealed(c, number, &id, &unb64(vault["agreement"].as_str().unwrap()), epoch_key(number, false));
     json!({"namespace": NS, "epoch": number, "seals": {id: seal}, "check": check(c, number)})
 }
 /// An entry of another kind than `law`: its signers sign the whole of it, and nothing else.
-fn plain(c: &Case, kind: &str, fields: Value, signers: &[&dyn Signer], at: i64) -> Value {
+pub(super) fn plain(c: &Case, kind: &str, fields: Value, signers: &[&dyn Signer], at: i64) -> Value {
     let mut body = with(&c.header(&signers[0].id(), at), fields);
     body["kind"] = json!(kind);
     body.as_object_mut().unwrap().remove("revision");
@@ -55,7 +55,7 @@ fn reads(c: &mut Case, epoch: u64, opens: bool) {
 
 /// Two owners change the law together; each alone reads, makes keys and lets members in. K1 may
 /// make keys and may not read.
-fn library(title: &'static str, rule: &'static str) -> Case {
+pub(super) fn library(title: &'static str, rule: &'static str) -> Case {
     let mut c = Case::new(title, rule, &A);
     let (a, b) = (key(&*A), key(&*B));
     let either = at_least(1, &[a.clone(), b.clone()]);
@@ -71,7 +71,7 @@ fn library(title: &'static str, rule: &'static str) -> Case {
     c.amend_with(&l, vec![descriptor(&*B, "Owner"), descriptor(&*K1, "Maker")], sg![A], 60);
     c
 }
-fn made(c: &mut Case, kind: &str, signers: &[&dyn Signer], at: i64) {
+pub(super) fn made(c: &mut Case, kind: &str, signers: &[&dyn Signer], at: i64) {
     let number = c.epochs.get(NS).map_or(1, |e| e.len() as u64 + 1);
     let made = epoch(c, number);
     let fields = if number == 1 { adds(made) } else { json!({"epochs": [made]}) };

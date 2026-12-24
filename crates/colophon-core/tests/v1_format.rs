@@ -327,6 +327,13 @@ fn answer(case: &Value) -> Value {
             q
         })
         .collect();
+    let newer_kinds: BTreeMap<_, Vec<_>> = state
+        .namespaces()
+        .iter()
+        .filter_map(|ns| Some((ns, state.kinds(ns)?)))
+        .map(|(ns, kinds)| (ns, kinds.iter().filter(|k| !k.readable()).map(|k| &k.name).collect()))
+        .filter(|(_, names): &(_, Vec<_>)| !names.is_empty())
+        .collect();
     let readers = case["expect"].get("readers").map(|asked| readers(&objects, now, asked));
     let law = file::law_json(state.law_in_force());
     let mut ended: Vec<_> =
@@ -351,6 +358,7 @@ fn answer(case: &Value) -> Value {
         "answers": answers,
         "epochs": epochs(&verdict.branch, &objects),
         "readers": readers,
+        "newerKinds": newer_kinds,
     })
 }
 
@@ -408,6 +416,9 @@ fn the_core_answers_every_law_case() {
         let (got, want) = (answer(&case), &case["expect"]);
         if want.get("ended").is_none() && got["ended"] != json!([]) {
             wrong.push(format!("{name}: ended: {}, not none", got["ended"]));
+        }
+        if want.get("newerKinds").is_none() && got["newerKinds"] != json!({}) {
+            wrong.push(format!("{name}: newerKinds: {}, not none", got["newerKinds"]));
         }
         for (field, want) in want.as_object().unwrap() {
             if &got[field] == want {
